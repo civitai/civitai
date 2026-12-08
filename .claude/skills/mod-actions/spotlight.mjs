@@ -1,24 +1,28 @@
 #!/usr/bin/env node
 
-/** The /models landing hero (code name spotlight) over /api/mod/landing-spotlight/*. */
+/** The /models and /music landing heroes (code name spotlight) over /api/mod/landing-spotlight/*. */
 
 import { API_KEY, API_URL, createCli } from './lib.mjs';
 
 const cli = createCli(['writable', 'json', 'launch', 'no-launch']);
-const { positional, flags, writable, fail, requiredInt } = cli;
+const { positional, flags, writable, fail, required, requiredInt, oneOf } = cli;
 
 const help = `Usage:
-  node spotlight.mjs list [--json]
-  node spotlight.mjs create --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
-  node spotlight.mjs update <id> [--title <text>] [--hook <text>] [--model <id>] [--version <id>] [--cover <imageId>] [--article <id>] [--launch | --no-launch] [--writable]
+  node spotlight.mjs list --surface Models|Music [--json]
+  node spotlight.mjs create --surface Models --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
+  node spotlight.mjs create --surface Music --title <text> --song <id> [--hook <text>] [--writable]
+  node spotlight.mjs update <id> [--title <text>] [--hook <text>] [--model <id> | --song <id>] [--version <id>] [--cover <imageId>] [--article <id>] [--launch | --no-launch] [--writable]
   node spotlight.mjs disable <id> [--writable]
   node spotlight.mjs delete <id> [--writable]
 
-  --model     A published model owned by the Civitai official account.
-  --cover     The official account's published PG image on that model, or one in its civitai.com showcase.
-  --version   A published version of the model; "Open in generator" opens it (default: the model's first published version).
-  --article   A published article, linked as "Read the launch".
-  --launch    Show the "New launch" pill.
+  --surface   Which landing page: Models (/models) or Music (/music).
+  --model     Models: a published model owned by the Civitai official account.
+  --cover     Models: the official account's published PG image on that model, or one in its civitai.com showcase.
+  --version   Models: a published version of the model; "Open in generator" opens it (default: the model's first published version).
+  --article   Models: a published article, linked as "Read the launch".
+  --launch    Models: show the "New launch" pill.
+  --song      Music: a song (its image id) by any creator, published, open to signed-out viewers, rated PG.
+              A Music row shows the song's own cover; --cover, --version, --article and --launch are refused.
   --writable  Write. Without it, the command prints what it would send.
 
 New and edited rows are never live. Enabling and ordering need a moderator's signed-in session;
@@ -40,7 +44,11 @@ async function call(op, method, payload = {}) {
   }
   if (!response.ok) {
     const issues = body.issues?.map((i) => `${i.path?.join('.')}: ${i.message}`).join('; ');
-    throw new Error(`${response.status}: ${body.message ?? body.error ?? text.slice(0, 300)}${issues ? ` (${issues})` : ''}`);
+    throw new Error(
+      `${response.status}: ${body.message ?? body.error ?? text.slice(0, 300)}${
+        issues ? ` (${issues})` : ''
+      }`
+    );
   }
   return body;
 }
@@ -51,15 +59,17 @@ const rowId = () => {
   return id;
 };
 const int = (name) => (flags[name] === undefined ? undefined : requiredInt(name));
+const surface = () => oneOf('surface', required('surface'), ['Models', 'Music']);
 
 /** The content flags given, by the API's field names; undefined ones are left out. */
 function content() {
+  if (flags.model !== undefined && flags.song !== undefined)
+    fail('give --model or --song, not both');
   const launch = flags.launch ? true : flags['no-launch'] ? false : undefined;
   const fields = {
     title: flags.title,
     hook: flags.hook,
-    // --model is the only entity type the API accepts so far.
-    ...(flags.model !== undefined && { entityType: 'Model', entityId: requiredInt('model') }),
+    entityId: int('model') ?? int('song'),
     modelVersionId: int('version'),
     coverImageId: int('cover'),
     articleId: int('article'),
@@ -77,19 +87,36 @@ async function write(op, payload) {
 cli.dispatch(
   {
     list: async () => {
-      const { items } = await call('list', 'GET', { surface: 'Models' });
+      const { items } = await call('list', 'GET', { surface: surface() });
       if (flags.json) return console.log(JSON.stringify(items, null, 2));
       if (!items.length) return console.log('No spotlight rows.');
       for (const row of items)
         console.log(
-          `#${row.id} pos ${row.position} ${row.enabled ? 'LIVE' : 'off '} "${row.title}" ${row.entityType} ${row.entityId} cover ${row.coverImageId}${
+          `#${row.id} pos ${row.position} ${row.enabled ? 'LIVE' : 'off '} "${row.title}" ${
+            row.entityType
+          } ${row.entityId}${row.coverImageId ? ` cover ${row.coverImageId}` : ''}${
             row.skipReason ? `  (skipped: ${row.skipReason})` : ''
           }`
         );
     },
     create: async () => {
-      const payload = { surface: 'Models', ...content() };
-      for (const [field, flag] of [['title', 'title'], ['entityId', 'model'], ['coverImageId', 'cover']])
+      const isMusic = surface() === 'Music';
+      const payload = {
+        surface: surface(),
+        entityType: isMusic ? 'Image' : 'Model',
+        ...content(),
+      };
+      const requiredFields = isMusic
+        ? [
+            ['title', 'title'],
+            ['entityId', 'song'],
+          ]
+        : [
+            ['title', 'title'],
+            ['entityId', 'model'],
+            ['coverImageId', 'cover'],
+          ];
+      for (const [field, flag] of requiredFields)
         if (payload[field] === undefined) fail(`--${flag} is required`);
       await write('create', payload);
     },

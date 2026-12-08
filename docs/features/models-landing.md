@@ -23,11 +23,11 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 
 ## Shelves
 
-| Shelf | Procedure | Shown when |
-| --- | --- | --- |
-| Hot | `model.getLanding({ browsingLevel })`, public (returns `{ spotlight, hot }`) | always (12 models, Hot sort) |
-| For you | `model.getForYouShelf({ browsingLevel })`, signed in | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
-| Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public | the viewer opened a model page; up to 12, latest first |
+| Shelf           | Procedure                                                                    | Shown when                                                                                          |
+| --------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Hot             | `model.getLanding({ browsingLevel })`, public (returns `{ spotlight, hot }`) | always (12 models, Hot sort)                                                                        |
+| For you         | `model.getForYouShelf({ browsingLevel })`, signed in                         | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
+| Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public                       | the viewer opened a model page; up to 12, latest first                                              |
 
 - **Hot** is hydrated as a signed-out viewer and cached in Redis per domain and browsing level
   (`CacheTTL.sm`). It is edge-cached for signed-out callers only.
@@ -40,11 +40,12 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
 
 ## Spotlight (the hero)
 
-- Rows live in the `LandingSpotlight` table (`surface` Models | Music; only Models is accepted until
-  a music hero exists). A row features one entity by `entityType` + `entityId`, so other landing pages
-  can reuse the table; only `Model` is accepted so far. There is no foreign key: a row whose entity is
-  deleted stays, and the list shows it skipped as "model not found". The hero shows the first 7 enabled rows, by position, that pass the read-time
-  checks: model published, public (not private, unlisted or marked mature), owned by the Civitai
+- Rows live in the `LandingSpotlight` table, shared with the /music hero: `surface` Models | Music,
+  each with its own order. A row features one entity by `entityType` + `entityId`: a `Model` on
+  Models, an `Image` (a song) on Music; a mismatch is refused. There is no foreign key: a row whose
+  entity is deleted stays, and the list shows it skipped as "model not found" (or "song not found").
+  Music rows are described in `music.md` (Featured). The /models hero shows the first 7 enabled
+  Models rows, by position, that pass the read-time checks: model published, public (not private, unlisted or marked mature), owned by the Civitai
   official account and not POI / minor / ToS-removed; version and article (when set) public, the
   article scanned and rated SFW; cover scanned, visible, rated PG, with its post published.
 - `model.getLanding` reads it from its own Redis entry per domain (`CacheTTL.sm`), the same for
@@ -54,10 +55,13 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   adds a row first in order, disabled; any content `update` disables it; `disable` is the brake.
   `enable`, `reorder` and deleting a live row take a signed-in moderator session (no API key or token
   of any kind); `enable` takes the `updatedAt` the person reviewed and answers CONFLICT if the row
-  changed since. The agent side is the mod-actions skill (`spotlight.mjs`).
+  changed since. `list` and `reorder` take a `surface`; a row keeps its surface, and the model-only
+  fields (`modelVersionId`, `coverImageId`, `articleId`, `isLaunch`) are refused on a Music row. The
+  agent side is the mod-actions skill (`spotlight.mjs`).
 - A write busts every domain's entry. Signed-out pages can lag a few minutes: the edge copy lives
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
-- Below `md` (phones and tablets): one hero tile and a thumbnail strip. It advances every 6 s, stops
+- Below `md` (phones and tablets): one hero tile and a thumbnail strip (the layout, timer included,
+  is `src/components/Landing/SpotlightLayout.tsx`, shared with the /music hero). It advances every 6 s, stops
   for good at the first interaction, and never advances under `prefers-reduced-motion`. Hidden when
   nothing is live.
 

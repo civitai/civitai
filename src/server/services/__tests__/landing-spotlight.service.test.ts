@@ -1,18 +1,25 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import fs from 'fs';
 import path from 'path';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import '~/__tests__/mocks/logging.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { constants } from '~/server/common/constants';
-import { updateSpotlightSchema } from '~/server/schema/landing-spotlight.schema';
+import {
+  createSpotlightSchema,
+  updateSpotlightSchema,
+} from '~/server/schema/landing-spotlight.schema';
 import {
   createSpotlight,
   deleteSpotlight,
   disableSpotlight,
   enableSpotlight,
   getLandingSpotlight,
+  getSpotlightSongs,
   listSpotlights,
   reorderSpotlights,
   updateSpotlight,
@@ -60,10 +67,12 @@ const SCHEMA = `
     id int PRIMARY KEY, title text NOT NULL, status "ArticleStatus" NOT NULL DEFAULT 'Published',
     "tosViolation" bool NOT NULL DEFAULT false, unlisted bool NOT NULL DEFAULT false,
     availability "Availability" NOT NULL DEFAULT 'Public', "nsfwLevel" int NOT NULL DEFAULT 1,
-    ingestion "ArticleIngestionStatus" NOT NULL DEFAULT 'Scanned'
+    ingestion "ArticleIngestionStatus" NOT NULL DEFAULT 'Scanned', "publishedAt" timestamp(3),
+    "userId" int
   );
   CREATE TABLE "Post" (
-    id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), "modelVersionId" int
+    id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), "modelVersionId" int,
+    availability "Availability" NOT NULL DEFAULT 'Public', "collectionId" int
   );
   CREATE TABLE "Image" (
     id int PRIMARY KEY, url text NOT NULL, type "MediaType" NOT NULL DEFAULT 'image', width int,
@@ -72,8 +81,24 @@ const SCHEMA = `
     "postId" int, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "blockedFor" text,
     "tosViolation" bool NOT NULL DEFAULT false, "acceptableMinor" bool NOT NULL DEFAULT false,
     minor bool NOT NULL DEFAULT false, "scannedAt" timestamp(3) DEFAULT now(),
-    poi bool NOT NULL DEFAULT false
+    poi bool NOT NULL DEFAULT false, "nsfwLevelLocked" bool NOT NULL DEFAULT false,
+    metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb
   );
+  -- What a song's visibility check (imageVisibilityConditions) reads besides the above.
+  CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+  CREATE TABLE "CollectionContributor" (
+    "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
+  );
+  CREATE TABLE "Bounty" (id int PRIMARY KEY, "userId" int, availability "Availability" DEFAULT 'Public');
+  CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
+  CREATE TABLE "Collection" (id int PRIMARY KEY, "userId" int NOT NULL);
+  CREATE TABLE "CollectionItem" (
+    id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
+    status text NOT NULL
+  );
+  ${serverCopyTablesSql};
+  ${postModelTablesSql};
+  ${WITHHELD_RULE_TABLES_SQL}
   ${MIGRATION}
 `;
 
@@ -151,12 +176,56 @@ async function seedRow(
   return row.id;
 }
 
+/**
+ * A published song (an audio image on a public post) by a creator other than the official account;
+ * `overrides` change what the test is about.
+ */
+async function seedSong(
+  overrides: {
+    type?: 'audio' | 'image';
+    nsfwLevel?: number;
+    postPublished?: boolean;
+    postPrivate?: boolean;
+  } = {}
+) {
+  const id = nextId++;
+  await sql(`
+    INSERT INTO "Post" (id, "userId", "publishedAt", availability) VALUES (${id}, ${OTHER_USER}, ${
+    overrides.postPublished === false ? 'NULL' : "now() - interval '1 day'"
+  }, '${overrides.postPrivate ? 'Private' : 'Public'}');
+    INSERT INTO "Image" (id, url, type, "nsfwLevel", "userId", "postId")
+      VALUES (${id}, 'song-${id}', '${overrides.type ?? 'audio'}', ${
+    overrides.nsfwLevel ?? PG
+  }, ${OTHER_USER}, ${id});
+  `);
+  return id;
+}
+
+/** A Music row inserted directly, bypassing the write checks. */
+async function seedSongRow(songId: number, { enabled = true, position = 0 } = {}) {
+  const [row] = (
+    await harness.pg.query<{ id: number }>(
+      `INSERT INTO "LandingSpotlight" (surface, position, title, "entityType", "entityId", enabled, "updatedAt")
+       VALUES ('Music', ${position}, 'Song ${songId}', 'Image', ${songId}, ${enabled}, now())
+       RETURNING id`
+    )
+  ).rows;
+  return row.id;
+}
+
+const MUSIC_ON = { music: true };
+const songsShown = async (domain?: 'green' | 'blue') =>
+  (await getSpotlightSongs({ features: MUSIC_ON, domain }, db)).map((item) => item.songId);
+
 const titlesShown = async (domain?: 'green') =>
   (await getLandingSpotlight({ domain }, db)).map((item) => item.title);
 
-// The cover check reads through the app's db clients; answer them from the harness.
+// The cover and song visibility checks read through the app's db clients; answer them from the harness.
 function serveCoverReadsFromHarness() {
   const prisma = harness.prisma;
+  const raw = pgliteRaw(harness.pg, { intParams: true });
+  dbMock.dbRead.$queryRaw.mockImplementation(raw.queryRaw as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
   for (const client of [dbMock.dbRead, dbMock.dbWrite]) {
     client.image.findMany.mockImplementation(((...a: never[]) =>
       (prisma.image.findMany as (...b: never[]) => unknown)(...a)) as never);
@@ -267,12 +336,27 @@ describe('writes by any moderator credential', () => {
     expect(updateSpotlightSchema.safeParse({ id: 1, title: 'Fine' }).success).toBe(true);
   });
 
-  it('refuses surface Music while Models is accepted', async () => {
-    const { createSpotlightSchema } = await import('~/server/schema/landing-spotlight.schema');
-    const base = { title: 'T', entityType: 'Model', entityId: 1, coverImageId: 1 };
-    expect(createSpotlightSchema.safeParse({ ...base, surface: 'Music' }).success).toBe(false);
-    expect(createSpotlightSchema.safeParse({ ...base, surface: 'Models' }).success).toBe(true);
-    expect(createSpotlightSchema.safeParse({ ...base, entityType: 'Image' }).success).toBe(false);
+  it('refuses a row whose entity type does not match its surface', async () => {
+    const model = { title: 'T', entityType: 'Model', entityId: 1, coverImageId: 1 };
+    const song = { title: 'T', entityType: 'Image', entityId: 1 };
+    expect(createSpotlightSchema.safeParse({ ...model, surface: 'Models' }).success).toBe(true);
+    expect(createSpotlightSchema.safeParse({ ...song, surface: 'Music' }).success).toBe(true);
+    expect(createSpotlightSchema.safeParse({ ...model, surface: 'Music' }).success).toBe(false);
+    expect(createSpotlightSchema.safeParse({ ...song, surface: 'Models' }).success).toBe(false);
+    // The service refuses it too, for a caller that skips the schema.
+    const songId = await seedSong();
+    await expect(
+      createSpotlight(
+        {
+          surface: 'Models',
+          title: 'T',
+          entityType: 'Image',
+          entityId: songId,
+          createdById: MOD,
+        } as never,
+        { db }
+      )
+    ).rejects.toThrow(/Models row features a Model/);
   });
 
   it('skips and explains a row whose entity is gone or of a type the hero cannot show yet', async () => {
@@ -387,5 +471,118 @@ describe('the steps only a signed-in person may take', () => {
   ])('counts %s as an agent, while a session cookie is a person', (_, agent) => {
     expect(isSessionCaller(SESSION)).toBe(true);
     expect(isSessionCaller(agent)).toBe(false);
+  });
+});
+
+describe('the Music surface', () => {
+  it("adds any creator's public PG song disabled, and refuses a non-audio image, a hidden song and one above PG", async () => {
+    const write = (entityId: number) =>
+      createSpotlight(
+        { surface: 'Music', title: 'A song', entityType: 'Image', entityId, createdById: MOD },
+        { db }
+      );
+
+    await expect(write(await seedSong({ type: 'image' }))).rejects.toThrow(/not a song/);
+    await expect(write(await seedSong({ postPublished: false }))).rejects.toThrow(
+      /not visible to signed-out viewers/
+    );
+    await expect(write(await seedSong({ postPrivate: true }))).rejects.toThrow(
+      /not visible to signed-out viewers/
+    );
+    await expect(write(await seedSong({ nsfwLevel: R }))).rejects.toThrow(/not rated PG/);
+    const songId = await seedSong();
+    const { id } = await write(songId);
+
+    const row = await harness.prisma.landingSpotlight.findUniqueOrThrow({ where: { id } });
+    expect(row).toMatchObject({
+      surface: 'Music',
+      entityType: 'Image',
+      entityId: songId,
+      coverImageId: null,
+      enabled: false,
+    });
+  });
+
+  it('refuses the model-only fields on a Music row, and accepts a title change', async () => {
+    const id = await seedSongRow(await seedSong(), { enabled: true });
+
+    for (const change of [
+      { coverImageId: 1 },
+      { modelVersionId: 1 },
+      { articleId: 1 },
+      { isLaunch: true },
+    ])
+      await expect(updateSpotlight({ id, ...change }, { db })).rejects.toThrow(/Models rows only/);
+    await updateSpotlight({ id, title: 'Renamed', hook: 'New hook' }, { db });
+
+    const row = await harness.prisma.landingSpotlight.findUniqueOrThrow({ where: { id } });
+    expect(row).toMatchObject({ title: 'Renamed', hook: 'New hook', enabled: false });
+  });
+
+  it('refuses to enable a Music row whose song went private, and enables a public one', async () => {
+    const hidden = await seedSong();
+    const hiddenRow = await seedSongRow(hidden, { enabled: false });
+    const publicRow = await seedSongRow(await seedSong(), { enabled: false, position: 1 });
+    await sql(`UPDATE "Post" SET availability = 'Private' WHERE id = ${hidden}`);
+
+    await expect(
+      enableSpotlight(
+        { id: hiddenRow, updatedAt: await reviewed(hiddenRow), caller: SESSION },
+        { db }
+      )
+    ).rejects.toThrow(/not visible to signed-out viewers/);
+    await enableSpotlight(
+      { id: publicRow, updatedAt: await reviewed(publicRow), caller: SESSION },
+      { db }
+    );
+
+    const rows = await harness.prisma.landingSpotlight.findMany({ orderBy: { position: 'asc' } });
+    expect(rows.map((row) => [row.id, row.enabled])).toEqual([
+      [hiddenRow, false],
+      [publicRow, true],
+    ]);
+  });
+
+  it('reads the live songs in order, skips one that became hidden, and says why in list', async () => {
+    const first = await seedSong();
+    const hidden = await seedSong();
+    const third = await seedSong();
+    await seedSongRow(first, { position: 0 });
+    const hiddenRow = await seedSongRow(hidden, { position: 1 });
+    await seedSongRow(third, { position: 2 });
+    await seedSongRow(await seedSong(), { position: 3, enabled: false });
+    // A Models row never shows on Music.
+    await seedRow(await seedModel(), { position: 4 });
+
+    expect(await songsShown('green')).toEqual([first, hidden, third]);
+    const [item] = await getSpotlightSongs({ features: MUSIC_ON, domain: 'green' }, db);
+    expect(item).toEqual({
+      id: expect.any(Number),
+      title: `Song ${first}`,
+      hook: null,
+      songId: first,
+    });
+
+    await sql(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = ${hidden}`);
+
+    expect(await songsShown('blue')).toEqual([first, third]);
+    const reasons = Object.fromEntries(
+      (await listSpotlights({ surface: 'Music' }, db)).map((row) => [row.id, row.skipReason])
+    );
+    expect(reasons[hiddenRow]).toBe('song not visible to signed-out viewers');
+    expect(await titlesShown()).toHaveLength(1);
+  });
+
+  it('reads nothing with the music flag off, and the table with it on', async () => {
+    const findMany = vi.fn(async () => []);
+    const tracked = { landingSpotlight: { findMany } } as never;
+
+    expect(
+      await getSpotlightSongs({ features: { music: false }, domain: 'green' }, tracked)
+    ).toEqual([]);
+    expect(findMany).not.toHaveBeenCalled();
+
+    await getSpotlightSongs({ features: MUSIC_ON, domain: 'green' }, tracked);
+    expect(findMany).toHaveBeenCalledTimes(1);
   });
 });

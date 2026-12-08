@@ -7,9 +7,12 @@ import { REDIS_KEYS } from '~/server/redis/client';
 import type {
   CreateSpotlightInput,
   LandingSpotlightItem,
+  SongSpotlightItem,
   UpdateSpotlightInput,
 } from '~/server/schema/landing-spotlight.schema';
 import { SPOTLIGHT_LIMIT } from '~/server/schema/landing-spotlight.schema';
+import { isCoverCore } from '~/server/common/image-visibility';
+import { getVisibleSongIds } from '~/server/services/image-visibility.service';
 import { assertCoverImagesValid } from '~/server/services/model-cover.service';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
@@ -26,6 +29,7 @@ import {
   ArticleStatus,
   Availability,
   EntityType,
+  MediaType,
   ModelStatus,
 } from '~/shared/utils/prisma/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -33,6 +37,13 @@ import { colorDomainNames } from '~/shared/constants/domain.constants';
 
 type Db = typeof dbWrite;
 type Surface = LandingSpotlightSurface;
+
+/** What each surface's rows feature: a model on Models, a song (an audio image) on Music. */
+const SURFACE_ENTITY: Record<Surface, EntityType> = {
+  Models: EntityType.Model,
+  Music: EntityType.Image,
+};
+const MODEL_ONLY_FIELDS = ['modelVersionId', 'coverImageId', 'articleId', 'isLaunch'] as const;
 
 // Every domain a reader can be keyed under, and `none` for an unknown host, as the Hot key spells it.
 const SPOTLIGHT_DOMAINS = [...colorDomainNames, 'none'] as const;
@@ -91,25 +102,64 @@ const modelSelect = {
   },
 } as const;
 
+const songSelect = {
+  id: true,
+  type: true,
+  nsfwLevel: true,
+  ingestion: true,
+  blockedFor: true,
+  needsReview: true,
+  tosViolation: true,
+  acceptableMinor: true,
+  minor: true,
+} as const;
+
 type StoredRow = Awaited<
   ReturnType<typeof dbRead.landingSpotlight.findMany<{ select: typeof rowSelect }>>
 >[number];
 type SpotlightModel = Awaited<
   ReturnType<typeof dbRead.model.findMany<{ select: typeof modelSelect }>>
 >[number];
+type SpotlightSong = Awaited<
+  ReturnType<typeof dbRead.image.findMany<{ select: typeof songSelect }>>
+>[number] & {
+  /** A signed-out viewer with `music` on may open it. */
+  visible: boolean;
+};
 /** A row with its featured entity loaded; null when the entity is gone or of another type. */
-type SpotlightRow = StoredRow & { model: SpotlightModel | null };
+type SpotlightRow = StoredRow & { model: SpotlightModel | null; song: SpotlightSong | null };
+
+const SIGNED_OUT_MUSIC_VIEWER = { features: { music: true }, ownerView: false };
+
+/** The songs among `ids`, each with whether a signed-out viewer with `music` on may open it. */
+async function readSongs(db: Db, ids: number[]): Promise<Map<number, SpotlightSong>> {
+  if (!ids.length) return new Map();
+  const [images, visible] = await Promise.all([
+    db.image.findMany({ where: { id: { in: ids } }, select: songSelect }),
+    getVisibleSongIds({ ids, viewer: SIGNED_OUT_MUSIC_VIEWER }),
+  ]);
+  return new Map(
+    images.map((image) => [image.id, { ...image, visible: !!visible?.has(image.id) }])
+  );
+}
+
+const idsOf = (rows: StoredRow[], entityType: EntityType) =>
+  rows.filter((r) => r.entityType === entityType).map((r) => r.entityId);
 
 /** entityId has no foreign key, so the entities are read in one query per type. */
 async function withEntities(db: Db, rows: StoredRow[]): Promise<SpotlightRow[]> {
-  const modelIds = rows.filter((r) => r.entityType === EntityType.Model).map((r) => r.entityId);
-  const models = modelIds.length
-    ? await db.model.findMany({ where: { id: { in: modelIds } }, select: modelSelect })
-    : [];
+  const modelIds = idsOf(rows, EntityType.Model);
+  const [models, songs] = await Promise.all([
+    modelIds.length
+      ? db.model.findMany({ where: { id: { in: modelIds } }, select: modelSelect })
+      : [],
+    readSongs(db, idsOf(rows, EntityType.Image)),
+  ]);
   const byId = new Map(models.map((m) => [m.id, m]));
   return rows.map((row) => ({
     ...row,
     model: row.entityType === EntityType.Model ? byId.get(row.entityId) ?? null : null,
+    song: row.entityType === EntityType.Image ? songs.get(row.entityId) ?? null : null,
   }));
 }
 
@@ -138,14 +188,26 @@ const isPublicArticle = (
 const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
   isPublicCoverImage(image, NsfwLevel.PG) && isPublicOnlyBrowsingLevel(image.nsfwLevel);
 
+/** Why a song may not be featured, or null when it may: the one rule for writes and reads. */
+function songSkipReason(song: SpotlightSong | null): string | null {
+  if (!song) return 'song not found';
+  if (song.type !== MediaType.audio) return 'not a song';
+  if (!song.visible) return 'song not visible to signed-out viewers';
+  if (!isCoverCore(song, 'strict')) return 'song is restricted';
+  if (!isPublicOnlyBrowsingLevel(song.nsfwLevel)) return 'song not rated PG';
+  return null;
+}
+
 /**
- * Why a row would not show in the hero right now, or null when it would. Stricter than the write
- * checks (it also covers poi/minor/ToS on the model and a scheduled cover post), so a row that
- * passed on write can still be skipped here.
+ * Why a row would not show in the hero right now, or null when it would. For a Models row it is
+ * stricter than the write checks (it also covers poi/minor/ToS on the model and a scheduled cover
+ * post), so a row that passed on write can still be skipped here.
  */
 export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
   const { model, modelVersion, article, coverImage } = row;
-  if (row.entityType !== EntityType.Model) return `${row.entityType} is not supported yet`;
+  if (row.entityType !== SURFACE_ENTITY[row.surface])
+    return `${row.entityType} is not supported yet`;
+  if (row.surface === 'Music') return songSkipReason(row.song);
   if (!model) return 'model not found';
   if (model.status !== ModelStatus.Published || model.deletedAt) return 'model not published';
   if (model.userId !== constants.system.officialUserId)
@@ -185,7 +247,12 @@ function toItem(row: SpotlightRow): LandingSpotlightItem {
   };
 }
 
-async function buildSpotlight(surface: Surface, db: Db) {
+function toSongItem(row: SpotlightRow): SongSpotlightItem {
+  return { id: row.id, title: row.title, hook: row.hook, songId: row.entityId };
+}
+
+/** The enabled rows of `surface` that pass `spotlightSkipReason`, in order, at most the hero's size. */
+async function liveRows(surface: Surface, db: Db) {
   const rows = await db.landingSpotlight.findMany({
     where: { surface, enabled: true },
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -193,8 +260,7 @@ async function buildSpotlight(surface: Surface, db: Db) {
   });
   return (await withEntities(db, rows))
     .filter((row) => spotlightSkipReason(row) === null)
-    .slice(0, SPOTLIGHT_LIMIT)
-    .map(toItem);
+    .slice(0, SPOTLIGHT_LIMIT);
 }
 
 function logReadFailure(e: unknown) {
@@ -207,19 +273,20 @@ function logReadFailure(e: unknown) {
 }
 
 /**
- * The hero as every viewer at this domain sees it: no viewer or browsing level in the key, since
- * every tile is PG. Fails open: a failed read (a missing table included) logs and caches an empty
- * hero for the TTL, so requests neither fail nor queue on the refill lock.
+ * A surface's hero as every viewer at this domain sees it: no viewer or browsing level in the key,
+ * since every tile is PG. Fails open: a failed read (a missing table included) logs and caches an
+ * empty hero for the TTL, so requests neither fail nor queue on the refill lock.
  */
-export async function getLandingSpotlight(
-  { domain, surface = 'Models' }: { domain?: ColorDomain; surface?: Surface },
-  db: Db = dbRead
-): Promise<LandingSpotlightItem[]> {
+async function readSpotlight<T>(
+  surface: Surface,
+  domain: ColorDomain | undefined,
+  build: () => Promise<T[]>
+): Promise<T[]> {
   try {
     return await fetchThroughCache(
       spotlightCacheKey(surface, domain ?? 'none'),
       () =>
-        buildSpotlight(surface, db).catch((e) => {
+        build().catch((e) => {
           logReadFailure(e);
           return [];
         }),
@@ -229,6 +296,26 @@ export async function getLandingSpotlight(
     logReadFailure(e);
     return [];
   }
+}
+
+/** The /models hero. */
+export function getLandingSpotlight(
+  { domain }: { domain?: ColorDomain },
+  db: Db = dbRead
+): Promise<LandingSpotlightItem[]> {
+  return readSpotlight('Models', domain, async () => (await liveRows('Models', db)).map(toItem));
+}
+
+/**
+ * The /music hero's songs, or [] without reading anything when `music` is off. The client reads
+ * the songs through the image feed, which applies the viewer's own visibility and hidden preferences.
+ */
+export async function getSpotlightSongs(
+  { features, domain }: { features: { music?: boolean }; domain?: ColorDomain },
+  db: Db = dbRead
+): Promise<SongSpotlightItem[]> {
+  if (!features.music) return [];
+  return readSpotlight('Music', domain, async () => (await liveRows('Music', db)).map(toSongItem));
 }
 
 /** Busts every domain's entry for `surface`; a write calls it after it commits. */
@@ -246,10 +333,14 @@ async function bustSpotlight(surface: Surface, affected: Record<string, unknown>
 }
 
 // A stored row's entityType may be any EntityType, not only what the input schema accepts today.
-type SpotlightContent = Pick<
-  CreateSpotlightInput,
-  'entityId' | 'modelVersionId' | 'articleId' | 'coverImageId'
-> & { entityType: EntityType };
+type SpotlightContent = {
+  surface: Surface;
+  entityType: EntityType;
+  entityId: number;
+  modelVersionId?: number | null;
+  articleId?: number | null;
+  coverImageId?: number | null;
+};
 /** The official account's own published image on this model, or one in its .com showcase; PG. */
 async function assertCover({ modelId, coverImageId }: { modelId: number; coverImageId: number }) {
   await assertCoverImagesValid({
@@ -265,14 +356,26 @@ async function assertCover({ modelId, coverImageId }: { modelId: number; coverIm
     throw throwBadRequestError('The cover must be a visible image rated PG.');
 }
 
+async function assertSong(db: Db, songId: number) {
+  const songs = await readSongs(db, [songId]);
+  const reason = songSkipReason(songs.get(songId) ?? null);
+  if (reason) throw throwBadRequestError(`Song ${songId} cannot be featured: ${reason}.`);
+}
+
 async function assertSpotlightContent(
   db: Db,
-  { entityType, entityId: modelId, modelVersionId, articleId, coverImageId }: SpotlightContent
+  { surface, entityType, entityId, modelVersionId, articleId, coverImageId }: SpotlightContent
 ) {
-  if (entityType !== EntityType.Model)
+  const expected = SURFACE_ENTITY[surface];
+  if (entityType !== expected)
     throw throwBadRequestError(
-      `${entityType} is not supported yet; only Model rows can be written.`
+      `A ${surface} row features a${
+        expected === EntityType.Image ? 'n' : ''
+      } ${expected}, not ${entityType}.`
     );
+  if (surface === 'Music') return assertSong(db, entityId);
+  if (!coverImageId) throw throwBadRequestError('The row has no cover; set coverImageId.');
+  const modelId = entityId;
   const model = await db.model.findUnique({
     where: { id: modelId },
     select: {
@@ -341,9 +444,15 @@ export async function listSpotlights({ surface }: { surface: Surface }, db: Db =
 
 /** Adds a row at the front, disabled: a person enables it from the moderator screen. */
 export async function createSpotlight(
-  { surface, ...content }: CreateSpotlightInput & { createdById: number },
+  input: CreateSpotlightInput & { createdById: number },
   { db = dbWrite }: WriteDeps = {}
 ) {
+  const { surface } = input;
+  // A Music row has none of the model-only fields.
+  const content =
+    input.surface === 'Models'
+      ? input
+      : { ...input, modelVersionId: null, articleId: null, coverImageId: null, isLaunch: false };
   await assertSpotlightContent(db, content);
   const row = await db.$transaction(async (tx) => {
     await tx.landingSpotlight.updateMany({
@@ -396,16 +505,21 @@ export async function updateSpotlight(
   { db = dbWrite }: WriteDeps = {}
 ) {
   const row = await findRow(db, id);
+  if (row.surface !== 'Models') {
+    const refused = MODEL_ONLY_FIELDS.filter((field) => changes[field] !== undefined);
+    if (refused.length)
+      throw throwBadRequestError(
+        `A ${row.surface} row has no ${refused.join(', ')}: those fields are for Models rows only.`
+      );
+  }
   const content = {
-    entityType: changes.entityType ?? row.entityType,
     entityId: changes.entityId ?? row.entityId,
     modelVersionId:
       changes.modelVersionId !== undefined ? changes.modelVersionId : row.modelVersionId,
     articleId: changes.articleId !== undefined ? changes.articleId : row.articleId,
     coverImageId: changes.coverImageId ?? row.coverImageId,
   };
-  if (!content.coverImageId) throw throwBadRequestError('The row has no cover; set coverImageId.');
-  await assertSpotlightContent(db, { ...content, coverImageId: content.coverImageId });
+  await assertSpotlightContent(db, { ...row, ...content });
   await db.landingSpotlight.update({
     where: { id },
     data: {
@@ -445,8 +559,7 @@ export async function enableSpotlight(
     'Enabling a spotlight row needs a signed-in moderator session; API keys and tokens are refused.'
   );
   const row = await findRow(db, id);
-  if (!row.coverImageId) throw throwBadRequestError('The row has no cover; set coverImageId.');
-  await assertSpotlightContent(db, { ...row, coverImageId: row.coverImageId });
+  await assertSpotlightContent(db, row);
   const { count } = await db.landingSpotlight.updateMany({
     where: { id, updatedAt },
     data: { enabled: true },

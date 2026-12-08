@@ -8,26 +8,29 @@ export const SPOTLIGHT_HOOK_MAX = 160;
 export const SPOTLIGHT_LIMIT = 7;
 
 export const spotlightSurfaceSchema = z
-  .literal('Models')
-  .default('Models')
-  .describe('Which landing page. Only `Models` for now.');
+  .enum(['Models', 'Music'])
+  .describe('Which landing page: `Models` (/models) or `Music` (/music).');
 
 const id = z.coerce.number().int().positive();
 
-/** The fields a write may set. `enabled` and `position` are not among them: see enable and reorder. */
-const spotlightContentShape = {
-  title: z.string().trim().min(1).max(SPOTLIGHT_TITLE_MAX).describe('Plain text, shown large.'),
-  hook: z
-    .string()
-    .trim()
-    .max(SPOTLIGHT_HOOK_MAX)
-    .nullish()
-    .describe('One line under the title, plain text.'),
-  entityType: z
-    .literal(EntityType.Model)
-    .describe(
-      'What the row features. Only `Model` for now; other entity types come with their landing pages.'
-    ),
+const title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(SPOTLIGHT_TITLE_MAX)
+  .describe('Plain text, shown large.');
+const hook = z
+  .string()
+  .trim()
+  .max(SPOTLIGHT_HOOK_MAX)
+  .nullish()
+  .describe('One line under the title, plain text.');
+
+/** A Models row: an official model, with its own cover. */
+const modelContentShape = {
+  title,
+  hook,
+  entityType: z.literal(EntityType.Model).describe('A Models row features a model.'),
   entityId: id.describe(
     'The featured entity: a published model owned by the Civitai official account.'
   ),
@@ -39,21 +42,39 @@ const spotlightContentShape = {
   isLaunch: z.boolean().optional().describe('Shows the "New launch" pill.'),
 };
 
-export const createSpotlightSchema = z
-  .object({ surface: spotlightSurfaceSchema, ...spotlightContentShape })
-  .strict();
+/** A Music row: any creator's public song, shown with the song's own cover. */
+const songContentShape = {
+  title,
+  hook,
+  entityType: z.literal(EntityType.Image).describe('A Music row features a song (an audio image).'),
+  entityId: id.describe(
+    'The featured song: a published audio image any signed-out viewer may open, rated PG.'
+  ),
+};
+
+/** The fields a write may set. `enabled` and `position` are not among them: see enable and reorder. */
+export const createSpotlightSchema = z.discriminatedUnion('surface', [
+  z.object({ surface: z.literal('Models'), ...modelContentShape }).strict(),
+  z.object({ surface: z.literal('Music'), ...songContentShape }).strict(),
+]);
 export type CreateSpotlightInput = z.infer<typeof createSpotlightSchema>;
 
+/**
+ * A row keeps its surface and entity type. The model-only fields (`modelVersionId`, `coverImageId`,
+ * `articleId`, `isLaunch`) are refused on a Music row by the service.
+ */
 export const updateSpotlightSchema = z
   .object({
     id: id.describe('The spotlight row.'),
-    ...Object.fromEntries(
-      Object.entries(spotlightContentShape).map(([key, schema]) => [key, schema.optional()])
-    ),
+    title: title.optional(),
+    hook,
+    entityId: id.optional().describe('The featured model (Models) or song (Music).'),
+    modelVersionId: modelContentShape.modelVersionId,
+    coverImageId: modelContentShape.coverImageId.optional(),
+    articleId: modelContentShape.articleId,
+    isLaunch: modelContentShape.isLaunch,
   })
-  .strict() as z.ZodType<
-  { id: number } & Partial<z.infer<z.ZodObject<typeof spotlightContentShape>>>
->;
+  .strict();
 export type UpdateSpotlightInput = z.infer<typeof updateSpotlightSchema>;
 
 export const spotlightIdSchema = z.object({ id: id.describe('The spotlight row.') });
@@ -76,6 +97,14 @@ export const reorderSpotlightSchema = z.object({
       'Spotlight ids, in the order they should appear; omitted rows keep their place after them.'
     ),
 });
+
+/** One Music hero tile as `image.getSpotlightSongs` returns it; the client reads the song through the image feed. */
+export type SongSpotlightItem = {
+  id: number;
+  title: string;
+  hook: string | null;
+  songId: number;
+};
 
 /** One hero tile as `model.getLanding` returns it. */
 export type LandingSpotlightItem = {
