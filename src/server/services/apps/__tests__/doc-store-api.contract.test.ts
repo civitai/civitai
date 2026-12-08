@@ -3594,6 +3594,17 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     return resolveImportAccess(own, { from: S.blockId, collection, op: opts.op ?? 'read' });
   };
 
+  it.each([
+    ['red', 'red'],
+    ['green', 'com'],
+    [undefined, 'com'],
+  ] as const)('🔴 a token minted on domain %s writes as origin %s', async (domain, origin) => {
+    const { C } = importApps();
+    const claims = { ...hubClaims(C, VIEWER_IDS.v1), ...(domain ? { domain } : {}) };
+    const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+    expect(access.ctx.writerOrigin).toBe(origin);
+  });
+
   it("🔴 a hub token with the viewer's full grant imports, as the viewer, into the source app", async () => {
     const { S, C } = importApps();
     await grant(VIEWER_IDS.v1, C, S);

@@ -696,10 +696,10 @@ export type DeclaredStorageCollection = {
   indexes: ReadonlyMap<string, AppStorageIndexType>;
   showAuthor: boolean;
   /**
-   * A top-level field of each document that the host sets on every write to the site the writer
-   * is on: `'red'` when the writer's token was minted on civitai.red, else `'com'`. Narrow-only:
-   * a client-sent `'red'` is kept (a clip made on .red stays `'red'` when copied from .com), and
-   * anything else the client sends is replaced, so `'com'` is only ever written from a .com token.
+   * A top-level document field the host sets on every write: `'red'` when the writer's token was
+   * minted on civitai.red or the client sent `'red'`, else `'com'`. The client can only narrow it
+   * (a clip made on .red stays `'red'` when copied from .com). A token minted with no domain
+   * (dev, review and runner tokens) stamps `'com'` unless the client sent `'red'`.
    */
   stampOrigin?: string;
   ttlSeconds?: number;

@@ -2500,14 +2500,7 @@ function buildDocStore(deps: DocStoreDeps) {
     ) {
       throw invalid('ifVersion must be a non-negative integer');
     }
-    const field = coll.config.stampOrigin;
-    if (field !== undefined) {
-      if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-        throw invalid(`a document in ${coll.name} must be an object`);
-      }
-      const sent = (data as Record<string, unknown>)[field];
-      data = { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
-    }
+    data = withStampedOrigin(ctx, coll, data);
     const json = serializeData(data);
     // Here, not only in the REST layer, so that every write of a document body is checked
     // whoever calls the store. `data` is the whole body the row will hold.
@@ -2704,6 +2697,16 @@ function buildDocStore(deps: DocStoreDeps) {
    * step would drop a field it sent). Read in a second statement of the same transaction; a write
    * between the two re-stamps the document with the current major itself.
    */
+  function withStampedOrigin(ctx: DocStoreContext, coll: DocCollection, data: unknown): unknown {
+    const field = coll.config.stampOrigin;
+    if (field === undefined) return data;
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw invalid(`a document in ${coll.name} must be an object`);
+    }
+    const sent = (data as Record<string, unknown>)[field];
+    return { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
+  }
+
   async function putIfUnchanged(
     ctx: DocStoreContext,
     coll: DocCollection,
@@ -2723,6 +2726,8 @@ function buildDocStore(deps: DocStoreDeps) {
     let indexRows: IndexRow[];
     try {
       assertKey(key);
+      // Stamped first: a body that differs from the stored one only by its origin is not unchanged.
+      data = withStampedOrigin(ctx, coll, data) as Record<string, unknown>;
       json = serializeData(data);
       indexRows = indexRowsFor(coll, data);
     } catch {

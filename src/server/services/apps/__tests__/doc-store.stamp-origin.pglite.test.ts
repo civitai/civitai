@@ -65,6 +65,25 @@ describe('stampOrigin: the host sets the origin field on every write', () => {
     expect(await stored('k4')).toEqual({ url: 'u', origin: 'com' });
   });
 
+  it('🔴 re-stamps an overwrite: the same author writing the same body from .red stores "red"', async () => {
+    await store.put(as('com'), CLIPS, 'k6', { url: 'u', origin: 'com' });
+    expect(
+      await store.putIfUnchanged(as('red'), CLIPS, 'k6', { url: 'u', origin: 'com' })
+    ).toBeNull();
+    await store.put(as('red'), CLIPS, 'k6', { url: 'u', origin: 'com' });
+    expect(await stored('k6')).toEqual({ url: 'u', origin: 'red' });
+  });
+
+  it('an unchanged re-put from the same site is still answered as unchanged', async () => {
+    await store.put(as('com'), CLIPS, 'k7', { url: 'u' });
+    expect(await store.putIfUnchanged(as('com'), CLIPS, 'k7', { url: 'u' })).not.toBeNull();
+  });
+
+  it('stamps a create too', async () => {
+    await store.create(as('red'), CLIPS, { url: 'u', origin: 'com' }, { key: 'k8' });
+    expect(await stored('k8')).toEqual({ url: 'u', origin: 'red' });
+  });
+
   it('refuses a body that is not an object', async () => {
     await expectCode(store.put(as('red'), CLIPS, 'k5', ['not', 'an', 'object']), 'invalid_request');
   });
