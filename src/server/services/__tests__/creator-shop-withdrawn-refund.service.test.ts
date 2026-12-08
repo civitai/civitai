@@ -1144,18 +1144,18 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
     });
 
-    it("a dry run leaves a top-up another listing froze to that listing's refund", async () => {
+    it("leaves a top-up another listing froze to that listing's refund, and says so", async () => {
       await db.query(
         `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
         [JSON.stringify({ topUpRefund: { shopItemId: ITEM + 1, unspent: 3 } })]
       );
 
-      const result = await manual({ includeTopUps: true, dryRun: true });
-
-      expect(result.results[0].topUp).toEqual({
-        uses: 0,
-        error: `frozen by listing ${ITEM + 1}; its refund settles it`,
-      });
+      const frozenBy = { uses: 0, error: `frozen by listing ${ITEM + 1}; its refund settles it` };
+      expect((await manual({ includeTopUps: true, dryRun: true })).results[0].topUp).toEqual(
+        frozenBy
+      );
+      expect((await manual({ includeTopUps: true })).results[0].topUp).toEqual(frozenBy);
+      expect(sent()).toEqual([]);
     });
 
     it('refunds the top-up when a purchase refunded without it is named again', async () => {

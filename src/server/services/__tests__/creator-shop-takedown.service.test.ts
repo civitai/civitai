@@ -1761,6 +1761,54 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(await holding(101)).toBeUndefined();
   });
 
+  it('freezes a pack buyer top-up before the revoke, so a takedown that dies there leaves it to the job', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [
+      sale('pack-1', 101)[0],
+      {
+        transactionId: 'pack-1-payout',
+        externalTransactionId: `pack-1:sell:${CREATOR}:yellow:${COSMETIC}`,
+        accountId: 0,
+        amount: 700,
+      },
+    ]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1);
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    mocks.revokeCosmeticsFromUsers.mockRejectedValueOnce(new Error('process died'));
+
+    await expect(
+      takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD })
+    ).rejects.toThrow('process died');
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: expect.objectContaining({ shopItemId: 42, unspent: 3 }) },
+    });
+
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...takenDownItem(),
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+  });
+
   it('refunds the top-up of a pack buyer left without the sticker, and keeps one still topping up', async () => {
     mocks.shopItemFindUnique.mockResolvedValue({
       ...shopItemRow,

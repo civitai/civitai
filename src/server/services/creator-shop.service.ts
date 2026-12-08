@@ -3169,6 +3169,29 @@ export const takedownCosmeticShopItem = async ({
   // creator's own top-up is not paid for, so it goes below.
   const granted = owners.filter((o) => o.claimKey !== STICKER_TOPUP_CLAIM_KEY);
   const ownerIds = [...new Set(granted.map((o) => o.userId))];
+  // A top-up of a member the buyer is about to hold no other way tops up nothing: refund it as the
+  // sticker's own takedown would. Frozen before the revoke, so a run that dies after it leaves the
+  // holdings stamped for the withdrawn-refund job.
+  let packFreezeError: string | undefined;
+  if (isPack && ownerIds.length) {
+    const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
+    try {
+      const members = await dbRead.cosmeticShopItemCosmetic.findMany({
+        where: { shopItemId: id },
+        select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
+      });
+      for (const member of members)
+        await freezeStickerTopUps({
+          shopItemId: id,
+          cosmeticId: member.cosmeticId,
+          creatorId: member.cosmetic?.createdById ?? null,
+          terms,
+          scope: { userIds: ownerIds, orphansOnly: true, revoking: packClaimKeys },
+        });
+    } catch (error) {
+      packFreezeError = errorMessage(error);
+    }
+  }
   let { revoked } =
     ownerIds.length && memberIds.length
       ? await revokeCosmeticsFromUsers({
@@ -3186,23 +3209,15 @@ export const takedownCosmeticShopItem = async ({
       })
     ).revoked;
 
-  // A top-up of a member the buyer now holds no other way tops up nothing: refund it as the
-  // sticker's own takedown would.
-  if (isPack && ownerIds.length) {
-    const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
-    const members = await dbRead.cosmeticShopItemCosmetic.findMany({
-      where: { shopItemId: id },
-      select: { cosmeticId: true, cosmetic: { select: { createdById: true } } },
-    });
+  if (packFreezeError)
+    topUps = {
+      settled: [],
+      failures: [
+        { userId: 0, error: `Top-ups not frozen, so not owed to the job: ${packFreezeError}` },
+      ],
+    };
+  else if (isPack && ownerIds.length) {
     try {
-      for (const member of members)
-        await freezeStickerTopUps({
-          shopItemId: id,
-          cosmeticId: member.cosmeticId,
-          creatorId: member.cosmetic?.createdById ?? null,
-          terms,
-          scope: { userIds: ownerIds, orphansOnly: true },
-        });
       // Frozen before locking: if the lock is not had, the job still finds them stamped.
       const settled = await withShopItemRefundLock(
         id,

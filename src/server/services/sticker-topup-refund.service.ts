@@ -326,6 +326,8 @@ export type TopUpFreezeScope = {
   userIds?: number[];
   /** Only holdings whose owner holds the sticker by no other route: a top-up with nothing to top up. */
   orphansOnly?: boolean;
+  /** With `orphansOnly`: claim keys about to be revoked, which do not count as another route. */
+  revoking?: string[];
 };
 
 /**
@@ -368,6 +370,11 @@ export async function freezeStickerTopUps({
               WHERE o."userId" = uc."userId"
                 AND o."cosmeticId" = uc."cosmeticId"
                 AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
+                ${
+                  scope.revoking?.length
+                    ? Prisma.sql`AND o."claimKey" NOT IN (${Prisma.join(scope.revoking)})`
+                    : Prisma.empty
+                }
             )`
           : Prisma.empty
       }

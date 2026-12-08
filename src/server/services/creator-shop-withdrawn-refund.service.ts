@@ -947,7 +947,11 @@ async function settleBuyerTopUp(
       };
     }
     const [outcome] = run.settled;
-    if (!outcome) return { result: { uses: 0 }, payoutFailures: [] };
+    if (!outcome) {
+      // Nothing of this item's to settle; say so when another listing froze it.
+      const { error } = await planTopUp(userId, cosmeticId, terms.clawback, shopItemId);
+      return { result: { uses: 0, ...(error ? { error } : {}) }, payoutFailures: [] };
+    }
     const payoutFailures = outcome.payoutFailures.map((f) => ({
       transactionId: f.id,
       recipientId: f.recipientId,
