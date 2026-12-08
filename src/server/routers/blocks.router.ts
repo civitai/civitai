@@ -7812,6 +7812,8 @@ export const blocksRouter = router({
             imageUrl: item.url,
             width: item.width,
             height: item.height,
+            // A post from an app holds images only.
+            mediaType: 'image',
             userId,
             appId: claims.appId,
           });
