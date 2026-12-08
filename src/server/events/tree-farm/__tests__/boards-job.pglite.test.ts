@@ -745,9 +745,9 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, undefined]);
     });
 
-    // The roster's user lookup fails on this schema and drops the harness connection; about one read
-    // in five, the showcase query dies with it and the roster degrades to no showcase. Retry only
-    // those reads: a dropped connection is the harness, not the roster.
+    // The roster's user lookup fails on this schema and drops the harness connection, which degrades
+    // the roster to no showcase. Retry only those reads: a dropped connection is the harness, not the
+    // roster.
     const rosterOnLiveConnection = async () => {
       for (let attempt = 0; attempt < 5; attempt++) {
         let dropped = false;
