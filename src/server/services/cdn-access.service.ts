@@ -1895,7 +1895,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
 
   // Counted once `applyCall` returns: the image server accepted the retraction.
   const retracts = retractSent.size;
-  if (retracts || retractsNotSent || deferred.size)
+  if (retracts || retractsNotSent || retractFailed.size || deferred.size)
     logToAxiom({
       type: 'info',
       name: 'cdn-access-sync-retracts',
@@ -1903,7 +1903,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       retracts,
       deferred: deferred.size,
       maxRetracts,
-      payload: { retractsNotSent },
+      payload: { retractsNotSent, retractsFailed: retractFailed.size },
     });
 
   return {

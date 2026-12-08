@@ -1661,15 +1661,29 @@ describe('image server busy (429)', () => {
 
     expect(await syncCdnAccess()).toMatchObject({ retracts: 0 });
     expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
-      expect.objectContaining({ retracts: 0, payload: { retractsNotSent: ids.length } }),
+      expect.objectContaining({
+        retracts: 0,
+        payload: { retractsNotSent: ids.length, retractsFailed: 0 },
+      }),
     ]);
 
     scripted = [];
     await syncCdnAccess();
     expect(logsOf('info', 'cdn-access-sync-retracts').at(-1)).toMatchObject({
       retracts: ids.length,
-      payload: { retractsNotSent: 0 },
+      payload: { retractsNotSent: 0, retractsFailed: 0 },
     });
+  });
+
+  it('still reports a run whose only retraction failed', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    scripted = [500, 500, 500];
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 0, failed: 1 });
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({ retracts: 0, payload: { retractsNotSent: 0, retractsFailed: 1 } }),
+    ]);
   });
 
   it('the persist retry keeps a busy row for the next run instead of dropping it', async () => {
