@@ -145,5 +145,6 @@ refused as `tree-farm-target-auto-refused` (the next run retries), and each open
 4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.
-6. Add Fresh Trees to the home page blocks and open the player flag. The start date is
-   `TREE_FARM_2026_STARTS_AT`.
+6. Add the Fresh Trees collection to the home page blocks with `metadata.collection.treeFarm` set;
+   that block renders only the Tree Farm banner (`TreeFarmHomeHeader`), not the grid. Then open the
+   player flag. The start date is `TREE_FARM_2026_STARTS_AT`.
