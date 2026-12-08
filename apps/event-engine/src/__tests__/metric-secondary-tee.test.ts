@@ -204,6 +204,7 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
         .mockImplementation(() => undefined);
       const handlerRows = rows(2, 41);
       on.teeMetricRows(handlerRows);
+      expect(enqueue).toHaveBeenCalledTimes(1);
       expect(enqueue).toHaveBeenCalledWith(handlerRows);
     } finally {
       config.clickhouse.teeHandlerInserts = original;
