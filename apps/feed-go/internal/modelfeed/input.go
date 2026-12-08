@@ -117,10 +117,13 @@ type Input struct {
 	// value falls back): the page is held to the creators on the request's "new & upcoming" board.
 	NewCreators bool
 	// PublishedFrom / PublishedTo are `publishedFrom` / `publishedTo` (read only with
-	// Ports.PublishedRange, otherwise a non-empty one falls back): each a UTC day (its midnight),
-	// both set or neither (zero).
-	PublishedFrom time.Time
-	PublishedTo   time.Time
+	// Ports.PublishedRange, otherwise a non-empty one falls back): each a UTC day (its midnight), set
+	// exactly when its Has flag is (both or neither). The flags, never the time, say whether a day was
+	// sent: 0001-01-01 is time.Time's zero and a real day.
+	PublishedFrom    time.Time
+	PublishedTo      time.Time
+	HasPublishedFrom bool
+	HasPublishedTo   bool
 	// Query is `query` (z.string().optional(); read only with Ports.Query, otherwise a non-empty one
 	// falls back): getModelsRaw's text search, which holds the page to the search index's hits.
 	Query string
@@ -645,17 +648,16 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
 		return nil, fallback.New("model-sort-recently-added")
 	}
-	var hasFrom, hasTo bool
 	if p.PublishedRange {
-		if in.PublishedFrom, hasFrom, err = publishedDay(m, "publishedFrom"); err != nil {
+		if in.PublishedFrom, in.HasPublishedFrom, err = publishedDay(m, "publishedFrom"); err != nil {
 			return nil, err
 		}
-		if in.PublishedTo, hasTo, err = publishedDay(m, "publishedTo"); err != nil {
+		if in.PublishedTo, in.HasPublishedTo, err = publishedDay(m, "publishedTo"); err != nil {
 			return nil, err
 		}
 		// getModelsRaw's publishedRangeError, a 400 thrown before any read: after every schema check,
 		// which zod makes first.
-		if err := publishedRangeError(in.PublishedFrom, in.PublishedTo, hasFrom, hasTo); err != nil {
+		if err := publishedRangeError(in.PublishedFrom, in.PublishedTo, in.HasPublishedFrom, in.HasPublishedTo); err != nil {
 			return nil, err
 		}
 	}
@@ -745,8 +747,9 @@ func publishedDay(m map[string]any, key string) (time.Time, bool, error) {
 
 // publishedRangeError is publishedRangeError (published-range.ts): neither end is no range; one end
 // only, an end before the start, or more than PUBLISHED_RANGE_MAX_DAYS between them is Node's 400
-// (`input-published-range`). A day this port cannot carry is that fallback too: year 0 (Postgres has
-// no year 0) and 0001-01-01, which is time.Time's zero, the "no range" the page query reads.
+// (`input-published-range`). Every other range is computed, year 0 and 0001-01-01 included: Node
+// checks nothing else, and the page query answers a year-0 bound with Node's 500
+// (publishedYearZero).
 func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 	switch {
 	case !hasFrom && !hasTo:
@@ -757,8 +760,6 @@ func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 		return fallback.NewfSafe("input-published-range", "reversed", "publishedTo before publishedFrom")
 	case to.Sub(from) > publishedRangeMaxDays*24*time.Hour:
 		return fallback.NewfSafe("input-published-range", "too-wide", "a published range over %d days", publishedRangeMaxDays)
-	case from.IsZero() || from.Year() == 0 || to.Year() == 0:
-		return fallback.NewfSafe("input-published-range", "day-out-of-range", "a published day this port cannot bind")
 	}
 	return nil
 }

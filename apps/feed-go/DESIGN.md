@@ -3762,8 +3762,18 @@ the `input-newCreators` fallback, as before. On:
   `YYYY-MM-DD` (ASCII digits) naming a real UTC calendar day; anything else, null and `""` included,
   is the schema's 400 (`input-invalid`). Then `publishedRangeError`, thrown by `getModelsRaw` before
   any read: one end only, an end before the start, or more than 31 days between them is Node's 400
-  (`input-published-range`, seeded: the request alone decides it). A day in year 0 (Postgres has none)
-  or 0001-01-01 (this port's zero time) falls back the same way.
+  (`input-published-range`, seeded: the request alone decides it). Nothing else is checked: year 0
+  and year 1 are computed. Whether a day was sent is `Input.HasPublishedFrom` / `HasPublishedTo` (and
+  `PageQuery.HasPublishedGte` / `HasPublishedLt`), never the time: 0001-01-01 is `time.Time`'s zero.
+- **Year 0.** `getModelsRaw` binds each bound as its `toISOString()` (`formatSqlParam`,
+  `packages/civitai-db/src/db-helpers.ts`), an untyped parameter Postgres reads as `timestamp(3)`:
+  `0000-…` is refused at bind (`22008 date/time field value out of range`, on the gte), and
+  `getModelsFeed`'s `throwDbError` makes it a 500 INTERNAL_SERVER_ERROR, which `errorFormatter`
+  writes client-safe (the generic message and an `errorRef`). pgx would send a Go year 0 as `0001 BC`,
+  which Postgres accepts, so the page query is not sent: where it would be, after every early return,
+  the answer is that 500 (`nodeanswer.GetAllPublishedYearZero`, written by `trpc.WriteAppError`,
+  outcome `fixed_answer`; no switch of its own, it is marked only with this one on). A year-1 range
+  runs the page query as any other (an empty page: no model is published in year 1).
 - **SQL.** `publishedRangeBounds`: `[from 00:00Z, to + 1 day 00:00Z)`, as `m."publishedAt" >= $n AND
   m."publishedAt" < $n` after the period clause and before the status one, and the `ranged` CTE that
   leads both query shapes (the single branch and the split-cursor UNION ALL):

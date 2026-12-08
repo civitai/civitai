@@ -10,6 +10,8 @@ package trpc
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -261,14 +263,42 @@ func errorShape(path string, e *Error) superjson.Object {
 	}
 }
 
+// GenericServerErrorMessage is GENERIC_SERVER_ERROR_MESSAGE (src/server/utils/rest-error-envelope.ts).
+const GenericServerErrorMessage = "An unexpected error occurred"
+
+// newErrorRef is getClientSafeError's errorRef: `randomBytes(6).toString('hex')`.
+func newErrorRef() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// clientSafe is formatShape's rewrite of a 5xx other than 503 (src/server/trpc/error-formatter.ts):
+// `{ ...shape, message: "<generic> (ref: <ref>)", data: { ...shape.data, errorRef: <ref> } }`.
+func clientSafe(shape superjson.Object, ref string) superjson.Object {
+	out := make(superjson.Object, 0, len(shape))
+	for _, f := range shape {
+		switch f.Key {
+		case "message":
+			f.Val = GenericServerErrorMessage + " (ref: " + ref + ")"
+		case "data":
+			if d, ok := f.Val.(superjson.Object); ok {
+				f.Val = append(append(superjson.Object(nil), d...), superjson.Field{Key: "errorRef", Val: ref})
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // WriteAppError writes e as the main app's tRPC route answers one unbatched query whose procedure
 // threw it, in a production build:
 //
 //   - the status is e.HTTPStatus (getHTTPStatusCode of the one call);
 //   - the body is `{"error":<shape>}`, the shape errorShape's, through the app's errorFormatter
-//     (src/server/trpc/error-formatter.ts) unchanged — so only for an error it does not rewrite: a 4xx,
-//     or a 503 (getClientSafeError keeps a 503's message; every other 5xx gets a generic one with an
-//     errorRef), carrying no cause flag and no rate-limit meta;
+//     (src/server/trpc/error-formatter.ts): a 4xx or a 503 unchanged (getClientSafeError keeps a 503's
+//     message), every other 5xx client-safe (clientSafe: the generic message and a fresh errorRef, e's
+//     own message never sent); for an error carrying no cause flag and no rate-limit meta;
 //   - the shape is serialized by the response transformer (responseWriteSerialize): devalue when
 //     asDevalue (DevalueWrite: an error is never edge-cacheable, so never pinned to superjson), as a
 //     JSON string, superjson's `{"json":…}` otherwise, and superjson when devalue refuses the value
@@ -280,6 +310,9 @@ func errorShape(path string, e *Error) superjson.Object {
 // The route's per-caller and per-pod headers are not written, as on WriteResult (DESIGN.md §7).
 func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) {
 	shape := errorShape(path, e)
+	if e.HTTPStatus >= 500 && e.HTTPStatus != http.StatusServiceUnavailable {
+		shape = clientSafe(shape, newErrorRef())
+	}
 	var (
 		enc []byte
 		err error

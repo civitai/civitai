@@ -37,6 +37,9 @@ const yearZeroKind = "getall-published-year-zero"
 // Red before the change: every one of these was the `input-published-range` hand-back (detail
 // `day-out-of-range`).
 func TestPublishedRangeEarliestDays(t *testing.T) {
+	if yearZeroKind != nodeanswer.GetAllPublishedYearZero {
+		t.Fatalf("yearZeroKind %q is not nodeanswer.GetAllPublishedYearZero", yearZeroKind)
+	}
 	for _, c := range []struct {
 		from, to string
 		// gte and lt are publishedRangeBounds: from's midnight and the midnight after to.

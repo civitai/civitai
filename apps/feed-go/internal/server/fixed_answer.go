@@ -123,6 +123,10 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.GetAllServeCredential
 	case nodeanswer.GetAllUserNotFound:
 		return s.GetAllServeUsernameMiss
+	case nodeanswer.GetAllPublishedYearZero:
+		// Marked only with the port on (modelfeed.Ports.PublishedRange,
+		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+		return s.Models != nil && s.Models.Config.Ports.PublishedRange
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -578,6 +582,10 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
 		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GetAllPublishedYearZero && endpoint == EndpointModelGetAll:
+		// getModelsFeed's throwDbError over the page query's pg error: a 500, which WriteAppError
+		// writes client-safe (its own message is never sent).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).

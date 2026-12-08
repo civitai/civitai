@@ -673,10 +673,17 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
-	// publishedRangeBounds: the start day's midnight, and the midnight after the end day (both or
-	// neither: ParseWith refuses one end).
-	if !in.PublishedFrom.IsZero() && !in.PublishedTo.IsZero() {
-		q.PublishedGte, q.PublishedLt = in.PublishedFrom, in.PublishedTo.AddDate(0, 0, 1)
+	// publishedRangeBounds: the start day's midnight, and the midnight after the end day, each by its
+	// end's flag (both or neither: ParseWith refuses one end). 0001-01-01 is a bound like any other.
+	if in.HasPublishedFrom {
+		q.PublishedGte, q.HasPublishedGte = in.PublishedFrom, true
+	}
+	if in.HasPublishedTo {
+		q.PublishedLt, q.HasPublishedLt = in.PublishedTo.AddDate(0, 0, 1), true
+	}
+	// Where Node sends its page query, after every early return above.
+	if err := publishedYearZero(q); err != nil {
+		return nil, err
 	}
 	stmt, err := q.Build()
 	if err != nil {
@@ -1782,6 +1789,31 @@ func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
 	if d.ObservePersonalLeadCompute != nil {
 		d.ObservePersonalLeadCompute(outcome, took)
 	}
+}
+
+// publishedYearZero is the page query's answer to a published bound in year 0, nil for any other.
+// getModelsRaw binds each bound through pgDbRead.cancellableQuery, which sends a Date as its
+// toISOString (formatSqlParam, packages/civitai-db/src/db-helpers.ts): `0000-…T00:00:00.000Z`, an
+// untyped parameter Postgres reads as the column's timestamp(3) and refuses at bind (22008
+// `date/time field value out of range: "<value>"`, on the first such parameter in statement order:
+// the gte, which is the earlier bound). getModelsFeed's throwDbError makes it a 500
+// INTERNAL_SERVER_ERROR, which errorFormatter writes client-safe (trpc.WriteAppError). The statement
+// is never sent from here: pgx encodes a Go year 0 as 1 BC, which Postgres accepts.
+// nodeanswer.GetAllPublishedYearZero, written with the published-range port on (the only state a
+// year-0 day is parsed in).
+func publishedYearZero(q PageQuery) error {
+	for _, b := range []struct {
+		t   time.Time
+		has bool
+	}{{q.PublishedGte, q.HasPublishedGte}, {q.PublishedLt, q.HasPublishedLt}} {
+		if b.has && b.t.Year() <= 0 {
+			v := b.t.UTC().Format("2006-01-02T15:04:05.000Z")
+			return nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "year-zero", "a published bound in year 0: %s", v),
+				nodeanswer.Answer{Kind: nodeanswer.GetAllPublishedYearZero, Status: http.StatusInternalServerError,
+					TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: `date/time field value out of range: "` + v + `"`})
+		}
+	}
+	return nil
 }
 
 // userNotFound is getModelsRaw's 404 to a creator name neither database has a user for

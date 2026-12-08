@@ -2571,6 +2571,15 @@ const SPECS = [
     pages: [{ cursor: '70|80|5002', ids: [5002] }],
   },
   {
+    name: 'published-range-year-one',
+    description:
+      'A range starting 0001-01-01 (time.Time’s zero in Go): publishedDateSchema and publishedRangeError pass it, so the bounds are bound as any others; no model is published then, an empty page.',
+    host: HOST.green,
+    config: { servePublishedRange: true },
+    input: { publishedFrom: '0001-01-01', publishedTo: '0001-01-05', limit: 2, browsingLevel: 1 },
+    pages: [{ cursor: null, ids: [] }],
+  },
+  {
     name: 'fallback-published-from-off',
     description: '`publishedFrom` with its switch off (the default): not served.',
     host: HOST.green,

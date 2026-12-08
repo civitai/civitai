@@ -19,6 +19,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/integtest"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // integSeedModels resets the fixture:
@@ -494,7 +495,7 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 	integSeedModels(t, pool)
 	day := func(d int) time.Time { return time.Date(2026, 6, d, 0, 0, 0, 0, time.UTC) }
 	ranged := func(q PageQuery, from, to int) []int {
-		q.PublishedGte, q.PublishedLt = day(from), day(to+1)
+		q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = day(from), day(to+1), true, true
 		return integIDs(integPage(t, pool, q))
 	}
 	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
@@ -514,4 +515,58 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 		NewCreators: true, NewCreatorUserIDs: []int{3101902, 3101999}})), []int{3101002})
 	integWant(t, "an empty board", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1,
 		NewCreators: true})), []int{})
+}
+
+// The earliest published days against Postgres (DESIGN.md §15.2.9). A year-1 range is bound and run
+// as any other: no seeded model is published then, an empty page. A year-0 bound is why the page
+// query is never sent for one (publishedYearZero): as Node binds it (the Date's toISOString, a text
+// parameter Postgres reads as timestamp(3)) Postgres refuses it with 22008, naming the gte, while the
+// same statement with Go's time.Time (which pgx encodes as 1 BC) runs.
+func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedModels(t, pool)
+	d := func(y int, m time.Month, dd int) time.Time { return time.Date(y, m, dd, 0, 0, 0, 0, time.UTC) }
+	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
+	q := base
+	q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = d(1, 1, 1), d(1, 1, 6), true, true
+	if err := publishedYearZero(q); err != nil {
+		t.Fatalf("year 1: %v, want it computed", err)
+	}
+	integWant(t, "year 1", integIDs(integPage(t, pool, q)), []int{})
+	// Positive control: the same statement shape returns the seed's models for their own day.
+	q.PublishedGte, q.PublishedLt = d(2026, 6, 2), d(2026, 6, 3)
+	integWant(t, "the publish day", integIDs(integPage(t, pool, q)), []int{3101001, 3101002})
+
+	y0 := base
+	y0.PublishedGte, y0.PublishedLt, y0.HasPublishedGte, y0.HasPublishedLt = d(0, 12, 31), d(1, 1, 3), true, true
+	stmt, err := y0.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ctx := integtest.Ctx(t)
+	rows, err := pool.Query(ctx, stmt.Text, stmt.Args...)
+	if err == nil {
+		_, err = scanModelRows(rows)
+	}
+	if err != nil {
+		t.Fatalf("year 0 bound as a Go time: %v, want it run (pgx sends 1 BC)", err)
+	}
+	nodeArgs := make([]any, len(stmt.Args))
+	for i, a := range stmt.Args {
+		nodeArgs[i] = a
+		if tm, ok := a.(time.Time); ok {
+			nodeArgs[i] = tm.UTC().Format("2006-01-02T15:04:05.000Z")
+		}
+	}
+	rows, err = pool.Query(ctx, stmt.Text, nodeArgs...)
+	if err == nil {
+		_, err = scanModelRows(rows)
+	}
+	const want = `ERROR: date/time field value out of range: "0000-12-31T00:00:00.000Z" (SQLSTATE 22008)`
+	if err == nil || err.Error() != want {
+		t.Fatalf("year 0 bound as Node binds it: %v, want %s", err, want)
+	}
+	if a, ok := nodeanswer.From(publishedYearZero(y0)); !ok || a.TRPCMessage != `date/time field value out of range: "0000-12-31T00:00:00.000Z"` {
+		t.Fatalf("publishedYearZero: %+v %v, want the 22008 message", a, ok)
+	}
 }

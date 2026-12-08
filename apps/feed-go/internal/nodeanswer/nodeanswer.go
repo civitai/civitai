@@ -163,6 +163,12 @@ const (
 	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
 	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
 	GetAllUserNotFound Kind = "getall-user-not-found"
+	// GetAllPublishedYearZero: model.getAll's 500 INTERNAL_SERVER_ERROR to a published range with a day
+	// in year 0 (Postgres refuses the page query's `0000-…` bound; modelfeed.publishedYearZero), written
+	// client-safe as errorFormatter writes it. Not decided by the request alone (an early empty page
+	// answers first). No switch of its own: marked only with the published-range port on
+	// (modelfeed.Ports.PublishedRange, FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+	GetAllPublishedYearZero Kind = "getall-published-year-zero"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
