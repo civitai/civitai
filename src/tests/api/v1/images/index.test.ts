@@ -941,6 +941,7 @@ describe('/api/v1/images?withMeta=true: the feed-go images-meta goldens', () => 
     name: string;
     viewer: { id: number; credential: 'session' | 'key' } | null;
     flag: boolean;
+    query?: Record<string, string>;
     count: number;
     ttl: number;
     expect: {
@@ -1001,7 +1002,7 @@ describe('/api/v1/images?withMeta=true: the feed-go images-meta goldens', () => 
     });
     incrBy.mockResolvedValue(c.count);
     ttl.mockResolvedValue(c.ttl);
-    const { req, res } = createMocks({ query: { limit: '10', withMeta: 'true' } });
+    const { req, res } = createMocks({ query: c.query ?? { limit: '10', withMeta: 'true' } });
     (req.headers as Record<string, string>)['cf-connecting-ip'] = golden.ip;
     if (c.viewer?.credential === 'key')
       (req.headers as Record<string, string>).authorization = 'Bearer golden-key';
