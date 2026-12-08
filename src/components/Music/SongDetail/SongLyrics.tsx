@@ -14,16 +14,18 @@ import { formatPlaybackTime } from '~/utils/audio-player';
 const store = useMusicPlayerStore.getState;
 
 // Pencil `bgZ7u`: synced lines at 40px, plain lyrics at 31px; 20px bold on a phone (`dVjl0`).
-// 40px only from @lg: narrower columns clip it (L8).
-const syncedLine = 'text-xl leading-[1.15] @md:text-[32px] @lg:text-[40px]';
+// Sized by the stage's own width (`SongDetailStage`); 40px only from 1024px, where the column
+// beside the larger cover has room for it (L8).
+const syncedLine =
+  'text-xl leading-[1.15] @[728px]/song-stage:text-[32px] @[1024px]/song-stage:text-[40px]';
 const plainLine =
-  'text-xl font-bold leading-[1.15] text-white/80 @md:text-[31px] @md:font-semibold @md:text-white/85';
+  'text-xl font-bold leading-[1.15] text-white/80 @[728px]/song-stage:text-[31px] @[728px]/song-stage:font-semibold @[728px]/song-stage:text-white/85';
 // A named group: the detail view's own `group` wraps the stage. On a phone too the lines around the
 // current one are dimmed, so it stands out (Pencil `KUEww`).
 const lineTone = {
   current: 'font-bold text-white',
-  past: 'font-bold text-white/45 @md:font-semibold @md:group-hover/lyric:text-white/80',
-  next: 'font-bold text-white/70 @md:font-semibold @md:group-hover/lyric:text-white',
+  past: 'font-bold text-white/45 @[728px]/song-stage:font-semibold @[728px]/song-stage:group-hover/lyric:text-white/80',
+  next: 'font-bold text-white/70 @[728px]/song-stage:font-semibold @[728px]/song-stage:group-hover/lyric:text-white',
 };
 
 /** The nearest scroll container that actually scrolls: the lyrics column, or on a phone the stage. */
@@ -79,21 +81,21 @@ export function SongLyrics({
   };
 
   return (
-    // A word wider than the column breaks rather than running past its edge.
-    <div className="flex flex-col gap-4 [overflow-wrap:anywhere]" data-testid="song-lyrics">
+    // Only a single word wider than the column breaks, rather than running past its edge.
+    <div className="flex flex-col gap-4 break-words" data-testid="song-lyrics">
       {rows.map((row, i) => {
         if (row.kind === 'section')
           return (
             <span
               key={i}
               className={clsx(
-                'text-[10px] font-bold text-[#8c8fa3] @md:text-[13px] @md:font-medium @md:text-white/55',
-                synced && 'pl-5 @md:pl-[21px]'
+                'text-[10px] font-bold text-[#8c8fa3] @[728px]/song-stage:text-[13px] @[728px]/song-stage:font-medium @[728px]/song-stage:text-white/55',
+                synced && 'pl-5 @[728px]/song-stage:pl-[21px]'
               )}
             >
-              <span className="@md:hidden">[</span>
+              <span className="@[728px]/song-stage:hidden">[</span>
               {row.label}
-              <span className="@md:hidden">]</span>
+              <span className="@[728px]/song-stage:hidden">]</span>
             </span>
           );
         if (!synced)
@@ -113,7 +115,7 @@ export function SongLyrics({
           <span
             aria-hidden
             className={clsx(
-              'w-1 shrink-0 self-stretch rounded-[3px] @md:w-[5px]',
+              'w-1 shrink-0 self-stretch rounded-[3px] @[728px]/song-stage:w-[5px]',
               !isActive && 'bg-transparent'
             )}
             style={isActive ? { backgroundColor: ACCENT_FILL } : undefined}
