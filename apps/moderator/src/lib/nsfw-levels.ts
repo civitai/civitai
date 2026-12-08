@@ -1,4 +1,9 @@
-import { validNsfwLevels, NsfwLevel } from '@civitai/shared';
+import {
+  getBrowsingLevelLabel,
+  onlySelectableLevels,
+  validNsfwLevels,
+  NsfwLevel,
+} from '@civitai/shared';
 
 /** A level a moderator may set. `Blocked` is included: it is how a rating queue removes an image.
  *  Front Page Audit deliberately excludes it and keeps its own narrower check. */
@@ -15,3 +20,13 @@ const DEPRECATED_NAMES: Record<number, 'None' | 'Soft' | 'Mature' | 'X' | 'Block
 
 /** The legacy level name ClickHouse `images.nsfw` stores on DeleteTOS rows. */
 export const deprecatedNsfwName = (level: number) => DEPRECATED_NAMES[level] ?? 'None';
+
+/**
+ * A model or version's stored level, for a badge. Its Blocked bit is not a block: mature-flagged models
+ * store the whole mature range including it, so the plain label would read "Blocked" for an ordinary
+ * mature model. A level of exactly Blocked keeps its name.
+ */
+export function modelLevelBadge(level: number) {
+  const shown = level === NsfwLevel.Blocked ? level : onlySelectableLevels(level);
+  return { level: shown, label: getBrowsingLevelLabel(shown), nsfw: shown > NsfwLevel.PG };
+}

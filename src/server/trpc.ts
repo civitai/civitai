@@ -44,6 +44,7 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
+import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
@@ -263,6 +264,12 @@ const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
 
+// Temporary, runs after the scope check: see logViewerNarrowed.
+const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
+  logViewerNarrowed(ctx, path);
+  return next();
+});
+
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
 // cutover. Placed first in the chain so it spans all downstream middleware + the
@@ -409,6 +416,7 @@ export const publicProcedure = t.procedure
   .use(enforceClientVersion)
   .use(applyDomainFeature)
   .use(enforceTokenScope)
+  .use(logViewerNarrowedMiddleware)
   .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).
