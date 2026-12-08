@@ -1269,6 +1269,9 @@ export function upsertCollectionItemsQuery(
     UNION ALL
     SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
     UNION ALL
+    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated; that
+    -- second half needs two connections to reach, so no unit test covers it. It matches written
+    -- rows on collectionId alone, which holds only while a save writes one item per collection.
     SELECT v."collectionId", NULL::int, 'present' FROM v
     WHERE EXISTS (
       SELECT 1 FROM "CollectionItem" ci

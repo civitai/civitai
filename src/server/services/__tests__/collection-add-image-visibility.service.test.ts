@@ -691,8 +691,9 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         buzz.charge = 'ok';
         await expect(contestSave()).resolves.toBe('added');
         expect(entriesAtCharge).toEqual([1, 1]);
+        // 50 splits into the 25 house cut and 25 for the pool.
         expect(mockDbWrite.challenge.update).toHaveBeenCalledWith(
-          expect.objectContaining({ data: { prizePool: { increment: expect.any(Number) } } })
+          expect.objectContaining({ data: { prizePool: { increment: 25 } } })
         );
       });
 
