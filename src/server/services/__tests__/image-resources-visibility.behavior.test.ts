@@ -1,7 +1,7 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
@@ -86,7 +86,9 @@ beforeAll(async () => {
     );
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
-    CREATE TABLE "Model" (id int PRIMARY KEY, status text, "sfwName" text);
+    CREATE TABLE "Model" (
+      id int PRIMARY KEY, status text, "sfwName" text, nsfw boolean NOT NULL DEFAULT false
+    );
     CREATE TABLE "ImageResourceHelper" (
       "imageId" int, "reviewId" int, "reviewRating" int, "reviewDetails" text,
       "reviewCreatedAt" timestamp, name text, "modelVersionId" int, "modelVersionName" text,
@@ -110,6 +112,12 @@ beforeAll(async () => {
     INSERT INTO "Model" (id, status, "sfwName") VALUES (2, 'Published', 'Safe name');
     INSERT INTO "ImageResourceHelper" ("imageId", "modelVersionId", "modelId", "modelName") VALUES
       (105, 12, 2, 'm');
+    -- 109 is clean, on a mature model with no .com face.
+    INSERT INTO "Image" (id, "postId") VALUES (109, 1);
+    INSERT INTO "Model" (id, status, nsfw) VALUES (3, 'Published', true);
+    INSERT INTO "ImageResourceHelper"
+      ("imageId", "modelVersionId", "modelVersionName", "modelId", "modelName", name) VALUES
+      (109, 32, 'Red version', 3, 'Red title', 'Red title - Red version');
     INSERT INTO "ImageResourceHelper" ("imageId", "modelVersionId", "modelId", "modelName") VALUES
       (101, 11, 1, 'm'), (102, 11, 1, 'm'), (103, 11, 1, 'm'), (104, 11, 1, 'm'), (106, 11, 1, 'm'),
       (107, 11, 1, 'm'), (108, 11, 1, 'm');
@@ -123,7 +131,11 @@ beforeAll(async () => {
 });
 
 // `scoped`: a personal key limited to reading media; without it the call is a browser session.
-const call = async (id: number, who: Who, { scoped = false } = {}) => {
+const call = async (
+  id: number,
+  who: Who,
+  { scoped = false, gated = false }: { scoped?: boolean; gated?: boolean } = {}
+) => {
   const cache = { canCache: true, skip: false };
   const key = scoped
     ? {
@@ -133,7 +145,10 @@ const call = async (id: number, who: Who, { scoped = false } = {}) => {
         tokenScope: TokenScope.MediaRead,
       }
     : {};
-  const ctx = { ...key, user: viewers[who], features: { canViewNsfw: true }, cache };
+  const features = gated
+    ? { canViewNsfw: true, generationDataRequiresLogin: true }
+    : { canViewNsfw: true };
+  const ctx = { ...key, user: viewers[who], features, cache };
   const resources = await getImageResourcesHandler({ input: { id }, ctx: ctx as never });
   return { versionIds: resources.map((r) => r.modelVersionId), skip: cache.skip };
 };
@@ -146,6 +161,32 @@ const hidden: [string, number][] = [
   ['an image held for csam review', 107],
   ['an image held for minor review', 108],
 ];
+
+// `generationDataRequiresLogin`: the resources used are generation data. On, a signed-out caller is
+// refused before anything is read, and no answer is edge-cached (the edge replays one body per URL
+// to every caller, and the answer now depends on whether the caller is signed in). Off, the cases
+// above hold unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('image.getResources with generationDataRequiresLogin on', () => {
+  it('refuses a signed-out caller with UNAUTHORIZED, before the resources are read', async () => {
+    const reads = vi.mocked(dbMock.dbRead.$queryRaw).mock.calls.length;
+    await expect(call(101, 'anonymous', { gated: true })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(vi.mocked(dbMock.dbRead.$queryRaw).mock.calls.length).toBe(reads);
+  });
+
+  it.each(['stranger', 'owner', 'moderator'] as const)(
+    'returns a clean image’s resources to a signed-in %s, kept out of the edge cache',
+    async (who) => {
+      expect(await call(101, who, { gated: true })).toEqual({ versionIds: [11], skip: true });
+    }
+  );
+
+  it('control: the same signed-in read with the flag off stays edge-cacheable', async () => {
+    expect(await call(101, 'stranger')).toEqual({ versionIds: [11], skip: false });
+  });
+});
 
 describe('image.getResources follows by-id image visibility', () => {
   describe.each(hidden)('%s', (_, id) => {
@@ -205,5 +246,58 @@ describe('image.getResources follows by-id image visibility', () => {
     expect(edgeCached).toBe(false);
     // Control: a viewer the owner did not block reads it.
     expect(await call(101, 'stranger')).toEqual({ versionIds: [11], skip: false });
+  });
+});
+
+describe('image.getResources: the names the model page serves', () => {
+  const mature = {
+    id: 3,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  beforeEach(() => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([mature] as never);
+    // Display order, newest first: version 32 is the second of two listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: 33, modelId: 3 },
+      { id: 32, modelId: 3 },
+    ] as never);
+  });
+  const read = async (canViewNsfw: boolean) => {
+    const cache = { canCache: true, skip: false };
+    const ctx = { user: viewers.anonymous, features: { canViewNsfw }, cache };
+    const resources = await getImageResourcesHandler({ input: { id: 109 }, ctx: ctx as never });
+    return { resources, skip: cache.skip };
+  };
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    const { resources, skip } = await read(false);
+    expect(resources).toEqual([
+      expect.objectContaining({
+        modelName: 'LoRA on Civitai',
+        modelVersionName: 'V1',
+        name: 'LoRA on Civitai - V1',
+      }),
+    ]);
+    expect(JSON.stringify(resources)).not.toContain('Red');
+    // The name depends on the viewer, so the edge does not replay it.
+    expect(skip).toBe(true);
+  });
+
+  it('control: a model that is not mature and has no .com face keeps its stored names', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([{ ...mature, nsfw: false }] as never);
+    const { resources } = await read(false);
+    expect(resources).toEqual([
+      expect.objectContaining({
+        modelName: 'Red title',
+        modelVersionName: 'Red version',
+        name: 'Red title - Red version',
+      }),
+    ]);
   });
 });

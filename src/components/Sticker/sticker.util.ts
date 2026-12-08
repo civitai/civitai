@@ -1,5 +1,5 @@
 import { uniqBy } from 'lodash-es';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import {
   stickerPricePerUseFromCosmeticData,
@@ -154,6 +154,28 @@ export const draftedCosmeticIds = (drafts: { cosmeticId: number }[]) =>
   drafts.map((draft) => draft.cosmeticId);
 
 /**
+ * The artwork for `ids`, from what the current queries returned plus anything an
+ * earlier key already resolved (recorded into `seen`). A list that grows by one
+ * is a new key with no data until it lands, and every sticker drawn off this map
+ * returns null without its artwork: the whole tree blanked and replayed its
+ * reveal each time someone hung an ornament. Artwork is immutable, so the old
+ * answer is a correct one.
+ */
+export function keepResolvedStickers(
+  seen: Map<number, ResolvedSticker>,
+  results: (ResolvedSticker[] | undefined)[],
+  ids: number[]
+) {
+  for (const result of results) for (const item of result ?? []) seen.set(item.id, item);
+  const map = new Map<number, ResolvedSticker>();
+  for (const id of ids) {
+    const item = seen.get(id);
+    if (item) map.set(id, item);
+  }
+  return map;
+}
+
+/**
  * One request per 100 distinct ids for a whole surface, rather than one per
  * rendered sticker — tRPC request batching sits behind a feature flag that is off
  * by default, so per-component queries would be per-component HTTP requests.
@@ -177,12 +199,17 @@ export function useStickerCosmetics(ids: number[]) {
     )
   );
 
-  const sticker = useMemo(() => {
-    const map = new Map<number, ResolvedSticker>();
-    for (const query of queries) for (const item of query.data ?? []) map.set(item.id, item);
-    return map;
+  const seen = useRef(new Map<number, ResolvedSticker>());
+  const sticker = useMemo(
+    () =>
+      keepResolvedStickers(
+        seen.current,
+        queries.map((q) => q.data),
+        ids
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queries.map((q) => q.dataUpdatedAt).join(',')]);
+    [queries.map((q) => q.dataUpdatedAt).join(','), ids.join(',')]
+  );
 
   return { sticker, isLoading: queries.some((q) => q.isLoading) };
 }

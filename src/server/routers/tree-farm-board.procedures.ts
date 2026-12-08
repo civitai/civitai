@@ -5,8 +5,11 @@ import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   getMyTreeFarmMilestones,
   getMyTreeFarmRanks,
+  getMyTreeFarmRosterOptIn,
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
+  getTreeFarmRoster,
+  ROSTER_CURSOR_MAX,
   setTreeFarmMilestoneTarget,
   TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
@@ -15,6 +18,8 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import { TREE_LINE_SLOTS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
@@ -38,9 +43,19 @@ export async function assertTreeFarmReadable(ctx: Ctx) {
 }
 
 /** A viewer who sees more than a signed-out one is not edge-cached. */
-async function assertReadable(ctx: Ctx) {
+export async function assertReadable(ctx: Ctx) {
   const access = await assertTreeFarmReadable(ctx);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
+}
+
+/**
+ * The gate for the reads a line push re-reads (getLine, getShipped, a live getGoal). Edge-cached only
+ * signed out: a signed-in re-read must reach the origin or it gets the pre-push edge copy.
+ */
+export async function assertLiveReadable(ctx: Ctx) {
+  await assertTreeFarmReadable(ctx);
+  if (ctx.user) skipEdgeCache(ctx);
+  return { isModerator: eventViewerOf(ctx).isModerator };
 }
 
 async function assertPlayable(ctx: Ctx) {
@@ -57,10 +72,30 @@ export const treeFarmBoardProcedures = {
   getLeaderboard: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(leaderboardInput)
-    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    // Not edge-cached: the rows depend on whether the viewer opted in.
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
-      return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+      return getTreeFarmLeaderboard({ ...input, viewerId: ctx.user?.id });
+    }),
+  getRoster: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(
+      z.object({
+        sort: z.enum(['owned', 'ornaments', 'trees']),
+        cursor: z.number().int().min(0).max(ROSTER_CURSOR_MAX).default(0),
+        limit: z.number().int().min(1).max(48).default(24),
+      })
+    )
+    // Not edge-cached: the rows depend on whether the viewer opted in.
+    .query(async ({ ctx, input }) => {
+      await assertReadable(ctx);
+      return getTreeFarmRoster({ ...input, viewerId: ctx.user?.id });
+    }),
+  getMyRosterOptIn: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx);
+      return getMyTreeFarmRosterOptIn(ctx.user.id);
     }),
   getMyRanks: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -70,9 +105,11 @@ export const treeFarmBoardProcedures = {
     }),
   getGoal: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    // `live` only from a subscribed page; the home bar's polls keep sharing the edge copy.
+    .input(z.object({ live: z.boolean().optional() }).optional())
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
-    .query(async ({ ctx }) => {
-      await assertReadable(ctx);
+    .query(async ({ ctx, input }) => {
+      await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
     }),
   getMyMilestones: protectedProcedure
@@ -106,6 +143,15 @@ export const treeFarmBoardProcedures = {
     .mutation(({ ctx, input }) =>
       setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
     ),
+  /** Tuning without a deploy; omitted fields keep their stored value. */
+  setTuning: moderatorProcedure
+    .input(
+      z.object({
+        lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
+        pace: paceKnobsSchema.partial().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) => setTreeFarmTuning({ ...input, moderatorId: ctx.user.id })),
   resetPreview: moderatorProcedure
     .input(z.object({ dryRun: z.boolean().default(true) }))
     .mutation(({ ctx, input }) =>

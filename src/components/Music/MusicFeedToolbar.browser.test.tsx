@@ -25,6 +25,7 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({ default: () => nu
 vi.mock('~/components/Music/MusicLandingSections', () => ({
   RecentlyPlayedSection: () => null,
   RisingSection: () => null,
+  useSongsInOrder: () => ({ songs: [], isLoading: false, isError: false }),
 }));
 vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
 vi.mock('~/components/Filters/useSortAvailability', () => ({

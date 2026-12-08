@@ -284,6 +284,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'system.getCreationBlockedTags',
   'system.getDbKV',
   'system.getLiveNow',
+  'system.getSiteStatus',
   'system.getUserMenuDefaultPins',
   'tag.getFeedTagBar',
   'tag.getHomeExcluded',

@@ -19,7 +19,11 @@ import {
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { getWorkflow, queryWorkflows } from '~/server/services/orchestrator/workflows';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
-import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionWeightsLocked,
+} from '~/server/utils/model-version-gates';
 import type { TrainingStatus } from '~/shared/utils/prisma/enums';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import type { TrainingRunNameParts } from '~/shared/utils/training-file-names';
@@ -171,9 +175,10 @@ export async function resolveTrainingRun({
       trainingStatus: true,
       trainingDetails: true,
       meta: true,
+      flags: true,
       model: { select: { userId: true, name: true, status: true, mode: true } },
       files: {
-        where: { type: 'Training Data' },
+        where: { type: 'Training Data', deletedAt: null },
         select: { id: true, type: true, metadata: true, sizeKB: true },
       },
     },
@@ -184,6 +189,9 @@ export async function resolveTrainingRun({
   // model's are moderators-only, answered as if the version did not exist.
   if ((isModelDeleted(version) || isModelTakenDown(version)) && !isModerator)
     throw throwNotFoundError(`No model version with id ${modelVersionId}`);
+  // A weights-locked version's epochs reach no one, moderators included.
+  if (isVersionWeightsLocked(version))
+    throw throwAuthorizationError("This version's weights are locked.");
 
   const run: TrainingRunNameParts = {
     modelName: version.model.name,

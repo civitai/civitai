@@ -1,4 +1,5 @@
-import { Title } from '@mantine/core';
+import { Button, Center, Loader, Title } from '@mantine/core';
+import { useMemo } from 'react';
 import clsx from 'clsx';
 import { SortFilter } from '~/components/Filters/SortFilter';
 import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
@@ -7,13 +8,28 @@ import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
-import { MUSIC_FEED_COLUMN_WIDTH } from '~/components/Music/song-card.constants';
-import { RecentlyPlayedSection, RisingSection } from '~/components/Music/MusicLandingSections';
+import {
+  MUSIC_FEED_COLUMN_WIDTH,
+  songCardHeightForWidth,
+} from '~/components/Music/song-card.constants';
+import {
+  RecentlyPlayedSection,
+  RisingSection,
+  useSongsInOrder,
+} from '~/components/Music/MusicLandingSections';
+import { SongListProviders } from '~/components/Music/FeedSongList';
 import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { SongCard } from '~/components/Music/SongCard';
+import { NoContent } from '~/components/NoContent/NoContent';
+import { SemanticSearchError } from '~/components/SemanticSearch/SemanticSearchError';
 import { Meta } from '~/components/Meta/Meta';
 import { SONG_ROW_HEIGHT, SongRow } from '~/components/Music/SongRow';
 import { songTextBright } from '~/components/Music/song-styles';
-import { SongViewToggle, useSongFeedView } from '~/components/Music/SongViewToggle';
+import {
+  SongViewToggle,
+  useSongFeedView,
+  type SongFeedView,
+} from '~/components/Music/SongViewToggle';
 import { TagChipRow } from '~/components/Tags/TagChipRow';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
@@ -24,6 +40,9 @@ const ALL_MUSIC = 'All music';
 const SONG_ROWS = { render: SongRow, height: SONG_ROW_HEIGHT };
 // Stands for a `?tags=` the chips cannot show (several tags), so neither All nor a genre lights up.
 const UNLISTED_TAGS = 'unlisted';
+const RESULT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
+// The image feed reads at most 200 songs by id at once.
+const MAX_SEARCH_RESULTS = 200;
 
 export function MusicFeedPage() {
   const features = useFeatureFlags();
@@ -42,6 +61,7 @@ export function MusicFeedPage() {
     return id ? [{ id, label: genre }] : [];
   });
   const listName = genres.find((genre) => genre.id === activeId)?.label ?? ALL_MUSIC;
+  const searchText = query.query?.trim();
 
   return (
     <>
@@ -74,38 +94,154 @@ export function MusicFeedPage() {
               loading={isLoading}
               variant="outline"
             />
-            {/* Client only: Recently played lives in this browser's storage, and the Featured
-                hero's layout depends on the viewport. */}
-            <IsClient>
-              <MusicSpotlight />
-              <RecentlyPlayedSection />
-              <RisingSection tags={tagIds.length ? tagIds : undefined} />
-            </IsClient>
-            <section className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
-                  {listName}
-                </Title>
-                {/* Pencil `ZYWeT`: one row, also on a phone. */}
-                <div className="flex flex-nowrap items-center gap-2">
-                  <SongViewToggle value={view} onChange={setView} />
-                  <SortFilter type="music" />
-                  <MediaFiltersDropdown filterType="music" hideMediaTypes isFeed />
-                </div>
-              </div>
+            {searchText ? (
               <IsClient>
-                <ImagesInfinite
-                  filterType="music"
-                  filters={{ ...filters, types: [MediaType.audio] }}
-                  listItem={view === 'list' ? SONG_ROWS : undefined}
-                  songListName={listName}
-                  showEof
+                <SongSearchResults
+                  query={searchText}
+                  tagIds={tagIds.length ? tagIds : undefined}
+                  view={view}
+                  onViewChange={setView}
                 />
               </IsClient>
-            </section>
+            ) : (
+              <>
+                {/* Client only: Recently played lives in this browser's storage, and the Featured
+                    hero's layout depends on the viewport. */}
+                <IsClient>
+                  <MusicSpotlight />
+                  <RecentlyPlayedSection />
+                  <RisingSection tags={tagIds.length ? tagIds : undefined} />
+                </IsClient>
+                <AllMusicSection
+                  listName={listName}
+                  filters={filters}
+                  view={view}
+                  onViewChange={setView}
+                />
+              </>
+            )}
           </div>
         </MasonryContainer>
       </MasonryProvider>
     </>
+  );
+}
+
+function AllMusicSection({
+  listName,
+  filters,
+  view,
+  onViewChange,
+}: {
+  listName: string;
+  filters: Omit<ReturnType<typeof useImageFilters>, 'hidden'>;
+  view: SongFeedView;
+  onViewChange: (view: SongFeedView) => void;
+}) {
+  return (
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
+          {listName}
+        </Title>
+        {/* Pencil `ZYWeT`: one row, also on a phone. */}
+        <div className="flex flex-nowrap items-center gap-2">
+          <SongViewToggle value={view} onChange={onViewChange} />
+          <SortFilter type="music" />
+          <MediaFiltersDropdown filterType="music" hideMediaTypes isFeed />
+        </div>
+      </div>
+      <IsClient>
+        <ImagesInfinite
+          filterType="music"
+          filters={{ ...filters, types: [MediaType.audio] }}
+          listItem={view === 'list' ? SONG_ROWS : undefined}
+          songListName={listName}
+          showEof
+        />
+      </IsClient>
+    </section>
+  );
+}
+
+/** `?query=` results: rank order, no sort or period. */
+function SongSearchResults({
+  query,
+  tagIds,
+  view,
+  onViewChange,
+}: {
+  query: string;
+  tagIds?: number[];
+  view: SongFeedView;
+  onViewChange: (view: SongFeedView) => void;
+}) {
+  const features = useFeatureFlags();
+  const search = trpc.image.searchSongs.useInfiniteQuery(
+    { query, sort: 'relevance', tagIds },
+    { enabled: !!features.music, getNextPageParam: (page) => page.nextCursor }
+  );
+  const ids = useMemo(
+    () =>
+      [...new Set(search.data?.pages.flatMap((page) => page.ids) ?? [])].slice(
+        0,
+        MAX_SEARCH_RESULTS
+      ),
+    [search.data]
+  );
+  const { songs, isLoading, isError } = useSongsInOrder({
+    ids,
+    max: ids.length,
+    enabled: !!features.music,
+  });
+  const title = `Results for “${query}”`;
+
+  return (
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
+          {title}
+        </Title>
+        <SongViewToggle value={view} onChange={onViewChange} />
+      </div>
+      {search.error || isError ? (
+        <SemanticSearchError error={search.error ?? { message: '' }} />
+      ) : search.isLoading || isLoading ? (
+        <Center p="xl">
+          <Loader />
+        </Center>
+      ) : !songs.length ? (
+        <NoContent message="No songs match your search" />
+      ) : (
+        <SongListProviders name={title} songs={songs}>
+          {view === 'list' ? (
+            <div className="flex flex-col">
+              {songs.map((song, index) => (
+                <SongRow key={song.id} data={song} index={index} />
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-4">
+              {songs.map((song) => (
+                <div key={song.id} style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
+                  <SongCard data={song} height={RESULT_CARD_HEIGHT} />
+                </div>
+              ))}
+            </div>
+          )}
+        </SongListProviders>
+      )}
+      {search.hasNextPage && ids.length < MAX_SEARCH_RESULTS && (
+        <Center>
+          <Button
+            variant="light"
+            loading={search.isFetchingNextPage}
+            onClick={() => search.fetchNextPage()}
+          >
+            Load more
+          </Button>
+        </Center>
+      )}
+    </section>
   );
 }

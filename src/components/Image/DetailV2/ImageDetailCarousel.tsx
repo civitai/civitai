@@ -1,3 +1,4 @@
+import { useVideoControlStrip } from '~/components/EdgeMedia/video-control-strip';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useLocalStorage } from '@mantine/hooks';
 import { useState, useEffect, useRef, createContext, useContext } from 'react';
@@ -20,6 +21,7 @@ import { shouldDisplayHtmlControls } from '~/components/EdgeMedia/EdgeMedia.util
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ConnectProps } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuardContent } from '~/components/ImageGuard/ImageGuard2';
+import { guardLabelFor } from '~/components/Cards/SongCardArt';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { useAspectRatioFit } from '~/hooks/useAspectRatioFit';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
@@ -257,6 +259,7 @@ export function ImageDetailCarousel({
   const ref = useResizeObserver<HTMLDivElement>(() => {
     embla?.reInit();
   });
+  useVideoControlStrip(ref, slideCount > 0);
 
   if (!slideCount) return null;
 
@@ -385,7 +388,7 @@ function ImageContent({
       : null;
   if (song)
     return (
-      <ImageGuardContent image={image} {...connect}>
+      <ImageGuardContent image={image} explainLabel={guardLabelFor('audio')} {...connect}>
         {(safe) => <SongDetailStage image={song} revealed={safe} />}
       </ImageGuardContent>
     );

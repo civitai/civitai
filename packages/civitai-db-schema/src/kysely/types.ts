@@ -3750,6 +3750,14 @@ export type ImageCdnAccessClaim = {
   token: string;
   claimedUntil: Timestamp;
 };
+export type ImageCdnHardDelete = {
+  imageId: number;
+  url: string;
+  deletedAt: Generated<Timestamp>;
+  retractedAt: Timestamp | null;
+  nextAttemptAt: Generated<Timestamp>;
+  attempts: Generated<number>;
+};
 export type ImageCdnModeratorDelete = {
   imageId: number;
   url: string;
@@ -4654,9 +4662,14 @@ export type ModelFile = {
   rawScanResult: unknown | null;
   metadata: unknown | null;
   headerData: unknown | null;
+  tensorSummary: unknown | null;
   visibility: Generated<ModelFileVisibility>;
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
+  /**
+   * Set when the owner deletes a Training Data file; NULL means live.
+   */
+  deletedAt: Timestamp | null;
 };
 export type ModelFileHash = {
   fileId: number;
@@ -5866,6 +5879,44 @@ export type ResourceReviewReaction = {
 export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
+};
+export type ReviewVector = {
+  imageId: number;
+  userId: number;
+  /**
+   * 'open' or 'blocked'. A blocked row never holds a vector.
+   */
+  lane: string;
+  enqueuedAt: Generated<Timestamp>;
+  embeddedAt: Timestamp | null;
+  expiresAt: Timestamp | null;
+  /**
+   * The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+   */
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Timestamp | null;
+};
+export type ReviewVectorBlobDeletion = {
+  key: string;
+  createdAt: Generated<Timestamp>;
+  /**
+   * 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
+   */
+  state: Generated<string>;
+  checkedAt: Timestamp | null;
+};
+export type ReviewVectorDay = {
+  day: Timestamp;
+  counts: Generated<unknown>;
+  lastEventAt: Timestamp | null;
+  /**
+   * The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+   */
+  topicOffset: string | null;
+  sweepCompletedAt: Timestamp | null;
+  proofAt: Timestamp | null;
+  proofFailures: Generated<string[]>;
 };
 export type RewardsBonusEvent = {
   id: Generated<number>;
@@ -7556,6 +7607,7 @@ export type DB = {
   ImageCaption: ImageCaption;
   ImageCdnAccess: ImageCdnAccess;
   ImageCdnAccessClaim: ImageCdnAccessClaim;
+  ImageCdnHardDelete: ImageCdnHardDelete;
   ImageCdnModeratorDelete: ImageCdnModeratorDelete;
   ImageCdnShopTakedown: ImageCdnShopTakedown;
   ImageConnection: ImageConnection;
@@ -7709,6 +7761,9 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  ReviewVector: ReviewVector;
+  ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
+  ReviewVectorDay: ReviewVectorDay;
   RewardsBonusEvent: RewardsBonusEvent;
   Role: Role;
   RunStrategy: RunStrategy;

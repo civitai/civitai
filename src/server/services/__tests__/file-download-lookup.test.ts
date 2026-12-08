@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 // Type-only: erased at runtime, so the dynamic-import warm-up in each describe
 // (which is what keeps the heavy module graph off the per-test timeout) still
 // does the actual loading. Replaces inline `typeof import(...)` annotations,
@@ -108,7 +111,8 @@ vi.mock('~/server/services/paid-access.service', () => ({
 // "genuinely unresolvable URL" case the fix must turn into a 404 (`not-found`),
 // NOT a 500 (`error`).
 const resolveDownloadUrlMock = vi.fn();
-vi.mock('~/utils/delivery-worker', () => ({
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
   resolveDownloadUrl: resolveDownloadUrlMock,
 }));
 
@@ -143,6 +147,7 @@ function publishedModelVersion(overrides: Record<string, unknown> = {}) {
     requireAuth: false,
     usageControl: 'Download',
     baseModel: 'SD 1.5',
+    flags: 0,
     ...overrides,
   };
 }
@@ -156,6 +161,15 @@ function unpublishedModelVersion(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+beforeEach(() => {
+  installFakeCacheRedis();
+  lockedUrls = [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
+});
 
 const aFile = {
   id: 55,
@@ -253,6 +267,54 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     expect(result.status).toBe('success');
     if (result.status === 'success') expect(result.url).toBe('https://cdn.example.com/signed');
   });
+
+  // The route passes showSfwFace for a restricted region or a civitai.com host; this is the name
+  // that flag serves.
+  it.each([
+    [true, 'Checkpoint.safetensors'],
+    [false, 'red_title_v1.safetensors'],
+  ])(
+    'with showSfwFace %s, serves a mature model with no .com face as %s',
+    async (showSfwFace, name) => {
+      versionRead.mockResolvedValue(
+        publishedModelVersion({
+          name: 'Red version',
+          model: { ...publishedModelVersion().model, name: 'Red title', nsfw: true },
+        })
+      );
+      listDownloadFilesMock.mockResolvedValue([{ ...aFile, name: 'red_title_v1.safetensors' }]);
+      dbMock.dbRead.model.findMany.mockResolvedValue([
+        {
+          id: 10,
+          name: 'Red title',
+          type: 'Checkpoint',
+          nsfw: true,
+          nsfwLevel: 28,
+          sfwName: null,
+          sfwCoverImageId: null,
+          meta: null,
+        },
+      ] as never);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 1, modelId: 10 }] as never);
+      resolveDownloadUrlMock.mockResolvedValue({
+        url: 'https://cdn/ok',
+        urlExpiryDate: new Date(),
+      });
+
+      // A mature model needs a signed-in caller; a stranger, so no owner read.
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        noAuth: true,
+        user: { id: 1 } as never,
+        showSfwFace,
+        attribution: { caller: 'other', actor: 'internal' } as const,
+        redCapable: false,
+      });
+      expect(result.status).toBe('success');
+
+      expect(resolveDownloadUrlMock.mock.calls[0][2]).toBe(name);
+    }
+  );
 
   it('never picks a replaced file when resolving the primary file', async () => {
     versionRead.mockResolvedValue(publishedModelVersion());
@@ -370,6 +432,85 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     });
 
     expect(result.status).toBe('success');
+  });
+
+  // A version that turned Generation-only after people bought permanent download access. With no
+  // PaidAccess gate, `hasEntityAccess` grants every bit to every viewer, so only the viewer's own
+  // EntityAccess row can tell a buyer apart. Policy: civitai/civitai#11653.
+  describe('a Generation-only version with past download buyers', () => {
+    const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+    const signedIn = { id: 1234, isModerator: false };
+    const lookup = (user?: typeof signedIn) =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'other', actor: 'internal' },
+        redCapable: false,
+      });
+
+    beforeEach(() => {
+      grantRow.mockReset();
+      versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+      hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: 3 }]);
+      resolveDownloadUrlMock.mockResolvedValue({
+        url: 'https://cdn/ok',
+        urlExpiryDate: new Date(),
+      });
+    });
+    afterEach(() => grantRow.mockReset());
+
+    it('serves a buyer whose grant carries the download bit', async () => {
+      grantRow.mockResolvedValue({ permissions: 3 });
+
+      const result = await lookup(signedIn);
+
+      // The route counts the download (event, history, limiter) only with one of these set.
+      expect(result).toMatchObject({
+        status: 'success',
+        isDownloadable: false,
+        grantedDownload: true,
+      });
+      expect(grantRow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            accessToId_accessToType_accessorId_accessorType: {
+              accessToId: 1,
+              accessToType: 'ModelVersion',
+              accessorId: 1234,
+              accessorType: 'User',
+            },
+          },
+        })
+      );
+    });
+
+    it.each([
+      ['no grant row', null],
+      ['a generation-only grant', { permissions: 1 }],
+      ['a grant a moderator revoked', { permissions: 0 }],
+    ])('refuses a signed-in user with %s', async (_label, row) => {
+      grantRow.mockResolvedValue(row);
+
+      const result = await lookup(signedIn);
+
+      expect(result.status).toBe('downloads-disabled');
+    });
+
+    it('refuses an anonymous visitor without reading any grant', async () => {
+      const result = await lookup();
+
+      expect(result.status).toBe('downloads-disabled');
+      expect(grantRow).not.toHaveBeenCalled();
+    });
+
+    it('refuses a download-grant holder on an InternalGeneration version', async () => {
+      versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'InternalGeneration' }));
+      grantRow.mockResolvedValue({ permissions: 3 });
+
+      const result = await lookup(signedIn);
+
+      expect(result.status).toBe('downloads-disabled');
+    });
   });
 
   // --- Unpublished models: the review path ---------------------------------
@@ -1186,6 +1327,122 @@ describe('getFileForModelVersion — a file that failed its scan', () => {
   });
 });
 
+describe('getFileForModelVersion — a weights-locked version', () => {
+  let getFileForModelVersion: typeof FileService.getFileForModelVersion;
+  beforeAll(async () => {
+    ({ getFileForModelVersion } = await import('../file.service'));
+  }, 60000);
+
+  beforeEach(() => {
+    versionRead.mockReset();
+    listDownloadFilesMock.mockReset();
+    hasEntityAccessMock.mockReset();
+    resolveDownloadUrlMock.mockReset();
+    getPaidAccessMock.mockReset();
+
+    listDownloadFilesMock.mockResolvedValue([
+      { ...aFile, pickleScanResult: 'Success', virusScanResult: 'Success' },
+    ]);
+    // A grant carrying every permission bit, a buyer's download included.
+    hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: -1 }]);
+    getPaidAccessMock.mockResolvedValue({});
+    resolveDownloadUrlMock.mockResolvedValue({ url: 'https://cdn/ok', urlExpiryDate: new Date() });
+  });
+
+  const owner = { id: 999 };
+  const member = { id: 5 };
+  const moderator = { id: 6, isModerator: true };
+
+  const statusesFor = async (version: Record<string, unknown>) => {
+    versionRead.mockResolvedValue(publishedModelVersion(version));
+    const statuses: string[] = [];
+    for (const user of [moderator, owner, member]) {
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+      statuses.push(result.status);
+    }
+    return statuses;
+  };
+
+  it('refuses a moderator, the owner and a member holding a download grant', async () => {
+    for (const usageControl of ['Download', 'Generation']) {
+      expect(await statusesFor({ usageControl, flags: ModelVersionFlag.WeightsLocked })).toEqual([
+        'downloads-disabled',
+        'downloads-disabled',
+        'downloads-disabled',
+      ]);
+    }
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a caller who can't see a locked version exactly as for a missing one", async () => {
+    const fetchAs = (user: Record<string, unknown>) =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+    versionRead.mockResolvedValue(undefined);
+    const missing = await fetchAs(member);
+    expect(missing).toEqual({ status: 'not-found' });
+
+    const flags = ModelVersionFlag.WeightsLocked;
+    versionRead.mockResolvedValue(unpublishedModelVersion({ flags }));
+    expect(await fetchAs(member)).toEqual(missing);
+    expect((await fetchAs(owner)).status).toBe('downloads-disabled');
+
+    const deleted = publishedModelVersion({ flags });
+    versionRead.mockResolvedValue({ ...deleted, model: { ...deleted.model, status: 'Deleted' } });
+    expect(await fetchAs(member)).toEqual(missing);
+    expect(await fetchAs(owner)).toEqual(missing);
+    expect((await fetchAs(moderator)).status).toBe('downloads-disabled');
+  });
+
+  it('still serves an unlocked Generation-Only version to a moderator and the owner only', async () => {
+    expect(await statusesFor({ usageControl: 'Generation', flags: 0 })).toEqual([
+      'success',
+      'success',
+      'downloads-disabled',
+    ]);
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses everyone a file of an unlocked version that shares a locked version's url", async () => {
+    lockedUrls = [aFile.url];
+    expect(await statusesFor({ usageControl: 'Download', flags: 0 })).toEqual([
+      'downloads-disabled',
+      'downloads-disabled',
+      'downloads-disabled',
+    ]);
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("serves the CSAM report archiver's fetch, and refuses the same moderator without it", async () => {
+    // A locked version's own files are in the locked-key set, so the url check must exempt it too.
+    lockedUrls = [aFile.url];
+    versionRead.mockResolvedValue(
+      publishedModelVersion({ usageControl: 'Download', flags: ModelVersionFlag.WeightsLocked })
+    );
+    const fetchAs = (weightsLockExempt?: 'csam-report') =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user: moderator,
+        attribution: { caller: 'other', actor: 'internal' },
+        redCapable: true,
+        weightsLockExempt,
+      });
+
+    expect((await fetchAs('csam-report')).status).toBe('success');
+    expect((await fetchAs()).status).toBe('downloads-disabled');
+  });
+});
+
 describe('getFileForModelVersion — a shared training dataset', () => {
   let getFileForModelVersion: typeof FileService.getFileForModelVersion;
   beforeAll(async () => {
@@ -1255,6 +1512,27 @@ describe('getFileForModelVersion — a shared training dataset', () => {
   ])('is served to %s before its scan completes', async (_, user) => {
     listDownloadFilesMock.mockResolvedValue([{ ...dataset, virusScanResult: 'Pending' }]);
     expect((await download(user)).status).toBe('success');
+  });
+
+  // The 30-day cleanup deletes the bytes and keeps the row (`dataPurged`): without this the download
+  // goes on to a storage object that no longer exists and the user reads a bare 404.
+  it.each([
+    ['another member', { id: 1 }],
+    ['its owner', { id: 999 }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])(
+    'answers data-removed to %s once its data was purged, without resolving a url',
+    async (_, user) => {
+      listDownloadFilesMock.mockResolvedValue([{ ...dataset, dataPurged: true }]);
+      expect(await download(user)).toEqual({ status: 'data-removed' });
+      expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still answers not-found, not data-removed, to a member the dataset is restricted from', async () => {
+    shareRestrictedMock.mockResolvedValue(true);
+    listDownloadFilesMock.mockResolvedValue([{ ...dataset, dataPurged: true }]);
+    expect(await download({ id: 1 })).toEqual({ status: 'not-found' });
   });
 
   it('does not hold a model file to a completed scan', async () => {

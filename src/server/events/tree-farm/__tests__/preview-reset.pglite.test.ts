@@ -17,7 +17,7 @@ import {
 } from '~/shared/constants/treefarm2026.constants';
 
 // The reset busts the line, which tells viewers over signals: the request is answered and kept here.
-const signalsSent = vi.fn<(url: string) => Promise<Response>>(
+const signalsSent = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
   async () => new Response(null, { status: 200 })
 );
 vi.stubGlobal('fetch', signalsSent);
@@ -35,7 +35,8 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const SCHEMA = `
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
-    "fullAt" timestamp(3), "shippedAt" timestamp(3), "shipDoneAt" timestamp(3)
+    "fullAt" timestamp(3), "shippedAt" timestamp(3), "shipDoneAt" timestamp(3),
+    slot int, "stagedAt" timestamp(3)
   );
   CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
   CREATE TABLE "CollectionItem" (
@@ -48,10 +49,15 @@ const SCHEMA = `
     "takenDownAt" timestamp(3), "takenDownById" int
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+  -- Read by the line refresh the reset ends with.
+  CREATE TABLE "Image" (
+    id int PRIMARY KEY, url text, width int, height int, "nsfwLevel" int, type text
+  );
 `;
 
 const MOD = 7;
@@ -208,6 +214,11 @@ describe('resetTreeFarmPreview', () => {
         expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmLine}$`))
       )
     );
+    // The reset rewrites the line read and pushes its count; a bust alone pushed none.
+    const [, linePush] = signalsSent.mock.calls.find(([url]) =>
+      url.endsWith(`/signals/${SignalMessages.TreeFarmLine}`)
+    )!;
+    expect(JSON.parse(String(linePush?.body))).toMatchObject({ treesShipped: expect.any(Number) });
     expect(await rows(`SELECT id, status, "fullAt" FROM "EventTree" ORDER BY id`)).toEqual([
       { id: 1, status: 'shipped', fullAt: null },
       { id: 2, status: 'failed', fullAt: null },

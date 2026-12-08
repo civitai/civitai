@@ -10,6 +10,7 @@ import {
   TOOLS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
   MODELS_3D_SEARCH_INDEX,
+  SONGS_SEARCH_INDEX,
 } from '~/server/common/constants';
 
 const searchIndexes = [
@@ -33,6 +34,7 @@ export const SearchIndexEntityTypes = {
   [BOUNTIES_SEARCH_INDEX]: 'Bounty',
   [TOOLS_SEARCH_INDEX]: 'Tool',
   [COMICS_SEARCH_INDEX]: 'Comic',
+  [SONGS_SEARCH_INDEX]: 'Image',
   // TODO: implement Model3D search parser
   [MODELS_3D_SEARCH_INDEX]: 'Model3D',
 } as const;

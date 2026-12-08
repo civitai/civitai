@@ -39,6 +39,7 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
       updateImage: vi.fn(),
       setImages: vi.fn(),
       post: { id: 1, user: { id: 9 } },
+      registerPendingSave: () => () => undefined,
     }),
   usePendingSave: () => undefined,
   usePostPreviewContext: () => ({ showPreview: mocks.showPreview }),
@@ -250,7 +251,12 @@ describe('a song in the post editor', () => {
     await userEvent.clear(title);
     await userEvent.type(title, 'Neon Rain');
     await userEvent.tab();
-    expect(mocks.updateImage).toHaveBeenLastCalledWith({ id: 7, title: 'Neon Rain' });
+    // Blur commits the title, so the save asks for its scan (civitai/civitai#11931).
+    expect(mocks.updateImage).toHaveBeenLastCalledWith({
+      id: 7,
+      title: 'Neon Rain',
+      scanTitle: true,
+    });
     expect(mocks.updateImage).toHaveBeenCalledTimes(1);
   });
 

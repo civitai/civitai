@@ -8,7 +8,7 @@ import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import {
   FeedSongPlayButton,
   SongListProviders,
-  useFeedSongCover,
+  useFeedSongCoverState,
 } from '~/components/Music/FeedSongList';
 import { useSongsInOrder } from '~/components/Music/MusicLandingSections';
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -81,7 +81,7 @@ function TileCover({
   width: number;
   iconSize: number;
 }) {
-  const cover = useFeedSongCover(songId);
+  const { cover } = useFeedSongCoverState(songId);
   return (
     <SongArt url={cover?.url} width={width} iconSize={iconSize} className="size-full" gradient />
   );

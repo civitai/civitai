@@ -186,7 +186,7 @@ export type PurchasableRewardUsage = "SingleUse" | "MultiUse";
 
 export type EntityType = "Image" | "Post" | "Article" | "Bounty" | "BountyEntry" | "ModelVersion" | "Model" | "Collection" | "Comment" | "CommentV2" | "CommentV3" | "User" | "UserProfile" | "ResourceReview" | "ChatMessage" | "Model3D" | "Storyline";
 
-export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete";
+export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete" | "UpdateArticleImages";
 
 export type VaultItemStatus = "Pending" | "Stored" | "Failed";
 
@@ -1297,9 +1297,11 @@ export interface ModelFile {
   hashes?: ModelFileHash[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
+  tensorSummary: JsonValue | null;
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;
+  deletedAt: Date | null;
 }
 
 export interface File {
@@ -4800,6 +4802,15 @@ export interface ImageCdnModeratorDelete {
   deletedAt: Date;
 }
 
+export interface ImageCdnHardDelete {
+  imageId: number;
+  url: string;
+  deletedAt: Date;
+  retractedAt: Date | null;
+  nextAttemptAt: Date;
+  attempts: number;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;
@@ -5043,6 +5054,35 @@ export interface AppealDecisionRecord {
 export interface AppealTrainingObjectDeletion {
   key: string;
   createdAt: Date;
+}
+
+export interface ReviewVector {
+  imageId: number;
+  userId: number;
+  lane: string;
+  enqueuedAt: Date;
+  embeddedAt: Date | null;
+  expiresAt: Date | null;
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Date | null;
+}
+
+export interface ReviewVectorBlobDeletion {
+  key: string;
+  createdAt: Date;
+  state: string;
+  checkedAt: Date | null;
+}
+
+export interface ReviewVectorDay {
+  day: Date;
+  counts: JsonValue;
+  lastEventAt: Date | null;
+  topicOffset: bigint | null;
+  sweepCompletedAt: Date | null;
+  proofAt: Date | null;
+  proofFailures: string[];
 }
 
 export interface ImageRemovalConfirmation {

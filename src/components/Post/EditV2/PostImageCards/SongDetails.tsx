@@ -1,8 +1,8 @@
 import { Textarea, UnstyledButton } from '@mantine/core';
 import { IconCircleCheck, IconHeart, IconLock, IconPencil } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useRef, useState } from 'react';
-import { usePendingSave, usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
 import { POST_TITLE_MAX_LENGTH } from '~/server/common/constants';
 import { audioMetadataSchema } from '~/server/schema/media.schema';
 import type { PostEditImageDetail } from '~/server/services/post.service';
@@ -12,6 +12,10 @@ import { showErrorNotification } from '~/utils/notifications';
 import { isDefined } from '~/utils/type-guards';
 import { trpc } from '~/utils/trpc';
 import { withMetadata } from '~/components/Post/EditV2/PostImageCards/song-metadata';
+import {
+  titleSaveOnCommit,
+  titleSavesWhileTyping,
+} from '~/components/Post/EditV2/PostImageCards/song-title-save';
 
 export const songDimmed = 'text-gray-6 dark:text-dark-2';
 
@@ -59,8 +63,14 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
   const [title, setTitle] = useState(savedTitle);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const updateImage = usePostEditStore((state) => state.updateImage);
+  const registerPendingSave = usePostEditStore((state) => state.registerPendingSave);
+  // Any publish date, scheduled included, as the server's scan rule reads it.
+  const published = usePostEditStore((state) => !!state.post?.publishedAt);
   const debounce = useDebouncer(1000);
-  usePendingSave(`song-title-${id}`, debounce);
+  // A draft's typing saves send scanTitle: false, so a pause mid-word doesn't scan a fragment; blur and pending-save flush send true.
+  const typedRef = useRef(savedTitle.trim());
+  const sentRef = useRef(savedTitle.trim());
+  const committedRef = useRef<string | null>(savedTitle.trim());
 
   const setStoredTitle = (value: string) =>
     updateImage(id, (image) => {
@@ -73,7 +83,9 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
     onMutate: ({ title }) => {
       if (title !== undefined) setStoredTitle(title);
     },
-    onError: (error) => {
+    onError: (error, { scanTitle }) => {
+      // The next commit sends it again.
+      if (scanTitle) committedRef.current = null;
       setStoredTitle(savedTitle);
       showErrorNotification({
         title: 'Failed to save song title',
@@ -81,6 +93,30 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
       });
     },
   });
+
+  const save = useCallback(
+    (title: string, scanTitle: boolean) => {
+      sentRef.current = title;
+      if (scanTitle) committedRef.current = title;
+      mutate({ id, title, scanTitle });
+    },
+    [id, mutate]
+  );
+
+  const commit = useCallback(() => {
+    debounce.cancel();
+    const next = titleSaveOnCommit({
+      typed: typedRef.current,
+      sent: sentRef.current,
+      committed: committedRef.current,
+    });
+    if (next) save(next.title, next.scanTitle);
+  }, [debounce, save]);
+
+  useEffect(
+    () => registerPendingSave(`song-title-${id}`, commit),
+    [registerPendingSave, id, commit]
+  );
 
   const titleStyle = 'text-2xl font-bold leading-tight';
 
@@ -119,7 +155,8 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
           onChange={(e) => {
             const value = e.currentTarget.value.replace(/\r?\n/g, ' ');
             setTitle(value);
-            debounce(() => mutate({ id, title: value.trim() }));
+            typedRef.current = value.trim();
+            if (titleSavesWhileTyping({ published })) debounce(() => save(value.trim(), false));
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -127,7 +164,7 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
               e.currentTarget.blur();
             }
           }}
-          onBlur={() => debounce.flush()}
+          onBlur={commit}
         />
       </div>
       <UnstyledButton

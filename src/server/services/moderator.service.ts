@@ -36,6 +36,12 @@ type ModelModActivity = {
     | 'dismissPoiHashMatch'
     | 'approveLockReview'
     | 'rejectLockReview'
+    | 'unpublish'
+    | 'republish'
+    | 'editName'
+    | 'editDescription'
+    | 'editSfwName'
+    | 'editSfwDescription'
     // A ruling on a restricted-verdict lead in Needs review (`restrictedNsfwVerdict:keep`).
     | `restrictedNsfwVerdict:${'keep' | 'dismiss' | 'rateNsfw' | 'autoApply'}`
     // A moderator closed a held detection on a flag the model already carries (`textScanRedetection:closed:minor`).
@@ -47,7 +53,16 @@ type ModelModActivity = {
 
 type ModelVersionModActivity = {
   entityType: 'modelVersion';
-  activity: TagActivities | 'review' | `trainingData:${'approve' | 'deny'}` | 'revokeEarlyAccess';
+  activity:
+    | TagActivities
+    | 'review'
+    | `trainingData:${'approve' | 'deny'}`
+    | 'revokeEarlyAccess'
+    | 'setWeightsLocked'
+    | 'createVersion'
+    | 'editName'
+    | 'editDescription'
+    | 'editTrainedWords';
 };
 
 type ImageTagModActivity = {

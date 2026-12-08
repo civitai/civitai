@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import { model3dDomain, model3dRefFromEvent } from '@/vector-sync/models3d/domain';
 import { getModel3DDocs, type Model3DPayload } from '@/vector-sync/models3d/source';
@@ -13,6 +14,7 @@ const SCHEMA = `
     minor boolean DEFAULT false, poi boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
   CREATE TABLE "Model3DLicense" (id int PRIMARY KEY, name text);
   CREATE TABLE "Tag" (id int PRIMARY KEY, name text);
   CREATE TABLE "Model3D" (id int PRIMARY KEY, name text, description text, "userId" int,

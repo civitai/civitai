@@ -108,6 +108,102 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0fSKhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
+    "packed:caches:image-resources:8005": {
+      "value": {
+        "imageId": 8005,
+        "resources": [
+          {
+            "imageId": 8005,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0WpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Frm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8006": {
+      "value": {
+        "imageId": 8006,
+        "resources": [
+          {
+            "imageId": 8006,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0apcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Grm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8007": {
+      "value": {
+        "imageId": 8007,
+        "resources": [
+          {
+            "imageId": 8007,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0epcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Hrm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8008": {
+      "value": {
+        "imageId": 8008,
+        "resources": [
+          {
+            "imageId": 8008,
+            "modelVersionId": 6001,
+            "strength": null,
+            "detected": true,
+            "modelId": 5001,
+            "modelName": "Golden model 5001",
+            "modelType": "Checkpoint",
+            "versionName": "v6001",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH0ipcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR9Irm1vZGVsVmVyc2lvbklkzRdxqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Tialtb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDGpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYwMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
     "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
@@ -1101,7 +1197,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": "00000000-0000-4000-8000-000000008905",
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6001
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -1186,7 +1284,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6001
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -1271,7 +1371,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6001
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -1386,7 +1488,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6001
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1001,

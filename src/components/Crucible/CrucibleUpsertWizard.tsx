@@ -100,6 +100,7 @@ import {
   CRUCIBLE_NAME_MAX_LENGTH,
   CRUCIBLE_PRIZE_CUSTOMIZATION_COST,
   CRUCIBLE_RESOURCE_REQUIREMENTS_COST,
+  canChooseStartingImageMode,
   getMaxCrucibleStartAt,
   crucibleHasEnded,
   getPrizeDistributionTotal,
@@ -857,6 +858,11 @@ export function CrucibleUpsertWizard(props: Props) {
           onImagesChange={(images) => form.setValue('startingImages', images)}
           onModeChange={(mode) => form.setValue('startingImageMode', mode)}
           onUploadingChange={(uploading) => setUploadingImage('startingImages', uploading)}
+          disabledModes={
+            canChooseStartingImageMode('enforce', { isModerator, currentMode: null })
+              ? []
+              : ['enforce']
+          }
         />
       )}
     </Stack>

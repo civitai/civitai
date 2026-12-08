@@ -97,6 +97,7 @@ function mockImage(meta: Record<string, unknown>, hideMeta: boolean) {
 const getParams = async (user?: { id: number; isModerator: boolean }) => {
   const data = await getGenerationData({
     query: { type: 'image', id: 1, generation: false },
+    site: 'com',
     user: user as SessionUser | undefined,
     mediaViewer: { user, features: {}, req: { headers: {} } } as never,
   });
@@ -161,6 +162,7 @@ describe('getGenerationData - hidden prompt', () => {
     mockImage(baseMeta, true);
     const data = await getGenerationData({
       query: { type: 'image', id: 1, generation: false, withPreview: false },
+      site: 'com',
       user: user as SessionUser,
       mediaViewer: { user, features: {}, req: { headers: {} }, ...credential } as never,
     });
@@ -239,6 +241,7 @@ describe('getGenerationData - image visibility', () => {
     mockImage(baseMeta, false);
     await getGenerationData({
       query: { type, id: 1, generation: false },
+      site: 'com',
       user: otherUser as SessionUser,
       mediaViewer: { user: otherUser } as never,
     });
@@ -257,7 +260,7 @@ describe('getGenerationData - image visibility', () => {
     expect(assertImageVisibleToViewer).toHaveBeenCalledWith({
       id: 1,
       userId: undefined,
-      isModerator: undefined,
+      isModerator: false,
       music: false,
     });
   });
@@ -292,7 +295,11 @@ describe('getGenerationData - source media', () => {
   });
 
   const fetchData = () =>
-    getGenerationData({ query: { type: 'image', id: 1, generation: false }, mediaViewer });
+    getGenerationData({
+      query: { type: 'image', id: 1, generation: false },
+      site: 'com',
+      mediaViewer,
+    });
 
   it('asks about the image it found, for the viewer it was given', async () => {
     mockImage(sourceMeta, false);
@@ -322,5 +329,126 @@ describe('getGenerationData - source media', () => {
     const data = await fetchData();
     expect(data.remixOf?.url).toBe('some-url');
     expect(JSON.stringify(data.params)).toContain(SOURCE);
+  });
+});
+
+describe('getGenerationData - songs', () => {
+  const minimaxCustom = {
+    workflow: 'txt2music',
+    ecosystem: 'MiniMaxMusic3',
+    seed: 1945495925,
+    duration: 60,
+    minimaxMusicMode: 'custom',
+    musicDescription: 'synthwave, female vocals, driving bass',
+    lyrics: '[Verse 1] City lights are fading on the water',
+  };
+  const aceSimple = {
+    workflow: 'txt2music',
+    ecosystem: 'Ace',
+    seed: 42,
+    duration: 30,
+    aceAudioMode: 'simple',
+    generateCover: true,
+    prompt: 'an upbeat folk song about the sea',
+  };
+  const seedAudio = {
+    workflow: 'txt2music',
+    ecosystem: 'SeedAudio',
+    seed: 309164513,
+    prompt: 'Podcast interview, 20 seconds. Lo-fi hip-hop under two voices.',
+  };
+
+  // Answers only the selected columns, as Prisma does, so a refusal that reads an unselected
+  // column sees undefined here too.
+  function mockSong(meta: Record<string, unknown>, { hideMeta = false, metadata = {} } = {}) {
+    const row: Record<string, unknown> = {
+      id: 1,
+      type: 'audio',
+      url: 'song-url',
+      meta,
+      metadata,
+      hideMeta,
+      userId: OWNER_ID,
+      height: 1024,
+      width: 1024,
+      createdAt: new Date('2026-01-01'),
+    };
+    findUnique.mockImplementation((async (args: { select: Record<string, boolean> }) =>
+      Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]))) as never);
+  }
+
+  const fetchSong = (
+    user?: { id: number; isModerator: boolean },
+    type: 'audio' | 'image' | 'video' = 'audio'
+  ) =>
+    getGenerationData({
+      query: { type, id: 1, generation: false, withPreview: false },
+      site: 'com',
+      user: user as SessionUser | undefined,
+      mediaViewer: { user, features: {}, req: { headers: {} } } as never,
+    });
+
+  beforeEach(() => {
+    findUnique.mockReset();
+  });
+
+  it.each([
+    ['MiniMax', minimaxCustom],
+    ['ACE', aceSimple],
+    ['Seed Audio', seedAudio],
+  ])("seeds the audio generator with a %s song's ecosystem and prompt", async (_, meta) => {
+    mockSong(meta);
+
+    const data = await fetchSong(otherUser);
+
+    expect(data.type).toBe('audio');
+    expect(data.remixOf).toMatchObject({ id: 1, type: 'audio' });
+    expect(data.params).toMatchObject(meta);
+    expect(data.params.aspectRatio).toBeUndefined();
+  });
+
+  it('serves a song asked for as an image the same way', async () => {
+    mockSong(minimaxCustom);
+
+    const data = await fetchSong(otherUser, 'image');
+
+    expect(data.params).toMatchObject(minimaxCustom);
+  });
+
+  // Hide prompt promises to hide the seed and remove the remix too, so non-owners get nothing (PR #11929).
+  it('refuses a hidden song to everyone but its owner and moderators', async () => {
+    mockSong(minimaxCustom, { hideMeta: true });
+    for (const type of ['audio', 'image'] as const) {
+      await expect(fetchSong(otherUser, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(fetchSong(undefined, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+
+    for (const viewer of [owner, moderator]) {
+      const params = (await fetchSong(viewer)).params;
+      expect(params.musicDescription).toBe(minimaxCustom.musicDescription);
+      expect(params.lyrics).toBe(minimaxCustom.lyrics);
+      expect(params.seed).toBe(minimaxCustom.seed);
+    }
+    mockSong(seedAudio, { hideMeta: true });
+    expect((await fetchSong(owner)).params.prompt).toBe(seedAudio.prompt);
+  });
+
+  // The owner decides who may remix their song (PR #11929).
+  it('refuses a song whose owner turned remixing off, except to its owner and moderators', async () => {
+    mockSong(minimaxCustom, { metadata: { allowRemix: false } });
+    for (const type of ['audio', 'image'] as const) {
+      await expect(fetchSong(otherUser, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(fetchSong(undefined, type as never)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+    expect((await fetchSong(owner)).params.ecosystem).toBe('MiniMaxMusic3');
+    expect((await fetchSong(moderator)).params.ecosystem).toBe('MiniMaxMusic3');
   });
 });

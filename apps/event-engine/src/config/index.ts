@@ -234,6 +234,18 @@ export const config = {
     accessKey: process.env.S3_ACCESS_KEY ?? '',
     secretKey: process.env.S3_SECRET_KEY ?? '',
   },
+  // The moderation review vector set (vector-sync/review-set). Both off by default: off, the process
+  // refuses to start; with the set on and embedding off, it keeps the rows, sweeps and proves, but
+  // sends nothing to the orchestrator.
+  reviewSet: {
+    enabled: process.env.REVIEW_VECTOR_SET_ENABLED === 'true',
+    embedEnabled: process.env.REVIEW_VECTOR_SET_EMBED_ENABLED === 'true',
+    consumerGroup: process.env.REVIEW_VECTOR_SET_CONSUMER_GROUP ?? 'review-vector-set',
+    // Rows embedded per daily pass.
+    dailyEmbedCap: vectorInt('REVIEW_VECTOR_SET_DAILY_EMBED_CAP', 100, 1, 10_000),
+    // Between the daily passes (sweep, blob deletes, embed, proof).
+    everyMs: vectorInt('REVIEW_VECTOR_SET_EVERY_MS', 24 * 60 * 60_000, 60_000),
+  },
   // Semantic image search: see docs/features/semantic-image-search.md at the repo root.
   vectorSync: {
     consumerGroup: process.env.VECTOR_SYNC_CONSUMER_GROUP ?? 'image-vector-sync',

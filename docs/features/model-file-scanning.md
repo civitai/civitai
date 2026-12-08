@@ -75,17 +75,17 @@ Body: WorkflowEvent { workflowId, type, status }
 
 ### Key Implementation Files
 
-| File                                                       | Purpose                                                                                                                                                                             |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/server/services/orchestrator/orchestrator.service.ts` | `createModelFileScanRequest()` and `ModelFileScanSubmissionError`. Pre-flight URL resolution with 60s sync-lag retry; throws `'not-found'` vs `'transient'` on submission failure   |
+| File                                                       | Purpose                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/server/services/orchestrator/orchestrator.service.ts` | `createModelFileScanRequest()` and `ModelFileScanSubmissionError`. Pre-flight URL resolution with 60s sync-lag retry; throws `'not-found'` vs `'transient'` on submission failure                                                                                                       |
 | `src/server/services/model-file-scan.service.ts`           | Shared `applyScanOutcome()`, `examinePickleImports()`, `processModelFileScanResult()` (orchestrator-side adapter), `rescanModel()`, `unpublishBlockedModel()`. A failed scan busts the version AIRs (once per version per hour) and the scan's file-pinned AIR (once per file per hour) |
-| `src/pages/api/webhooks/model-file-scan-result.ts`         | Thin webhook adapter for orchestrator callbacks                                                                                                                                     |
-| `src/server/controllers/model-file.controller.ts`          | Inline `createModelFileScanRequest()` on file create with `preflight: false` (fallback job tombstones if file is missing)                                                           |
-| `src/server/jobs/scan-files.ts`                            | `scanFilesFallbackJob` (cron `*/5 * * * *`) — resubmits stalled/pending files via orchestrator; tombstones permanent `'not-found'`s, resets `scanRequestedAt` on transient failures |
-| `src/pages/api/webhooks/run-jobs/[[...run]].ts`            | Registers `scanFilesFallbackJob`                                                                                                                                                    |
-| `src/server/api-routes/mod/clean-up.ts`                            | Admin endpoint; submits the full orchestrator workflow per file                                                                                                                     |
-| `src/server/jobs/retroactive-hash-blocking.ts`             | Imports `unpublishBlockedModel` from `model-file-scan.service.ts`                                                                                                                   |
-| `src/pages/api/testing/model-file-scan.ts`                 | Manual scan-tester for ad-hoc verification                                                                                                                                          |
+| `src/pages/api/webhooks/model-file-scan-result.ts`         | Thin webhook adapter for orchestrator callbacks                                                                                                                                                                                                                                         |
+| `src/server/controllers/model-file.controller.ts`          | Inline `createModelFileScanRequest()` on file create with `preflight: false` (fallback job tombstones if file is missing)                                                                                                                                                               |
+| `src/server/jobs/scan-files.ts`                            | `scanFilesFallbackJob` (cron `*/5 * * * *`) — resubmits stalled/pending files via orchestrator; tombstones permanent `'not-found'`s, resets `scanRequestedAt` on transient failures                                                                                                     |
+| `src/pages/api/webhooks/run-jobs/[[...run]].ts`            | Registers `scanFilesFallbackJob`                                                                                                                                                                                                                                                        |
+| `src/server/api-routes/mod/clean-up.ts`                    | Admin endpoint; submits the full orchestrator workflow per file                                                                                                                                                                                                                         |
+| `src/server/jobs/retroactive-hash-blocking.ts`             | Imports `unpublishBlockedModel` from `model-file-scan.service.ts`                                                                                                                                                                                                                       |
+| `src/pages/api/testing/model-file-scan.ts`                 | Manual scan-tester for ad-hoc verification                                                                                                                                                                                                                                              |
 
 ### AIR String Construction
 
@@ -219,6 +219,36 @@ The legacy HTTP scanner accepted per-task gating (`['Hash', 'ParseMetadata']` on
 ### Hash Blocking
 
 `isModelHashBlocked()` framework is wired in `applyScanOutcome` (with pre-existing SHA256 capture in place) but the actual block + `unpublishBlockedModel()` call is **commented out**. This matches the pre-migration legacy behavior. Re-enabling is a separate product decision.
+
+### Training tags
+
+A LoRA's safetensors `__metadata__` often records the tags its training captions used, with counts. `modelParseMetadata` already returns that metadata and the callback stores it in `ModelFile.headerData`. `summarizeTrainingTags` (`apps/moderator/src/lib/training-tags.ts`) turns it into one tag-frequency summary per file. This section is its spec. The golden fixtures in `apps/moderator/src/lib/training-tags.fixtures/` (`{ description, input, expected }`) define the behaviour, and a port, such as one in the orchestrator's scanner, must pass the same files. The function only counts what the file says. It makes no judgement about which tags matter.
+
+**Input:** the metadata object (values as the file stores them, usually JSON strings), our stored `headerData` (where `ss_tag_frequency` is already an object), or the whole metadata as one JSON string.
+
+**Output:** `{ status, imageCount, datasets: [{ name, imageCount, tagCount }], tags: [{ tag, count }], distinctTags, truncated }`.
+
+**Rules**
+
+1. **Source.** Read `ss_tag_frequency`, which maps each dataset directory to `{ tag: count }`. If it is absent, read `ss_datasets`, a JSON array whose entries carry a `tag_frequency` of the same shape. A directory that appears in more than one entry (one image set trained at two resolutions) holds the same captions, so only its first appearance is read. Directory keys, and the tag keys inside each directory (which decides the tags kept at the 50,000 bound), are read in UTF-16 code-unit order of the raw key (C# `string.CompareOrdinal`; in Python sort by `k.encode('utf-16-be', 'surrogatepass')`), never in file order: Postgres JSONB and JS objects both reorder keys, so file order is not portable. Within `ss_datasets` the array order is kept and the keys of each entry's `tag_frequency` are sorted. If neither key exists, the status is `no-tag-keys`. When both are present, only `ss_tag_frequency` is read. How the counts are produced: see "Model Metadata" in [lora-training.md](lora-training.md).
+2. **Decoding.** A value may be an object, a JSON string, or a JSON string encoded twice. Decode at most twice. A key that is present but does not decode to the expected shape gives `parse-failed`, as does metadata that is not an object. Never throw.
+3. **Tags.** Each tag key is normalized by the pipeline in rule 7, matching kohya's own trimmed, lowercased counting. Drop the empty tag. Merge equal tags by summing their counts. Underscores are kept. A count is checked before its key is read: an entry whose count is not a non-negative safe integer (at most 2^53-1) is dropped whole, so its key never sets `truncated`. A sum past 2^53-1 is clamped to it. `__proto__` is an ordinary name.
+4. **Placeholder.** If a tag key decodes but yields no usable tag (for example `{"1_": {"": 1}}`, written by some trainers in place of real counts), the status is `placeholder`, never `ok` with no tags.
+5. **Order.** Tags are summed across datasets and sorted by count descending, then by tag ascending in UTF-16 code-unit order (so U+1F600 sorts before U+FF41). A count is the number of captions containing the tag in that dataset, before repeats. It says nothing about which tags occur together.
+6. **Datasets.** `name` is the directory key's last path segment, splitting on both `/` and `\` and skipping trailing separators, so `/data/2_other/` gives `2_other` (local paths are not passed on), at most 120 code points. `imageCount` comes from `ss_dataset_dirs[<dir>].img_count`, else null. `tagCount` is the dataset's distinct tags. The top-level `imageCount` is the sum, or null unless every dataset has one.
+7. **Text.** Lengths are counted in code points, so a cut never splits a character. A tag key goes through these steps, in this order:
+
+   1. Read only its first 1,000 code points; a longer key sets `truncated`.
+   2. Remove the unsafe characters: C0 and C1 controls (U+0000-U+001F, U+007F-U+009F), U+FEFF, and the bidi marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069). Replace a lone surrogate with U+FFFD.
+   3. Lowercase with the Unicode default full mapping, including the final-sigma rule, not a locale's: JS `toLowerCase` and Python `str.lower` do this; .NET `ToLowerInvariant` is a simple mapping and needs an explicit full one (U+0130 becomes `i` + U+0307, and a word-final Σ becomes ς).
+   4. Trim these characters from both ends: U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. Pass the set explicitly; language defaults differ.
+   5. Keep the first 200 code points; a cut sets `truncated`. Then trim again with the same set.
+
+   A dataset name takes the directory key's last path segment, then steps 1 (without setting `truncated`) and 2, then keeps 120 code points. It is not lowercased or trimmed.
+
+8. **Bounds.** At most 64 datasets and 50,000 distinct tags, taken in the key order of rule 1; tags are cut as in rule 7. Reading an `ss_datasets` array stops at the 65th distinct dataset. Hitting any bound, or clamping a sum, sets `truncated`.
+
+The metadata is supplied by the uploader. Rule 6 strips the path from a directory key only: a tag or directory name can still contain anything the uploader typed. A missing summary, or one with harmless-looking tags, does not show what a model was trained on.
 
 ---
 

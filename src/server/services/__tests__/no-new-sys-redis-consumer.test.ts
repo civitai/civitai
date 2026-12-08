@@ -100,6 +100,9 @@ const BASELINE: string[] = [
   'src/server/prom/ingestion-gauge-store.ts',
   'src/server/redis/crucible-elo.redis.ts',
   'src/server/redis/queues.ts',
+  // Service registration leases: durable state that cannot be rebuilt (a lost key would drop a
+  // live tenant from the registry), so they must not be evictable (decided by the operator 2026-12-05).
+  'src/server/registry-adapter/registrations.redis.ts',
   'src/server/routers/blocks.router.ts',
   'src/server/routers/buzz-withdrawal-request.router.ts',
   'src/server/routers/orchestrator.router.ts',
@@ -155,7 +158,6 @@ const BASELINE: string[] = [
   'src/server/services/nc-earnings-notice.service.ts',
   'src/server/services/notice-ledger.service.ts',
   'src/server/services/nsfwLevels.service.ts',
-  'src/server/services/orchestrator/comfy/comfy.utils.ts',
   'src/server/services/orchestrator/prompt-origin.ts',
   'src/server/services/orchestrator/promptAuditing.ts',
   'src/server/services/post-batch.service.ts',

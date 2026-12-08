@@ -23,19 +23,27 @@ type Answer struct {
 	// NotFound: the `[id]` body is the not-found answer, which Node sends with a 404.
 	NotFound bool
 	// Absent: a NotFound answer the public route may write as Node's 404 (Config.AnswerNotFound): the
-	// request is a public one (DetailRequest.Serving), the model statement returned no row, and the
-	// model's lag flag read clean (absentWhy). Every other NotFound answer (a statement row that
-	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
-	// sample) leaves it false, and the public route falls back.
+	// request is a public one (DetailRequest.Serving) and either the model statement returned no row
+	// and the model's lag flag read clean (absentWhy), or the statement returned a row that
+	// getModelsWithVersions then dropped with Config.IDAnswerRowsDropped on. Every other NotFound
+	// answer (a dropped row with that switch off, a set or unreadable lag flag, the switch off, a
+	// shadow sample) leaves it false, and the public route falls back.
 	Absent bool
 	// NotFoundWhy is why a NotFound answer is not Absent, a fixed word logged as the
 	// `v1-models-not-found` hand-back's detail: `rows-dropped` (the statement returned a row the
-	// transform dropped), `lag-flagged` / `lag-unread` (the model's lag flag set, or not read),
-	// `not-serving` (a shadow sample, or the switch off). "" for an Absent answer.
+	// transform dropped, Config.IDAnswerRowsDropped off), `lag-flagged` / `lag-unread` (the model's
+	// lag flag set, or not read), `not-serving` (a shadow sample, or the switch off). "" for an
+	// Absent answer.
 	NotFoundWhy string
 	// OwnUsername: a list answer for a viewer whose `username` filter is their own
 	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
 	OwnUsername bool
+	// TrainingDataOmitted: the body had a Training Data candidate while nothing vouched for this
+	// build's rules, and is answered with every Training Data file left out
+	// (Config.TrainingDataDriftOmit) instead of the `v1-models-training-data-drift` fallback. Not Node's
+	// answer while Node lists one of those files: the server counts it apart from served and never
+	// replays it for parity.
+	TrainingDataOmitted bool
 }
 
 // DetailRequest is one `GET /api/v1/models/[id]`.
@@ -57,6 +65,10 @@ type DetailRequest struct {
 	// them; read only when the body has a Training Data candidate. With neither
 	// vouching, a Training Data candidate falls back as drift.
 	Rules *TrainingDataRules
+	// HandBackOff: the public route answers this request's fallback with the hand-back-off 503 rather
+	// than handing it to the Node app (FEED_GO_HANDBACK_OFF, or the no-hand-back header). With
+	// Config.TrainingDataDriftOmit and Serving, a drift is then answered without Training Data files.
+	HandBackOff bool
 }
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
@@ -81,6 +93,8 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 		raw: RawInput{
 			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
+			// Files are named under the response's face, as the frozen `[id]` record names them.
+			FileShowSfwFace: req.RegionRestricted,
 		},
 		ignoreAddons: true,
 	})
@@ -92,6 +106,11 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 		switch {
 		case !req.Serving || !d.Config.AnswerNotFound:
 			ans.NotFoundWhy = "not-serving"
+		case res.statementRows != 0 && d.Config.IDAnswerRowsDropped:
+			// The deleted handler's `items.length === 0` 404 covers a dropped row as well: the drop
+			// (no model data, no version isCardVisibleVersion keeps) is decided by the same caches
+			// Node read, a data-cache miss gated by the model's lag flag as Node's lookup is.
+			ans.Absent = true
 		case res.statementRows != 0:
 			ans.NotFoundWhy = "rows-dropped"
 		default:
@@ -108,11 +127,13 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.withListableTrainingData(ctx, body, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
+	out, omitted, err := d.withListableTrainingData(ctx, body, listingRequest{
+		host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules, omitOnDrift: d.driftOmits(req.Serving, req.HandBackOff),
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &Answer{Body: out}, nil
+	return &Answer{Body: out, TrainingDataOmitted: omitted}, nil
 }
 
 // absentWhy reports whether a model the statement found no row for may be answered not found
@@ -142,9 +163,13 @@ type ListRequest struct {
 	Query, Path, Host string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13.
 	RegionRestricted bool
-	// TrainingDataSQL and Rules vouch for the listing, as on DetailRequest.
+	// RedHost: the request's board color (getRequestBoardDomainColor) is red (fileShowSfwFace).
+	RedHost bool
+	// TrainingDataSQL and Rules vouch for the listing, and HandBackOff decides a drift with
+	// Config.TrainingDataDriftOmit, as on DetailRequest.
 	TrainingDataSQL string
 	Rules           *TrainingDataRules
+	HandBackOff     bool
 	// Serving: a public request, not a shadow sample. A text query is answered serving only with
 	// Config.ServeQuery (FEED_GO_V1_MODELS_SERVE_QUERY); a sample is computed whenever a search
 	// backend is configured (the Node sampler sends one only with FEED_GO_SHADOW_V1_MODELS_QUERY).
@@ -333,7 +358,8 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
-		misses: d.misses(req.Serving),
+		misses:          d.misses(req.Serving),
+		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
@@ -341,45 +367,53 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	own.apply(&raw)
 	if text == nil {
-		shaped, cursor, err := d.listPage(ctx, req, in, raw, level, origin, nil)
+		shaped, cursor, omitted, err := d.listPage(ctx, req, in, raw, level, origin, nil)
 		if err != nil {
 			return nil, err
 		}
-		return listAnswer(in, shaped, cursor, origin, path), nil
+		ans := listAnswer(in, shaped, cursor, origin, path)
+		ans.TrainingDataOmitted = omitted
+		return ans, nil
 	}
 	shaped := []any{}
+	anyOmitted := false
 	for round := 1; ; round++ {
 		if len(text.ids) > 0 {
 			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
 			// id clause and its rows are discarded, so it is not sent here. Otherwise `ids:
 			// searchIds`, no cursor and no skip: the search's offset is the page.
 			raw.IDs, raw.Cursor = text.ids, ""
-			page, _, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
+			page, _, omitted, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
 			if err != nil {
 				return nil, err
 			}
 			shaped = append(shaped, page...)
+			anyOmitted = anyOmitted || omitted
 		}
 		cursor := text.cursor
 		if text, err = d.refill(ctx, in, level, text, len(shaped), round); err != nil {
 			return nil, err
 		}
 		if text == nil {
-			return listAnswer(in, shaped, cursor, origin, path), nil
+			ans := listAnswer(in, shaped, cursor, origin, path)
+			// Any round's page answered without Training Data marks the whole answer.
+			ans.TrainingDataOmitted = anyOmitted
+			return ans, nil
 		}
 	}
 }
 
 // listPage is one getModelsWithVersions read of raw, shaped (runModelSearch after its search). With
-// searchIDs, the items keep the search's order and the statement's cursor is dropped.
-func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) ([]any, string, error) {
+// searchIDs, the items keep the search's order and the statement's cursor is dropped. omitted: the
+// page was shaped with omitTrainingData (every Training Data file left out).
+func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw RawInput, level int, origin string, searchIDs []int) (_ []any, _ string, omitted bool, _ error) {
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw:         raw,
 		hidePrivate: hidePrivateModels(in, &raw),
 		ownScoped:   d.Config.ServeOwnUsername && ownUsername(req.Viewer, in.Username),
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	items := res.items
 	cursor := res.nextCursor
@@ -395,9 +429,11 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 	for _, it := range items {
 		versions = append(versions, it.versions...)
 	}
-	listing, err := d.trainingDataListing(ctx, versions, listingRequest{host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules})
+	listing, err := d.trainingDataListing(ctx, versions, listingRequest{
+		host: req.Host, sqlHash: req.TrainingDataSQL, rules: req.Rules, omitOnDrift: d.driftOmits(req.Serving, req.HandBackOff),
+	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	opts := shapeOptions{
 		level: level, downloadBase: origin, nsfwImagePassthrough: in.Nsfw && !req.RegionRestricted,
@@ -412,11 +448,11 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 	for _, it := range items {
 		o, err := shapeModel(it, opts)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		shaped = append(shaped, o)
 	}
-	return shaped, cursor, nil
+	return shaped, cursor, listing.omitted(), nil
 }
 
 // hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`

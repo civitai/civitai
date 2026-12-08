@@ -188,7 +188,9 @@ export function withSearchKeyPair(httpClient: SearchHttpClient, keys: SearchKeyP
   return async function keyedSearchHttpClient(url: string, init: RequestInit = {}) {
     const key = keys.key;
     try {
-      return await send(url, init, key);
+      const answer = await send(url, init, key);
+      keys.accepted(key);
+      return answer;
     } catch (error) {
       const refused = refusal(error);
       const retry = refused && keys.retryKey(key, refused.status, refused.code);

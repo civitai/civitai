@@ -30,6 +30,8 @@ const AIR_BLOB = /^urn:air:[^:]+:[^:]+:orchestrator:blob@([^\s?#]+)$/i;
 // Keys are opaque, but a path segment or a urn version never carries these.
 const BLOB_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+
+export const isBlobKey = (value: string) => BLOB_KEY.test(value);
 const MEDIA_PATH = /\.(jpe?g|png|webp|gif|avif|mp4|webm|mov)$/i;
 
 const CIVITAI_HOST = /(^|\.)civitai\.com$/;
@@ -89,7 +91,7 @@ export function refForSource(
   return { kind: 'external', role, stepName, host: url.host, url: `${url.origin}${url.pathname}` };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
 function walk(value: unknown, visit: (node: unknown) => void, depth = 0) {

@@ -78,7 +78,7 @@ func transformHit(hit any) (superjson.Object, error) {
 	out = set(out, "tags", ids)
 
 	images := []any{}
-	if raw, has := get(item, "images"); has && raw != nil {
+	if raw, has := get(item, "images"); has && !nullish(raw) {
 		list, ok := raw.([]any)
 		if !ok {
 			return nil, errHit
@@ -103,7 +103,7 @@ func transformHit(hit any) (superjson.Object, error) {
 // `id` (`tag?.id`).
 func oldImageTags(image superjson.Object) ([]any, error) {
 	raw, _ := get(image, "tags")
-	if raw == nil {
+	if nullish(raw) {
 		return []any{}, nil
 	}
 	list, ok := raw.([]any)
@@ -131,13 +131,20 @@ func oldImageTags(image superjson.Object) ([]any, error) {
 // isoLayout is Date#toISOString's form, the only date spelling read here.
 const isoLayout = "2006-01-02T15:04:05.000Z"
 
-// dateOf is `value ? new Date(value) : value` for one date member: a falsy value (null, "", 0, false)
-// as it is, an ISO instant written as toISOString writes it as that instant. Anything else is handed
+// dateOf is `value ? new Date(value) : value` for one date member: a falsy value (null, undefined, "",
+// 0, false) as it is, a Date (a cached record's) as it is, an ISO instant written as toISOString writes
+// it as that instant. Anything else is handed
 // back: JS Date parsing of other spellings is not modelled.
 func dateOf(v any) (any, error) {
 	switch t := v.(type) {
 	case nil:
 		return nil, nil
+	case superjson.Undefined:
+		// A cached record's member that is undefined (an absent one is assigned undefined above).
+		return t, nil
+	case time.Time:
+		// A cached record's Date (msgpackr's timestamp): `new Date(date)` is the same instant.
+		return t, nil
 	case bool:
 		if !t {
 			return false, nil
@@ -170,4 +177,13 @@ func flagValue(f float64) float64 {
 		return 0
 	}
 	return f
+}
+
+// nullish reports a value `?.` and `??` treat as absent: null or undefined.
+func nullish(v any) bool {
+	if v == nil {
+		return true
+	}
+	_, undef := v.(superjson.Undefined)
+	return undef
 }

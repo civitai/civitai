@@ -3,15 +3,71 @@
   "request": {
     "host": "red.example.test",
     "input": "{\"json\":{\"imageId\":5400}}",
-    "viewerId": 1401
+    "viewerId": 1401,
+    "moderator": false
   },
   "redis": {
-    "hosts": {}
+    "hosts": {},
+    "hiddenPrefs": {
+      "key": "packed:user:1401:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kA=="
+      }
+    }
   },
+  "blockedBy": [],
   "expect": {
     "level": 31,
     "domainLevels": 31,
+    "cap": 0,
     "statements": [
+      {
+        "name": "hostVisible",
+        "pool": "replica",
+        "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM \"CsamReportListedImage\" nl_li WHERE nl_li.\"imageIdNum\" = i.id)) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $2::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($3::\"ImageIngestionStatus\", $4::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $5::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $6\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $7\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $9) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $10\n\n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $11)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $12)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $13)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n      ))\n\n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $15) AND (\"p\".\"userId\" = $16 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $17)\n  )) AND (i.\"nsfwLevel\" != $18 OR i.\"userId\" = $19) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $20) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $21) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($22,$23)) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $24)) OR i.\"userId\" = $25) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $26) AND ((i.\"nsfwLevel\" & $27) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $28) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\")) AND (i.\"type\" != 'audio' OR i.\"userId\" = $29)\n  ",
+        "args": [
+          5400,
+          "Scanned",
+          "Blocked",
+          "NotFound",
+          "Error",
+          "Knights Vote",
+          "permanent",
+          "permanent",
+          1401,
+          1401,
+          1401,
+          1401,
+          1401,
+          1401,
+          1401,
+          1401,
+          1401,
+          32,
+          1401,
+          1401,
+          1401,
+          "csam",
+          "minor",
+          4,
+          1401,
+          1401,
+          60,
+          1401,
+          1401
+        ],
+        "rows": [
+          {
+            "id": 5400,
+            "userId": 640,
+            "nsfwLevel": 8,
+            "postId": 7400,
+            "ingestion": "Scanned",
+            "blockedFor": null,
+            "visibleSignedOut": null
+          }
+        ]
+      },
       {
         "name": "target",
         "pool": "primary",

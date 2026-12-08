@@ -7,7 +7,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
-import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
+import {
+  minorFlagHeldOnLiftSql,
+  ownerSelfFlagHeldSql,
+} from '@civitai/shared/minor-review-activity';
 import { getUsageLimitDef } from '~/shared/constants/usage-limits';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
@@ -475,28 +478,45 @@ describe('the cooldown after a moderator ruling, by door', () => {
 // unblock writes, so a drift in how it splits the minor queue's rows off must fail here.
 describe('an unblock out of the minor queue, end to end', () => {
   const OTHER_QUEUE_IMAGE = 2;
-  // Only the unblock's own UPDATE, its CSAM re-read and its ModActivity rows reach the database:
-  // the follow-up effects read tables this schema lacks and are covered elsewhere.
-  const unblock = async (ids: number[], removeMinorFlag?: boolean) => {
+  // Only the unblock's own UPDATE, its CSAM re-read, its ModActivity rows and its rescan of an
+  // unrated image reach the database: the other follow-ups read tables this schema lacks.
+  beforeAll(() =>
+    holder.db.exec(`
+      ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "scanJobs" jsonb;
+      CREATE TABLE IF NOT EXISTS "TagsOnImageDetails" ("imageId" int);
+      DO $$ BEGIN CREATE DOMAIN "JobQueueType" AS text;
+        EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      CREATE TABLE IF NOT EXISTS "JobQueue" (type text, "entityType" "EntityType", "entityId" int);
+    `)
+  );
+  // As /api/mod/restore-images calls it: the moderator for the minor ruling only.
+  const unblock = async (
+    ids: number[],
+    removeMinorFlag?: boolean,
+    executes = /INSERT INTO "(ModActivity|JobQueue)"/
+  ) => {
     const raw = pgliteRaw(holder.db);
     const sql = (strings: TemplateStringsArray) => strings.join('');
     dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      /UPDATE "Image" SET|SELECT id FROM "Image"/.test(sql(s))
+      /UPDATE "Image" (i\s+)?SET|SELECT id FROM "Image"/.test(sql(s))
         ? raw.queryRaw(s, ...v)
         : Promise.resolve([])) as never);
     dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      sql(s).includes('INSERT INTO "ModActivity"')
-        ? raw.executeRaw(s, ...v)
-        : Promise.resolve(0)) as never);
+      executes.test(sql(s)) ? raw.executeRaw(s, ...v) : Promise.resolve(0)) as never);
     try {
-      await handleUnblockImages({ ids, moderatorId: 5, csamReview: false, removeMinorFlag });
+      await handleUnblockImages({
+        ids,
+        minorRulingModeratorId: 5,
+        csamReview: false,
+        removeMinorFlag,
+      });
     } finally {
       dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
       dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
     }
   };
 
-  it('logs a minor-queue restore as a ruling, a restore from another queue plainly, and the owner then waits', async () => {
+  it('logs a minor-queue restore as a ruling, a restore from another queue not at all, and the owner then waits', async () => {
     await holder.db.exec(`
       DELETE FROM "Image"; DELETE FROM "ModActivity";
       INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
@@ -527,11 +547,11 @@ describe('an unblock out of the minor queue, end to end', () => {
       activity: string;
       details: unknown;
     }>(
-      `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId"`
+      `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId", activity`
     );
     expect(rows).toEqual([
+      { entityId: IMAGE, activity: 'minorQueueAccept', details: { minor: true } },
       { entityId: IMAGE, activity: 'review', details: { queue: 'minor' } },
-      { entityId: OTHER_QUEUE_IMAGE, activity: 'review', details: null },
     ]);
     expect(await image()).toEqual({ minor: true, needsReview: null });
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
@@ -563,6 +583,155 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
     await unblock([IMAGE], true);
     expect(await image()).toEqual({ minor: false, needsReview: null });
+    // The clear releases the owner's flag, as Mod Studio's does: once a model sync sets `minor`
+    // again, neither a model lift nor a plain unblock reads the owner's flag as standing.
+    expect((await log()).find((row) => row.activity === 'clearMinor')).toMatchObject({
+      userId: 5,
+      details: { minor: false },
+    });
+    await holder.db.exec(`UPDATE "Image" SET minor = TRUE WHERE id = ${IMAGE}`);
+    const { rows } = await holder.db.query<{ owner: boolean; lift: boolean }>(
+      `SELECT ${ownerSelfFlagHeldSql('i')} AS owner, ${minorFlagHeldOnLiftSql('i')} AS lift
+       FROM "Image" i WHERE id = ${IMAGE}`
+    );
+    expect(rows[0]).toEqual({ owner: false, lift: false });
+  });
+
+  const unblockMinorQueue = async (cols: { nsfwLevel: number; minor: boolean }) => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity"; DELETE FROM "JobQueue";
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, ${cols.nsfwLevel}, ${cols.minor}, 'minor');
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        id: IMAGE,
+        userId: OWNER,
+        pHash: null,
+        postId: null,
+        blockedFor: null,
+        needsReview: 'minor',
+        ...cols,
+      },
+    ] as never);
+  };
+
+  it('logs a kept ruling, not a clear, when the flag was off and the restore leaves it off', async () => {
+    await unblockMinorQueue({ nsfwLevel: 1, minor: false });
+    await unblock([IMAGE], true);
+    expect(await image()).toEqual({ minor: false, needsReview: null });
+    expect((await log()).map(({ activity, details }) => ({ activity, details }))).toEqual([
+      { activity: 'review', details: { queue: 'minor' } },
+      { activity: 'minorQueueAccept', details: { minor: false } },
+    ]);
+  });
+
+  // The restore's own review row is written with its UPDATE, before the rescan reads the log: it
+  // must not read as an earlier moderator review, or an untagged image stays unrated forever.
+  it('still sends an untagged image it restores to the scanner', async () => {
+    await unblockMinorQueue({ nsfwLevel: 0, minor: true });
+    await unblock([IMAGE]);
+    const { rows } = await holder.db.query<{ ingestion: string; queued: boolean }>(
+      `SELECT ingestion, EXISTS (SELECT 1 FROM "JobQueue" WHERE "entityId" = ${IMAGE}) AS queued
+       FROM "Image" WHERE id = ${IMAGE}`
+    );
+    expect(rows[0]).toEqual({ ingestion: 'Rescan', queued: true });
+  });
+
+  // A review row licenses retracting a later block that inherits an old purge-queue row's clock
+  // (remove-blocked-images), so the restore drops that row in the statement that writes the review.
+  // `unblock` does not route the follow-up drop to the database, so only the in-statement one passes.
+  it('drops the purge-queue row with the review row, not after it', async () => {
+    await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+    await holder.db.exec(`INSERT INTO "JobQueue" (type, "entityType", "entityId")
+      VALUES ('BlockedImageDelete', 'Image', ${IMAGE})`);
+    await unblock([IMAGE]);
+    expect(
+      (await holder.db.query(`SELECT type FROM "JobQueue" WHERE "entityId" = ${IMAGE}`)).rows
+    ).toEqual([]);
+  });
+
+  // The in-statement drop is keyed on the review rows, which only restored rows get. Keyed on the
+  // input ids or on every written row, it would drop the purge-queue row of an image the restore
+  // keeps blocked. Only ModActivity inserts reach the database here, so the follow-up that re-queues
+  // a kept row cannot put it back and hide that.
+  it('keeps the purge-queue row of an image the restore leaves blocked', async () => {
+    const KEPT_IMAGE = 3;
+    const DELETED_OWNER = 101;
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity"; DELETE FROM "JobQueue";
+      INSERT INTO "User" (id, "deletedAt") VALUES (${DELETED_OWNER}, now()) ON CONFLICT (id) DO NOTHING;
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 1, true, 'minor'),
+        (${KEPT_IMAGE}, 'https://example.com/c.jpeg', ${DELETED_OWNER}, 1, true, 'minor');
+      INSERT INTO "JobQueue" (type, "entityType", "entityId")
+      VALUES ('BlockedImageDelete', 'Image', ${IMAGE}), ('BlockedImageDelete', 'Image', ${KEPT_IMAGE});
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue(
+      (
+        [
+          [IMAGE, OWNER],
+          [KEPT_IMAGE, DELETED_OWNER],
+        ] as const
+      ).map(([id, userId]) => ({
+        id,
+        userId,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'minor',
+      })) as never
+    );
+
+    await unblock([IMAGE, KEPT_IMAGE], undefined, /INSERT INTO "ModActivity"/);
+
+    expect(
+      (await holder.db.query(`SELECT "entityId" FROM "JobQueue" ORDER BY "entityId"`)).rows
+    ).toEqual([{ entityId: KEPT_IMAGE }]);
+  });
+
+  it('does not rescan an untagged image a moderator reviewed before (control)', async () => {
+    await unblockMinorQueue({ nsfwLevel: 0, minor: true });
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
+      VALUES (7, 'image', 'review', ${IMAGE})`);
+    await unblock([IMAGE]);
+    expect(
+      (await holder.db.query(`SELECT ingestion FROM "Image" WHERE id = ${IMAGE}`)).rows[0]
+    ).toEqual({ ingestion: 'Scanned' });
+  });
+
+  // Decision: the restore and its minor-queue ruling row commit together, like the toggle below. A
+  // ruling row landing after an owner's newer flag would start a cooldown, and keep the flag through
+  // a model lift, on a flag no moderator saw. Do not move the row back to a write after the restore.
+  it('leaves the image in the minor queue when its ruling row cannot be written', async () => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity";
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 1, true, 'minor');
+      CREATE OR REPLACE FUNCTION refuse_mod_activity() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'mod activity refused'; END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER refuse_mod_activity BEFORE INSERT ON "ModActivity"
+        FOR EACH ROW EXECUTE FUNCTION refuse_mod_activity();
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        id: IMAGE,
+        userId: OWNER,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'minor',
+      },
+    ] as never);
+    try {
+      await expect(unblock([IMAGE])).rejects.toThrow('mod activity refused');
+    } finally {
+      await holder.db.exec(`DROP TRIGGER IF EXISTS refuse_mod_activity ON "ModActivity";`);
+    }
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
+    expect(await log()).toEqual([]);
   });
 });
 
@@ -627,9 +796,10 @@ describe("a moderator's minor toggle writes the flag and its ruling together", (
   });
 });
 
-// Mod Studio clears a flag through /api/mod/update-image-flag, then writes this row itself
-// (apps/moderator setImageFlag): the moderator as userId, `minor:false`, no details. That row must
-// release an owner's flag; the cooldown half is "a moderator's own minor:false" above.
+// Mod Studio clears a flag through /api/mod/update-image-flag, which writes this row with the flag
+// (or Mod Studio writes it itself against an older main app): the moderator as userId, `minor:false`,
+// no details. That row must release an owner's flag; the cooldown half is "a moderator's own
+// minor:false" above.
 describe("Mod Studio's minor:false row", () => {
   const held = async () =>
     (

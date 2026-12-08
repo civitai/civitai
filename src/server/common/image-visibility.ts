@@ -1,7 +1,7 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import { Prisma } from '@prisma/client';
-import { BlockedReason, NsfwLevel } from '~/server/common/enums';
+import { NsfwLevel } from '~/server/common/enums';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import {
   IMAGE_RESCAN_RETRY_LIMIT,
@@ -197,7 +197,9 @@ export const scanKeepsByMarkerSql = (alias = 'i') => {
 export const scanKeepsRowSql = (alias = 'i') => {
   const t = Prisma.raw(`"${alias}"`);
   return Prisma.sql`COALESCE(
-    (${t}."blockedFor" IS NOT NULL AND ${t}."blockedFor" <> ${BlockedReason.AiNotVerified})
+    (${t}."blockedFor" IS NOT NULL AND ${t}."blockedFor" NOT IN (${Prisma.join(
+    OWNER_MEDIA_EXEMPT_BLOCKS
+  )}))
     OR ${scanKeepsByMarkerSql(alias)},
     false
   )`;
@@ -615,6 +617,27 @@ export function withServableImage<
   return { ...row, [key]: image && isImageServable(image, viewerId, options) ? image : null };
 }
 
+/**
+ * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`, which
+ * only its uploader keeps (with the owner view). A dropped cover is `undefined`, not null, so saving
+ * the editor leaves it set instead of clearing it.
+ */
+export const moderatorEditorCover = <T extends Pick<RestrictableImage, 'userId' | 'needsReview'>>(
+  image: T | null,
+  viewer: EditorViewer
+) =>
+  image &&
+  !isClearOfReviewHold(
+    image,
+    viewer.userId,
+    servableView({ asOwner: viewer.asOwner, asModerator: true })
+  )
+    ? undefined
+    : image;
+
+/** The moderator reading an editor, and whether the request carries their owner view. */
+export type EditorViewer = { userId: number; asOwner: boolean };
+
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */
 export const imageRestrictedSql = (options: RestrictedImageOptions = {}) =>
   Prisma.sql`${imageNotRestrictedSql(options)} IS NOT TRUE`;
@@ -911,7 +934,7 @@ export const unblockedMetadataSql = liftedUnderGraceSql(
 export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
   WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
   WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
-    AND "blockedFor" IS NOT NULL AND "blockedFor" <> ${BlockedReason.AiNotVerified}
+    AND "blockedFor" IS NOT NULL AND "blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
     AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}
     THEN "ingestion"
   ELSE ${ImageIngestionStatus.Error}::"ImageIngestionStatus"

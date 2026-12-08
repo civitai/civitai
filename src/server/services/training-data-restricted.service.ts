@@ -119,13 +119,13 @@ export function trainingDataListingSql(candidates: number[]): Prisma.Sql {
 
 /**
  * The version of `trainingDataListing`'s JS decision (its whole body, between the feed-go-rules
- * markers, src/shared/utils/training-data-visibility.ts, and the values of sfwBrowsingLevelsFlag and
- * ScanResultCode.Success it reads). feed-go mirrors it (TrainingDataRulesVersion in
- * apps/feed-go/internal/v1models/trainingdata.go) and lists Training Data files only for a Node
- * sending the same version. feed-go-training-data-listing.parity.test.ts hashes that source and fails
+ * markers, src/shared/utils/training-data-visibility.ts, the source of isAboveSfwLevel, and the
+ * values of sfwBrowsingLevelsFlag and ScanResultCode.Success it reads). feed-go mirrors it
+ * (TrainingDataRulesVersion in apps/feed-go/internal/v1models/trainingdata.go) and lists Training
+ * Data files only for a Node sending the same version. feed-go-training-data-listing.parity.test.ts hashes that source and fails
  * until this is bumped (in both places) whenever it changes.
  */
-export const TRAINING_DATA_LISTING_RULES_VERSION = 2;
+export const TRAINING_DATA_LISTING_RULES_VERSION = 3;
 
 let listingSqlSha256: string | undefined;
 /**

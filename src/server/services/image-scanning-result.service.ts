@@ -30,7 +30,11 @@ import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
-import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
+import {
+  extractedNoFrames,
+  framesOfType,
+  isFrameRepeatOf,
+} from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -138,8 +142,14 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   if (single) return { ...readScan(single as ImageScanningOutput, workflowId), perceptualHash };
 
   const frames = framesOfType(steps, 'imageScanning') as RawStep[];
-  if (!frames.length || !frames.every((frame) => frame.output))
+  if (!frames.length || !frames.every((frame) => frame.output)) {
+    // "Unscannable" classifies permanent, so the video is not resubmitted to extract nothing again.
+    if (extractedNoFrames(steps))
+      throw new Error(
+        `Unscannable video: ${workflowId}. Every frame extraction returned no frames`
+      );
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
+  }
 
   return {
     ...combineFrames(

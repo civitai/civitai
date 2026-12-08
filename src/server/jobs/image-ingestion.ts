@@ -21,6 +21,8 @@ import {
   getImageScanRetryDelayMinutes,
   getImageScanRetryLimit,
   IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
+  ImageScanFailureClass,
+  SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
 import { decreaseDate } from '~/utils/date-helpers';
@@ -426,11 +428,34 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     `;
   }
 
+  // An Error row the queue gives up on records why, unless it already has a record of its own.
+  const staleIdSet = new Set(staleIds);
+  const givenUpIds = images
+    .filter((img) => img.ingestion === 'Error' && staleIdSet.has(img.id))
+    .map((img) => img.id);
+  if (givenUpIds.length > 0) {
+    const noResult = JSON.stringify({
+      failureType: 'no-result',
+      reason: SCAN_NO_RESULT_REASON,
+      failureClass: ImageScanFailureClass.Unknown,
+      at: now.toISOString(),
+    });
+    await dbWrite.$executeRaw`
+      UPDATE "Image"
+      SET "scanJobs" = COALESCE("scanJobs", '{}')
+        || jsonb_build_object('error', ${noResult}::jsonb)
+        || ${keepPermanentScanFailureSql()}
+      WHERE id = ANY(${givenUpIds})
+        AND ingestion = 'Error'::"ImageIngestionStatus"
+        AND NOT COALESCE("scanJobs" ? 'error', FALSE)
+        AND NOT COALESCE("scanJobs" ? 'lastFailure', FALSE)
+    `;
+  }
+
   // A still-`Rescan` image that's now stale has exhausted its retry cap without
   // the scan ever returning. Terminalize it to `Error` so it stops reading as
   // in-flight system-wide — otherwise article scan-status keeps it in the
   // pending bucket and the panel polls a never-settling row forever.
-  const staleIdSet = new Set(staleIds);
   const exhaustedRescanIds = images
     .filter((img) => img.ingestion === 'Rescan' && staleIdSet.has(img.id))
     .map((img) => img.id);

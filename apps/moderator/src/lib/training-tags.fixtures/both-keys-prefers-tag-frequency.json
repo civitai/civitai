@@ -1,0 +1,26 @@
+{
+  "description": "both keys present: ss_tag_frequency is read, ss_datasets ignored",
+  "input": {
+    "ss_tag_frequency": "{\"a\": {\"red apple\": 1}}",
+    "ss_datasets": "[{\"tag_frequency\": {\"a\": {\"other tag\": 9}}}]"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "a",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "red apple",
+        "count": 1
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

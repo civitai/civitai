@@ -2,34 +2,50 @@ import { Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
-import { IconTree } from '@tabler/icons-react';
 import { useEffect } from 'react';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import { SpotlightGlow, SpotlightSurface } from '~/components/SpotlightCard/SpotlightBorderCard';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
+import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useNow } from './tree-farm.data';
+import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
+import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 
-export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
+export function TreeFarmLineSection({
+  trees,
+  ornamentScale,
+}: {
+  trees: TreeFarmTree[];
+  ornamentScale: TreeOrnamentScale | undefined;
+}) {
+  const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const now = useNow(trees.some((t) => t.status === 'full'));
   useRefreshAfterHang(trees);
-  const mark = useTreeFarmImagesStore((s) => s.mark);
+  const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
+  useEffect(() => setOrnamentScale(ornamentScale), [ornamentScale, setOrnamentScale]);
   return (
-    <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
+    <section
+      ref={surfaceRef}
+      id="the-line"
+      className="flex scroll-mt-20 flex-col gap-4"
+      aria-label="The line"
+    >
       <EventSectionHeading
-        icon={IconTree}
-        color="green"
+        icon={IconTreeFarmPine}
+        color="yellow"
         title="The line"
-        subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
+        subtitle="20 ornaments per tree. A full tree ships to the feed."
       />
       <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
@@ -46,20 +62,20 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
   const seconds = secondsUntil(tree.shipsAt, now);
   const full = tree.status === 'full';
   return (
-    <div
+    <SpotlightSurface
       id={treeElementId(tree)}
       className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}
     >
-      <div className="relative">
+      <div className={styles.treeImage}>
         <TreeFarmTreeImage
           tree={tree}
           width={450}
-          alt={`Tree ${tree.slot + 1}`}
-          className="block h-auto w-full rounded-xl"
+          alt={`Tree ${tree.number}`}
+          className="block h-auto w-full rounded-[inherit]"
         />
-        <ImageStickerOverlay imageId={tree.imageId} alwaysShow />
+        <ImageStickerOverlay imageId={tree.imageId} alwaysShow revealOnce compactChrome />
         {full && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-[inherit] bg-black/60">
             <IconTruckDelivery size={32} />
             <Text fw={800}>Shipping {seconds != null ? formatCountdown(seconds) : ''}</Text>
           </div>
@@ -68,15 +84,22 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
       <div>
         <div className="mb-1 flex items-baseline justify-between">
           <Text size="sm" fw={700}>
-            Tree {tree.slot + 1}
+            Tree {tree.number}
           </Text>
           <Text size="sm" fw={800} aria-label={`${tree.ornaments} of ${TREE_CAPACITY} ornaments`}>
-            {tree.ornaments}/{TREE_CAPACITY}
+            {tree.ornaments} / {TREE_CAPACITY}
           </Text>
         </div>
-        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.slot + 1} fill`} />
+        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.number} fill`} />
       </div>
       <TreeFarmOrnamentTray tree={tree} />
-    </div>
+      <SpotlightGlow
+        color="rgb(255 255 255 / 0.1)"
+        size={360}
+        fade={45}
+        duration={300}
+        className="inset-0 rounded-[inherit]"
+      />
+    </SpotlightSurface>
   );
 }

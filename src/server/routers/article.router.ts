@@ -64,6 +64,8 @@ import { dbRead } from '~/server/db/client';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { articleRegionGate, articleRegionReaderOf } from '~/server/utils/article-region';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { getCaller } from '~/server/routers/remix-app.router';
 import {
   keepArticleReframe,
@@ -101,8 +103,8 @@ export const articleRouter = router({
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .input(getInfiniteArticlesSchema)
-    .query(({ input, ctx }) =>
-      getArticles({
+    .query(async ({ input, ctx }) => {
+      const result = await getArticles({
         ...input,
         sessionUser: ctx?.user,
         asModerator: actsAsModerator(ctx),
@@ -110,12 +112,37 @@ export const articleRouter = router({
         include: ['cosmetics'],
         // Uncached per viewer, so a flagged viewer may see decorations before launch.
         eventDecorationViewer: eventViewerOf(ctx),
-      })
-    ),
+      });
+      const withheld = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
+      if (!withheld) return result;
+      return {
+        ...result,
+        items: result.items.map((item) =>
+          item.coverImage
+            ? { ...item, coverImage: withoutImageMetaIf(true, item.coverImage) }
+            : item
+        ),
+      };
+    }),
   getCivitaiNews: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .use(edgeCacheIt({ ttl: CacheTTL.sm }))
-    .query(() => getCivitaiNews()),
+    // No cover `meta` (prompt, settings) for anyone: the newsroom renders only the cover image,
+    // and this answer is edge-cached for every caller (civitai/civitai#11617).
+    .query(async () => {
+      const news = await getCivitaiNews();
+      return {
+        ...news,
+        articles: news.articles.map((article) =>
+          article.coverImage
+            ? { ...article, coverImage: withoutImageMetaIf(true, article.coverImage) }
+            : article
+        ),
+      };
+    }),
   // `tag.getAll` hides adminOnly tags from non-admins; the feed's chip row needs this one's id.
   getOfficialTag: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
@@ -156,7 +183,16 @@ export const articleRouter = router({
       const gate = articleRegionGate(article, articleRegionReaderOf(ctx));
       if (gate.withheld) throw throwNotFoundError(`No article with id ${input.id}`);
       if (gate.regionDependent) keepAnswerOutOfEdgeCache(ctx);
-      return { ...article, eventDecoration: eventDecorations[article.id] ?? null };
+      const withheld = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
+      return {
+        ...article,
+        coverImage: article.coverImage && withoutImageMetaIf(withheld, article.coverImage),
+        bannerImage: article.bannerImage && withoutImageMetaIf(withheld, article.bannerImage),
+        eventDecoration: eventDecorations[article.id] ?? null,
+      };
     }),
   // Deliberately narrower than `getScanStatus`, which is owner/moderator-facing and returns
   // per-image blocked/error detail. This answers only "come back in a minute" for a viewer

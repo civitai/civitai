@@ -376,6 +376,7 @@ export const createBounty = async ({
         entityType: 'Bounty',
         files,
         ownRights: !!ownRights,
+        userId,
       });
     }
 
@@ -791,6 +792,7 @@ export const updateBountyById = async ({
           entityType: 'Bounty',
           files,
           ownRights: !!ownRights,
+          userId,
         });
       }
 

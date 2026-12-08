@@ -25,10 +25,10 @@ import {
   type ModelTensorAnalysis,
   type ModelTensorDisplayGroup,
   type ModelTensorInfo,
+  type ModelTensorSummary,
 } from '~/utils/model-tensor-metadata';
 
 type FileType = ModelById['modelVersions'][number]['files'][number];
-type TensorSummary = Omit<ModelTensorAnalysis, 'tensors'>;
 
 type Props = {
   files: FileType[];
@@ -158,7 +158,7 @@ export function ModelTensorMetadata({ files, userPreferences, enabled, selectedF
 function VramSegmentedBadge({
   vramEstimate,
 }: {
-  vramEstimate: NonNullable<TensorSummary['vramEstimate']>;
+  vramEstimate: NonNullable<ModelTensorSummary['vramEstimate']>;
 }) {
   const hasRecommended = typeof vramEstimate.recommendedVramBytes === 'number';
   const dividerColor = 'color-mix(in srgb, var(--mantine-color-blue-light-color) 25%, transparent)';
@@ -382,7 +382,7 @@ async function fetchTensorSummary(fileId: number) {
     throw new Error(body?.error ?? 'Failed to load tensor metadata');
   }
 
-  return (await response.json()) as TensorSummary;
+  return (await response.json()) as ModelTensorSummary;
 }
 
 async function fetchTensorMetadata(fileId: number) {

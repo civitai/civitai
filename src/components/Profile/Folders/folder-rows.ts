@@ -40,6 +40,11 @@ export function folderAddBatches(collectionId: number, added: FolderItemRef[]) {
   );
 }
 
+/** `removeFromCollection` calls for many ids of one type, chunked to the schema's cap. */
+export function removeBatches(collectionId: number, type: CollectionType, ids: number[]) {
+  return chunk(ids, BULK_SAVE_MAX_ITEMS).map((itemIds) => ({ collectionId, itemIds, type }));
+}
+
 const idField = {
   Image: 'imageId',
   Model: 'modelId',

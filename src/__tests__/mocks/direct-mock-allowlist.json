@@ -628,7 +628,6 @@
     "src/server/utils/__tests__/public-endpoint-maxage.test.ts",
     "src/server/utils/__tests__/rate-limiting.test.ts",
     "src/server/utils/__tests__/subscription.utils.test.ts",
-    "src/server/utils/__tests__/tensor-metadata-cache-split.test.ts",
     "src/test-utils/__tests__/pgDbMock.parity.test.ts",
     "src/tests/api/admin/referrals-guard-precedence.test.ts",
     "src/tests/api/apps/dev-tunnel-authz.test.ts",

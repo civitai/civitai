@@ -1303,6 +1303,26 @@ describe('createImageIngestionRequest video frame sampling', () => {
   });
 });
 
+describe('videoFrameSampling for a clip shorter than one second', () => {
+  it('keeps the usual first pass and adds one fast enough to catch a frame', () => {
+    const { first, spreadRates } = videoFrameSampling(0.4);
+    expect(first).toEqual(videoFrameSampling(30).first);
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
+  });
+
+  it('adds the fast pass when a longer reported length also adds coverage', () => {
+    const { first, spreadRates } = videoFrameSampling(0.4, 300);
+    expect(first).toEqual(videoFrameSampling(50, 300).first);
+    expect(spreadRates).toEqual(expect.arrayContaining(videoFrameSampling(50, 300).spreadRates));
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
+  });
+
+  it('adds no fast pass from one second up', () => {
+    expect(videoFrameSampling(1).spreadRates).toEqual([]);
+    expect(videoFrameSampling(30).spreadRates).toEqual([]);
+  });
+});
+
 describe('videoFrameSampling scan floor', () => {
   // The floor stays put when the upload cap moves. Pinning the cap keeps the two different, so a
   // floor read from the cap would change the spacing and fail.

@@ -7,11 +7,11 @@ import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
-import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
 export function ImageMeta({ imageId }: { imageId: number }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data } = useImageGenerationData(imageId);
   const { meta, onSite, process } = data ?? {};
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
 
@@ -175,7 +175,7 @@ export function ImageMeta({ imageId }: { imageId: number }) {
 }
 
 /**
- * A song's generation data: its style prompt and the settings that tell it apart. Lyrics show in
+ * A song's generation data: its style or prompt and the settings that tell it apart. Lyrics show in
  * the player, and the generator's duration is a cap rather than the song's length, so neither is
  * listed; nor are the workflow and ecosystem keys, which the model name already says.
  */
@@ -189,7 +189,13 @@ export function SongMeta({
   onSite?: boolean;
 }) {
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
-  const style = typeof meta.musicDescription === 'string' ? meta.musicDescription : undefined;
+  // A style comes with written lyrics; a song made from a single prompt has the prompt instead.
+  const [promptLabel, promptText] =
+    typeof meta.musicDescription === 'string'
+      ? ['Style', meta.musicDescription]
+      : typeof meta.prompt === 'string'
+      ? ['Prompt', meta.prompt]
+      : ['Style', undefined];
   const details = [
     {
       label: 'Model',
@@ -214,7 +220,7 @@ export function SongMeta({
       <div className="flex flex-col">
         <div className="flex items-center justify-between">
           <div className="flex flex-wrap items-center gap-1">
-            <Text className="text-lg font-semibold">Style</Text>
+            <Text className="text-lg font-semibold">{promptLabel}</Text>
             <Badge size="xs" radius="sm">
               {typeof meta.software === 'string'
                 ? meta.software
@@ -224,10 +230,10 @@ export function SongMeta({
             </Badge>
           </div>
           <div className="flex items-center gap-1">
-            {style && (
-              <CopyButton value={style}>
+            {promptText && (
+              <CopyButton value={promptText}>
                 {({ copy, copied, Icon, color }) => (
-                  <Tooltip label={copied ? 'Copied' : 'Copy style'}>
+                  <Tooltip label={copied ? 'Copied' : `Copy ${promptLabel.toLowerCase()}`}>
                     <LegacyActionIcon onClick={copy} color={color}>
                       <Icon size={16} />
                     </LegacyActionIcon>
@@ -242,9 +248,9 @@ export function SongMeta({
             </Tooltip>
           </div>
         </div>
-        {style ? (
+        {promptText ? (
           <LineClamp c="dimmed" className="text-sm">
-            {style}
+            {promptText}
           </LineClamp>
         ) : (
           <Text c="dimmed" className="text-sm">

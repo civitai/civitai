@@ -244,7 +244,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
 
   it('pushes a hang placed through createStickerPlacement to the line, once', async () => {
     const imageId = await treeWith(0, 0);
-    const sent = vi.fn<(url: string) => Promise<Response>>(
+    const sent = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async () => new Response(null, { status: 200 })
     );
     vi.stubGlobal('fetch', sent);
@@ -260,11 +260,15 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
       // The same ornament again today is refused, and a refused hang pushes nothing.
       await expect(place()).rejects.toThrow("You've already hung that ornament today");
 
-      await vi.waitFor(() => expect(sent).toHaveBeenCalled());
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Hangs go out once per window: wait past it. Both hangs fall in one window, so a pushed
+      // refusal would show as a second hang in the batch, not as a second send.
+      await vi.waitFor(() => expect(sent).toHaveBeenCalled(), { timeout: 5_000 });
       expect(sent.mock.calls.map(([url]) => url)).toEqual([
         expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmHung}$`)),
       ]);
+      const body = JSON.parse(String(sent.mock.calls[0][1]?.body));
+      expect(body).not.toHaveProperty('hangs');
+      expect(body.placement.placerId).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -289,9 +293,11 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     const loadedIn = `status = 'full', "postId" = ${imageId}, "fullAt" = now() - interval '5 minutes'`;
     await sql.query(`UPDATE "EventTree" SET ${loadedIn}`);
 
-    await shipDueTrees();
+    const [{ id }] = (await sql.query(`SELECT id FROM "EventTree"`)).rows;
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: [id] });
     await sql.query(`UPDATE "EventTree" SET ${loadedIn}, slot = 0`);
-    await shipDueTrees();
+    // Shipped again but not published: viewers must re-read the shipped list, not add the tree.
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: null });
 
     expect(afterPostPublish).toHaveBeenCalledTimes(1);
     expect(await count(`SELECT count(*) AS n FROM "CollectionItem"`)).toBe(1);

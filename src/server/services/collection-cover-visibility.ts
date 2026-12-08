@@ -16,6 +16,7 @@ import { heldGalleryImageSql } from '~/server/utils/held-gallery-level.sql';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { notServerCopySql } from '~/server/services/creator-service-review-image-sql';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /**
  * Scanned, rated, not awaiting review, not removed or a ToS violation, allowed by its base model:
@@ -330,6 +331,27 @@ export async function getModelWithheldImageIds(
     WHERE i.id IN (${Prisma.join(ids)}) AND NOT ${withinItsModelSql}
   `;
   return new Set(rows.map((row) => Number(row.id)));
+}
+
+/**
+ * For covers every viewer is sent alike (no owner or moderator exception): returns a picker that
+ * keeps a cover among `covers` passing `servableImageSql`, stripped as `imageForViewer` strips it
+ * for a non-moderator, and gives null for any other.
+ */
+export async function strangerCoverPicker(
+  covers: ({ id: number } | null | undefined)[],
+  db: Pick<typeof dbRead, '$queryRaw'> = dbRead
+) {
+  const ids = [...new Set(covers.flatMap((cover) => (cover ? [cover.id] : [])))];
+  const rows = ids.length
+    ? await db.$queryRaw<{ id: number }[]>`
+        SELECT i.id FROM "Image" i WHERE i.id IN (${Prisma.join(ids)}) AND ${servableImageSql}
+      `
+    : [];
+  const servable = new Set(rows.map((row) => Number(row.id)));
+  return <T extends Parameters<typeof imageForViewer>[0] & { id: number }>(
+    image: T | null | undefined
+  ) => (image && servable.has(image.id) ? imageForViewer(image, false) : null);
 }
 
 type CoverViewer = { id?: number; isModerator?: boolean } | undefined | null;

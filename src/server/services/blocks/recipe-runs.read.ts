@@ -9,6 +9,7 @@ import {
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
+import { readSubscribe } from '~/server/registry-client/subscribe-read';
 
 /**
  * The recipe runner loop's reads of data.civitai.com's recipe-runs app: URNs from the index,
@@ -152,60 +153,7 @@ function filterNode(filter: Record<string, string> | undefined) {
   return nodes.length === 0 ? undefined : nodes.length === 1 ? nodes[0] : { and: nodes };
 }
 
-/**
- * The records an event stream holds so far: each `upsert` sets its entity (`urn`, `schemas`, `rev`,
- * `body`, `meta`) under its URN, so the last upsert is the one checked; each `delete` drops it. `done`
- * once the relay sends `live` (complete) or `end`/`error` (incomplete).
- */
-export function parseSubscribeStream(
-  text: string,
-  records = new Map<string, RelayEntity>()
-): {
-  records: Map<string, RelayEntity>;
-  done: 'live' | 'ended' | null;
-  /** The partial last frame, to prepend to the next chunk. */
-  rest: string;
-} {
-  // The last frame may be partial until its blank line arrives.
-  const frames = text.split(/\r?\n\r?\n/);
-  const rest = frames.pop() ?? '';
-  for (const frame of frames) {
-    let event = 'message';
-    const data: string[] = [];
-    for (const line of frame.split(/\r?\n/)) {
-      if (line.startsWith('event:')) event = line.slice(6).trim();
-      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
-    }
-    if (event === 'live') return { records, done: 'live', rest };
-    if (event === 'end' || event === 'error') return { records, done: 'ended', rest };
-    if ((event !== 'upsert' && event !== 'delete') || !data.length) continue;
-    let payload: { urn?: unknown; entity?: Partial<RelayEntity> & { urn?: unknown } };
-    try {
-      payload = JSON.parse(data.join('\n'));
-    } catch {
-      continue; // its URN then counts as missing, so the read is incomplete
-    }
-    if (event === 'delete') {
-      if (typeof payload?.urn === 'string') records.delete(payload.urn);
-      continue;
-    }
-    const entity = payload?.entity;
-    if (typeof entity?.urn !== 'string') continue;
-    if (entity.body && typeof entity.body === 'object') {
-      records.set(entity.urn, {
-        urn: entity.urn,
-        schemas: entity.schemas,
-        rev: entity.rev,
-        body: entity.body as Record<string, unknown>,
-        meta: entity.meta && typeof entity.meta === 'object' ? entity.meta : undefined,
-      });
-    } else {
-      // A later upsert with no body must not leave an earlier body standing for the URN.
-      records.delete(entity.urn);
-    }
-  }
-  return { records, done: null, rest };
-}
+export { parseSubscribeStream } from '~/server/registry-client/subscribe-read';
 
 interface EntityRead {
   entities: Map<string, RelayEntity>;
@@ -216,37 +164,23 @@ async function subscribeOnce(base: string, schema: string, urns: string[]): Prom
   const empty = new Map<string, RelayEntity>();
   const params = new URLSearchParams({ schema });
   for (const urn of urns) params.append('urn', urn);
-  const controller = new AbortController();
   try {
-    const res = await outboundFetch(`${base}/subscribe?${params}`, {
+    const read = await readSubscribe(`${base}/subscribe?${params}`, {
+      mode: 'live',
       timeoutMs: READ_TIMEOUT_MS,
-      headers: { accept: 'text/event-stream' },
-      signal: controller.signal,
+      maxBytes: undefined,
+      wallClockMs: undefined,
     });
     // 410 (gone from the relay's window) is incomplete like any other refusal, never absent.
-    if (!res.ok || !res.body) {
-      log('recipe-runs registry refused', { status: res.status });
+    if (read.kind === 'http') {
+      log('recipe-runs registry refused', { status: read.status });
       return { entities: empty, complete: false };
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const records = new Map<string, RelayEntity>();
-    // Each frame is parsed once: only the partial tail is carried into the next chunk.
-    let rest = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (value) rest += decoder.decode(value, { stream: true });
-      // A stream that closes before `live` is incomplete.
-      const parsed = parseSubscribeStream(done ? `${rest}\n\n` : rest, records);
-      rest = parsed.rest;
-      if (parsed.done || done) {
-        controller.abort();
-        const complete = parsed.done === 'live' && urns.every((u) => records.has(u));
-        return { entities: records, complete };
-      }
-    }
+    if (read.kind !== 'stream') return { entities: empty, complete: false };
+    // A stream that closes before `live` is incomplete.
+    const complete = read.done === 'live' && urns.every((u) => read.records.has(u));
+    return { entities: read.records, complete };
   } catch (error) {
-    controller.abort();
     log('recipe-runs registry failed', { schema }, error);
     return { entities: empty, complete: false };
   }

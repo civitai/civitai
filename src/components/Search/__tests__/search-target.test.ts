@@ -149,6 +149,10 @@ describe('pageSearchFor', () => {
     expect(pageSearchFor({ pageSearch: true }, '/shop')).toEqual({
       placeholder: 'Search the shop',
     });
+    expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toEqual({
+      placeholder: 'Search 3D models',
+    });
+    expect(pageSearchFor({ pageSearch: true }, '/3d-models')).toBeUndefined();
   });
 
   it("searches a creator's posts and collections tabs by their route pattern", () => {
@@ -206,5 +210,27 @@ describe('page search on tools and downloads', () => {
       placeholder: 'Search your downloads',
     });
     expect(pageSearchFor({}, '/tools')).toBeUndefined();
+  });
+});
+
+// Songs from the search bar land on /music?query= (docs/features/music.md, Top search bar).
+describe('songs', () => {
+  it('lands a songs search on /music only with the music flag', () => {
+    expect(feedSearchPathname({ music: true }, 'songs')).toBe('/music');
+    expect(feedSearchPathname({}, 'songs')).toBeUndefined();
+  });
+
+  it('filters /music in place with the music flag, and not without it', () => {
+    expect(searchesFeedInPlace({ music: true }, 'songs', '/music')).toBe(true);
+    expect(searchesFeedInPlace({}, 'songs', '/music')).toBe(false);
+    // Control: another index on /music opens its own search.
+    expect(searchesFeedInPlace({ music: true }, 'models', '/music')).toBe(false);
+  });
+
+  // As with the other flagged targets, the bar follows /music only when it offers Songs.
+  it('follows /music to the Songs target with the music flag, and not without it', () => {
+    expect(searchSectionFor('/music', { music: true })).toBe('songs');
+    expect(searchSectionFor('/music', {})).toBe('music');
+    expect(searchSectionFor('/models', { music: true })).toBe('models');
   });
 });

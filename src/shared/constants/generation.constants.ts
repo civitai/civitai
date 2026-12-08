@@ -9,8 +9,6 @@ import { Scheduler } from '@civitai/orchestration-client';
 import type { MantineColor } from '@mantine/core';
 import type { Sampler } from '~/server/common/constants';
 import { maxUpscaleSize, minDownscaleSize, maxRandomSeed } from '~/server/common/constants';
-import type { TextToImageParams } from '~/server/schema/orchestrator/textToImage.schema';
-import type { WorkflowDefinition } from '~/server/services/orchestrator/types';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
   getBaseModelGroup,
@@ -433,30 +431,6 @@ export function getResourceGenerationType(
   baseModel: ReturnType<typeof getBaseModelFromResourcesWithDefault>
 ) {
   return getBaseModelMediaType(baseModel);
-}
-
-export function getWorkflowDefinitionFeatures(workflow?: {
-  features?: WorkflowDefinition['features'];
-}) {
-  return {
-    draft: workflow?.features?.includes('draft') ?? false,
-    denoise: workflow?.features?.includes('denoise') ?? false,
-    upscaleWidth: workflow?.features?.includes('upscale') ?? false,
-    upscaleHeight: workflow?.features?.includes('upscale') ?? false,
-    image: workflow?.features?.includes('image') ?? false,
-  };
-}
-
-export function sanitizeParamsByWorkflowDefinition(
-  params: TextToImageParams,
-  workflow?: {
-    features?: WorkflowDefinition['features'];
-  }
-) {
-  const features = getWorkflowDefinitionFeatures(workflow);
-  for (const key in features) {
-    if (!features[key as keyof typeof features]) delete (params as any)[key];
-  }
 }
 
 // #endregion

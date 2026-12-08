@@ -8,7 +8,8 @@ import * as z from 'zod';
 
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { isProd } from '~/env/other';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import {
   createModelFileDownloadUrl,
   createSerializedFileDownloadUrl,
@@ -21,6 +22,7 @@ import {
   readModelVersionPrivacyViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
 import type { ModelVersionApiReturn } from '~/server/selectors/modelVersion.selector';
+import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import { getVaeFiles, holdShowcaseImages } from '~/server/services/model.service';
 import {
@@ -35,8 +37,15 @@ import { reduceToBasicFileMetadata } from '~/server/services/model-file.service'
 import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import {
+  neutralVersionText,
+  resolveModelFace,
+  type ServedModelNames,
+  servedVersionName,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName } from '~/utils/string-helpers';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
   withCuratedShowcases,
@@ -161,6 +170,7 @@ async function handler(
             )
             FROM "ModelFile" mf
             WHERE mf."modelVersionId" = mv.id
+              AND mf."deletedAt" IS NULL
           ),
           '[]'::json
         ) as files,
@@ -262,13 +272,17 @@ export async function prepareModelVersionResponse(
   images?: AsyncReturnType<typeof getImagesForModelVersion>,
   // `null` means known-ungated; only `undefined` self-fetches.
   paidAccess?: PublicPaidAccessDto | null,
-  // The .com face, as the API v1 model list resolves it: for a caller served only safe levels.
+  // Whether the caller is served only safe levels, which gives it .com's model face.
   showSfwFace = false,
   // `isRedCapableHost` of the request: decides which training datasets are offered.
   redCapable = false,
   // `apiBrowsingLevel` of the request: the showcase's levels, and the level its exclusions resolve at.
   browsingLevel = sfwBrowsingLevelsFlag,
-  curate: typeof withCuratedShowcases = withCuratedShowcases
+  curate: typeof withCuratedShowcases = withCuratedShowcases,
+  // `downloadNameShowsSfwFace` of the request: files carry the name the download route serves.
+  fileShowSfwFace = showSfwFace,
+  // `getServedModelNames` for both faces, read once by a caller shaping many versions.
+  servedNames?: { served: ServedModelNames; fileServed: ServedModelNames }
 ) {
   // `availability` and the owner only decide visibility; they are not part of the response.
   const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
@@ -279,10 +293,33 @@ export async function prepareModelVersionResponse(
     sfwOnly,
     ...storedModel
   } = modelRow;
-  const withSfwFace = showSfwFace && storedModel.sfwName != null;
-  const model = resolveModelFace(storedModel, withSfwFace);
+  const modelId = storedVersion.modelId;
+  const { served, fileServed } =
+    servedNames ?? (await getServedModelNamesForResponse([modelId], showSfwFace, fileShowSfwFace));
+  const servedName = served.models.get(modelId);
+  const model = {
+    ...resolveModelFace(storedModel, false),
+    ...(servedName != null && { name: servedName }),
+  };
   // A .com face has no per-version description; the .red one is not shown in its place.
-  const version = withSfwFace ? { ...storedVersion, description: null } : storedVersion;
+  let version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
+  if (served.neutral.has(modelId)) {
+    const [{ files: _files, ...neutral }] = neutralVersionText(
+      [
+        {
+          ...version,
+          trainingDetails: version.trainingDetails as TrainingDetailsObj | null,
+          files: [],
+        },
+      ],
+      getDisplayName(model.type)
+    );
+    version = {
+      ...neutral,
+      trainingDetails: neutral.trainingDetails as Prisma.JsonValue,
+      name: servedVersionName(served, modelId, version.id, version.name),
+    };
+  }
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
   const castedFiles = files as Array<
@@ -358,16 +395,22 @@ export async function prepareModelVersionResponse(
           .filter((file) => file.visibility === ModelFileVisibility.Public && listed(file))
           .map(({ hashes, url, visibility, metadata, modelVersionId, ...file }) => ({
             ...file,
+            // Under a served face, `name` is the file's only name.
+            ...(fileServed.models.has(modelId) ? { overrideName: null } : {}),
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),
             name: safeDecodeURIComponent(
-              // The stored name, so the advertised name matches the file the download route serves.
-              getDownloadFilename({
-                model: storedModel,
-                modelVersion: version,
-                file,
-                versionFiles: castedFiles,
-              })
+              // Named as the download route names it, so the advertised name is the one served.
+              servedModelFileName(
+                {
+                  modelId,
+                  model: storedModel,
+                  modelVersion: storedVersion,
+                  file,
+                  versionFiles: castedFiles,
+                },
+                fileServed
+              )
             ),
             primary: primaryFile.id === file.id,
             // Pin the URL to THIS file — see the matching note in
@@ -443,7 +486,9 @@ export async function resModelVersionDetails(
     undefined,
     showSfwFace,
     isRedCapableHost(req.headers.host),
-    browsingLevel
+    browsingLevel,
+    undefined,
+    downloadNameShowsSfwFace(req)
   );
   if (!body) return res.status(404).json({ error: 'Missing model file' });
   // Only its owner or a moderator gets here with a Private version: never let a cache keep it.
@@ -453,6 +498,7 @@ export async function resModelVersionDetails(
     isPrivateModelVersion(modelVersion) ||
     browsingLevel !== allBrowsingLevelsFlag ||
     modelVersion.model.sfwName != null ||
+    modelVersion.model.nsfw ||
     (await showcaseVariesByRegion(modelVersion.nsfwLevel, images)) ||
     (await hasCuratedShowcase([modelVersion.id]))
   )

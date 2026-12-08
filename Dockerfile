@@ -238,11 +238,11 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # `served-pages.cjs` is required by server.cjs at module scope, so the boot-graph gate below
 # fails the build if it is missing here.
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/trpc-server/server.cjs /app/scripts/trpc-server/next-compat.cjs /app/scripts/trpc-server/served-pages.cjs ./trpc-server/
-# The image feed benchmark (scripts/feed-bench/README.md): its standalone Node arm
-# (`node -- feed-bench/server.cjs`, which requires ../trpc-server/next-compat.cjs) and its replay
-# harness (`node feed-bench/bench.cjs`). Nothing runs them unless a deployment names the command;
-# deliberately NOT in the boot-graph gate below: a broken benchmark script must not block a release.
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /app/scripts/feed-bench/bench.cjs /app/scripts/feed-bench/lib.cjs ./feed-bench/
+# The image feed benchmark's replay harness (`node feed-bench/bench.cjs`, scripts/feed-bench/README.md).
+# Its standalone Node arm is gone with Node's image.getImagesAsPostsInfinite. Nothing runs it unless a
+# deployment names the command; deliberately NOT in the boot-graph gate below: a broken benchmark
+# script must not block a release.
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/bench.cjs /app/scripts/feed-bench/lib.cjs ./feed-bench/
 # NOTE: server source maps are intentionally NOT copied into the runtime image.
 # They are published as the separate `maps` target above (fetched on-demand by
 # the cpuprofile resolver), keeping the prod pod lean (~761 MB smaller).
@@ -274,6 +274,17 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /ap
 # loaded through server.cjs's own require of it.
 COPY --from=builder /app/scripts/ci/assert-standalone-boot-graph.mjs /tmp/assert-standalone-boot-graph.mjs
 RUN node /tmp/assert-standalone-boot-graph.mjs /app server.js trpc-server/server.cjs trpc-server/next-compat.cjs && rm -f /tmp/assert-standalone-boot-graph.mjs
+
+# Build-consistency gate: the server (`.next/standalone`) and the client assets (`.next/static`)
+# above are two separate COPY layers, each cached on its own. If one is reused from an earlier
+# `next build` of the same commit while the other comes from this one, the server names a build id
+# whose `/_next/static/<id>/_buildManifest.js` the image does not have: browsers get 404s for the
+# client manifests while every page still answers 200. This fails the image build instead. It
+# checks `.next/static/$(cat .next/BUILD_ID)/_buildManifest.js` and every static file the shipped
+# `.next/build-manifest.json` names. Runs here, against what ships, for the same reason as the
+# gate above. Exits 2 when it cannot observe its input.
+COPY --from=builder /app/scripts/ci/assert-next-static-matches-build.mjs /tmp/assert-next-static-matches-build.mjs
+RUN node /tmp/assert-next-static-matches-build.mjs /app && rm -f /tmp/assert-next-static-matches-build.mjs
 
 # From the bundle-budget stage, and last on purpose: every step above runs while that stage
 # is still computing the report; only these two wait for it.

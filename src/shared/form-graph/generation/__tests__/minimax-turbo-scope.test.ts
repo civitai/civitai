@@ -9,27 +9,30 @@ const EXT: GenerationCtx = {
   gateRules: [],
 };
 
-describe('minimax steps scoped per turbo mode', () => {
-  it('toggle applies the mode default; each mode remembers its own value', () => {
+describe('minimax comfy steps under turbo', () => {
+  it('turbo pins steps at 4; turning it off restores the standard value', () => {
     const store = generationHub.createStore({ ext: EXT });
     store.set({ workflow: 'txt2vid', ecosystem: 'MiniMaxH3', prompt: 'x' });
 
     expect(store.getField('steps')?.value).toBe(30);
+    store.set({ steps: 45 });
 
     store.set({ turbo: true });
-    const on = store.getField('steps');
-    console.log('turbo on :', JSON.stringify({ v: on?.value, meta: on?.meta }));
-    expect(on?.value).toBe(8);
+    expect(store.getField('steps')?.value).toBe(4);
+    expect(store.getField('steps')?.meta).toMatchObject({ min: 4, max: 4 });
 
-    store.set({ steps: 15 });
     store.set({ turbo: false });
-    const off = store.getField('steps');
-    console.log('turbo off:', JSON.stringify({ v: off?.value, meta: off?.meta }));
-    expect(off?.value).toBe(30);
+    expect(store.getField('steps')?.value).toBe(45);
+  });
 
-    store.set({ turbo: true });
-    expect(store.getField('steps')?.value).toBe(15);
+  it('a turbo remix carrying another step count submits 4', () => {
+    const store = generationHub.createStore({ ext: EXT });
+    store.set({ workflow: 'txt2vid', ecosystem: 'MiniMaxH3', prompt: 'x', turbo: true });
+    store.set({ steps: 20 });
 
-    expect(store.validate().success).toBe(true);
+    expect(store.getField('steps')?.value).toBe(4);
+    const result = store.validate();
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data).toMatchObject({ turbo: true, steps: 4 });
   });
 });

@@ -280,8 +280,10 @@ export const EXCLUDED: Record<string, string> = {
   PersonalDataExport: 'this export log itself',
   PurchasableReward:
     'catalog item; names the user only as its staff author (purchases are exported)',
+  ImageCdnHardDelete: 'CDN sync internals: a deleted image key awaiting retraction',
   ImageCdnModeratorDelete: 'moderation internals',
   ImageCdnShopTakedown: 'moderation internals',
+  ReviewVector: 'category listed in export notice; raw vectors withheld (Art 15(4)/security)',
   ScanLabelVote: 'labeling work done as staff, not data about the user',
   ScanLabelClaim: 'labeling work done as staff, not data about the user',
   ScanLabelQuota: 'labeling work done as staff, not data about the user',

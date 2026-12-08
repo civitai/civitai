@@ -70,15 +70,18 @@ const RAW_ROW = {
 };
 
 /** Runs the service and returns the query text it built. */
-async function captureQuery() {
+async function captureQuery(
+  viewer?: { id: number; isModerator: boolean },
+  row: Record<string, unknown> = RAW_ROW
+) {
   const queryRaw = dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>;
   let strings: TemplateStringsArray | undefined;
   queryRaw.mockImplementation((s: TemplateStringsArray) => {
     strings = s;
-    return Promise.resolve([RAW_ROW]);
+    return Promise.resolve([row]);
   });
 
-  const result = await getEntityCoverImage({ entities: [ENTITY] });
+  const result = await getEntityCoverImage({ entities: [ENTITY], viewer } as never);
 
   // Positive control: an early return or a throw would leave every assertion
   // below a statement about nothing.
@@ -127,5 +130,21 @@ describe('getEntityCoverImage withholds meta the creator chose to hide', () => {
     const { row } = await captureQuery();
 
     expect(row).toMatchObject({ hideMeta: true, hasMeta: false, hasPositivePrompt: false });
+  });
+});
+
+describe('getEntityCoverImage returns metadata as imageForViewer cuts it', () => {
+  const withProvenance = { ...RAW_ROW, metadata: { width: 1, blockUploadedAppId: 'app-1' } };
+
+  it('🔴 drops the App Block provenance key for anyone but a moderator', async () => {
+    const { row } = await captureQuery({ id: 2, isModerator: false }, withProvenance);
+
+    expect(row.metadata).toEqual({ width: 1 });
+  });
+
+  it('keeps it for a moderator (control)', async () => {
+    const { row } = await captureQuery({ id: 2, isModerator: true }, withProvenance);
+
+    expect(row.metadata).toEqual({ width: 1, blockUploadedAppId: 'app-1' });
   });
 });

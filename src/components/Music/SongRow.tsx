@@ -6,13 +6,14 @@ import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import {
   FeedSongMenuItems,
   FeedSongPlayButton,
-  useFeedSongCover,
   useFeedSongGenre,
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
-import { SongStat, UNTITLED_SONG } from '~/components/Music/SongCard';
+import { SongStat } from '~/components/Music/SongCard';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
-import { Equalizer, SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { Equalizer, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
@@ -33,7 +34,6 @@ export const SongRow = memo(function SongRow({
   const track = songTrack(data);
   const title = track.title || UNTITLED_SONG;
   const genre = useFeedSongGenre(data);
-  const cover = useFeedSongCover(data.id);
   const plays = useFeedSongPlays(data.id);
   const isCurrent = useMusicPlayerStore((s) => s.current?.id === data.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
@@ -52,7 +52,13 @@ export const SongRow = memo(function SongRow({
         {isCurrent ? <Equalizer playing={playing} /> : index + 1}
       </span>
       <div className="relative size-12 shrink-0">
-        <SongArt url={cover?.url} width={48} iconSize={20} className="size-12 rounded" />
+        <SongCardArt
+          songId={data.id}
+          showCover
+          width={48}
+          iconSize={20}
+          className="size-12 rounded"
+        />
         <FeedSongPlayButton
           song={data}
           title={title}

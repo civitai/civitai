@@ -27,14 +27,7 @@ const imageVisibleText = `
       i."blockedFor", NULL::boolean AS "visibleSignedOut"
     FROM "Image" i
     LEFT JOIN "Post" p ON p.id = i."postId"
-    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
+    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
     "i"."ingestion" = $3::"ImageIngestionStatus"
     OR (
       "i"."nsfwLevelLocked" = TRUE
@@ -122,6 +115,70 @@ func rawStmt(sql string, args []any) *stmt {
 	return s
 }
 
+// ImageVisibleOwner runs assertImageVisibleToViewer's statement for `{ id: imageID, userId: viewerID,
+// isModerator: false, ownerSeesHeld: true, music }` (imageVisibleStmt) on db: visible false when it
+// returns no row (Node then answers NOT_FOUND), else the row's userId, the image's owner. Its owner
+// block check is the caller's. Shared by the section read here and tag.getVotableTags
+// (internal/votabletags), whose handler passes the same arguments for a session.
+func ImageVisibleOwner(ctx context.Context, db Querier, imageID, viewerID int, music bool) (ownerID int, visible bool, err error) {
+	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+	if err != nil {
+		return 0, false, err
+	}
+	if len(rows) == 0 {
+		return 0, false, nil
+	}
+	owner, err := toInt(rows[0]["userId"])
+	if err != nil {
+		return 0, false, fmt.Errorf("commentv3: image userId: %w", err)
+	}
+	return owner, true, nil
+}
+
+// ImageVisibleRow is the row assertImageVisibleToViewer's statement returns: the image's owner,
+// rating, post, scan state and block reason.
+type ImageVisibleRow struct {
+	UserID     int
+	NsfwLevel  int
+	PostID     *int
+	Ingestion  string
+	BlockedFor *string
+}
+
+// ImageVisible runs the same statement as ImageVisibleOwner (imageVisibleStmt) and returns its row, or
+// nil when it returns none (Node then answers NOT_FOUND). Its owner block check is the caller's. Read by
+// image.getGenerationData (internal/generationdata), whose media rule reads the rating, the scan state
+// and the block reason.
+func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music bool) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	r := rows[0]
+	var out ImageVisibleRow
+	if out.UserID, err = toInt(r["userId"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image userId: %w", err)
+	}
+	if out.NsfwLevel, err = toInt(r["nsfwLevel"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image nsfwLevel: %w", err)
+	}
+	if out.PostID, err = toIntPtr(r["postId"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image postId: %w", err)
+	}
+	if out.Ingestion, err = toString(r["ingestion"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image ingestion: %w", err)
+	}
+	if out.BlockedFor, err = toStringPtr(r["blockedFor"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image blockedFor: %w", err)
+	}
+	return &out, nil
+}
+
 // assertReadable is assertSectionReadable for the request: nil and the entity's owner when the
 // viewer may read the section, else a hand-back (Node answers NOT_FOUND).
 //
@@ -131,17 +188,12 @@ func rawStmt(sql string, args []any) *stmt {
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
 	switch req.Input.Entity.Type {
 	case "image":
-		sql, args := imageVisibleStmt(req.Input.Entity.ID, req.ViewerID, req.Music)
-		rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+		owner, visible, err := ImageVisibleOwner(ctx, db, req.Input.Entity.ID, req.ViewerID, req.Music)
 		if err != nil {
 			return 0, err
 		}
-		if len(rows) == 0 {
+		if !visible {
 			return 0, fallback.New(ReasonImageNotVisible)
-		}
-		owner, err := toInt(rows[0]["userId"])
-		if err != nil {
-			return 0, fmt.Errorf("commentv3: image userId: %w", err)
 		}
 		return owner, nil
 	case "model":

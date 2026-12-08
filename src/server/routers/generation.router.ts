@@ -1,4 +1,8 @@
 import { gateRuleSchema } from '~/shared/generation/gates';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
+import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getByIdSchema } from './../schema/base.schema';
 import {
   checkResourcesCoverageSchema,
@@ -9,6 +13,7 @@ import {
   resolveWildcardPackSchema,
   resolveResourceFileSchema,
   setEvictableSchema,
+  setWeightsLockedSchema,
   setAdditionalResourceFeeWaivedSchema,
   setPartnerDisclosureSchema,
   // sendFeedbackSchema,
@@ -34,6 +39,7 @@ import {
   // textToImageTestRun,
   toggleGenerationDisabled,
   setEvictable,
+  setWeightsLocked,
   setAdditionalResourceFeeWaived,
   setPartnerDisclosure,
 } from '~/server/services/generation/generation.service';
@@ -44,10 +50,6 @@ import { edgeCacheIt, purgeOnSuccess, rateLimit } from '~/server/middleware.trpc
 import { resolveWildcardPackForUser } from '~/server/services/wildcard-pack.service';
 import { resolveResourceFileForUser } from '~/server/services/resource-file.service';
 import { CacheTTL } from '~/server/common/constants';
-import {
-  getWorkflowDefinitions,
-  setWorkflowDefinition,
-} from '~/server/services/orchestrator/comfy/comfy.utils';
 import * as z from 'zod';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
@@ -64,30 +66,16 @@ async function storedGateRule(id: string) {
 }
 
 export const generationRouter = router({
-  getWorkflowDefinitions: publicProcedure
-    .meta({ requiredScope: TokenScope.AIServicesRead })
-    .query(({ ctx }) =>
-      getWorkflowDefinitions().then((res) =>
-        res
-          .filter((x) => {
-            if (x.status === 'disabled') return false;
-            if (x.status === 'mod-only' && !ctx.user?.isModerator) return false;
-            return true;
-          })
-          .map(({ template, ...rest }) => rest)
-      )
-    ),
-  setWorkflowDefinition: moderatorProcedure
-    .input(z.any())
-    .mutation(({ input }) => setWorkflowDefinition(input.key, input)),
   getGenerationData: publicProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getGenerationDataSchema)
     .query(async ({ input, ctx }) => {
+      if (isMediaGenerationDataType(input.type)) assertGenerationDataAccess(ctx);
       const data = await getGenerationData({
         query: input,
         user: ctx.user,
         browsingLevel: getRequestBrowsingLevel(ctx),
+        site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
         mediaViewer: ctx,
       });
       if (input.type !== 'modelVersion' && input.type !== 'modelVersions') return data;
@@ -187,6 +175,11 @@ export const generationRouter = router({
   setEvictable: moderatorProcedure
     .input(setEvictableSchema)
     .mutation(({ input, ctx }) => setEvictable({ ...input, isModerator: ctx.user.isModerator })),
+  setWeightsLocked: moderatorProcedure
+    .input(setWeightsLockedSchema)
+    .mutation(({ input, ctx }) =>
+      setWeightsLocked({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
+    ),
   setAdditionalResourceFeeWaived: moderatorProcedure
     .input(setAdditionalResourceFeeWaivedSchema)
     .mutation(({ input, ctx }) =>
@@ -209,6 +202,7 @@ export const generationRouter = router({
           user: ctx.user,
           withPreview: true,
           browsingLevel: getRequestBrowsingLevel(ctx),
+          site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
           // The generator form's own read of the resources it will submit, so it must agree with
           // the whatIf: an admitted cold checkpoint reads as generatable, not stripped at submit.
           acceptBoostRequired: generatorAcceptsBoostRequired(input.acceptBoostRequired, ctx),
@@ -219,7 +213,12 @@ export const generationRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(resolveImageMetaSchema)
     .query(({ input, ctx }) =>
-      resolveImageMeta({ input, user: ctx.user, browsingLevel: getRequestBrowsingLevel(ctx) })
+      resolveImageMeta({
+        input,
+        user: ctx.user,
+        browsingLevel: getRequestBrowsingLevel(ctx),
+        site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      })
     ),
   // App Blocks wildcard-pack import (W13) — the SESSION-authed resolve step for
   // the page-host message bridge. A page block posts GET_WILDCARD_PACK to the

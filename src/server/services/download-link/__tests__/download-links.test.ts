@@ -3,7 +3,9 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { rejectCrossSlot } from '~/__tests__/cluster-slots';
 import { EntityAccessPermission } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -141,6 +143,7 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
       requireAuth: v.requireAuth,
       usageControl: v.usageControl,
       baseModel: 'SDXL 1.0',
+      flags: v.flags ?? 0,
     };
   },
 }));
@@ -618,6 +621,9 @@ beforeEach(() => {
   world.reads = { version: 0, files: 0 };
   vi.clearAllMocks();
   wireDb();
+  // The weights-locked key set (none here) is read through the cache's packed codec.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   installFakeRedis();
   mockIsFlipt.mockResolvedValue(true);
   mockModelVersionEvent.mockResolvedValue(true);
@@ -1176,7 +1182,12 @@ describe('mint limits', () => {
       userItem(GENERATION_ONLY),
       userItem(PUBLIC_VERSION),
     ]);
-    expect(res.body.items[2]).toEqual({ ok: false, status: 429, error: 'rate-limited' });
+    expect(res.body.items[2]).toEqual({
+      ok: false,
+      status: 429,
+      error: 'rate-limited',
+      rateLimit: { retryAfterSeconds: expect.any(Number), retryAt: expect.any(String) },
+    });
   });
 
   it('never grants past the per-user limit across concurrent calls', async () => {
@@ -1417,6 +1428,25 @@ describe('provider links', () => {
       expect((await fetchLink(url)).status).toBe(404);
     }
   );
+
+  describe('to a weights-locked version', () => {
+    const LOCKED = 130;
+    beforeEach(() => version(LOCKED, { flags: ModelVersionFlag.WeightsLocked }));
+
+    it('are refused to a provider-list key that is not on the locked list', async () => {
+      expect(await mintFor(LOCKED)).toMatchObject({ ok: false });
+      expect(store.size).toBe(0);
+    });
+
+    it('serve the locked-list key, and die at use once it leaves that list', async () => {
+      setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: ['555'] });
+      const { url } = await minted(LOCKED);
+      expect((await fetchLink(url)).status).toBe(302);
+      setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+      clearGateReadCache();
+      expect((await fetchLink(url)).status).toBe(404);
+    });
+  });
 
   it('records at most one download however many times the link is fetched', async () => {
     const { url } = await minted(PRIVATE_VERSION);

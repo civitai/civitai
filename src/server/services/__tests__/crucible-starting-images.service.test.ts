@@ -81,6 +81,13 @@ describe('setCrucibleStartingImages', () => {
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 
+  // Enforce is moderator-only until the judge has a track record (civitai/civitai#11649).
+  it('only lets a moderator switch a crucible to removing entries', async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'flag'));
+    await expect(set({ images: picked(1), mode: 'enforce' })).rejects.toThrow('Only moderators');
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
   it('turns the check off when the images are cleared', async () => {
     dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
     await expect(set({ images: [], mode: 'enforce' })).resolves.toEqual({
@@ -176,6 +183,15 @@ describe('setCrucibleStartingImages, choosing the images', () => {
     stored({ 1: {} });
     await expect(set({ images: picked(1) })).rejects.toThrow('image crucibles only');
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("lets the creator keep a moderator's enforce while it is pending", async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
+    stored({ 1: {} });
+    await expect(set({ images: picked(1), mode: 'enforce' })).resolves.toEqual({
+      imageIds: [1],
+      mode: 'enforce',
+    });
   });
 
   it('lets a moderator resave a running enforce crucible with the same images', async () => {

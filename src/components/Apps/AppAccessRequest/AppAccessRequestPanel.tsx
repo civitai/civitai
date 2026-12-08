@@ -1,7 +1,7 @@
-import { Alert, Badge, Button, Group, Stack, Text, Textarea } from '@mantine/core';
+import { Alert, Badge, Button, Card, Group, Stack, Text, Textarea, Title } from '@mantine/core';
 import { IconSend, IconSparkles } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { openLoginHere } from '~/components/Login/requireLogin';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -231,6 +231,26 @@ export function RequestAccessCta({
 }
 
 /**
+ * The bordered card the request area sits in, styled like the pitch's "What you get" card, so
+ * the button, the form and the status read as one block instead of sitting bare on the page.
+ * One heading for every state. Full width of its slot, so the big button (full width on a phone)
+ * fills the card's content box. Props-only, so the geometry tier can render it without mocks.
+ */
+export function AppAccessRequestCard({ children }: { children: ReactNode }) {
+  return (
+    <Card withBorder radius="md" padding="lg" w="100%" data-testid="app-access-request-card">
+      {/* Not the default stretch: the big button keeps its natural width from `sm` up. */}
+      <Stack gap="md" align="flex-start">
+        <Title order={2} size="h3">
+          Early access
+        </Title>
+        {children}
+      </Stack>
+    </Card>
+  );
+}
+
+/**
  * The "Request access" control on the `/apps/build` pitch, and where the viewer sees what became
  * of their request. Signed out, the button goes through the sign-in flow first.
  *
@@ -251,7 +271,19 @@ export function RequestAccessCta({
  * `navigate` is the full page load to a valid `returnTo` after an instant approval; it defaults to
  * `window.location.assign` and is a prop only so a test can observe it.
  */
-export function AppAccessRequestPanel({
+export function AppAccessRequestPanel(props: {
+  onRequest?: () => void;
+  navigate?: (href: string) => void;
+}) {
+  // The card wraps every state, so the server render and the first client paint share it too.
+  return (
+    <AppAccessRequestCard>
+      <AppAccessRequestState {...props} />
+    </AppAccessRequestCard>
+  );
+}
+
+function AppAccessRequestState({
   onRequest,
   navigate = assignLocation,
 }: {
@@ -329,7 +361,15 @@ export function AppAccessRequestPanel({
       </Text>
       {request.status === 'approved' && (
         // A full page load, not a client navigation: the assistant view is chosen server-side.
-        <Button component="a" href="/apps/build" data-testid="app-access-request-open-assistant">
+        // Sized like `RequestAccessCta`: full width on a phone, its natural width from `sm` up
+        // (`alignSelf`, or this stack's default stretch would widen it anyway).
+        <Button
+          component="a"
+          href="/apps/build"
+          w={{ base: '100%', sm: 'auto' }}
+          style={{ alignSelf: 'flex-start' }}
+          data-testid="app-access-request-open-assistant"
+        >
           Open the App Assistant
         </Button>
       )}

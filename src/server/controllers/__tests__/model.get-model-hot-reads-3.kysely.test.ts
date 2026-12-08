@@ -109,7 +109,7 @@ describe('getModelHandler: the reads after the model row', () => {
   it('reads the three through Kysely only, on the replica', async () => {
     const model = await modelPage();
     expect(q.listModelPagePosts.mock.calls).toEqual([
-      [kyselyRead, { modelVersionIds: [], userId: OWNER }],
+      [kyselyRead, { modelVersionIds: [], userId: OWNER, publishedOnly: true }],
     ]);
     expect(q.countSuggestedResources.mock.calls).toEqual([[kyselyRead, MODEL]]);
     expect(q.getUserSettings.mock.calls).toEqual([[kyselyRead, OWNER]]);

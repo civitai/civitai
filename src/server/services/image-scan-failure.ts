@@ -31,6 +31,9 @@ export {
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
 } from '@civitai/shared/rating-review';
 
+/** Shown to the owner of an image the scan queue gave up on without a result. */
+export const SCAN_NO_RESULT_REASON = 'The scan did not return a result.';
+
 // Minutes after a failed submit before the cron re-sends it. Transient failures usually clear
 // on a fresh submit, so they wait less.
 export const IMAGE_SCAN_TRANSIENT_RETRY_DELAY_MINUTES = 15;
