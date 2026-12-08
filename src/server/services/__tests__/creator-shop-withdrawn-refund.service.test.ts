@@ -626,7 +626,7 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
     await purchase('e5', 5, { userId: CREATOR, meta: stamped });
 
     // Sticker top-ups (no purchase row): a holding frozen for item 7 and not settled is owed; so is
-    // an unfrozen one under item 8's marker, unless another listing still sells the sticker (9).
+    // an unfrozen one under item 8's marker, unless another listing still sells the sticker and its buyer still holds it (9).
     await db.exec(`
       INSERT INTO "Cosmetic" VALUES (70, ${CREATOR}), (80, ${CREATOR}), (90, ${CREATOR});
       INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
@@ -640,6 +640,7 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
         (101, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 2}}'),
         (101, 80, 'sticker-topup', 3, NULL),
         (101, 90, 'sticker-topup', 3, NULL),
+        (101, 90, 'pack-10', NULL, NULL),
         (${CREATOR}, 70, 'sticker-topup', 3, NULL);
     `);
 
@@ -666,6 +667,27 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
 
     // 13 holds only the creator's own top-up, which is never a sale.
     expect(picked.sort((a, b) => a - b)).toEqual([11, 12]);
+  });
+
+  it('picks up an orphan top-up a run left unfrozen while a pack still sells the sticker', async () => {
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (210, ${CREATOR}), (230, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta, status) VALUES
+        (21, 210, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}', 'Rejected'),
+        (22, NULL, ${CREATOR}, NULL, 'Published'),
+        (23, 230, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}', 'Rejected'),
+        (24, NULL, ${CREATOR}, NULL, 'Published');
+      INSERT INTO "CosmeticShopItemCosmetic" VALUES (22, 210), (24, 230);
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 210, 'sticker-topup', 3, NULL),
+        (102, 230, 'sticker-topup', 3, NULL),
+        (102, 230, 'gift', NULL, NULL);
+    `);
+
+    await sweepWithdrawnShopRefunds();
+
+    // 23's only buyer still holds the sticker as a gift, so their top-up is not owed.
+    expect(picked).toEqual([21]);
   });
 
   it('takes the newest withdrawn stickers first when more top-ups are owed than it takes', async () => {

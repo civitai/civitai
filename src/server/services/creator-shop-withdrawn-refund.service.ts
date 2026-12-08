@@ -393,8 +393,7 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
   const item = await loadItem(shopItemId);
   const meta = (item?.meta ?? {}) as CosmeticShopItemMeta;
   const marker = meta.withdrawnRefund;
-  // A pack's members are withheld on their own, so withdrawing a pack refunds no purchases. A pack
-  // takedown may have left member top-ups frozen under it.
+  // A pack takedown freezes member top-ups under the pack's id; settle them here.
   if (item && item.cosmeticId == null) {
     const topUps = await settlePackTopUps(item, DESCRIPTIONS.reject);
     for (const failure of topUps.failures)
@@ -620,13 +619,21 @@ export async function sweepWithdrawnShopRefunds({ limit = 50 }: { limit?: number
           coalesce(i2.meta ? 'takedown', false)
           OR (
             i2.meta ? 'withdrawnRefund'
-            -- Still sold elsewhere (stickerListingWhere): the run freezes only orphans, and those it
-            -- stamps, so it is reached here only while a purchase is still due.
-            AND NOT EXISTS (
-              SELECT 1 FROM "CosmeticShopItem" live
-              LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
-              WHERE live.status = 'Published'
-                AND (live."cosmeticId" = i2."cosmeticId" OR m."cosmeticId" = i2."cosmeticId")
+            AND (
+              NOT EXISTS (
+                SELECT 1 FROM "CosmeticShopItem" live
+                LEFT JOIN "CosmeticShopItemCosmetic" m ON m."shopItemId" = live.id
+                WHERE live.status = 'Published'
+                  AND (live."cosmeticId" = i2."cosmeticId" OR m."cosmeticId" = i2."cosmeticId")
+              )
+              -- Still sold elsewhere (stickerListingWhere): only an orphan is owed, as the run
+              -- freezes it.
+              OR NOT EXISTS (
+                SELECT 1 FROM "UserCosmetic" o
+                WHERE o."userId" = uc."userId"
+                  AND o."cosmeticId" = uc."cosmeticId"
+                  AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
+              )
             )
           )
         )
@@ -677,10 +684,7 @@ type TopUpRefundResult = {
   legs?: TopUpLeg[];
   refunded?: number;
   clawedBack?: number;
-  /**
-   * Not refunded. Usually left frozen and owed for the withdrawn-refund job; if the freeze failed,
-   * or a creator-first clawback failed before any leg landed, the holding keeps its uses.
-   */
+  /** Not refunded; usually left frozen for the withdrawn-refund job. */
   error?: string;
 };
 type RefundablePurchase = OwedPurchase & { shopItemId: number; refunded: boolean };
