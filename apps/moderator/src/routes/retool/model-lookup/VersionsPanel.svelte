@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getBrowsingLevelLabel, getModelVersionFlagLabels } from '@civitai/shared';
+  import { getModelVersionFlagLabels } from '@civitai/shared';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, modelVersionUrl } from '$lib/entity-url';
   import { humanizeUnpublishReason } from '$lib/articles';
@@ -7,6 +7,7 @@
   import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
   import { previewFileControl } from '$lib/model-preview-file';
+  import { modelLevelBadge } from '$lib/nsfw-levels';
   import { TRAINING_TAGS_VIEW } from '$lib/training-tags-view';
   import type { PageData } from './$types';
 
@@ -14,6 +15,7 @@
 
   let {
     modelId,
+    modelNsfw,
     versions,
     highlightVersionId,
     actors,
@@ -21,6 +23,8 @@
     canViewTrainingData,
   }: {
     modelId: number;
+    /** Versions have no mature flag of their own; the model's applies to them. */
+    modelNsfw: boolean;
     versions: Result['versions'];
     highlightVersionId: number | null;
     actors: Result['actors'];
@@ -88,9 +92,10 @@
             {#if v.baseModelType !== 'Standard'}
               <Badge variant="secondary">{v.baseModelType}</Badge>
             {/if}
-            <Badge variant={v.nsfwLevel > 1 ? 'destructive' : 'secondary'}>
-              {getBrowsingLevelLabel(v.nsfwLevel)}
+            <Badge variant={modelLevelBadge(v.nsfwLevel).nsfw ? 'destructive' : 'secondary'}>
+              {modelLevelBadge(v.nsfwLevel).label}
             </Badge>
+            {#if modelNsfw}<Badge variant="destructive">mature</Badge>{/if}
             {#if v.status !== 'Published'}<Badge variant="secondary">{v.status}</Badge>{/if}
             {#if v.availability !== 'Public'}<Badge variant="secondary">{v.availability}</Badge>{/if}
             {#if v.trainingStatus}<Badge variant="secondary">training: {v.trainingStatus}</Badge>{/if}
@@ -142,7 +147,8 @@
 
           {#if u}
             <p class="mt-1 text-xs wrap-break-word text-amber-300">
-              Unpublished{u.reason ? `: ${u.reason}` : ''}{u.at ? ` · ${dateTime(u.at)}` : ''}{u.by
+              <!-- A republish leaves the version's record in place, so a live version's is history. -->
+              {v.status === 'Published' ? 'Previously unpublished' : 'Unpublished'}{u.reason ? `: ${u.reason}` : ''}{u.at ? ` · ${dateTime(u.at)}` : ''}{u.by
                 ? ` · by ${u.by}`
                 : ''}{u.message ? ` · "${u.message}"` : ''}
             </p>
