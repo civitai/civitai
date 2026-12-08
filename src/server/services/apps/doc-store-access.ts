@@ -138,6 +138,9 @@ async function assertRunEnabled(uid: number): Promise<void> {
   }
 }
 
+const writerOriginOf = (claims: Pick<BlockTokenClaims, 'domain'>): 'com' | 'red' =>
+  claims.domain === 'red' ? 'red' : 'com';
+
 export async function resolveStorageAccess(
   claims: BlockTokenClaims,
   opts: { consentUnavailable: boolean }
@@ -181,6 +184,7 @@ export async function resolveStorageAccess(
         appId: publishRequestId,
         ns: reviewNamespace(publishRequestId, viewerUid),
         viewerUid,
+        writerOrigin: writerOriginOf(claims),
       },
       ...declaredStorage(publishRequestId, pr.manifest),
     };
@@ -208,7 +212,7 @@ export async function resolveStorageAccess(
     ...base,
     blockId: claims.blockId,
     tokenKind: claims.dev === true ? 'dev' : isHubTokenClaims(claims) ? 'hub' : 'app',
-    ctx: { appId: approval.appBlockId, ns, viewerUid },
+    ctx: { appId: approval.appBlockId, ns, viewerUid, writerOrigin: writerOriginOf(claims) },
     ...declaredStorage(approval.appBlockId, row?.manifest),
     enforcedManifest: enforcedManifestOf(row),
   };

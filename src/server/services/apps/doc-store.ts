@@ -111,6 +111,7 @@
 // charges the quota and therefore row-locked until commit: per-(app, ns) seq
 // order equals commit order, which is what a future change-feed poller needs.
 
+import { stampedOrigin } from '~/shared/constants/block-storage.constants';
 import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
@@ -2498,6 +2499,14 @@ function buildDocStore(deps: DocStoreDeps) {
       !(Number.isSafeInteger(opts.ifVersion) && opts.ifVersion >= 0)
     ) {
       throw invalid('ifVersion must be a non-negative integer');
+    }
+    const field = coll.config.stampOrigin;
+    if (field !== undefined) {
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+        throw invalid(`a document in ${coll.name} must be an object`);
+      }
+      const sent = (data as Record<string, unknown>)[field];
+      data = { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
     }
     const json = serializeData(data);
     // Here, not only in the REST layer, so that every write of a document body is checked

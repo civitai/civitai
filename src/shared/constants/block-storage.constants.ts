@@ -695,6 +695,13 @@ export type DeclaredStorageCollection = {
   marks: readonly string[];
   indexes: ReadonlyMap<string, AppStorageIndexType>;
   showAuthor: boolean;
+  /**
+   * A top-level field of each document that the host sets on every write to the site the writer
+   * is on: `'red'` when the writer's token was minted on civitai.red, else `'com'`. Narrow-only:
+   * a client-sent `'red'` is kept (a clip made on .red stays `'red'` when copied from .com), and
+   * anything else the client sends is replaced, so `'com'` is only ever written from a .com token.
+   */
+  stampOrigin?: string;
   ttlSeconds?: number;
   maxEntries?: number;
   dailyWritesPerAuthor?: number;
@@ -877,6 +884,16 @@ const MIGRATION_OP_KEYS: Record<AppStorageMigrationOpName, ReadonlySet<string>> 
   acknowledge: new Set(['op', 'path', 'keyword']),
 };
 const IMPORT_KEYS = new Set(['from', 'collections', 'access']);
+const STAMP_ORIGIN_FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** The value a `stampOrigin` field holds after a write (see `DeclaredStorageCollection`). */
+export function stampedOrigin(
+  writerOrigin: 'com' | 'red' | undefined,
+  sent: unknown
+): 'com' | 'red' {
+  return writerOrigin === 'red' || sent === 'red' ? 'red' : 'com';
+}
+
 const COLLECTION_KEYS = new Set([
   'kind',
   'visibility',
@@ -885,6 +902,7 @@ const COLLECTION_KEYS = new Set([
   'marks',
   'indexes',
   'showAuthor',
+  'stampOrigin',
   'ttlSeconds',
   'maxEntries',
   'dailyWritesPerAuthor',
@@ -1155,6 +1173,13 @@ function parseCollection(
     else showAuthor = raw.showAuthor;
   }
 
+  if (
+    raw.stampOrigin !== undefined &&
+    (typeof raw.stampOrigin !== 'string' || !STAMP_ORIGIN_FIELD_RE.test(raw.stampOrigin))
+  ) {
+    errors.push(`${at}.stampOrigin must be a field name (letters, digits, _; at most 64)`);
+  }
+
   if (raw.ttlSeconds !== undefined) {
     if (!isIntegerIn(raw.ttlSeconds, APP_STORAGE_TTL_MIN_SECONDS, APP_STORAGE_TTL_MAX_SECONDS)) {
       errors.push(
@@ -1360,6 +1385,7 @@ function parseCollection(
     showAuthor,
   };
   if (write !== undefined) collection.write = write;
+  if (raw.stampOrigin !== undefined) collection.stampOrigin = raw.stampOrigin as string;
   if (raw.ttlSeconds !== undefined) collection.ttlSeconds = raw.ttlSeconds as number;
   if (raw.maxEntries !== undefined) collection.maxEntries = raw.maxEntries as number;
   if (raw.dailyWritesPerAuthor !== undefined)

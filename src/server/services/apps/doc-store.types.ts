@@ -83,6 +83,8 @@ export type DocStoreContext = {
   ns: string;
   viewerUid: number | null;
   levels?: DocLevelGate;
+  /** The site the writer's token was minted on, for `stampOrigin` collections. */
+  writerOrigin?: 'com' | 'red';
 };
 
 /**
