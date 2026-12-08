@@ -2358,8 +2358,7 @@ jobs:
 
       - name: Download unit reports
         id: download
-        # On success too: a green needs all six shards' passing reports (unit-batched.mjs,
-        # `reportsOnSuccess`), so a shard that never ran is `error`, not a green.
+        # On success too: a green needs every shard's passing report (reportsOnSuccess in unit-batched.mjs).
         if: needs.unit.result == 'failure' || needs.unit.result == 'success'
         uses: actions/download-artifact@v7
         with:
@@ -2482,7 +2481,6 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          # For the last step, which turns this check-run red unless the suite passed.
           echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
           # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
           # newest `full-ci / unit` status on this commit is another run's AND was posted after

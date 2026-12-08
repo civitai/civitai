@@ -527,7 +527,7 @@ function bisect(green, head, failed, suite = SUITES.unit) {
   }
 }
 
-/** Writes `state=<s>` to the step's outputs (nothing outside Actions). */
+/** Records the verdict for the job's last step; a no-op outside Actions. */
 export function verdictOutput(state) {
   if (process.env.GITHUB_OUTPUT)
     appendFileSync(process.env.GITHUB_OUTPUT, `state=${state ?? ''}\n`);
