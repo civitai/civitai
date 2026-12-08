@@ -195,10 +195,9 @@ async function isStudioRun(versionId: number): Promise<boolean> {
 }
 
 /**
- * The parsed captions per version, held briefly: a tag search asks again per query, and each read is a
- * resolve plus up to `ZIP_READ_LIMITS.captionRequests` caption range requests. Only those are held;
- * every check before them runs on
- * every call.
+ * The parsed captions per version, held briefly: a tag search asks again per query, and a read is a
+ * resolve plus up to `ZIP_READ_LIMITS.captionRequests` range requests. Held after the access checks,
+ * never instead of them.
  */
 const zipCache = new Map<string, { until: number; value: Promise<TrainingCaptions> }>();
 const ZIP_CACHE_TTL_MS = 2 * 60_000;
