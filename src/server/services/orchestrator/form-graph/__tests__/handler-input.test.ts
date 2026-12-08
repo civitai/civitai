@@ -785,16 +785,32 @@ describe('ideogram.handler', () => {
     });
   });
 
-  it('4.6 transparent sends a transparent background as png', async () => {
+  it('4.6 transparent sends a transparent background with png output', async () => {
     const v46 = await dispatch({
       workflow: 'txt2img',
       ecosystem: 'Ideogram',
       prompt: 'a logo',
       seed: 42,
       model: 3480351,
+      outputFormat: 'png',
       transparent: true,
     });
     expect(firstInput(v46)).toMatchObject({ background: 'transparent', outputFormat: 'png' });
+  });
+
+  it('4.6 drops transparent on jpeg output', async () => {
+    const v46 = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Ideogram',
+      prompt: 'a logo',
+      seed: 42,
+      model: 3480351,
+      outputFormat: 'jpeg',
+      transparent: true,
+    });
+    const input = firstInput(v46);
+    expect(input).toMatchObject({ outputFormat: 'jpeg' });
+    expect(input).not.toHaveProperty('background');
   });
 
   // ideogram46 rejects a background on high-precision edits.

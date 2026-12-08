@@ -185,7 +185,7 @@
     "@civitai/mod-utils": "workspace:*",
     "@civitai/moderation": "workspace:*",
     "@civitai/next-axiom": "^0.17.0",
-    "@civitai/orchestration-client": "0.3.2",
+    "@civitai/orchestration-client": "0.3.3",
     "@civitai/sdk": "^0.38.0",
     "@civitai/shared": "workspace:*",
     "@civitai/storage": "workspace:*",

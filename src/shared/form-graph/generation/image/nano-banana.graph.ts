@@ -7,6 +7,8 @@ import {
   SEED,
   aspectRatioDef,
   boolDef,
+  enumDef,
+  transparentDef,
   type AspectRatioOption,
 } from '../defs';
 import { versionModeOf, familyScope, makeTextBlock, type FamilyExt } from '../shared';
@@ -17,9 +19,11 @@ import { versionModeOf, familyScope, makeTextBlock, type FamilyExt } from '../sh
  * negative prompt + resolution tiers, v2 swaps the negative prompt for a
  * web-search toggle, v2 lite is aspect ratio + seed at 1K. v2.1 keeps the
  * resolution tiers, takes no seed or web search, and adds the extreme ratios.
+ * v3 adds 8K, up to 14 images, a transparent background and a thinking level,
+ * and drops 9:21.
  */
 
-export type NanoBananaMode = 'standard' | 'pro' | 'v2' | 'v2lite' | 'v21';
+export type NanoBananaMode = 'standard' | 'pro' | 'v2' | 'v2lite' | 'v21' | 'v3';
 
 export const nanoBananaVersionIds = {
   standard: 2154472,
@@ -27,6 +31,7 @@ export const nanoBananaVersionIds = {
   v2: 2725610,
   v2lite: 3086021,
   v21: 3390330,
+  v3: 3507276,
 } as const;
 
 /** One lookup for the graph AND the handler — the lanes cannot drift. */
@@ -38,6 +43,7 @@ const nanoBananaModeVersionOptions = [
   { label: 'V2', value: nanoBananaVersionIds.v2 },
   { label: 'V2 Lite', value: nanoBananaVersionIds.v2lite },
   { label: 'V2.1', value: nanoBananaVersionIds.v21 },
+  { label: 'V3', value: nanoBananaVersionIds.v3 },
 ];
 
 /** The 1K sizes. */
@@ -64,11 +70,15 @@ const nanoBanana21AspectRatios: AspectRatioOption[] = [
   { label: '1:8', value: '1:8', width: 1080, height: 8640 },
 ];
 
+const nanoBanana3AspectRatios = nanoBanana21AspectRatios.filter((ar) => ar.value !== '9:21');
+
 const nanoBananaPriorityRatios = ['16:9', '4:3', '1:1', '3:4', '9:16'];
 
 const resolutionOptions = ['1K', '2K', '4K'] as const;
 
-const resolutionMultiplier: Record<string, number> = { '1K': 1, '2K': 2, '4K': 4 };
+const resolution3Options = ['1K', '2K', '4K', '8K'] as const;
+
+const resolutionMultiplier: Record<string, number> = { '1K': 1, '2K': 2, '4K': 4, '8K': 8 };
 
 function getNanoBananaAspectRatios(
   resolution: string,
@@ -82,7 +92,7 @@ function getNanoBananaAspectRatios(
   }));
 }
 
-type NanoBananaModeExt = FamilyExt & { model?: unknown };
+type NanoBananaModeExt = FamilyExt & { model?: unknown; outputFormat?: string };
 
 const RESOLUTION = {
   input: z.enum(resolutionOptions).optional(),
@@ -91,6 +101,24 @@ const RESOLUTION = {
   correct: optionFallback(resolutionOptions, '1K' as (typeof resolutionOptions)[number]),
   meta: { options: resolutionOptions.map((r) => ({ label: r, value: r })) },
 };
+
+const RESOLUTION3 = {
+  input: z.enum(resolution3Options).optional(),
+  output: z.enum(resolution3Options),
+  default: '1K' as (typeof resolution3Options)[number],
+  correct: optionFallback(resolution3Options, '1K' as (typeof resolution3Options)[number]),
+  meta: { options: resolution3Options.map((r) => ({ label: r, value: r })) },
+};
+
+/** `high` matches Google's own default. */
+const THINKING_LEVEL = enumDef({
+  options: [
+    { label: 'Minimal', value: 'minimal' },
+    { label: 'Medium', value: 'medium' },
+    { label: 'High', value: 'high' },
+  ],
+  default: 'high',
+});
 
 /** Aspect-ratio dims scale with the resolution tier; memoize per key. */
 const AR = defFamily((resolution: string) =>
@@ -104,6 +132,14 @@ const AR = defFamily((resolution: string) =>
 const AR21 = defFamily((resolution: string) =>
   aspectRatioDef({
     options: getNanoBananaAspectRatios(resolution, nanoBanana21AspectRatios),
+    default: '1:1',
+    priorityOptions: nanoBananaPriorityRatios,
+  })
+);
+
+const AR3 = defFamily((resolution: string) =>
+  aspectRatioDef({
+    options: getNanoBananaAspectRatios(resolution, nanoBanana3AspectRatios),
     default: '1:1',
     priorityOptions: nanoBananaPriorityRatios,
   })
@@ -137,6 +173,12 @@ const v21 = defineGraph<NanoBananaModeExt>()
   .field('resolution', RESOLUTION)
   .field('aspectRatio', ({ resolution }) => AR21(resolution));
 
+const v3 = defineGraph<NanoBananaModeExt>()
+  .field('resolution', RESOLUTION3)
+  .field('aspectRatio', ({ resolution }) => AR3(resolution))
+  .field('transparent', transparentDef)
+  .field('thinkingMode', THINKING_LEVEL);
+
 /** Tagged: the picked key is stamped into state as `nanoBananaMode`. */
 const modes = branch('nanoBananaMode', (ext: NanoBananaModeExt) => nanoBananaModeOf(ext.model), {
   standard,
@@ -144,10 +186,10 @@ const modes = branch('nanoBananaMode', (ext: NanoBananaModeExt) => nanoBananaMod
   v2,
   v2lite,
   v21,
+  v3,
 });
 
 export const nanoBanana = defineGraph<FamilyExt>({ scope: familyScope })
-  .field('images', img2imgImages({ max: 7 }))
   .field('model', ({ _ext }) => {
     // Standard (Gemini 2.5 Flash) only creates; the orchestrator retired its edit operation.
     const edits = !_ext.workflow.startsWith('txt');
@@ -162,6 +204,9 @@ export const nanoBanana = defineGraph<FamilyExt>({ scope: familyScope })
       },
     });
   })
+  .field('images', (bag) =>
+    img2imgImages({ max: nanoBananaModeOf(bag.model) === 'v3' ? 14 : 7 })(bag)
+  )
   .use(modes)
   // negativePrompt exists only in pro mode; its in-branch snippet
   // registration never fires
