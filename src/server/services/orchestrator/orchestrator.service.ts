@@ -85,6 +85,8 @@ type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
 const MAX_FRAMES_KEPT = 100;
+// A clip shorter than one 1fps interval yields no frame at 1fps; this rate samples a few.
+const SHORT_CLIP_FRAME_RATE = 10;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
@@ -143,7 +145,13 @@ export function videoFrameSampling(
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
     return coverage.length
       ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
-      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+      : {
+          first:
+            durationSeconds < 1 / VIDEO_FRAME_EXTRACTION.frameRate
+              ? { ...VIDEO_FRAME_EXTRACTION, frameRate: SHORT_CLIP_FRAME_RATE }
+              : VIDEO_FRAME_EXTRACTION,
+          spreadRates: [],
+        };
   return {
     first: VIDEO_FRAME_EXTRACTION,
     spreadRates: [spreadRateOver(durationSeconds), ...coverage],

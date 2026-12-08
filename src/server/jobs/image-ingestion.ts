@@ -188,6 +188,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const loadedImages =
     (await dbWrite.$queryRaw<IngestImageRow[]>`
     SELECT i.id, i.url, i.type, i.width, i.height, i.meta->>'prompt' as prompt,
+           CASE WHEN jsonb_typeof(i.metadata->'size') = 'number' THEN (i.metadata->>'size')::float8 END as size,
            i."scanRequestedAt", i."createdAt", i.ingestion,
            (i."scanJobs"->>'retryCount')::int as "retryCount",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",

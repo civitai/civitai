@@ -15,6 +15,22 @@ export function isFrameRepeatOf(step: unknown, frameType: string) {
 }
 
 /**
+ * Whether the workflow ran frame extraction and every extraction finished with no frames: the
+ * video is shorter than the frame interval, and a resubmit extracts nothing again.
+ */
+export function extractedNoFrames(steps: unknown[]) {
+  const extractions = (steps as { $type?: string; output?: { frames?: unknown } }[]).filter(
+    (step) => step.$type === 'videoFrameExtraction'
+  );
+  return (
+    extractions.length > 0 &&
+    extractions.every(
+      (step) => Array.isArray(step.output?.frames) && step.output.frames.length === 0
+    )
+  );
+}
+
+/**
  * Every frame step of this type across all of a workflow's frame repeats. A repeat that came back
  * without frames, or a frame extraction with no repeat of this type to match it, counts as one
  * frame with no output.

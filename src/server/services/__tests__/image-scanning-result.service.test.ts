@@ -552,6 +552,31 @@ describe('parseImageScanningSteps', () => {
   );
 });
 
+describe('parseImageScanningSteps on a very short video', () => {
+  const emptyExtraction = { $type: 'videoFrameExtraction', output: { frames: [] } };
+  const reasonFor = (steps: unknown[]) => {
+    try {
+      parseImageScanningSteps(steps, 'wf');
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+
+  it('reads an extraction that found no frames as unscannable, so it is not retried', () => {
+    const reason = reasonFor([emptyExtraction, frames()]);
+    expect(reason).toContain('Unscannable video');
+    expect(
+      classifyImageScanFailure({ reason, failureType: 'unusable-result', failedSteps: [] })
+    ).toBe(ImageScanFailureClass.Permanent);
+  });
+
+  it('keeps retrying when one extraction found frames and another did not', () => {
+    const found = { $type: 'videoFrameExtraction', output: { frames: [{ url: 'f' }] } };
+    expect(reasonFor([found, emptyExtraction, frames()])).toContain('Missing imageScanning output');
+  });
+});
+
 // The fields of the orchestrator's ImageScanningRatingV2 that are stored.
 const ratingV2 = (overrides: Record<string, unknown> = {}) => ({
   status: 'ok',

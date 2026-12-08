@@ -1303,6 +1303,17 @@ describe('createImageIngestionRequest video frame sampling', () => {
   });
 });
 
+describe('videoFrameSampling for a clip shorter than one second', () => {
+  it('samples it faster than 1fps, which would extract no frame', () => {
+    expect(videoFrameSampling(0.4).first.frameRate).toBeGreaterThan(1 / 0.4);
+  });
+
+  it('keeps 1fps from one second up', () => {
+    expect(videoFrameSampling(1).first.frameRate).toBe(1);
+    expect(videoFrameSampling(30).first.frameRate).toBe(1);
+  });
+});
+
 describe('videoFrameSampling scan floor', () => {
   // The floor stays put when the upload cap moves. Pinning the cap keeps the two different, so a
   // floor read from the cap would change the spacing and fail.

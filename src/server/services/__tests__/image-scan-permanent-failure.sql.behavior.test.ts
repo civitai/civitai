@@ -356,3 +356,66 @@ describe('a video with no measurable duration after repeated scans (#11148)', ()
     expect(row.reviewed).toBe(false);
   });
 });
+
+type StoredError = { reason?: string; failureClass?: string };
+const storedError = async (id: number) =>
+  ((await stored(id)).scanJobs as { error?: StoredError }).error;
+
+describe('a very large still', () => {
+  it('fails permanently with a reason before anything is submitted', async () => {
+    await insert(20, { retryCount: 0 }, { ingestion: 'Pending' });
+    submitSucceeds();
+
+    const result = await ingestImage({
+      image: { id: 20, url: url(20), type: 'image', width: 19437, height: 9226 },
+    });
+
+    expect(result).toBe(false);
+    expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
+    expect((await stored(20)).ingestion).toBe('Error');
+    const error = await storedError(20);
+    expect(error?.failureClass).toBe('permanent');
+    expect(error?.reason).toContain('exceeds scanner limit');
+  });
+
+  it('is refused by the cron from the byte size the row recorded', async () => {
+    await insert(21, { retryCount: 1, error: transient }, { requestedAgo: 2 * HOUR });
+    await pg.query(`UPDATE "Image" SET metadata = '{"size": 200000000}' WHERE id = 21`);
+    submitSucceeds();
+
+    await runCron([21]);
+
+    expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
+    expect((await storedError(21))?.reason).toContain('exceeds scanner limit');
+  });
+
+  it('still submits a large still under the limit', async () => {
+    await insert(22, { retryCount: 0 }, { ingestion: 'Pending' });
+    submitSucceeds();
+
+    await ingestImage({
+      image: { id: 22, url: url(22), type: 'image', width: 3040, height: 3808 },
+    });
+
+    expect(mockCreateImageIngestionRequest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a failed scan the orchestrator gave no reason for', () => {
+  it('records that it gave none, with the failed steps, and keeps the retry class', async () => {
+    await insert(23, { retryCount: 0 }, { ingestion: 'Pending' });
+
+    await markImageScanError({
+      workflowId: 'wf-silent',
+      imageId: 23,
+      status: 'failed',
+      failureType: 'workflow-failed',
+      failedSteps: ['scan'],
+      reason: null,
+    });
+
+    const error = await storedError(23);
+    expect(error?.reason).toBe('no reason from orchestrator (failed steps: scan)');
+    expect(error?.failureClass).toBe('unknown');
+  });
+});

@@ -410,6 +410,7 @@ import {
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
+  stillOverScannerLimit,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -2426,7 +2427,8 @@ export const ingestImageById = async ({
   operatorInitiated,
 }: GetByIdInput & { operatorInitiated?: boolean }) => {
   const images = await dbWrite.$queryRaw<IngestImageInput[]>`
-    SELECT id, url, type, width, height, meta->>'prompt' as prompt
+    SELECT id, url, type, width, height, meta->>'prompt' as prompt,
+      CASE WHEN jsonb_typeof(metadata->'size') = 'number' THEN (metadata->>'size')::float8 END as size
     FROM "Image"
     WHERE id = ${id}
   `;
@@ -2566,7 +2568,7 @@ export const ingestImage = async ({
   const parsedImage = ingestImageSchema.safeParse(image);
   if (!parsedImage.success) throw new Error('Failed to parse image data');
 
-  const { url, id, type } = parsedImage.data;
+  const { url, id, type, width, height, size } = parsedImage.data;
 
   if (!isAllowedImageScanUrl(url)) {
     // Same guard createImageIngestionRequest applies (which would throw here); checking
@@ -2594,6 +2596,30 @@ export const ingestImage = async ({
       imageId: id,
       mediaType: type,
       url,
+    });
+    return false;
+  }
+
+  const overLimit = stillOverScannerLimit({ type, width, height, size });
+  if (overLimit) {
+    // The scanner fails these with no reason on every attempt, so the row is terminalized here
+    // with one that says why: 400 classifies permanent, and nothing goes out.
+    const failureClass = await markImageScanSubmitFailure({
+      dbClient,
+      imageId: id,
+      status: 400,
+      error: overLimit,
+    });
+    imageScanSubmittedCounter.inc({ lane: 'unknown', result: 'rejected' });
+    logToAxiom({
+      name: imageIngestionLogName(false),
+      type: 'warning',
+      reason: 'exceeds-scanner-limit',
+      failureType: 'send-fail',
+      failureClass,
+      imageId: id,
+      mediaType: type,
+      message: overLimit.message,
     });
     return false;
   }
@@ -6526,6 +6552,7 @@ export async function createImage({
         type: image.type,
         height: image.height,
         width: image.width,
+        size: (metadata as { size?: unknown } | null | undefined)?.size as number | undefined,
         prompt: image?.meta?.prompt,
       },
       userId: image.userId,
