@@ -3,6 +3,11 @@ import {
   getTransactionByExternalId,
 } from '~/server/services/buzz.service';
 import { getPrefixRefundState } from '~/server/services/buzz-prefix-refund';
+import {
+  entryFeeLegPrefix,
+  hasPoolCreditMarker,
+  poolFeeExternalId,
+} from '~/server/games/daily-challenge/challenge-entry-fee-ledger';
 import { dbRead } from '~/server/db/client';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { ChallengeSource } from '~/shared/utils/prisma/enums';
@@ -42,9 +47,6 @@ type PaidRow = {
   backfilled: boolean;
 };
 
-const legPrefix = (kind: 'house' | 'fee', challengeId: number) =>
-  `challenge-entry-${kind}-${challengeId}-`;
-
 const imageIdOf = (leg: Leg, prefix: string) => {
   const rest = leg.externalTransactionId.startsWith(prefix)
     ? leg.externalTransactionId.slice(prefix.length)
@@ -68,8 +70,8 @@ export function classifyEntryFees({
   enteredImageIds: Set<number>;
   paidRows: PaidRow[];
 }): EntryFeeCandidate[] {
-  const housePrefix = legPrefix('house', challenge.id);
-  const poolPrefix = legPrefix('fee', challenge.id);
+  const housePrefix = entryFeeLegPrefix('house', challenge.id);
+  const poolPrefix = entryFeeLegPrefix('fee', challenge.id);
   const house = new Map(houseLegs.map((leg) => [imageIdOf(leg, housePrefix), leg]));
   const paid = new Map(paidRows.map((row) => [row.imageId, row]));
   const candidates: EntryFeeCandidate[] = [];
@@ -113,9 +115,9 @@ export function getEntryFeeChallenges() {
 
 async function readChallengeLedger(challengeId: number) {
   const [houseLegs, poolLegs, poolRefunds] = await Promise.all([
-    getMultiAccountTransactionsByPrefix(legPrefix('house', challengeId)),
-    getMultiAccountTransactionsByPrefix(legPrefix('fee', challengeId)),
-    getPrefixRefundState(legPrefix('fee', challengeId)),
+    getMultiAccountTransactionsByPrefix(entryFeeLegPrefix('house', challengeId)),
+    getMultiAccountTransactionsByPrefix(entryFeeLegPrefix('fee', challengeId)),
+    getPrefixRefundState(entryFeeLegPrefix('fee', challengeId)),
   ]);
   return {
     houseLegs,
@@ -152,7 +154,7 @@ export async function scanChallengeEntryFees(challenge: {
   for (const candidate of candidates) {
     if (candidate.userId != null) continue;
     const pool = await getTransactionByExternalId(
-      `${legPrefix('fee', challenge.id)}${candidate.imageId}`
+      poolFeeExternalId(challenge.id, candidate.imageId)
     );
     candidate.userId = pool?.fromAccountId ?? null;
   }
@@ -162,7 +164,8 @@ export async function scanChallengeEntryFees(challenge: {
 /**
  * Records as paid, with `backfilled`, every image of the challenge whose house and pool legs are
  * on the ledger (pool not refunded) and that has no paid record. Never touches prizePool: those
- * legs were credited when they were charged. Run after the migration and again once no old pods
+ * legs were credited when they were charged. A marked pool leg is left out: its pool credit is
+ * still owed and lands when the charging code records it. Run after the migration and again once no old pods
  * remain. Returns how many it would insert, or inserted with `write`.
  */
 export async function backfillChallengeEntryFees(
@@ -172,8 +175,8 @@ export async function backfillChallengeEntryFees(
   const { houseLegs, poolLegs, refundedPoolTransactionIds } = await readChallengeLedger(
     challenge.id
   );
-  const housePrefix = legPrefix('house', challenge.id);
-  const poolPrefix = legPrefix('fee', challenge.id);
+  const housePrefix = entryFeeLegPrefix('house', challenge.id);
+  const poolPrefix = entryFeeLegPrefix('fee', challenge.id);
   const houseImageIds = new Set(houseLegs.map((leg) => imageIdOf(leg, housePrefix)));
   const paidLegs = poolLegs.flatMap((leg) => {
     const imageId = imageIdOf(leg, poolPrefix);
@@ -184,7 +187,7 @@ export async function backfillChallengeEntryFees(
   // The payer is the leg's from-account; the prefix listing does not say which side it lists.
   for (const { leg, imageId } of paidLegs) {
     const transaction = await getTransactionByExternalId(leg.externalTransactionId);
-    if (!transaction) continue;
+    if (!transaction || hasPoolCreditMarker(transaction)) continue;
     rows.push({
       challengeId: challenge.id,
       imageId,

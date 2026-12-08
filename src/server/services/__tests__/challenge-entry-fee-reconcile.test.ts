@@ -103,7 +103,7 @@ describe('backfillChallengeEntryFees', () => {
   // The Buzz ledger, reached over HTTP: the legs each prefix lists, and the transactions (charges
   // and refunds) a lookup by external id finds.
   const listed = new Map<string, { transactionId: string; externalTransactionId: string }[]>();
-  const transactions = new Map<string, { fromAccountId: number }>();
+  const transactions = new Map<string, { fromAccountId: number; details?: unknown }>();
   const legOf = (kind: 'house' | 'fee', imageId: number) => {
     const externalTransactionId = `challenge-entry-${kind}-5-${imageId}`;
     const transactionId = `${kind}-5-${imageId}`;
@@ -156,6 +156,7 @@ describe('backfillChallengeEntryFees', () => {
           fromAccountType: 'yellow',
           toAccountType: 'yellow',
           amount: 75,
+          details: found.details,
         });
       })
     );
@@ -166,6 +167,13 @@ describe('backfillChallengeEntryFees', () => {
     legOf('house', 3);
     const refunded = legOf('fee', 3); // pool leg refunded
     transactions.set(`refund-${refunded}`, { fromAccountId: 0 });
+    // Paid in full by the new charge code, which has not recorded it yet: its pool credit is owed.
+    legOf('house', 5);
+    legOf('fee', 5);
+    transactions.set('challenge-entry-fee-5-5', {
+      fromAccountId: 45,
+      details: { recordsPaid: true },
+    });
   }, 60_000);
   afterEach(async () => {
     await pg.db.exec(`DELETE FROM "ChallengeEntryFee"`);

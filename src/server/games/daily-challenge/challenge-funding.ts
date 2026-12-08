@@ -32,6 +32,13 @@ import { recordPaidChallengeEntries } from '@civitai/db-queries/challenge-entry-
 import { dbRead } from '~/server/db/client';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import type { ChallengeBuzzType } from '~/server/games/daily-challenge/challenge-currency';
+import {
+  entryFeeLegPrefix,
+  hasPoolCreditMarker,
+  houseFeeExternalId,
+  POOL_CREDIT_MARKER,
+  poolFeeExternalId,
+} from '~/server/games/daily-challenge/challenge-entry-fee-ledger';
 import { dedupeWinnersForPayout } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -60,11 +67,6 @@ import {
 } from '~/server/prom/challenge.metrics';
 
 const log = createLogger('challenge-funding', 'yellow');
-
-const houseFeeExternalId = (challengeId: number, imageId: number) =>
-  `challenge-entry-house-${challengeId}-${imageId}`;
-const poolFeeExternalId = (challengeId: number, imageId: number) =>
-  `challenge-entry-fee-${challengeId}-${imageId}`;
 
 /** Escrow the creator's optional initial prize when a user challenge is created. Idempotent. */
 export async function chargeInitialPrize({
@@ -203,10 +205,8 @@ export async function chargeEntryFees({
             poolFeeExternalId(challengeId, imageId)
           );
 
-    // A pool leg funds the pool only when this code charged it: a pod running the code from
-    // before ChallengeEntryFee credited its own legs, so crediting one again on its first record
-    // would double the pool. A leg found on the ledger, or sent in a batch that reported a
-    // conflict, credits only with the marker; a missing marker records it uncredited.
+    // A pod running the code from before ChallengeEntryFee credited its own pool legs, so a leg
+    // this call did not cleanly charge credits only if it carries the marker.
     const noConflicts = poolResult.conflicts.length === 0;
     const recheck = noConflicts
       ? new Map<number, LedgerLeg>()
@@ -284,11 +284,6 @@ async function filterChargedImageIds(
   return imageIds.filter((imageId) => legs.get(imageId) != null);
 }
 
-/** Set in the details of every pool leg charged by code that records the leg in ChallengeEntryFee. */
-const POOL_CREDIT_MARKER = 'recordsPaid';
-const hasPoolCreditMarker = (leg: LedgerLeg) =>
-  (leg?.details as Record<string, unknown> | null | undefined)?.[POOL_CREDIT_MARKER] === true;
-
 /** One batch for the legs not yet on the ledger; no call when there are none. */
 async function chargeMissingLegs(
   imageIds: number[],
@@ -358,7 +353,7 @@ export async function refundUserChallengeFunds(
       // The trailing `-` keeps this prefix from matching another challenge's fees (e.g. challenge 5's
       // `challenge-entry-fee-5-` never matches challenge 50's `challenge-entry-fee-50-...`).
       const res = await refundChallengeFundsByPrefix({
-        externalTransactionIdPrefix: `challenge-entry-fee-${challengeId}-`,
+        externalTransactionIdPrefix: entryFeeLegPrefix('fee', challengeId),
         description: 'Challenge cancelled — entry fee refund',
         details: { challengeId },
       });

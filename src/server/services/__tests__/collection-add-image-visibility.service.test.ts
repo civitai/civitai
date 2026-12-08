@@ -822,6 +822,40 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         expect(posts).toBe(2);
         expect(await entries()).toHaveLength(1);
       });
+
+      it('fails a save whose entry a concurrent rollback removed before it recorded payment', async () => {
+        // As above, but A's charge throws and A rolls back while B's charge is still in flight,
+        // so B pays for an entry that is already gone.
+        buzz.charge = 'ok';
+        const charge = buzzFetch.getMockImplementation()!;
+        let saveA: Promise<unknown> = Promise.resolve();
+        let bCharging!: () => void;
+        const bReachedCharge = new Promise<void>((r) => (bCharging = r));
+        let posts = 0;
+        buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET') return charge(url, init);
+          if (++posts === 1) {
+            await Promise.race([bReachedCharge, new Promise((r) => setTimeout(r, 2_000))]);
+            throw new Error('buzz unavailable');
+          }
+          bCharging();
+          await saveA.catch(() => undefined);
+          return charge(url, init);
+        });
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: async () => {
+            race = null;
+            saveA = contestSave();
+            saveA.catch(() => undefined);
+            await vi.waitFor(async () => expect(await entries()).toHaveLength(1));
+          },
+        };
+        await expect(contestSave()).rejects.toMatchObject({ code: 'CONFLICT' });
+        await expect(saveA).rejects.toThrow('buzz unavailable');
+        expect(posts).toBe(2);
+        expect(await entries()).toEqual([]);
+      });
     });
   });
 
