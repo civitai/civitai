@@ -30,10 +30,9 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   const currentUser = useCurrentUser();
   const isClient = useIsClient();
   const storedIds = useRecentModelsStore((state) => state.ids);
-  // The store is read from localStorage, which the server render never sees.
   const { isShown } = useHiddenLandingSections();
-  const showRecent = isShown('recent');
-  const recentIds = isClient && showRecent ? storedIds : [];
+  // The store is read from localStorage, which the server render never sees.
+  const recentIds = isClient && isShown('recent') ? storedIds : [];
 
   const landing = trpc.model.getLanding.useQuery(
     { browsingLevel },
