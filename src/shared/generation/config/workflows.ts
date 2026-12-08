@@ -155,6 +155,7 @@ const TXT2VID_IDS = [
   ECO.Grok,
   ECO.Seedance,
   ECO.HappyHorse,
+  ECO.HappyWan,
   ECO.Flux3Video,
 ];
 
@@ -363,6 +364,7 @@ export const workflowConfigs: WorkflowConfigs = {
       ECO.MiniMaxH3,
       ECO.Flux3Video,
       ECO.GeminiOmni,
+      ECO.HappyWan,
     ],
     excludeModelVersionIds: [
       klingVersionIds.v1_6,
@@ -389,6 +391,7 @@ export const workflowConfigs: WorkflowConfigs = {
       ECO.LTXV25,
       ECO.WanVideo27,
       ECO.HappyHorse,
+      ECO.HappyWan,
       ECO.MiniMaxH3,
       ECO.Grok,
       ECO.Seedance,
@@ -444,7 +447,7 @@ export const workflowConfigs: WorkflowConfigs = {
     label: 'Edit Video',
     description: 'Edit a video with AI',
     category: 'video',
-    ecosystemIds: [ECO.Grok, ECO.WanVideo27, ECO.HappyHorse, ECO.Kling],
+    ecosystemIds: [ECO.Grok, ECO.WanVideo27, ECO.HappyHorse, ECO.HappyWan, ECO.Kling],
     // HappyHorse v1.1 has no videoEdit operation — v1.0 only.
     // Grok edit-video is likewise v1.0-only, and Kling edits are V4-only.
     excludeModelVersionIds: [
@@ -458,15 +461,14 @@ export const workflowConfigs: WorkflowConfigs = {
     ],
   },
 
-  // Disabled — LTXV23 extendVideo is producing poor results. Re-enable once
-  // generation quality improves. Graph branches and handler case are left in
-  // place so re-enabling is just uncommenting this entry.
-  // 'vid2vid:extend': {
-  //   label: 'Extend Video',
-  //   description: 'Extend a video with new content',
-  //   category: 'video',
-  //   ecosystemIds: [ECO.LTXV23],
-  // },
+  'vid2vid:extend': {
+    outputUses: OUTPUT_USES,
+    label: 'Extend Video',
+    description: 'Extend a video with new content',
+    category: 'video',
+    // LTXV23 stays off: its extendVideo produced poor results.
+    ecosystemIds: [ECO.HappyWan],
+  },
 
   // ===========================================================================
   // Audio Workflows
