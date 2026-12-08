@@ -155,8 +155,9 @@ describe('"More like this" on an image', () => {
     await expect
       .poll(() => rows().map((row) => row.getAttribute('href')))
       .toEqual(['/collections/2', '/collections/1']);
+    // Covers paint once in view: wait for the kept one, then the dropped one cannot be pending.
+    await expect.poll(() => rows()[1]?.querySelector('img')).toBeTruthy();
     expect(rows()[0].querySelector('img')).toBeNull();
-    expect(rows()[1].querySelector('img')).not.toBeNull();
   });
 
   test('blurs an X cover for a viewer who blurs mature content', async () => {
