@@ -49,8 +49,8 @@ export type VoteResult =
 type Db = Kysely<DB> | Transaction<DB>;
 
 /**
- * Void reasons a CSAM-realistic vote still gets through, from a moderator the item was served to, so a
- * CSAM call is never lost to a void; each maps to the refusal any other vote on such an item gets.
+ * Void reasons a CSAM-realistic vote still gets through, from a moderator who holds an unreleased claim
+ * on the item; each maps to the refusal any other vote on such an item gets.
  */
 const LATE_HOLD_VOIDS: Readonly<Record<string, 'blocked-elsewhere' | 'dismissed'>> = {
   [BLOCKED_ELSEWHERE_VOID_REASON]: 'blocked-elsewhere',

@@ -75,7 +75,8 @@ export async function recordScanLabelFlag({
         FROM item
         ON CONFLICT ("workflowId") DO NOTHING
       `;
-      // No earlier than now: a late flag dated before the cutoff must not land back in the void's scope.
+      // A new flag reopens a pre-cutoff void, firstFlaggedAt no earlier than now so a late flag dated
+      // before the cutoff cannot land back in the void's scope.
       if (recorded > 0)
         await tx.$executeRaw`
           UPDATE "ScanLabelItem"
