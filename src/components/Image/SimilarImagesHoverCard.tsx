@@ -45,7 +45,6 @@ export function SimilarImagesHoverCard({
 }
 
 export function SimilarImagesPreview({ imageId }: { imageId: number }) {
-  // Same green-domain PG cap as the images feed that "More like this" opens.
   const browsingLevel = useFeedBrowsingLevel(
     useFiltersContext((state) => state.images.includePG13)
   );
