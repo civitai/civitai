@@ -14,8 +14,9 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
 /**
  * A landing page's Featured hero. At `md` and up: fixed fifth-width columns (so a tile is the same
  * size on every page), the first item as a big tile beside the rest, two per column (a 3x2 grid at
- * 7); with an odd number of small tiles the first one is as tall as the hero. Below `md`: one hero
- * tile plus a thumbnail strip of every item, auto-advancing until touched, hovered or focused.
+ * 7), every small tile square, so an odd number leaves the last column's lower cell empty. Below
+ * `md`: one hero tile plus a thumbnail strip of every item, auto-advancing until touched, hovered or
+ * focused.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
  * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
@@ -73,15 +74,9 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           {renderHero(hero)}
         </div>
         {!isCompact &&
-          items.slice(1).map((item, index, rest) => (
-            <div
-              key={item.id}
-              // grid, not block: an inline tile (a link) would not fill the cell.
-              className={clsx(
-                'grid',
-                rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto'
-              )}
-            >
+          items.slice(1).map((item) => (
+            // grid, not block: an inline tile (a link) would not fill the cell.
+            <div key={item.id} className="grid">
               {renderTile(item)}
             </div>
           ))}

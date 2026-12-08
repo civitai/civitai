@@ -179,7 +179,12 @@ describe('LandingSpotlight', () => {
       await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
       await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
 
-      expect(holes(count)).toBe(0);
+      // Every small tile is square: an odd number leaves the last column's lower cell empty.
+      expect(holes(count)).toBe((count - 1) % 2);
+      for (const cell of [...heroGrid().children].slice(1)) {
+        const { width, height } = cell.getBoundingClientRect();
+        expect(Math.round(height)).toBe(Math.round(width));
+      }
     }
   );
 

@@ -15,7 +15,6 @@ import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerPa
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import { useMusicPlayerStore } from '~/store/music-player.store';
 import { trpc } from '~/utils/trpc';
 
 const FEATURED = 'Featured';
@@ -89,7 +88,6 @@ function TileCover({
 
 function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: boolean }) {
   const { song, title, hook } = tile;
-  const playing = useMusicPlayerStore((s) => s.current?.id === song.id && s.playing);
   const Title = large ? 'h3' : 'span';
   return (
     <div className="group relative aspect-square overflow-hidden rounded-2xl">
@@ -109,6 +107,14 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
             : 'gap-1 to-black/85 px-3.5 pb-3.5 pt-10'
         )}
       >
+        <FeedSongPlayButton
+          song={song}
+          title={title}
+          size={large ? 48 : 40}
+          iconSize={large ? 22 : 18}
+          variant="disc"
+          className="pointer-events-auto mb-1 hover:scale-105"
+        />
         <Title
           className={clsx(
             'line-clamp-2 font-bold text-white',
@@ -139,17 +145,6 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
           </NextLink>
         )}
       </div>
-      <FeedSongPlayButton
-        song={song}
-        title={title}
-        size={large ? 64 : 56}
-        iconSize={large ? 26 : 22}
-        variant="disc"
-        className={clsx(
-          'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hover:scale-105 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
-          playing || large ? 'opacity-100' : 'opacity-0'
-        )}
-      />
     </div>
   );
 }
