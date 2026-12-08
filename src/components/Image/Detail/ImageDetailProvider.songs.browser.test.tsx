@@ -205,7 +205,7 @@ describe('a detail with no feed behind it', () => {
       if (route === 'dialog') expect(state.mounts).toBe(mounts);
       // The list rides in router state, as the next detail reads it, marked so a detail opened
       // from here leaves it behind.
-      const { query } = getBrowserRouter();
+      const { query = {} } = getBrowserRouter();
       expect(parseImageQueryParams(query)).toMatchObject({
         userId: CREATOR,
         types: ['audio'],

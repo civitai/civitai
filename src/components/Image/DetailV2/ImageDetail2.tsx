@@ -36,6 +36,7 @@ import {
   IconShare3,
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import {
   StorylineChapterDescription,
   StorylineStageOverlay,
@@ -203,13 +204,24 @@ function nearestOverflowScroller(element: HTMLElement) {
  * it the landing stopped short and jumped each time a section arrived.
  */
 function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
-  useEffect(() => {
+  // Before paint, with the column hidden until it has landed: the scroll area takes its overflow
+  // only once it has measured, so a first landing can find nothing to scroll, and the column would
+  // paint unscrolled for a frame and then jump.
+  useIsomorphicLayoutEffect(() => {
     const column = target?.parentElement;
     if (imageId === undefined || !target || !column) return;
-    // Looked up on each pass: the scroll area takes its overflow once it has measured.
+    let frame = 0;
+    const reveal = () => {
+      column.style.visibility = '';
+    };
+    // Looked up on each pass, and retried each frame until there is one to scroll.
     const land = () => {
       const scroller = nearestOverflowScroller(target);
-      if (!scroller) return;
+      if (!scroller) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(land);
+        return;
+      }
       column.style.paddingBottom = '';
       const below = column.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
       const short = scroller.clientHeight - below;
@@ -219,12 +231,18 @@ function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | un
         }px`;
       scroller.scrollTop +=
         target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      reveal();
     };
+    column.style.visibility = 'hidden';
     land();
     const observer = new ResizeObserver(land);
     observer.observe(column);
     observer.observe(target);
-    const stop = () => observer.disconnect();
+    const stop = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      reveal();
+    };
     const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
     const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const event of readerEvents) window.addEventListener(event, stop, { passive: true });

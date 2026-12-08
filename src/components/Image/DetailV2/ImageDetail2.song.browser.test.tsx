@@ -479,38 +479,49 @@ describe('a link to the song’s comments', () => {
     await expect.poll(discussionInView).toBe(true);
   });
 
+  /** The Discussion probe's top, from the top of the scroll area it is in. */
+  function discussionOffset(comments: Element) {
+    let scroller = comments.parentElement;
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
+      scroller = scroller.parentElement;
+    if (!scroller) return undefined;
+    return Math.round(comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+  }
+
   test('on a phone, the landing holds still while the sections around the Discussion load', async () => {
     await page.viewport(390, 844);
     state.comments = true;
     state.active = true;
     state.tallAbove = true;
     state.late = true;
-    await renderDetail({ width: 390, height: 844 });
-    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
-
-    // Where the Discussion sits in its scroll area on every frame, until both late sections are in.
+    // Where the Discussion is in every frame it is shown in, from the one it first mounts in: an
+    // animation frame runs just before the browser paints it.
     const offsets: number[] = [];
-    const until = performance.now() + 900;
-    await new Promise<void>((resolve) => {
-      const sample = () => {
-        const comments = page.getByTestId('image-comments').element();
-        let scroller = comments.parentElement;
-        while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
-          scroller = scroller.parentElement;
-        if (scroller)
-          offsets.push(
-            Math.round(comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
-          );
-        if (performance.now() < until) requestAnimationFrame(sample);
-        else resolve();
-      };
+    let sampling = true;
+    const sample = () => {
+      const comments = document.querySelector('[data-testid="image-comments"]');
+      if (comments && getComputedStyle(comments).visibility !== 'hidden') {
+        const offset = discussionOffset(comments);
+        if (offset !== undefined) offsets.push(offset);
+      }
+      if (sampling) requestAnimationFrame(sample);
+    };
+    const mountWatch = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="image-comments"]')) return;
+      mountWatch.disconnect();
       requestAnimationFrame(sample);
     });
-    // From the first frame it is in view, it stays where it landed: at the top.
-    const landed = offsets.findIndex((offset) => offset >= 0 && offset < 844);
-    expect(landed, offsets.join(' ')).toBeGreaterThanOrEqual(0);
-    expect(new Set(offsets.slice(landed)), offsets.join(' ')).toEqual(new Set([offsets[landed]]));
-    expect(offsets[landed]).toBeLessThan(120);
+    mountWatch.observe(document.body, { childList: true, subtree: true });
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    // Until both late sections are in.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    sampling = false;
+
+    // Shown only where it landed, at the top, and never anywhere else.
+    expect(offsets.length).toBeGreaterThan(0);
+    expect(offsets[0], offsets.join(' ')).toBeLessThan(120);
+    expect(new Set(offsets), offsets.join(' ')).toEqual(new Set([offsets[0]]));
   });
 
   test('without it, the sheet opens at its top', async () => {

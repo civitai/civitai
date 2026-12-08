@@ -35,7 +35,8 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 
 function renderReads(songIds: number[]) {
   return renderHook(
-    ({ songIds: current }: { songIds: number[] }) => useSongListReads('getSongCovers', current),
+    // renderHook types its props as optional; they are always given here.
+    (props?: { songIds: number[] }) => useSongListReads('getSongCovers', props?.songIds ?? []),
     { initialProps: { songIds }, wrapper }
   );
 }
