@@ -86,3 +86,12 @@ export class RetractionHeldBackError extends RetractionNotDoneError {
     this.name = 'RetractionHeldBackError';
   }
 }
+
+/** The deleted blobs' public urls in a retraction's answer body; none when it does not say. */
+export function retractedBlobUrls(body: unknown): string[] {
+  const retracted = (body as { retracted?: unknown } | null)?.retracted;
+  if (!Array.isArray(retracted)) return [];
+  return retracted.flatMap((b) =>
+    typeof (b as { url?: unknown } | null)?.url === 'string' ? [(b as { url: string }).url] : []
+  );
+}

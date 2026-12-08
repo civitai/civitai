@@ -27,10 +27,12 @@ import {
   type ImageCacherOutcome,
   inRetractionSlot,
   newRetractionGate,
+  retractedBlobUrls,
   type RetractionGate,
   RetractionHeldBackError,
   RetractionNotDoneError,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { EntityType, JobQueueType, ModelStatus } from '~/shared/utils/prisma/enums';
@@ -278,7 +280,7 @@ async function readRetraction(res: Response): Promise<PublicBlobRetraction | nul
       unverified: counts.unverified,
       tagged: (body.retracted ?? []).filter((b) => b.variant === 'tagged').length,
       notCovered: body.notCovered?.length ?? 0,
-      urls: (body.retracted ?? []).flatMap((b) => (typeof b.url === 'string' ? [b.url] : [])),
+      urls: retractedBlobUrls(body),
     };
   } catch {
     return null;
@@ -752,7 +754,7 @@ function callFor(
 }
 
 async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
-  await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
+  const sent = await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
   if (call === 'allow') {
     await dbWrite.$executeRaw`DELETE FROM "ImageCdnAccess" WHERE url = ${url}`;
     return;
@@ -770,8 +772,10 @@ async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim
       "lastAssertedAt" = now()
   `;
   // After the state is recorded: the takedown stands whether or not this lands.
-  if (call === 'retract')
+  if (call === 'retract') {
     await sendTakedownPersistOrRetry(url, { retract: false, purgeEdge: true });
+    if (sent?.urls.length) await purgeRetractedEdge(url, sent.urls, 'takedown');
+  }
 }
 
 type UrlClaim = {
@@ -785,10 +789,11 @@ type UrlClaim = {
  *
  * A retraction renews the claim in its slot just before it is sent (`beforeSend`), so a plan whose
  * claim lapsed while it waited for a slot is never sent. The 5 minutes then has to cover only the
- * longest stretch between renewals: a slot wait (`RETRACTION_SLOT_WAIT_MS`, 60s) before the first,
- * a request (`IMAGE_CACHER_WAIT_MS`, 70s) plus backoff and the next slot wait between attempts
- * (~132s), and after the last the request, its persist (CALL_ATTEMPTS x CALL_TIMEOUT_MS plus
- * backoff, ~18s) and the CDN purge (a 5s bound per batch of `purgeUrlsOrThrow`, ~45s): ~133s.
+ * longest stretch between renewals: a `RETRACTION_SLOT_WAIT_MS` slot wait before the first, an
+ * `IMAGE_CACHER_WAIT_MS` request plus backoff and the next slot wait between attempts, and after the
+ * last the request, its persist (`CALL_ATTEMPTS` x `CALL_TIMEOUT_MS` plus backoff) and the CDN
+ * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and then the deleted blobs).
+ * Raise the claim TTL if those add up to more than it.
  */
 async function withUrlClaim<T>(
   url: string,
@@ -880,8 +885,16 @@ async function sendTakedownPersist(
   images: UrlImage[],
   retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend'>
 ) {
-  if (!purgeOnly)
-    await callCdnAccess(url, retract ? 'retract' : 'deny', { persist: true, ...retraction });
+  if (!purgeOnly) {
+    const sent = await callCdnAccess(url, retract ? 'retract' : 'deny', {
+      persist: true,
+      ...retraction,
+    });
+    // Whatever `purgeEdge` says: only this answer names the deleted blobs, so a retry cannot purge them.
+    // shortcut: outside the retry's `PurgeBudget`, bounded by the retraction slots; count it there if
+    // purges start meeting 429s.
+    if (sent?.urls.length) await purgeRetractedEdge(url, sent.urls, 'takedown');
+  }
   if (!purgeEdge) return;
   const targets = images.length ? images : [{ id: null, name: null, type: null }];
   await purgeUrlsOrThrow(
@@ -1839,22 +1852,7 @@ async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[
   );
   // Purged apart, so a refused blob url never costs the image host urls batched with it.
   const purged = await Promise.all(
-    [hostUrls, uniq(blobUrls)].map(async (urls) => {
-      if (!urls.length) return true;
-      try {
-        await purgeUrlsOrThrow(urls);
-        return true;
-      } catch (error) {
-        logToAxiom({
-          type: 'error',
-          name: 'cdn-access-hard-delete-edge-purge-failed',
-          message: 'hard-delete retraction sent; edge purge failed, left to the edge TTL',
-          imageKey: url,
-          error: safeError(error),
-        });
-        return false;
-      }
-    })
+    [hostUrls, blobUrls].map((urls) => purgeRetractedEdge(url, urls, 'hard-delete'))
   );
   return purged.every(Boolean);
 }
