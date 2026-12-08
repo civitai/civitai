@@ -9,6 +9,20 @@ type OwnedCosmetic = {
 };
 type Chosen = { id: number; claimKey?: string } | null | undefined;
 
+/**
+ * The picker option matching the form's pick. The picker lists defaults the user doesn't own yet,
+ * so the preview reads from it rather than from what the user owns.
+ */
+export function findPickedOption<T extends { id: number; claimKey?: string | null }>(
+  options: T[],
+  chosen: Chosen
+) {
+  if (!chosen) return undefined;
+  return options.find(
+    (o) => o.id === chosen.id && (chosen.claimKey === undefined || o.claimKey === chosen.claimKey)
+  );
+}
+
 /** One owned cosmetic; `claimKey` tells apart two copies of the same cosmetic. */
 export function findOwnedCosmetic<T extends OwnedCosmetic>(
   owned: T[],

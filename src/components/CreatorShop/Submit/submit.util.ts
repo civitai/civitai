@@ -24,7 +24,8 @@ export const buildData = (
   if (type === CosmeticType.Badge) return { url: imageId, animated };
   if (type === CosmeticType.ProfileBackground)
     return { url: imageId, type: MediaType.image, animated };
-  if (type === CosmeticType.SidebarBackground) return { url: imageId, type: MediaType.image };
+  if (type === CosmeticType.SidebarBackground)
+    return { url: imageId, type: MediaType.image, animated };
   return { url: imageId };
 };
 

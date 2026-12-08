@@ -43,7 +43,7 @@ import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { ProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
 import {
-  findOwnedCosmetic,
+  findPickedOption,
   previewSidebarColor,
   previewSidebarCosmetics,
 } from '~/components/Profile/profile-sidebar-preview';
@@ -1420,7 +1420,9 @@ function SidebarFields({
         />
         <SidebarColorField />
       </Stack>
-      {user && <SidebarPreviewField user={user} hoveredBackground={hovered} />}
+      {user && (
+        <SidebarPreviewField user={user} backgrounds={backgrounds} hoveredBackground={hovered} />
+      )}
     </div>
   );
 }
@@ -1428,9 +1430,11 @@ function SidebarFields({
 /** The sidebar with what's picked in the form, saved or not; a hovered option replaces the picked one. */
 function SidebarPreviewField({
   user,
+  backgrounds,
   hoveredBackground,
 }: {
   user: NonNullable<UserWithProfile>;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
   hoveredBackground: SidebarBackgroundCosmetic['data'] | null;
 }) {
   const currentUser = useCurrentUser();
@@ -1447,12 +1451,14 @@ function SidebarPreviewField({
     ]);
   const background =
     hoveredBackground ??
-    (findOwnedCosmetic(user.cosmetics, CosmeticType.SidebarBackground, sidebarBackground)?.cosmetic
-      .data as SidebarBackgroundCosmetic['data'] | undefined) ??
+    (findPickedOption(backgrounds, sidebarBackground)?.data as
+      | SidebarBackgroundCosmetic['data']
+      | undefined) ??
     null;
 
   return (
-    <Stack gap={4} align="center">
+    // Stays in view while the background grid scrolls past it.
+    <Stack gap={4} align="center" className="sm:sticky sm:top-0">
       <Text size="sm" fw={500}>
         Preview
       </Text>
