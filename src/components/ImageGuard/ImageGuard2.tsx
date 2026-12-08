@@ -143,12 +143,15 @@ export function ImageGuard2({
   image,
   children,
   explain = true,
+  explainLabel,
   inView,
   ...connectProps
 }: {
   image: ImageProps;
   children: (show: boolean) => React.ReactElement | null;
   explain?: boolean;
+  /** The line above the rating badge on a blurred item. */
+  explainLabel?: string;
   inView?: boolean;
 } & ConnectProps) {
   const state = useImageGuard({ image, ...connectProps });
@@ -161,6 +164,7 @@ export function ImageGuard2({
         browsingLevel={browsingLevel}
         tosViolation={tosViolation}
         explain={explain}
+        explainLabel={explainLabel}
         inView={inView}
       >
         {children(show)}

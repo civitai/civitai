@@ -128,7 +128,7 @@ import {
 } from '~/server/services/image-url-ownership';
 import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
-import { getPostsInfinite } from '~/server/services/post.service';
+import { getPostsInfinite, scanSongTitlesOfPosts } from '~/server/services/post.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import {
   collectionBecameVisible,
@@ -137,6 +137,7 @@ import {
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -1182,7 +1183,9 @@ async function notifyCollectionSubmissionReceived({
 /**
  * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
  * the image is not withheld from that moderator, read in the write itself; an entry already there
- * for such an image is only re-tagged. Returns the collections whose entry that check left out.
+ * for such an image is only re-tagged. Returns the collections whose entry that check left out
+ * (`withheld`), the entries this statement inserted (`inserted`, with the row id), and those that
+ * were already there (`present`). A collection in none of them has no entry: the write dropped it.
  */
 export function upsertCollectionItemsQuery(
   {
@@ -1223,7 +1226,7 @@ export function upsertCollectionItemsQuery(
     Prisma.sql`v."tagId"`
   )})`;
 
-  return db.$queryRaw<{ collectionId: number }[]>`
+  return db.$queryRaw<UpsertedCollectionItem[]>`
     WITH v AS MATERIALIZED (
       SELECT r.*, ${
         withheld
@@ -1248,6 +1251,8 @@ export function upsertCollectionItemsQuery(
         WHERE ${key} IS NOT NULL
         DO UPDATE SET "tagId" = EXCLUDED."tagId"
         WHERE ${mayRetag('"CollectionItem"', 'EXCLUDED')}
+      -- xmax is 0 only on a row this INSERT created, not on one its ON CONFLICT updated.
+      RETURNING "id", "collectionId", ("xmax" = 0) AS "inserted"
     ), retagged AS (
       -- An UPDATE, never an INSERT: an entry gone since the snapshot is not written back.
       UPDATE "CollectionItem" ci SET "tagId" = v."tagId"
@@ -1257,13 +1262,30 @@ export function upsertCollectionItemsQuery(
         AND ${writableTag}
         AND ${mayRetag('ci', 'v')}
     )
-    SELECT v."collectionId" FROM v
+    SELECT v."collectionId", NULL::int AS "id", 'withheld' AS "outcome" FROM v
     WHERE NOT v."allowed" AND NOT EXISTS (
       SELECT 1 FROM "CollectionItem" ci
       WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    )
+    UNION ALL
+    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
+    UNION ALL
+    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated; that
+    -- second half needs two connections to reach, so no unit test covers it. It matches written
+    -- rows on collectionId alone, which holds only while a save writes one item per collection.
+    SELECT v."collectionId", NULL::int, 'present' FROM v
+    WHERE EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    ) OR EXISTS (
+      SELECT 1 FROM written w WHERE w."collectionId" = v."collectionId" AND NOT w."inserted"
     );
   `;
 }
+
+export type UpsertedCollectionItem =
+  | { collectionId: number; id: null; outcome: 'withheld' | 'present' }
+  | { collectionId: number; id: number; outcome: 'inserted' };
 
 /**
  * Adds ACCEPTED image entries for a moderator, each only if the image is not withheld from them,
@@ -1480,6 +1502,7 @@ export const saveItemInCollections = async ({
         canAccessUserChallenges,
         impersonatedBy,
         [`${itemKey}s`]: [input[itemKey]],
+        deferEntryFeeCharge: true,
       });
     }
   }
@@ -1599,7 +1622,7 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | { collectionId: number }[]>[] = [];
+  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
@@ -1679,9 +1702,30 @@ export const saveItemInCollections = async ({
   }
 
   const [upserted] = await dbWrite.$transaction(transactions);
-  const withheldCollectionIds =
-    data.length > 0 ? (upserted as { collectionId: number }[]).map((r) => r.collectionId) : [];
-  const written = data.filter((d) => !withheldCollectionIds.includes(d.collectionId));
+  const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
+  const withheldCollectionIds = upsertedRows
+    .filter((r) => r.outcome === 'withheld')
+    .map((r) => r.collectionId);
+  const feeCharge =
+    itemKey === 'imageId' && input.imageId
+      ? await chargeSavedContestEntries({
+          collectionIds: contestCollections
+            .map((c) => c.id)
+            .filter((id) =>
+              upsertedRows.some((r) => r.collectionId === id && r.outcome !== 'withheld')
+            ),
+          insertedItemIds: new Map(
+            upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
+          ),
+          imageId: input.imageId,
+          userId,
+        })
+      : { unpaidCollectionIds: [], error: undefined };
+  const written = data.filter(
+    (d) =>
+      !withheldCollectionIds.includes(d.collectionId) &&
+      !feeCharge.unpaidCollectionIds.includes(d.collectionId)
+  );
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1696,7 +1740,7 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
-  const followIds = followCollectionIds.filter((id) => !withheldCollectionIds.includes(id));
+  const followIds = followCollectionIds.filter((id) => written.some((d) => d.collectionId === id));
   if (followIds.length > 0) {
     await Promise.all(
       followIds.map((collectionId) =>
@@ -1773,10 +1817,81 @@ export const saveItemInCollections = async ({
     );
   }
 
-  // Withheld between the check above and the write. Any contest entry fee is already charged.
+  // Withheld between the check above and the write.
   if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
+  if (feeCharge.error) throw feeCharge.error;
+  if (feeCharge.unpaidCollectionIds.length > 0)
+    throw throwInsufficientFundsError(
+      'You do not have enough Buzz to pay the entry fee for every submitted image.'
+    );
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
+
+// Charged after the write, so an entry the write left out is never charged. An entry this save's
+// statement inserted is removed by its row id when the charge refuses or throws; a row another
+// save inserted, or one already there, stays.
+async function chargeSavedContestEntries({
+  collectionIds,
+  insertedItemIds,
+  imageId,
+  userId,
+}: {
+  collectionIds: number[];
+  /** By collection id, the entry this save's upsert inserted. */
+  insertedItemIds: Map<number, number>;
+  imageId: number;
+  userId: number;
+}) {
+  const unpaidCollectionIds: number[] = [];
+  let error: unknown;
+  for (const collectionId of collectionIds) {
+    try {
+      const result = await chargeContestEntryFeesForCollection({
+        collectionId,
+        userId,
+        imageIds: [imageId],
+      });
+      if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
+    } catch (e) {
+      // Buzz may still commit the legs. The entry goes, and a retry re-inserts it and sends only
+      // the legs the ledger lacks; a kept entry would never be charged again (the retry skips it).
+      void logToAxiom({
+        type: 'error',
+        name: 'contest-entry-fee-unverified',
+        message: e instanceof Error ? e.message : String(e),
+        payload: {
+          collectionId,
+          imageId,
+          userId,
+          collectionItemId: insertedItemIds.get(collectionId) ?? null,
+          errorClass: e instanceof Error ? e.constructor.name : typeof e,
+        },
+      });
+      error ??= e;
+      unpaidCollectionIds.push(collectionId);
+    }
+  }
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
+  if (rollbackCollectionIds.length > 0) {
+    await dbWrite.collectionItem
+      .deleteMany({
+        where: { id: { in: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number) } },
+      })
+      .catch((rollbackError) => {
+        for (const collectionId of rollbackCollectionIds)
+          void logToAxiom({
+            type: 'error',
+            name: 'contest-entry-fee-rollback-failed',
+            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            collectionId,
+            userId,
+            imageIds: [imageId],
+            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
+          });
+      });
+  }
+  return { unpaidCollectionIds, error };
+}
 
 function withStoredModeratorMetadata(
   sent: CollectionMetadataSchema | undefined,
@@ -2127,6 +2242,8 @@ export const upsertCollection = async ({
         postIds: restored.map((post) => post.id),
         onReviews: (reviews) => refreshHasReceivedReviews(reviews),
       });
+      // Restore bypasses afterPostsPublish.
+      await scanSongTitlesOfPosts(restored.map((post) => post.id)).catch(handleLogError);
     } else if (!updated.mode && updated.read !== CollectionReadConfiguration.Public) {
       // otherwise set publishedAt to null when no mode is setup. Already-unpublished posts are
       // left alone so their own stamps survive.
@@ -3787,8 +3904,8 @@ export const validateContestCollectionEntry = async ({
   modelIds = [],
   imageIds = [],
   postIds = [],
-  // bulkSaveItems defers the entry-fee charge until AFTER the CollectionItem write (so a failed
-  // save can't leave a paid-but-missing entry); every other caller charges here, before its write.
+  // A caller that writes the entry itself defers the entry-fee charge until AFTER the CollectionItem
+  // write (so a failed save can't leave a paid-but-missing entry).
   deferEntryFeeCharge = false,
   // `userChallenges` for the submitting user. Defaults to denied: entries arrive through the
   // generic collection mutations, so a caller that forgets to thread the flag must fail closed.

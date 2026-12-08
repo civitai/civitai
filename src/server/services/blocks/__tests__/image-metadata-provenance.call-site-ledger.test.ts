@@ -620,6 +620,15 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 2,
   },
+  // A song's scannedTitle: copied from its own stored title, or removed.
+  'src/server/services/audio-scan/song-rating.ts#claimSongTitleScans': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
+  'src/server/services/audio-scan/song-rating.ts#releaseSongTitleScan': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
   'src/pages/api/webhooks/youtube-upload.ts#handler': {
     decision: 'raw-literal-key-text-value',
     sites: 1,

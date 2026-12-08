@@ -871,6 +871,8 @@ async function handler(
     file: targetFile,
     versionFiles: files,
   };
+  // An epoch response downloads the epoch, not the file this summary describes.
+  const tensorSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
@@ -897,10 +899,8 @@ async function handler(
     downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
     weightsLocked,
     format, // nullable
-    // An epoch response downloads the epoch, not the file this summary describes.
-    precision: trainingResults
-      ? null
-      : readStoredTensorSummary(targetFile.tensorSummary)?.precision ?? null,
+    precision: tensorSummary?.precision ?? null,
+    upscalerArchitecture: tensorSummary?.upscalerArchitecture ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,

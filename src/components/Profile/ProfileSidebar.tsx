@@ -117,7 +117,7 @@ const mapSize: Record<
 export function ProfileSidebar({ username, className }: { username: string; className?: string }) {
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
-  const { isMobile, wideRedesign: redesign } = useProfileRedesignLayout();
+  const { isMobile, redesign: redesignFlag, wideRedesign: redesign } = useProfileRedesignLayout();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const showEventCosmetics = useShowEventCosmetics();
@@ -161,7 +161,9 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
   const avatarUser = withEquippedCosmetics(user);
   const equippedCosmetics = avatarUser.cosmetics;
-  const sidebarBackground = redesign
+  // The art follows the redesign flag, not the wide layout: on phones this sidebar renders inline at
+  // the top of the profile, and the art belongs there too.
+  const sidebarBackground = redesignFlag
     ? equippedCosmetics.find((c) => c.cosmetic.type === CosmeticType.SidebarBackground)?.cosmetic
     : undefined;
 
@@ -391,11 +393,11 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   return (
     <Stack
       // Isolated so the sidebar art can sit behind the header without leaving the sidebar.
-      className={clsx(className, redesign && 'isolate')}
+      className={clsx(className, (redesign || sidebarBackground) && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
       pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
-      pos={redesign ? 'relative' : undefined}
+      pos={redesign || sidebarBackground ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >
       {sidebarBackground && (

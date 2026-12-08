@@ -118,6 +118,20 @@ export const KNIGHTS_GAME_SETTINGS = {
     range: 'from 0 to 1 (0 serves no probation checks)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
+  skillCheckRetireFailureRate: {
+    kind: 'number',
+    default: 0.15,
+    label: 'Retire on hard failures',
+    range: 'from 0.05 to 1',
+    valid: (n: number) => n >= 0.05 && n <= 1,
+  },
+  skillCheckRetireMissRate: {
+    kind: 'number',
+    default: 0.5,
+    label: 'Retire on misses',
+    range: 'from 0.05 to 1',
+    valid: (n: number) => n >= 0.05 && n <= 1,
+  },
   yesNoPlayerDefault: {
     kind: 'toggle',
     default: false,
