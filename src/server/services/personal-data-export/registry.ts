@@ -201,6 +201,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   BidRecurring: { subject: ['userId'] },
   NewOrderPlayer: { subject: ['userId'] },
   ChallengeEntryStanding: { subject: ['userId'] },
+  ChallengeEntryFee: { subject: ['userId'] },
   ChallengeJudge: { subject: ['userId'] },
   ChallengeEngagement: { subject: ['userId'] },
   ChallengeWinner: { subject: ['userId'] },
