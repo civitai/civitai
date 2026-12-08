@@ -2,10 +2,12 @@ package resourceselect
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,11 +35,40 @@ type goldenFixture struct {
 		CollectionID int   `json:"collectionId"`
 		ModelIDs     []int `json:"modelIds"`
 	} `json:"bookmarks"`
+	Pin    *goldenPin `json:"pin"`
 	Expect struct {
 		Search        map[string]any `json:"search"`
 		MeiliResponse string         `json:"meiliResponse"`
 		SuperjsonBody string         `json:"superjsonBody"`
 	} `json:"expect"`
+}
+
+// goldenPin is a fixture's officialPinRecordsCache entries: per id the bytes Node's cache holds.
+type goldenPin struct {
+	Key     string `json:"key"`
+	Entries []struct {
+		ID     int    `json:"id"`
+		Packed string `json:"packed"`
+	} `json:"entries"`
+}
+
+// pinCache is a PackedPin over an in-memory Redis holding the fixture's entries under prefix.
+func pinCache(t *testing.T, pin *goldenPin, prefix string) *PackedPin {
+	t.Helper()
+	rdb := testkit.NewRedis()
+	if pin != nil {
+		if pin.Key != KeyOfficialPin {
+			t.Fatalf("fixture pin key %q, KeyOfficialPin %q: the two runtimes must share the key", pin.Key, KeyOfficialPin)
+		}
+		for _, e := range pin.Entries {
+			b, err := base64.StdEncoding.DecodeString(e.Packed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rdb.SetString(prefix+pin.Key+":"+strconv.Itoa(e.ID), b)
+		}
+	}
+	return &PackedPin{Redis: rdb, Prefix: prefix}
 }
 
 // recordingSearch answers with one response and records the body it was sent.
@@ -57,10 +88,11 @@ func TestServeGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Positive control: the fixtures are there.
-	if len(paths) < 7 {
-		t.Fatalf("%d fixtures in %s, want at least 7", len(paths), goldenDir)
+	// Positive control: the fixtures are there, pinned first pages among them.
+	if len(paths) < 9 {
+		t.Fatalf("%d fixtures in %s, want at least 9", len(paths), goldenDir)
 	}
+	pinned := 0
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this module's testdata
 		if err != nil {
@@ -69,6 +101,9 @@ func TestServeGolden(t *testing.T) {
 		var fx goldenFixture
 		if err := json.Unmarshal(b, &fx); err != nil {
 			t.Fatalf("%s: %v", p, err)
+		}
+		if fx.Pin != nil {
+			pinned++
 		}
 		t.Run(fx.Name, func(t *testing.T) {
 			var env struct {
@@ -116,6 +151,8 @@ func TestServeGolden(t *testing.T) {
 				Official:         func(context.Context) ([]hydrate.OfficialModel, error) { return official, nil },
 				CoverageNext:     true,
 				LoadingOpenToAll: true,
+				ServeOfficialPin: true,
+				Pin:              pinCache(t, fx.Pin, "ns:"),
 			}
 			v, err := Serve(context.Background(), deps, Request{Input: in, ViewerID: viewer})
 			if err != nil {
@@ -136,5 +173,8 @@ func TestServeGolden(t *testing.T) {
 				t.Errorf("body\n got %s\nwant %s", got, fx.Expect.SuperjsonBody)
 			}
 		})
+	}
+	if pinned < 2 {
+		t.Fatalf("%d pinned first-page fixtures, want at least 2", pinned)
 	}
 }

@@ -1,6 +1,10 @@
 import type { shownActivity } from '@civitai/shared/held-media';
 import type { LIFT_KEPT_ACTIVITY } from '@civitai/shared/account-deletion-grace';
-import type { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
+import type {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+  LIFT_RULE_BLOCKED_ACTIVITY,
+} from '@civitai/shared/rule-hold-review';
 import {
   LIKENESS_REQUEST_ACTIVITY,
   writeLikenessMark,
@@ -32,6 +36,12 @@ type ModelModActivity = {
     | 'dismissPoiHashMatch'
     | 'approveLockReview'
     | 'rejectLockReview'
+    | 'unpublish'
+    | 'republish'
+    | 'editName'
+    | 'editDescription'
+    | 'editSfwName'
+    | 'editSfwDescription'
     // A ruling on a restricted-verdict lead in Needs review (`restrictedNsfwVerdict:keep`).
     | `restrictedNsfwVerdict:${'keep' | 'dismiss' | 'rateNsfw' | 'autoApply'}`
     // A moderator closed a held detection on a flag the model already carries (`textScanRedetection:closed:minor`).
@@ -43,7 +53,16 @@ type ModelModActivity = {
 
 type ModelVersionModActivity = {
   entityType: 'modelVersion';
-  activity: TagActivities | 'review' | `trainingData:${'approve' | 'deny'}` | 'revokeEarlyAccess';
+  activity:
+    | TagActivities
+    | 'review'
+    | `trainingData:${'approve' | 'deny'}`
+    | 'revokeEarlyAccess'
+    | 'setWeightsLocked'
+    | 'createVersion'
+    | 'editName'
+    | 'editDescription'
+    | 'editTrainedWords';
 };
 
 type ImageTagModActivity = {
@@ -57,7 +76,9 @@ export type ImageModActivity = {
     | TagActivities
     | 'review'
     | typeof LIFT_KEPT_ACTIVITY
+    | typeof LIFT_RULE_BLOCKED_ACTIVITY
     | typeof APPEAL_KEPT_FOR_REVIEW_ACTIVITY
+    | typeof APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY
     | 'setNsfwLevel'
     | 'resolveAppeal'
     | 'setNsfwLevelKono'
@@ -65,6 +86,8 @@ export type ImageModActivity = {
     | 'retractedMedia:view'
     // A version showcase removal: the version it was removed from.
     | `versionShowcaseRemove:${number}`
+    // A moderator's flag toggle.
+    | `${'minor' | 'poi'}:${boolean}`
     | ReturnType<typeof shownActivity>
     | typeof LIKENESS_REQUEST_ACTIVITY;
 };
@@ -263,6 +286,8 @@ type CsamReportModActivity = {
 
 type ModActivity = {
   entityId?: number | number[];
+  /** Stored in `ModActivity.details`; written only for rows with an `entityId`. */
+  details?: Record<string, string>;
 } & (
   | PublishRequestHoldModActivity
   | ServiceDealReviewModActivity
@@ -318,6 +343,15 @@ export async function trackModActivity(
   }
 
   if (input.entityId && !Array.isArray(input.entityId)) input.entityId = [input.entityId];
+  if (input.details) {
+    await client.$executeRaw`
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[]),
+        ${JSON.stringify(input.details)}::jsonb
+      ON CONFLICT DO NOTHING
+    `;
+    return;
+  }
   await client.$executeRaw`
     INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
     SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[])

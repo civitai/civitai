@@ -13,6 +13,8 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import {
+  canChooseStartingImageMode,
+  STARTING_IMAGE_ENFORCE_MOD_ONLY,
   crucibleHasEnded,
   hasCrucibleStarted,
   type CrucibleStartingImageMode,
@@ -54,6 +56,10 @@ export async function setCrucibleStartingImages({
     throw throwBadRequestError("A crucible's starting images can't change once it has started.");
 
   const nextMode: CrucibleStartingImageMode | null = images.length ? mode : null;
+  if (
+    !canChooseStartingImageMode(nextMode, { isModerator, currentMode: crucible.startingImageMode })
+  )
+    throw throwBadRequestError(STARTING_IMAGE_ENFORCE_MOD_ONLY);
   if (running && nextMode === 'enforce')
     throw throwBadRequestError(
       "A running crucible's check can log or report misses, not start removing entries."

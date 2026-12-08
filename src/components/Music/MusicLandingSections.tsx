@@ -4,22 +4,17 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
-import {
-  FeedSongPlayButton,
-  FeedSongsProvider,
-  SongListNameProvider,
-  useFeedSongCover,
-} from '~/components/Music/FeedSongList';
-import { SongCard, UNTITLED_SONG } from '~/components/Music/SongCard';
+import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSongList';
+import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
 import {
   MUSIC_FEED_COLUMN_WIDTH,
-  SONG_CARD_TEXT_HEIGHT,
-  SONG_COVER_RATIO,
+  songCardHeightForWidth,
+  UNTITLED_SONG,
 } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -34,11 +29,10 @@ const RISING_TILES = 7;
 // Enough ranked ids to fill the tiles after the feed drops the ones the viewer may not see; with a
 // genre picked every id is read, since the genre filters after.
 const RISING_READ_WITHOUT_GENRE = 25;
-const RECENT_CARD_HEIGHT =
-  Math.round(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO) + SONG_CARD_TEXT_HEIGHT;
+const RECENT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
-function useSongsInOrder({
+export function useSongsInOrder({
   ids,
   tags,
   max,
@@ -50,7 +44,11 @@ function useSongsInOrder({
   enabled: boolean;
 }) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const { songs: images, isLoading } = useSongList(
+  const {
+    songs: images,
+    isLoading,
+    isError,
+  } = useSongList(
     {
       ids,
       tags,
@@ -66,7 +64,7 @@ function useSongsInOrder({
     const byId = new Map(images.map((image) => [image.id, image]));
     return ids.flatMap((id) => byId.get(id) ?? []).slice(0, max) as ImagesInfiniteModel[];
   }, [ids, images, max]);
-  return { songs, isLoading };
+  return { songs, isLoading, isError };
 }
 
 /** A landing section: its heading, and its songs as the list they play from. */
@@ -84,13 +82,9 @@ function SongSection({
       <Title order={2} className={clsx('text-xl font-bold sm:text-3xl', songTextBright)}>
         {title}
       </Title>
-      <SongListNameProvider name={title}>
-        <FeedSongsProvider images={songs}>
-          <ImagesProvider images={songs} hideHatTurf>
-            {children}
-          </ImagesProvider>
-        </FeedSongsProvider>
-      </SongListNameProvider>
+      <SongListProviders name={title} songs={songs}>
+        {children}
+      </SongListProviders>
     </section>
   );
 }
@@ -211,7 +205,6 @@ function RisingTile({
 }) {
   const track = songTrack(song);
   const title = track.title || UNTITLED_SONG;
-  const cover = useFeedSongCover(song.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === song.id && s.playing);
   return (
     <div
@@ -227,8 +220,9 @@ function RisingTile({
         className="absolute inset-0"
         aria-label={`Open ${title}`}
       >
-        <SongArt
-          url={cover?.url}
+        <SongCardArt
+          songId={song.id}
+          showCover
           width={large ? 440 : 380}
           iconSize={large ? 64 : 32}
           className="size-full"

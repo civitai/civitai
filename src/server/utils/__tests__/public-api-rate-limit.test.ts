@@ -20,6 +20,8 @@ import {
   PUBLIC_API_RATE_LIMIT_UNAUTH_MAX,
 } from '../public-api-rate-limit';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 const mockRedis = redisMock.redis;
 
 function reqWith(headers: Record<string, string | string[]>): NextApiRequest {
@@ -54,6 +56,8 @@ describe('resolveClientIp', () => {
 describe('checkPublicApiRateLimit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetUsageLimitConfigCache();
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
     mockRedis.incrBy.mockResolvedValue(1);
     mockRedis.expire.mockResolvedValue(true);
     mockRedis.ttl.mockResolvedValue(60);
@@ -112,18 +116,96 @@ describe('checkPublicApiRateLimit', () => {
       req: reqWith({ 'cf-connecting-ip': '203.0.113.7' }),
       family: 'articles',
     });
-    expect(res).toEqual({ allowed: false, retryAfterSeconds: 9 });
+    expect(res).toMatchObject({ allowed: false, retryAfterSeconds: 9 });
+    // A signed-out caller is keyed by IP: the meta says when, and names no limit or counts.
+    if (res.allowed) throw new Error('expected a refusal');
+    expect(res.rateLimit).toEqual({ retryAfterSeconds: 9, retryAt: expect.any(String) });
+  });
+
+  it.each(['articles', 'collections', 'posts', 'comics'] as const)(
+    "reads a signed-in caller's %s limit from the usage-limits row, and names it on the refusal",
+    async (family) => {
+      const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+      mockRedis.incrBy.mockResolvedValue(6);
+      mockRedis.ttl.mockResolvedValue(9);
+      // The code default (120) admits a 6th request a minute.
+      expect(await checkPublicApiRateLimit({ req, family, userId: 42 })).toEqual({
+        allowed: true,
+      });
+
+      resetUsageLimitConfigCache();
+      dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+        value: { version: 1, limits: { 'api.v1.reads': { base: 5 } } },
+      } as never);
+      const res = await checkPublicApiRateLimit({ req, family, userId: 42 });
+      expect(res).toMatchObject({
+        allowed: false,
+        retryAfterSeconds: 9,
+        rateLimit: { id: 'api.v1.reads', kind: 'abuse', retryAfterSeconds: 9 },
+      });
+    }
+  );
+
+  it("reads a signed-in verify's limit from the usage-limits row", async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'api.v1.verify': { base: 3 } } },
+    } as never);
+    mockRedis.incrBy.mockResolvedValue(4);
+    mockRedis.ttl.mockResolvedValue(9);
+    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+    expect(await checkPublicApiRateLimit({ req, family: 'verify', userId: 42 })).toMatchObject({
+      allowed: false,
+      rateLimit: { id: 'api.v1.verify' },
+    });
   });
 
   it('verify refuses an anonymous caller at its 11th request a minute, where articles still allows', async () => {
     mockRedis.incrBy.mockResolvedValue(11);
     mockRedis.ttl.mockResolvedValue(9);
     const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
-    expect(await checkPublicApiRateLimit({ req, family: 'verify' })).toEqual({
+    expect(await checkPublicApiRateLimit({ req, family: 'verify' })).toMatchObject({
       allowed: false,
       retryAfterSeconds: 9,
     });
     expect(await checkPublicApiRateLimit({ req, family: 'articles' })).toEqual({ allowed: true });
+  });
+
+  // `/api/v1/images?withMeta=true` while generationDataRequiresLogin is on: 30 a minute signed
+  // out, 120 a minute signed in or keyed.
+  it.each([
+    ['refuses an anonymous caller at its 31st request a minute', 31, undefined, false],
+    ['allows an anonymous caller its 30th request a minute', 30, undefined, true],
+    ['allows a signed-in caller its 120th request a minute', 120, 42, true],
+    ['refuses a signed-in caller at its 121st request a minute', 121, 42, false],
+  ])('images-meta %s', async (_l, count, userId, allowed) => {
+    mockRedis.incrBy.mockResolvedValue(count);
+    mockRedis.ttl.mockResolvedValue(9);
+    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+    const res = await checkPublicApiRateLimit({ req, family: 'images-meta', userId });
+    // Its numbers stay in code (a Go port mirrors them), so its refusal names no registry id.
+    expect(res).toEqual(
+      allowed
+        ? { allowed: true }
+        : {
+            allowed: false,
+            retryAfterSeconds: 9,
+            rateLimit: { retryAfterSeconds: 9, retryAt: expect.any(String) },
+          }
+    );
+    expect(lastKey()).toContain(userId ? 'images-meta:user:42' : 'images-meta:ip:203.0.113.7');
+  });
+
+  it('a signed-in refusal by a failed store names no limit of the caller', async () => {
+    mockRedis.incrBy.mockRejectedValue(new Error('redis down'));
+    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+    const res = await checkPublicApiRateLimit({
+      req,
+      family: 'verify',
+      userId: 42,
+      failOpen: false,
+    });
+    if (res.allowed) throw new Error('expected a refusal');
+    expect(res.rateLimit).not.toHaveProperty('id');
   });
 
   it('a caller that asks to fail closed is refused when redis errors', async () => {

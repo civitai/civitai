@@ -1709,10 +1709,12 @@ async function resolveHubTokenClaims(
   );
   const host = req.headers.host ?? '';
   const domainColor = getRequestDomainColor(req);
-  const maxBrowsingLevel =
-    host !== '' && isHostForColor(host, 'red')
-      ? allBrowsingLevelsFlag
-      : domainBrowsingCeiling(domainColor);
+  const redCapableHost = host !== '' && isHostForColor(host, 'red');
+  const maxBrowsingLevel = redCapableHost
+    ? allBrowsingLevelsFlag
+    : domainBrowsingCeiling(domainColor);
+  // Same red test as the ceiling: `getRequestDomainColor` reads civitai.red as blue.
+  const tokenDomain = redCapableHost ? 'red' : domainColor;
 
   const iat = Math.floor(Date.now() / 1000);
   return {
@@ -1731,7 +1733,7 @@ async function resolveHubTokenClaims(
     ...(scopes.includes('ai:write:budgeted')
       ? { buzzBudget: resolvePerCallBuzzBudget(manifest.page?.buzzBudgetPerGen) }
       : {}),
-    ...(typeof domainColor === 'string' ? { domain: domainColor } : {}),
+    ...(typeof tokenDomain === 'string' ? { domain: tokenDomain } : {}),
     maxBrowsingLevel,
     viewerBrowsingLevel: viewerEffectiveBrowsingLevel({
       req,

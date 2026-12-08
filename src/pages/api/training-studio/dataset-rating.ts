@@ -12,7 +12,7 @@ import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-hel
 import { resolveUsageLimitRules } from '~/server/services/usage-limit-config.service';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
 import { claimRateLimitAttempt, peekRateLimit } from '~/server/utils/rate-limit-bucket';
-import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { allowTrainingStudio } from '~/server/utils/training-studio-access';
 import type { NextApiRequest } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -49,8 +49,14 @@ export default AuthedEndpoint(
       const { key, max, windowSeconds } = STUDIO_DATASET_RATING_GLOBAL_LIMIT;
       const global = await checkFixedWindow(key, max, windowSeconds, { failOpen: false });
       if (!global.allowed) {
+        // The claim already took this user's slot: a refusal for everyone must not use it up.
+        await record.refund();
         res.setHeader('Retry-After', String(global.retryAfterSeconds));
-        return res.status(429).json({ error: 'Dataset rating is unavailable until tomorrow.' });
+        return res.status(429).json({
+          error: 'Dataset rating is unavailable until tomorrow.',
+          global: true,
+          rateLimit: rateLimitMetaFor(global.retryAfterSeconds),
+        });
       }
       return res.json(
         await rateStudioDatasetImages({ items: input.data.items, userId: user.id, matureLevel })

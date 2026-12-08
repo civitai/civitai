@@ -1,0 +1,235 @@
+{
+  "about": "GET /api/v1/images?limit=10&withMeta=true under generationDataRequiresLogin, as the REAL Node handler (src/pages/api/v1/images/index.ts) answers it: checkPublicApiRateLimit's images-meta family on the real limiter (checkFixedWindowWith over the mocked cache client) and sendRestRateLimited's 429. Each case: the query (default limit=10&withMeta=true), the viewer the request resolves to (null signed out; credential session or key), the flag as getFeatureFlags evaluates it for that viewer, the window's count after this request's INCR and the TTL the store reports, at the instant now. expect.counted is the one window key INCRed (null: none); expect.headers are the headers the handler sets on its answer (the endpoint wrapper's are not in them); expect.body is res.json's JSON.stringify; expect.etag is Next's generateETag over that body. Held to the real handler by src/tests/api/v1/images/index.test.ts and to feed-go by internal/server/gendata_golden_test.go.",
+  "now": "2026-12-07T12:00:00.000Z",
+  "ip": "203.0.113.7",
+  "cases": [
+    {
+      "name": "signed-out-flag-on-first",
+      "viewer": null,
+      "flag": true,
+      "count": 1,
+      "ttl": -2,
+      "expect": {
+        "status": 200,
+        "counted": "public-api:rate-limit:images-meta:ip:203.0.113.7"
+      }
+    },
+    {
+      "name": "signed-out-flag-on-last",
+      "viewer": null,
+      "flag": true,
+      "count": 30,
+      "ttl": 40,
+      "expect": {
+        "status": 200,
+        "counted": "public-api:rate-limit:images-meta:ip:203.0.113.7"
+      }
+    },
+    {
+      "name": "signed-out-flag-on-over",
+      "viewer": null,
+      "flag": true,
+      "count": 31,
+      "ttl": 17,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:ip:203.0.113.7",
+        "headers": {
+          "retry-after": "17",
+          "cache-control": "no-store, max-age=0"
+        },
+        "body": "{\"error\":\"Rate limit exceeded, please retry shortly.\",\"message\":\"Rate limit exceeded, please retry shortly.\",\"code\":\"TOO_MANY_REQUESTS\",\"rateLimit\":{\"retryAfterSeconds\":17,\"retryAt\":\"2026-12-07T12:00:17.000Z\"}}",
+        "etag": "\"dmu9ij5mbh5u\""
+      }
+    },
+    {
+      "name": "signed-out-flag-off",
+      "viewer": null,
+      "flag": false,
+      "count": 31,
+      "ttl": 17,
+      "expect": {
+        "status": 200,
+        "counted": null
+      }
+    },
+    {
+      "name": "session-flag-on-first",
+      "viewer": {
+        "id": 9,
+        "credential": "session"
+      },
+      "flag": true,
+      "count": 1,
+      "ttl": -2,
+      "expect": {
+        "status": 200,
+        "counted": "public-api:rate-limit:images-meta:user:9"
+      }
+    },
+    {
+      "name": "session-flag-on-over",
+      "viewer": {
+        "id": 9,
+        "credential": "session"
+      },
+      "flag": true,
+      "count": 121,
+      "ttl": 5,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:user:9",
+        "headers": {
+          "retry-after": "5",
+          "cache-control": "no-store, max-age=0"
+        },
+        "body": "{\"error\":\"Rate limit exceeded, please retry shortly.\",\"message\":\"Rate limit exceeded, please retry shortly.\",\"code\":\"TOO_MANY_REQUESTS\",\"rateLimit\":{\"retryAfterSeconds\":5,\"retryAt\":\"2026-12-07T12:00:05.000Z\"}}",
+        "etag": "\"side22dl155t\""
+      }
+    },
+    {
+      "name": "session-flag-off",
+      "viewer": {
+        "id": 9,
+        "credential": "session"
+      },
+      "flag": false,
+      "count": 121,
+      "ttl": 5,
+      "expect": {
+        "status": 200,
+        "counted": null
+      }
+    },
+    {
+      "name": "key-flag-on-last",
+      "viewer": {
+        "id": 11,
+        "credential": "key"
+      },
+      "flag": true,
+      "count": 120,
+      "ttl": 3,
+      "expect": {
+        "status": 200,
+        "counted": "public-api:rate-limit:images-meta:user:11"
+      }
+    },
+    {
+      "name": "key-flag-on-over-ttl-lost",
+      "viewer": {
+        "id": 11,
+        "credential": "key"
+      },
+      "flag": true,
+      "count": 121,
+      "ttl": -1,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:user:11",
+        "headers": {
+          "retry-after": "60",
+          "cache-control": "no-store, max-age=0"
+        },
+        "body": "{\"error\":\"Rate limit exceeded, please retry shortly.\",\"message\":\"Rate limit exceeded, please retry shortly.\",\"code\":\"TOO_MANY_REQUESTS\",\"rateLimit\":{\"retryAfterSeconds\":60,\"retryAt\":\"2026-12-07T12:01:00.000Z\"}}",
+        "etag": "\"6c7t56m1075u\""
+      }
+    },
+    {
+      "name": "key-flag-off",
+      "viewer": {
+        "id": 11,
+        "credential": "key"
+      },
+      "flag": false,
+      "count": 121,
+      "ttl": -1,
+      "expect": {
+        "status": 200,
+        "counted": null
+      }
+    },
+    {
+      "name": "signed-out-flag-on-page-limit",
+      "viewer": null,
+      "flag": true,
+      "query": {
+        "limit": "10",
+        "page": "200",
+        "withMeta": "true"
+      },
+      "count": 5,
+      "ttl": 40,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:ip:203.0.113.7",
+        "body": "{\"error\":\"You've requested too many pages, please use cursors instead\"}",
+        "etag": "\"zcmb9kc7bj1z\""
+      }
+    },
+    {
+      "name": "signed-out-flag-on-page-limit-over",
+      "viewer": null,
+      "flag": true,
+      "query": {
+        "limit": "10",
+        "page": "200",
+        "withMeta": "true"
+      },
+      "count": 31,
+      "ttl": 17,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:ip:203.0.113.7",
+        "headers": {
+          "retry-after": "17",
+          "cache-control": "no-store, max-age=0"
+        },
+        "body": "{\"error\":\"Rate limit exceeded, please retry shortly.\",\"message\":\"Rate limit exceeded, please retry shortly.\",\"code\":\"TOO_MANY_REQUESTS\",\"rateLimit\":{\"retryAfterSeconds\":17,\"retryAt\":\"2026-12-07T12:00:17.000Z\"}}",
+        "etag": "\"dmu9ij5mbh5u\""
+      }
+    },
+    {
+      "name": "session-flag-on-page-limit",
+      "viewer": {
+        "id": 9,
+        "credential": "session"
+      },
+      "flag": true,
+      "query": {
+        "limit": "10",
+        "page": "200",
+        "withMeta": "true"
+      },
+      "count": 7,
+      "ttl": 30,
+      "expect": {
+        "status": 429,
+        "counted": "public-api:rate-limit:images-meta:user:9",
+        "body": "{\"error\":\"You've requested too many pages, please use cursors instead\"}",
+        "etag": "\"zcmb9kc7bj1z\""
+      }
+    },
+    {
+      "name": "session-flag-off-page-limit",
+      "viewer": {
+        "id": 9,
+        "credential": "session"
+      },
+      "flag": false,
+      "query": {
+        "limit": "10",
+        "page": "200",
+        "withMeta": "true"
+      },
+      "count": 7,
+      "ttl": 30,
+      "expect": {
+        "status": 429,
+        "counted": null,
+        "body": "{\"error\":\"You've requested too many pages, please use cursors instead\"}",
+        "etag": "\"zcmb9kc7bj1z\""
+      }
+    }
+  ]
+}

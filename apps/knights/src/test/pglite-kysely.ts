@@ -16,6 +16,7 @@ import {
 import { parseTimestampAsUtc } from '@civitai/db/kysely';
 import { JIT_OFF_STATEMENT, SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import {
   KNIGHTS_APP_COLUMN_UPDATES,
   KNIGHTS_APP_FUNCTIONS,
@@ -36,6 +37,7 @@ const MIGRATIONS = [
   '20271130120100_knights_queue_item_verdict_unlabelled_idx',
   '20271208120000_knights_question_report',
   '20271231220000_knights_shop_shield_kind',
+  '20280110120000_knights_queue_item_agreement_intake_idx',
 ].map((name) =>
   fileURLToPath(
     new URL(
@@ -62,7 +64,7 @@ export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
 
 /** The migration carrying the current "KnightsImageGate" SQL. */
 export const IMAGE_GATE_MIGRATION = migrationPath(
-  '20271231210700_knights_image_gate_open_realistic_flag'
+  '20280108130100_knights_image_gate_listed_image_table'
 );
 
 /** Points the main site's knights-new-order leaderboard row at this app's votes. */
@@ -92,6 +94,8 @@ async function applyImageGate(pg: PGlite) {
       start
     )}') TO ('${day(end)}');`;
   });
+  // Before the ownership pass, so the gate's owner owns the listing table its legs read.
+  await applyCsamReportListing((statement) => pg.exec(statement));
   await pg.exec(`${months.join('\n')}
     CREATE ROLE ${TABLE_OWNER} NOLOGIN;
     GRANT CREATE ON SCHEMA public TO ${TABLE_OWNER};

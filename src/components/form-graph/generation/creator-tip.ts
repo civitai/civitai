@@ -13,3 +13,21 @@ export function hasTipEligibleSelection(
     selectedResourceIds(snapshot).map((id) => resourceData.find((d) => d.id === id) ?? {})
   );
 }
+
+/** The tip rates a submit sends, and so the rates its whatIf must price. */
+export function generationTipRates({
+  creatorComp,
+  hasCreatorTip,
+  creatorTip,
+  civitaiTip,
+}: {
+  creatorComp: boolean;
+  hasCreatorTip: boolean;
+  creatorTip: number;
+  civitaiTip: number;
+}) {
+  return {
+    creatorTip: creatorComp && hasCreatorTip ? creatorTip : 0,
+    civitaiTip: creatorComp ? civitaiTip : 0,
+  };
+}

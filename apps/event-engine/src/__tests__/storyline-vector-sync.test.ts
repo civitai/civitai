@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import { nextRefreshIds } from '@/vector-sync/domain/refresh';
 import { storylineDomain, storylineRefFromEvent } from '@/vector-sync/storylines/domain';
@@ -21,6 +22,7 @@ const SCHEMA = `
     minor boolean DEFAULT false, poi boolean DEFAULT false, "nsfwLevel" int DEFAULT 1, "acceptableMinor" boolean DEFAULT false);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
   CREATE TABLE "PostText" (id serial PRIMARY KEY, "postId" int, "csamHeld" boolean NOT NULL);
   CREATE TABLE "TextScanHold" (id serial PRIMARY KEY, "entityType" text, "entityId" int,
     label text, status text);

@@ -11,7 +11,7 @@ type Executor = Kysely<DB> | Transaction<DB>;
 export type ResetDeps = {
   /** Resets the career in the main app. Resolves once it is done or already done; a throw is retried by the tick. */
   resetPlayer: (playerId: number) => Promise<void>;
-  /** Whether Acolyte wrong-answer smites are on (saved on the moderator Config page, else `KNIGHTS_APPRENTICE_SMITES`). Without it, they are. */
+  /** Whether Acolyte wrong-answer smites are on (saved on the moderator Config page). Without it, they are. */
   acolyteSmites?: () => boolean | Promise<boolean>;
 };
 
@@ -158,7 +158,7 @@ export async function expireSmites(
 }
 
 type HoldOption = {
-  /** Leaves out Acolytes whose active smites are all wrong-answer smites (`KNIGHTS_APPRENTICE_SMITES=off`). */
+  /** Leaves out Acolytes whose active smites are all wrong-answer smites (Acolyte smites switched off). */
   holdAcolyteWrongAnswer?: boolean;
 };
 

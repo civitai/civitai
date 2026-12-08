@@ -2,11 +2,14 @@ package remixgallery
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -44,6 +47,14 @@ func TestParseCardsInput(t *testing.T) {
 		{`{"imageIds":[9007199254740991]}`, "", []int{9007199254740991}, nil},
 		{`{"imageIds":` + hundred + `}`, "", nil, nil},
 		{`{"imageIds":[1],"limit":2}`, "input-unknown-key", nil, nil},
+		// `authed` is the key the site's tRPC client adds to a signed-in browser's input
+		// (authedCacheBypassLink): the schema strips it whatever its value, so it is ignored.
+		{`{"imageIds":[4],"authed":true}`, "", []int{4}, nil},
+		{`{"imageIds":[5],"browsingLevel":3,"authed":false}`, "", []int{5}, intp(3)},
+		{`{"authed":true}`, "input-invalid", nil, nil},
+		{`{"imageIds":[1],"authed":true,"limit":2}`, "input-unknown-key", nil, nil},
+		{`{"imageIds":[1],"direction":"forward"}`, "input-unknown-key", nil, nil},
+		{`{"imageIds":[1],"Authed":true}`, "input-unknown-key", nil, nil},
 		{`{}`, "input-invalid", nil, nil},
 		{`{"imageIds":[]}`, "input-invalid", nil, nil},
 		{`{"imageIds":[` + strings.Repeat("1,", 100) + `1]}`, "input-invalid", nil, nil},
@@ -129,6 +140,8 @@ type fakeDB struct {
 	storylines [][]any
 	calls      map[string][][]any
 	fail       error
+	// onHosts runs inside the hosts lookup (a write racing it, e.g. Node's bust).
+	onHosts func()
 }
 
 func (f *fakeDB) db() *testkit.DB {
@@ -136,6 +149,9 @@ func (f *fakeDB) db() *testkit.DB {
 	record := func(name string, rows func() *testkit.Rows) testkit.Route {
 		return testkit.Route{Match: matchOf[name], Rows: func(args []any) (*testkit.Rows, error) {
 			f.calls[name] = append(f.calls[name], args)
+			if name == "hosts" && f.onHosts != nil {
+				f.onHosts()
+			}
 			if f.fail != nil {
 				return nil, f.fail
 			}
@@ -355,5 +371,105 @@ func TestStatementArgs(t *testing.T) {
 	}
 	if !strings.Contains(NodeText(sql), `$11::"Availability"`) || strings.Contains(NodeText(sql), "::text::") {
 		t.Errorf("NodeText does not undo the Availability cast:\n%s", NodeText(sql))
+	}
+}
+
+// With the write-back on, each looked-up miss Node's fetch would write gets the bytes msgpackr packs
+// for it (testdata/golden/remix-gallery/writes/hosts.json), SET NX with the day's EX: a found host
+// `{ hostId, cachedAt }`, one the lookup did not find a notFound marker. A debounce marker's id is
+// looked up and not written (Node's dontCache); a cached entry is not touched; off, nothing is written.
+func TestHostsWriteBack(t *testing.T) {
+	var golden struct {
+		WrittenAt string `json:"writtenAt"`
+		Writes    []struct {
+			Key    string `json:"key"`
+			EX     int    `json:"ex"`
+			Packed string `json:"packed"`
+		} `json:"writes"`
+	}
+	b, err := os.ReadFile("../../testdata/golden/remix-gallery/writes/hosts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &golden); err != nil || len(golden.Writes) != 2 {
+		t.Fatalf("golden: %v (%d writes)", err, len(golden.Writes))
+	}
+	at, err := time.Parse(time.RFC3339Nano, golden.WrittenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debounce := jspack.Pack(jspack.O("debounce", true))
+	for _, on := range []bool{true, false} {
+		rdb := testkit.NewRedis()
+		rdb.SetString(HostsKey+":100", hostsEntry(100, false))
+		rdb.SetString(HostsKey+":500", debounce)
+		f := &fakeDB{hosts: []int{300, 500}}
+		d := deps(rdb, f, nil)
+		if on {
+			d.HostsWriter, d.Now = rdb, func() time.Time { return at }
+		}
+		if _, err := ServeCards(context.Background(), d, CardsRequest{Input: CardsInput{IDs: []int{100, 300, 400, 500}}, Level: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.calls["hosts"]; len(got) != 1 || !slices.Equal(got[0][2].([]int), []int{300, 400, 500}) {
+			t.Fatalf("on=%v: lookup %v, want one over the misses [300 400 500]", on, got)
+		}
+		for _, w := range golden.Writes {
+			v, ok := rdb.String(w.Key)
+			if !on {
+				if ok {
+					t.Errorf("off: %s written", w.Key)
+				}
+				continue
+			}
+			want, _ := base64.StdEncoding.DecodeString(w.Packed)
+			if !ok || string(v) != string(want) {
+				t.Errorf("%s = %x, want msgpackr's %x", w.Key, v, want)
+			}
+			if got := rdb.Expiry(w.Key); got != time.Duration(w.EX)*time.Second {
+				t.Errorf("%s EX %v, want %ds", w.Key, got, w.EX)
+			}
+		}
+		if v, _ := rdb.String(HostsKey + ":500"); string(v) != string(debounce) {
+			t.Errorf("on=%v: the debounce marker was overwritten", on)
+		}
+		if v, _ := rdb.String(HostsKey + ":100"); string(v) != string(hostsEntry(100, false)) {
+			t.Errorf("on=%v: a cached entry was rewritten", on)
+		}
+	}
+}
+
+// The write-back under a racing writer, on a prefixed keyspace (CACHE_KEY_PREFIX): a bust that lands on
+// a miss while it is being looked up keeps its marker (the write is SET NX, as Node's fill), and an id
+// read as a debounce marker is not written even once the marker is gone (Node's dontCache). Every key
+// is written under the reader's prefix, never bare.
+func TestHostsWriteBackRaces(t *testing.T) {
+	const prefix = "preview:"
+	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	debounce := jspack.Pack(jspack.O("debounce", true))
+	rdb := testkit.NewRedis()
+	rdb.SetString(prefix+HostsKey+":500", debounce)
+	f := &fakeDB{hosts: []int{300}}
+	f.onHosts = func() {
+		rdb.SetString(prefix+HostsKey+":300", debounce) // a bust after the read, before the fill
+		rdb.DelKey(prefix + HostsKey + ":500")          // the marker read earlier expires
+	}
+	d := &Deps{Replica: f.db(), Hosts: &hydrate.PackedReader{Redis: rdb, Prefix: prefix}, HostsWriter: rdb,
+		Now: func() time.Time { return at }}
+	if _, err := ServeCards(context.Background(), d, CardsRequest{Input: CardsInput{IDs: []int{300, 400, 500}}, Level: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := rdb.String(prefix + HostsKey + ":300"); string(v) != string(debounce) {
+		t.Errorf("300: the bust's marker was overwritten (%x): the fill must be SET NX", v)
+	}
+	if _, ok := rdb.String(prefix + HostsKey + ":500"); ok {
+		t.Errorf("500: written after a debounce read; Node does not cache it")
+	}
+	// Positive control: the one id with neither race is written, under the prefix only.
+	if _, ok := rdb.String(prefix + HostsKey + ":400"); !ok {
+		t.Errorf("400: not written")
+	}
+	if _, ok := rdb.String(HostsKey + ":400"); ok {
+		t.Errorf("400: written outside the prefix")
 	}
 }

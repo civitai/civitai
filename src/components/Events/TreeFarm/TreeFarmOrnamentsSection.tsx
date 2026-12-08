@@ -1,11 +1,13 @@
-import { Button, Text } from '@mantine/core';
+import { Button, SimpleGrid, Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
-import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
+import { EventJoinHero } from '~/components/Events/ScoredEvent/EventHowItWorks';
+import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
@@ -15,11 +17,10 @@ import {
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
-import { startHangAndReveal, useEnsureOrnamentOwned } from './tree-farm.hang';
 import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
-import { firstOpenTree, orderOrnaments } from './tree-farm.utils';
-import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
-import { TREE_FARM_ART } from './tree-farm.types';
+import { orderOrnaments } from './tree-farm.utils';
+import type { TreeFarmStarter } from './tree-farm.types';
+import { TREE_CAPACITY, TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
 const SWATCH: Record<string, string> = {
   red: '#e03131',
@@ -29,24 +30,27 @@ const SWATCH: Record<string, string> = {
   purple: '#9c36b5',
   pink: '#f06595',
 };
+const JOIN_STEPS: EventStep[] = [
+  {
+    title: 'Claim a free ornament',
+    description: 'Pick a shape and a color. It is yours to keep and costs nothing.',
+  },
+  {
+    title: 'Hang it once a day',
+    description: 'Each ornament goes on a tree once a day. Come back each day to place it again.',
+  },
+  {
+    title: 'Trees ship, everyone wins',
+    description: `At ${TREE_CAPACITY} ornaments a tree ships. Every ship unlocks milestone cosmetics for everyone.`,
+  },
+];
 const label = (v: string) => v.replace(/-/g, ' ');
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
-export function TreeFarmOrnamentsSection({
-  trees,
-  signedIn,
-}: {
-  trees: TreeFarmTree[];
-  signedIn: boolean;
-}) {
+export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
-  const open = firstOpenTree(trees);
-  const ensureOwned = useEnsureOrnamentOwned();
-  const hang = async (cosmeticId: number) => {
-    if (open && (await ensureOwned(cosmeticId))) startHangAndReveal(open, cosmeticId);
-  };
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   const cards = signedIn && !needsStarter;
@@ -57,26 +61,32 @@ export function TreeFarmOrnamentsSection({
         color="red"
         title="Your ornaments"
         subtitle="Each ornament you own can be hung once a day."
-      />
+      >
+        {cards && canPlay && mine.ornaments.length > 0 && (
+          <ShowcaseHatButton event={TREE_FARM_EVENT} />
+        )}
+      </EventSectionHeading>
       {needsStarter ? (
         <div className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl')}>
           <StarterPicker />
         </div>
       ) : cards ? (
-        <EventItemGrid testId="my-ornaments-grid">
+        <SimpleGrid
+          cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
+          spacing="sm"
+          data-testid="my-ornaments-grid"
+        >
           {orderOrnaments(mine.ornaments).map((o) => (
             <TreeFarmOrnamentCard
               key={o.cosmeticId}
               ornament={o}
-              canHang={canPlay && !!open}
               resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
-              onHang={() => hang(o.cosmeticId)}
             />
           ))}
-        </EventItemGrid>
+        </SimpleGrid>
       ) : (
         <LoginRedirect reason="perform-action">
-          <Button radius="xl" color="red" className="self-start">
+          <Button radius="xl" className="self-start">
             Sign in to see and hang your ornaments
           </Button>
         </LoginRedirect>
@@ -118,116 +128,112 @@ export function StarterPickerView({
   const pickUrl = pick ? dataOf(pick).url : undefined;
 
   return (
-    <div className="grid @sm:grid-cols-[1fr_1.1fr]">
-      <div className="relative min-h-[240px] @sm:min-h-[320px]">
+    <EventJoinHero
+      art={
         <EdgeMedia
           src={TREE_FARM_ART.starter}
-          width={900}
+          width={1600}
           alt=""
-          className="absolute inset-0 size-full object-cover object-left"
+          className="absolute inset-0 size-full object-cover object-left @md:object-right"
         />
+      }
+      eyebrow="Step 1 of 3"
+      title="Pick your first ornament, hang it on a tree"
+      description={`Free and yours to keep. A tree ships at ${TREE_CAPACITY} ornaments, and every ship unlocks milestone cosmetics for everyone.`}
+      steps={JOIN_STEPS}
+    >
+      <div
+        className={clsx(
+          styles.tile,
+          'flex flex-col gap-3 rounded-xl bg-dark-9/80 p-3 @sm:flex-row @sm:items-stretch'
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Text size="xs" fw={700} tt="uppercase" c="gray.4">
+            Shape
+          </Text>
+          <div role="radiogroup" aria-label="Shape" className="grid grid-cols-3 gap-2">
+            {shapes.map((sh) => {
+              const s = find(sh, color);
+              const url = s ? dataOf(s).url : undefined;
+              return (
+                <button
+                  key={sh}
+                  type="button"
+                  role="radio"
+                  aria-checked={sh === shape}
+                  aria-label={label(sh)}
+                  onClick={() => setShape(sh)}
+                  className={clsx(
+                    styles.tile,
+                    'flex min-h-[56px] items-center justify-center rounded-xl p-1',
+                    sh === shape && 'ring-2 ring-yellow-4'
+                  )}
+                >
+                  {url && (
+                    <EdgeImage
+                      src={url}
+                      alt=""
+                      options={{ height: 96, optimized: true }}
+                      style={{ height: 40, width: 'auto' }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <Text size="xs" fw={700} tt="uppercase" c="gray.4">
+            Color
+          </Text>
+          <div role="radiogroup" aria-label="Color" className="flex flex-wrap gap-2">
+            {colors.map((co) => (
+              <button
+                key={co}
+                type="button"
+                role="radio"
+                aria-checked={co === color}
+                aria-label={co}
+                onClick={() => setColor(co)}
+                style={{ background: SWATCH[co] ?? co }}
+                className={clsx(
+                  'size-9 rounded-full border-2 border-white/40 shadow-inner',
+                  co === color && 'ring-offset-indigo-9 ring-2 ring-yellow-4 ring-offset-2'
+                )}
+              />
+            ))}
+          </div>
+        </div>
         <div
-          aria-hidden
-          className="to-indigo-9 @sm:to-indigo-9/90 absolute inset-0 bg-gradient-to-b from-transparent @sm:bg-gradient-to-r"
-        />
-        <div className="relative flex h-full flex-col items-center justify-start pt-2">
-          <div className="h-8 w-px bg-gray-2" aria-hidden />
-          {pickUrl ? (
+          className={clsx(
+            styles.tile,
+            'flex flex-none items-center justify-center rounded-xl p-3 @sm:w-[170px]'
+          )}
+        >
+          {pickUrl && (
             <EdgeImage
               src={pickUrl}
               alt={pick?.name ?? 'Your starter ornament'}
               options={{ height: 320, optimized: true }}
               style={{
-                height: 150,
+                height: 96,
                 width: 'auto',
-                filter: 'drop-shadow(0 10px 22px rgba(0,0,0,.5))',
+                filter: 'drop-shadow(0 8px 16px rgba(0,0,0,.5))',
               }}
             />
-          ) : (
-            <div className="h-[150px]" />
           )}
-          <Text fw={800} className="absolute bottom-3 text-lg drop-shadow">
-            {pick?.name ?? ''}
-          </Text>
         </div>
       </div>
-      <div className="flex flex-col gap-3 p-4">
-        <Text fw={800} className="text-lg">
-          Pick your starter ornament
-        </Text>
-        <Text size="sm" c="gray.3">
-          Free, and yours to keep. Choose a shape and a color; you can hang it once a day.
-        </Text>
-        <Text size="xs" fw={700} tt="uppercase" c="gray.4">
-          Shape
-        </Text>
-        <div role="radiogroup" aria-label="Shape" className="grid grid-cols-6 gap-2">
-          {shapes.map((sh) => {
-            const url = (() => {
-              const s = find(sh, color);
-              return s ? dataOf(s).url : undefined;
-            })();
-            return (
-              <button
-                key={sh}
-                type="button"
-                role="radio"
-                aria-checked={sh === shape}
-                aria-label={label(sh)}
-                onClick={() => setShape(sh)}
-                className={clsx(
-                  styles.tile,
-                  'flex min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-xl p-1',
-                  sh === shape && 'ring-2 ring-yellow-4'
-                )}
-              >
-                {url && (
-                  <EdgeImage
-                    src={url}
-                    alt=""
-                    options={{ height: 96, optimized: true }}
-                    style={{ height: 32, width: 'auto' }}
-                  />
-                )}
-                <span className="text-[10px] font-bold capitalize @sm:whitespace-nowrap">
-                  {label(sh)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <Text size="xs" fw={700} tt="uppercase" c="gray.4">
-          Color
-        </Text>
-        <div role="radiogroup" aria-label="Color" className="flex flex-wrap gap-2">
-          {colors.map((co) => (
-            <button
-              key={co}
-              type="button"
-              role="radio"
-              aria-checked={co === color}
-              aria-label={co}
-              onClick={() => setColor(co)}
-              style={{ background: SWATCH[co] ?? co }}
-              className={clsx(
-                'size-10 rounded-full border-2 border-white/40 shadow-inner',
-                co === color && 'ring-offset-indigo-9 ring-2 ring-yellow-4 ring-offset-2'
-              )}
-            />
-          ))}
-        </div>
-        <Button
-          radius="xl"
-          color="yellow"
-          c="dark.9"
-          loading={pending}
-          disabled={!pick || !canPlay}
-          onClick={() => pick && onClaim(pick.id)}
-          className="max-@sm:w-full self-start"
-        >
-          Keep {pick?.name?.toLowerCase() ?? 'ornament'}
-        </Button>
-      </div>
-    </div>
+      <Button
+        radius="xl"
+        color="yellow"
+        c="dark.9"
+        loading={pending}
+        disabled={!pick || !canPlay}
+        onClick={() => pick && onClaim(pick.id)}
+        className="max-@sm:w-full self-start"
+      >
+        Claim ornament
+      </Button>
+    </EventJoinHero>
   );
 }

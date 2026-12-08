@@ -24,8 +24,28 @@ export const buildData = (
   if (type === CosmeticType.Badge) return { url: imageId, animated };
   if (type === CosmeticType.ProfileBackground)
     return { url: imageId, type: MediaType.image, animated };
-  if (type === CosmeticType.SidebarBackground) return { url: imageId, type: MediaType.image };
+  if (type === CosmeticType.SidebarBackground)
+    return { url: imageId, type: MediaType.image, animated };
   return { url: imageId };
+};
+
+// The art the submit form previews, or null for no preview. A sidebar background is judged by
+// where the avatar lands on it, so it previews from the picked file at once: while it uploads,
+// and when it fails a check, which is when the creator is reworking it.
+export const previewArtUrl = ({
+  type,
+  artOk,
+  imageId,
+  localUrl,
+}: {
+  type: CosmeticType;
+  artOk: boolean;
+  imageId: string | null;
+  localUrl: string | null;
+}) => {
+  if (artOk) return imageId;
+  if (type === CosmeticType.SidebarBackground) return localUrl ?? imageId;
+  return null;
 };
 
 export const existingArtUrl = (item?: CreatorShopManageItem) =>

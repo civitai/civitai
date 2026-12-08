@@ -1,8 +1,10 @@
 import { Text, UnstyledButton } from '@mantine/core';
+import { IconCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Popover } from '~/components/MantineOverlays';
+import { StickerPreviewToggle } from '~/components/Sticker/StickerPreviewToggle';
 import { useStickerCosmetics } from '~/components/Sticker/sticker.util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
@@ -55,9 +57,13 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
     );
   if (available.length === 0)
     return (
-      <Text size="sm" c="gray.3">
-        All hung today. Back {formatDate(mine.nextResetAt, 'MMM D, h:mm A')}.
-      </Text>
+      <div className="flex justify-center">
+        <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
+          <IconCheck size={14} aria-hidden className="text-gray-4" />
+          All hung today · back
+          <b className="text-yellow-3">{formatDate(mine.nextResetAt, 'MMM D, h:mm A')}</b>
+        </span>
+      </div>
     );
 
   const tile = (cosmeticId: number, spent: boolean) => {
@@ -91,9 +97,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   return (
     <div className="flex flex-col gap-2">
       {placing && (
-        <Text size="xs" c="gray.3">
-          Drag it where you like, then press Place.
-        </Text>
+        <div className="flex items-center justify-between gap-2">
+          <Text size="xs" c="gray.3">
+            Drag it where you like, then press Place.
+          </Text>
+          <StickerPreviewToggle imageId={tree.imageId} />
+        </div>
       )}
       <div className="grid grid-cols-6 gap-2">
         {available.slice(0, VISIBLE_TILES).map((o) => tile(o.cosmeticId, false))}

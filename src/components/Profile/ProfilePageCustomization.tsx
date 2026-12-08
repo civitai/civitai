@@ -6,9 +6,12 @@ import {
   profileCardBackground,
   profileCardInk,
   profilePageCardBackground,
+  profileInkVars,
   profileSidebarBackground,
+  mantineInkVars,
   themePanel,
 } from '~/components/Profile/profile-card-color';
+import type { ProfileInk } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { Flags } from '~/shared/utils/flags';
@@ -164,14 +167,9 @@ function alignBackground(el: HTMLElement, scroller: HTMLElement) {
   );
 }
 
-// Text that stays legible on the member's card colour: Mantine's text variables, re-pointed inside
-// the tinted areas. Panels read the same variables from ProfileSection.module.css.
-
-const inks = {
-  dark: { text: '#212529', dimmed: '#495057', bright: '#000000', anchor: '#1864ab' },
-  light: { text: '#c1c2c5', dimmed: '#909296', bright: '#ffffff', anchor: '#74c0fc' },
-};
-const inkVars = (ink: keyof typeof inks) =>
-  `--profile-ink-text:${inks[ink].text};--profile-ink-dimmed:${inks[ink].dimmed};--profile-ink-bright:${inks[ink].bright};--profile-ink-anchor:${inks[ink].anchor};`;
-const mantineInk =
-  'color:var(--profile-ink-text);--mantine-color-text:var(--profile-ink-text);--mantine-color-dimmed:var(--profile-ink-dimmed);--mantine-color-bright:var(--profile-ink-bright);--mantine-color-anchor:var(--profile-ink-anchor);';
+const css = (properties: Record<string, string>) =>
+  Object.entries(properties)
+    .map(([property, value]) => `${property}:${value};`)
+    .join('');
+const inkVars = (ink: ProfileInk) => css(profileInkVars(ink));
+const mantineInk = css(mantineInkVars);

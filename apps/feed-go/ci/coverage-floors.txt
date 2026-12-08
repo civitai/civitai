@@ -10,11 +10,19 @@
 total 77
 cmd/feed-eval 97
 cmd/feed-go 23
+# activesales: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/activesales 85
+# donationgoal: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/donationgoal 85
+# generationdata: 89.83% measured in CI on its first green run.
+internal/generationdata 89
 internal/apipolicy 88
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/authhub 80
 internal/browsing 98
+# checknotifications: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/checknotifications 85
 internal/chread 93
 internal/chwrite 96
 internal/clock 100
@@ -22,6 +30,7 @@ internal/commentv3 91
 internal/config 78
 internal/dbpool 95
 internal/devalue 91
+internal/engagedmodels 95
 internal/evalcapture 91
 internal/evalcorpus 90
 # evalharness measured 91.02% and 90.93% on two CI runs of one tree (one timing-dependent statement
@@ -43,6 +52,8 @@ internal/jspack 88
 internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
+internal/placement 78
+internal/placementspace 97
 internal/profanity 92
 # remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/remixgallery 85
@@ -53,8 +64,16 @@ internal/searchkey 96
 internal/server 93
 internal/shadow 95
 internal/sitesearch 70
+# stickerplacements: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/stickerplacements 85
+# storylineposts: 94.8% on a reviewer's local single-package run (go test -cover); raise it if CI measures more.
+internal/storylineposts 94
 internal/superjson 97
 internal/sysredis 88
 internal/tracing 92
 internal/trpc 89
+# usercreator: 98.3% on a local single-package run (go test -cover); raise it if CI measures more.
+internal/usercreator 98
 internal/v1models 91
+# votabletags: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/votabletags 85

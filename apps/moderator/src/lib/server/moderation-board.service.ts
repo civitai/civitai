@@ -1,5 +1,10 @@
 import { sql } from '@civitai/db/kysely';
-import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
+import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
+import {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+  LIFT_RULE_BLOCKED_ACTIVITY,
+} from '@civitai/shared/rule-hold-review';
 import {
   activityLabel,
   COMPANION_ACTIVITIES,
@@ -88,6 +93,8 @@ const MOD_ACTIVITY_LABELS: Record<string, string> = {
   clearMinor: 'minor flags cleared',
   minorQueueAccept: 'minor-queue accepts',
   [APPEAL_KEPT_FOR_REVIEW_ACTIVITY]: 'appeals kept for review',
+  [APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY]: 'appeals reopened by a rule block',
+  [LIFT_RULE_BLOCKED_ACTIVITY]: 'lifts blocked by a rule',
   [PURGE_UNCONFIRMED_ACTIVITY]: activityLabel(PURGE_UNCONFIRMED_ACTIVITY).toLowerCase(),
 };
 
@@ -115,6 +122,8 @@ export async function getRecentModActivity(): Promise<QueueActivity[]> {
     .select(['ma.entityType', 'ma.activity', 'ma.createdAt', 'u.username'])
     .where('ma.userId', '>', AUTOMATED_USER_ID)
     .where('ma.activity', 'not like', HIDDEN_ACTIVITY_PREFIX)
+    // An image's owner logs their own minor flag and review request; neither is moderator work.
+    .where(sql.raw<boolean>(notOwnerWrittenSql('ma')))
     .orderBy('ma.createdAt', 'desc')
     .limit(RECENT_ACTIVITY_ROWS)
     .execute();

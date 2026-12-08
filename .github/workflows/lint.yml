@@ -174,12 +174,14 @@ name: Lint
 # ── THE PER-PR TIER ─────────────────────────────────────────────────────────
 #
 # A ready (non-draft) PR runs: ESLint + Prettier with its blocking smoke steps (`eslint`),
-# `Typecheck test files`, `Package unit tests` and `Related unit tests + smoke (PR)`
-# (`related-tests`); the whole-repo typecheck is the `tekton / typecheck` status, and the app
+# `Typecheck test files`, `Package unit tests`, `Related unit tests + smoke (PR)`
+# (`related-tests`) and `Colocated browser tests (PR)` (`colocated-browser`: the browser tests
+# beside the changed files, capped); the whole-repo typecheck is the `tekton / typecheck` status, and the app
 # typecheck is apps.yml's. The unit, component and geometry suites (and apps.yml's app suites) do
-# NOT run on a PR: they are verified in batches on `main` (above), and for a PR only through the
+# NOT run whole on a PR (only the related and colocated slices above): they are verified in batches
+# on `main` (above), and for a PR only through the
 # `full-ci` label, which dispatches the batch's suites on the branch (below). A unit, component or app regression
-# the related selection misses is found by the next batch run, on `main`, and lands as a red
+# the related or colocated selection misses is found by the next batch run, on `main`, and lands as a red
 # status on the commit that caused it.
 #
 # ── DRAFT PRs RUN ESLINT ONLY ────────────────────────────────────────────────
@@ -187,7 +189,7 @@ name: Lint
 # Every job but `eslint` carries `github.event_name != 'pull_request' ||
 # !github.event.pull_request.draft || <the PR has the full-ci label>` in its `if`
 # (`unit`, `component` and `component-ledger` never run on a pull_request event at all, and
-# `related-tests` skips drafts outright), so on a draft they skip and start
+# `related-tests` and `colocated-browser` skip drafts outright), so on a draft they skip and start
 # when the PR is marked ready, or on a PR opened carrying the `full-ci` label (below; adding the
 # label later starts the separate full-ci dispatch instead). Measured over 24h (2026-10): 92 of 308 PR
 # Lint runs (30%), about 31% of PR job-minutes, ran while the PR was a draft,
@@ -221,17 +223,19 @@ name: Lint
 # `typecheck-tests` and `packages` applies only to a PR run whose event payload still carries
 # the label (a PR opened with it), since full-ci.yml removes it.
 #
-# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as it has dispatched, so each add is
-# one full run on the head at that moment, whatever the last run's verdict. Its presence or
-# absence says nothing about a verdict, and neither does the green `Start full CI on label`
-# check (it only dispatched). THE VERDICT IS THE `full-ci / unit` COMMIT STATUS the dispatched
-# run posts on that commit (`pending`, then `success` / `failure` / `error`; the
-# `full-ci-status` jobs), which the PR's checks list shows. A re-add while the dispatcher is
-# still running is a no-op: GitHub fires no `labeled` event for a label the PR already has. Add
-# it again after the label is gone.
+# THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as its run starts, so each add asks
+# for one full run on the PR's head, whatever the last run's verdict. That run first WAITS for
+# this workflow's fast PR checks on the head (ESLint, Typecheck test files, Package unit tests,
+# Related unit tests) and dispatches only if they passed on a commit that is still the head; a
+# push while it waits moves it to the new head, and a re-add replaces it (full-ci.yml header).
+# Its presence or absence says nothing about a verdict, and neither does the green `Start full
+# CI on label` check. THE VERDICT IS THE `full-ci / unit` COMMIT STATUS (`pending` while the
+# gate waits and the dispatched run runs, then `success` / `failure` / `error`; this file's
+# `full-ci-status` jobs, or the gate's `failure` / `error` when it did not dispatch), which the
+# PR's checks list shows.
 #
-# THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
-# their own. The verdict is for the commit the label was added on; to test a later commit, or
+# THE TRADE, stated plainly: pushes made AFTER the full run was dispatched get no full-suite run
+# of their own. The verdict is for the commit it dispatched on; to test a later commit, or
 # again after a red, add the label again. The batch on `main` still runs every unit and
 # component file after the merge, as it does for every PR.
 #   gh pr edit <n> --add-label full-ci
@@ -746,7 +750,9 @@ jobs:
     # waiting run was replaced shows `cancelled`; the error shows on the next finished one.
     needs: passed
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (!inputs.only || inputs.only == 'all' || inputs.only == 'typecheck-tests') && needs.passed.outputs.typecheck_tests != 'true' }}
-    timeout-minutes: 30
+    # Runs 2-4 min. A hosted runner that dies mid-run is only ended by this timeout, and the
+    # full-ci gate waits on this job until then.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -770,8 +776,39 @@ jobs:
       # After both installs, so tools/ts7's packages are in the saved store too.
       - uses: ./.github/actions/pnpm-store-save
 
+      # The gate peaks at ~15.3 GB RSS (native TS 7, measured 2026-12-06), and a hosted
+      # ubuntu-latest runner has 16 GB: about 1 run in 25 since 12-04 was killed mid-step
+      # ("The runner has received a shutdown signal") and then sat until timeout-minutes.
+      # An 8 GB swapfile lets the peak page briefly instead. Hosted runners only.
+      - name: Add swap (hosted runner)
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          free -m
+          sudo fallocate -l 8G /mnt/typecheck-tests.swap
+          sudo chmod 600 /mnt/typecheck-tests.swap
+          sudo mkswap /mnt/typecheck-tests.swap >/dev/null
+          sudo swapon /mnt/typecheck-tests.swap
+          swapon --show
+          free -m
+
       - name: Typecheck test files
-        run: pnpm run typecheck:tests
+        # Live [mem] line every 5 s, same sampler as the `unit` job: the step log streams, so a
+        # runner killed for memory still shows the last samples, which "Memory after" never can.
+        # The trap stops the sampler when the step's shell exits, so it cannot hold the step's
+        # stdout open after the gate's PASS (one run hung 8 min after PASS until the 12-min limit).
+        run: |
+          nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
+          pnpm run typecheck:tests
+
+      # Evidence for the swap step: how much was paged out during the run.
+      - name: Memory after typecheck (hosted runner)
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        run: |
+          free -m
+          swapon --show
+          grep -E '^(pswpin|pswpout) ' /proc/vmstat
 
   unit:
     name: Unit tests
@@ -1091,6 +1128,7 @@ jobs:
         # every line up to the kill.
         run: |
           nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
+          MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
           pnpm run test:unit:run --shard=${{ matrix.shard }}/6 --reporter=default --reporter=json --reporter=github-actions --outputFile=unit-report.json
 
       - name: Upload memory samples
@@ -1429,6 +1467,98 @@ jobs:
           path: *related-nm-paths
           key: *related-nm-key
 
+  # ── THE PER-PR BROWSER TIER: COLOCATED COMPONENT TESTS ONLY ──
+  #
+  # The `component` job never runs on a pull request, so a PR without `full-ci` that edits `X.tsx`
+  # merged without running the `X.browser.test.tsx` beside it, and the main batch found the break
+  # on `main` (#11704). A person's own merge passes no merge-desk rule; only a CI check sees it.
+  # scripts/ci/colocated-browser-tests.mjs picks the browser tests colocated with the changed files
+  # (no import graph), capped at COLOCATED_BROWSER_CAP: over it, nothing runs and the summary says
+  # "Deferred to batch". With nothing selected, no install and no Chromium: the job costs a checkout.
+  #
+  # Ready PRs only, as `related-tests`. A fast signal, not the verdict: the batch still runs every
+  # browser test after merge.
+  colocated-browser:
+    name: Colocated browser tests (PR)
+    # Pinned as the `component` job: Playwright 1.57 cannot install chromium deps on ubuntu-latest.
+    runs-on: ubuntu-24.04
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    env:
+      COLOCATED_BROWSER_CAP: 25
+    steps:
+      # Depth 2: the plan diffs the PR's merge commit against its first parent (the base).
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Plan
+        id: plan
+        run: node scripts/ci/colocated-browser-tests.mjs HEAD^1 "$RUNNER_TEMP/colocated-browser.txt"
+
+      - uses: pnpm/action-setup@v6
+        if: steps.plan.outputs.count != '0'
+
+      - uses: ./.github/actions/pnpm-store-restore
+        if: steps.plan.outputs.count != '0'
+
+      - name: Install
+        if: steps.plan.outputs.count != '0'
+        run: pnpm install --frozen-lockfile
+
+      # Restore only: the main batch's `component` job saves this entry (see that job).
+      - name: Resolve Playwright version
+        id: playwright
+        if: steps.plan.outputs.count != '0'
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('playwright/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browsers
+        id: playwright-cache
+        if: steps.plan.outputs.count != '0'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium for Playwright
+        if: steps.plan.outputs.count != '0'
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$CACHE_HIT" = true ]; then
+            pnpm exec playwright install-deps chromium
+            pnpm exec playwright install chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+
+      # vitest drops a file filter that matches nothing and runs the rest, so two gates follow: the zero check
+      # (`--narrowed`: a file list makes the floor meaningless) and every listed file in the
+      # report. Neither turns vitest's red into green.
+      # 🔴 NO `--` SEPARATOR: vitest discards everything after a bare `--` and runs the whole suite.
+      - name: Colocated browser tests
+        if: steps.plan.outputs.count != '0'
+        run: |
+          rc=0
+          LIST="$RUNNER_TEMP/colocated-browser.txt"
+          mapfile -t files < "$LIST"
+          pnpm exec vitest run --project component "${files[@]}" \
+            --reporter=default --reporter=json --reporter=github-actions \
+            --outputFile.json="$RUNNER_TEMP/colocated-report.json" || rc=$?
+          node scripts/ci/assert-component-suite-ran.mjs "$RUNNER_TEMP/colocated-report.json" --narrowed || exit 1
+          node scripts/ci/related-tests.mjs assert "$LIST" "$RUNNER_TEMP/colocated-report.json" || exit 1
+          exit $rc
+
   packages:
     name: Package unit tests
     runs-on: ${{ github.repository == 'civitai/civitai' && (vars.CIVITAI_DC_OFF != 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner == 'dc')) && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}
@@ -1585,8 +1715,8 @@ jobs:
     # on a dispatch, including the bot's `only: unit` batch dispatch (the first clause's last
     # alternative), after which `component-verify` posts the verdict as a `Component tests (main
     # batch)` commit status, on the first bad commit when red (scripts/ci/unit-batched.mjs). A
-    # person's `only: unit` dispatch runs the unit shards alone, as before. The per-PR tier has no
-    # browser suite; a PR gets the `related-tests` job instead (header, "THE PER-PR TIER").
+    # person's `only: unit` dispatch runs the unit shards alone, as before. A PR gets only the
+    # `colocated-browser` job's capped slice of this suite (header, "THE PER-PR TIER").
     #
     # No PR run runs this job, so a full-ci dispatch has no PR verdict to reuse: it does not
     # read the `passed` job. (`!cancelled()` stays: a cancelled run should not start shards.)
@@ -2153,6 +2283,17 @@ jobs:
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Component batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
 
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Component tests (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi
+
   # ── THE BATCHED UNIT VERDICT, AS A COMMIT STATUS ─────────────────────────────────────────────
   #
   # Only on the batch dispatch (unit-batched.yml dispatches this workflow as github-actions[bot]
@@ -2217,7 +2358,8 @@ jobs:
 
       - name: Download unit reports
         id: download
-        if: needs.unit.result == 'failure'
+        # On success too: a green needs every shard's passing report (reportsOnSuccess in unit-batched.mjs).
+        if: needs.unit.result == 'failure' || needs.unit.result == 'success'
         uses: actions/download-artifact@v7
         with:
           pattern: unit-report-*
@@ -2258,6 +2400,17 @@ jobs:
             -f "description=Batch verification crashed at step: $step. The next batch run re-verifies." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Unit batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Unit tests (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi
 
   # ── A full-ci DISPATCH POSTS ITS UNIT VERDICT ON THE COMMIT: `full-ci / unit` ─────────────────
   #
@@ -2300,7 +2453,10 @@ jobs:
     needs: [full-ci-status-pending, unit, component, component-ledger]
     runs-on: ubuntu-latest
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    # `actions: read`: when this run was cancelled, it reads its own start time to tell a newer
+    # run's status from an older one (the step below).
     permissions:
+      actions: read
       statuses: write
     timeout-minutes: 3
     steps:
@@ -2311,6 +2467,7 @@ jobs:
           persist-credentials: false
 
       - name: Post the verdict
+        id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
@@ -2324,21 +2481,45 @@ jobs:
           set -uo pipefail
           if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
           read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
-          # A cancelled run was usually replaced by a newer dispatch: post `error` only while the
-          # newest `full-ci / unit` status on this commit is still this run's, so it never
-          # overwrites the newer run's `pending`.
+          # A cancelled run was usually replaced by a newer dispatch: post `error` unless the
+          # newest `full-ci / unit` status on this commit is another run's AND was posted after
+          # this run started, so it never overwrites the newer run's `pending`. A status from
+          # before this run started is not newer: above all full-ci.yml's own "waiting for the PR
+          # checks" pending, which this run's `pending` job would have replaced had it posted
+          # before the cancel, and which would otherwise stay pending for good. When either time
+          # cannot be read, it does not post (the old rule).
           if [ "$state" = error ]; then
             latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
-              --jq '[.[] | select(.context == "full-ci / unit")][0].target_url // ""' || echo "$RUN_URL")
-            if [ -n "$latest" ] && [ "$latest" != "$RUN_URL" ]; then
-              echo "A newer run owns full-ci / unit on this commit ($latest); not posting error."
-              exit 0
+              --jq '[.[] | select(.context == "full-ci / unit")][0] | "\(.target_url // "") \(.created_at // "")"' || echo "$RUN_URL")
+            url=${latest%% *}
+            at=""; [[ "$latest" == *" "* ]] && at=${latest#* }
+            if [ -n "$url" ] && [ "$url" != "$RUN_URL" ]; then
+              started=$(gh api "repos/$REPO/actions/runs/${RUN_URL##*/}" --jq '.run_started_at // ""' || echo "")
+              if [ -z "$at" ] || [ -z "$started" ] || ! [[ "$at" < "$started" ]]; then
+                echo "A newer run owns full-ci / unit on this commit ($url, $at; this run started $started); not posting error."
+                echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
+                exit 0
+              fi
+              echo "The newest full-ci / unit ($url, $at) predates this run ($started): replacing it with error."
             fi
           fi
           gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
             -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
             || { echo "::warning::could not post the full-ci / unit status ($state)"; exit 0; }
+          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
           echo "Posted full-ci / unit: $state ($description) on $SHA"
+
+      # Red unless the suite passed: a cancelled, skipped or failed shard (whatever the status
+      # above says, or whether a newer run owns it) must not leave this check-run green.
+      - name: Fail unless the suite passed
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=full-ci / unit not verified::unit, component and ledger did not all pass (${STATE:-no verdict})"
+            exit 1
+          fi
 
   # ── THE MAIN BATCH'S OTHER SUITES, AS ONE COMMIT STATUS ──────────────────────────────────────
   #
@@ -2415,3 +2596,14 @@ jobs:
             -f "description=Batch suites verification crashed at step: $step. No verdict at this commit." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Batch suites verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Batch suites (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi

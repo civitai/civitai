@@ -129,6 +129,13 @@ export const createPostWithImagesSchema = z.object({
     .min(1, 'At least one image must be provided'),
 });
 
+/** The generator output an upload came from. Unverified: a forged id only ever matches the uploader's own posts. */
+export type GeneratedOutputRef = z.infer<typeof generatedOutputSchema>;
+export const generatedOutputSchema = z.object({
+  workflowId: z.string().max(64),
+  blobId: z.string().max(64),
+});
+
 /** `post.addImage`: the target post is the caller's to name, and the server checks it. */
 export const postAddImageInput = imageInputSchema.extend({
   postId: z.number(),
@@ -140,6 +147,7 @@ export const postAddImageInput = imageInputSchema.extend({
    * the shared image schemas so it can't ride into a Prisma create.
    */
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
 });
 
 export type RemovePostTagInput = z.infer<typeof removePostTagSchema>;
@@ -177,6 +185,7 @@ export const addPostImageSchema = z.object({
   type: z.enum(MediaType).default(MediaType.image),
   metadata: z.object({}).passthrough().optional(),
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
   externalDetailsUrl: z.url().optional(),
 });
 
@@ -191,6 +200,8 @@ export const updatePostImageSchema = z.object({
   hideMeta: z.boolean().optional(),
   /** Songs only. An empty title clears it. */
   title: z.string().trim().max(POST_TITLE_MAX_LENGTH).optional(),
+  /** The editor committed a draft's title (blur). A hint: the server decides whether it scans. */
+  scanTitle: z.boolean().optional(),
   /** Songs only. */
   allowRemix: z.boolean().optional(),
 });

@@ -10,11 +10,13 @@ import {
   listAppAccessRequests,
   submitAppAccessRequest,
 } from '~/server/services/app-access-request.service';
-import { moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import { moderatorProcedure, protectedProcedure, rejectImpersonation, router } from '~/server/trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 
 export const appAccessRequestRouter = router({
   // No rate limiter: the one-pending-row index already caps a person at one open request.
   submit: protectedProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .input(submitAppAccessRequestSchema)
     .mutation(({ ctx, input }) => submitAppAccessRequest({ user: ctx.user, input })),
 

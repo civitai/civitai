@@ -24,6 +24,7 @@ const goal = (treesShipped: number): TreeFarmGoal => ({
   treesShipped,
   claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
   milestones: [rung('m1', 10, treesShipped >= 10), rung('m2', 50, treesShipped >= 50)],
+  lockedMilestones: [],
 });
 
 const mineFor = (reason: TreeFarmMyMilestone['reason']): TreeFarmMyMilestone[] => [
@@ -111,10 +112,71 @@ describe('the community goal Claim', () => {
 
     // A ship that opens no rung re-reads nothing.
     await page.getByRole('button', { name: 'Ship one' }).click();
-    await expect.element(page.getByText('37 trees to go')).toBeVisible();
+    await expect.element(page.getByText(/^13\s*\/\s*50 trees shipped$/)).toBeVisible();
     expect(reads()).toBe(1);
 
     await page.getByRole('button', { name: 'Ship to 50' }).click();
     await expect.poll(reads).toBe(2);
+  });
+});
+
+describe('a nameplate reward', () => {
+  const withNameplate: TreeFarmGoal = {
+    ...goal(12),
+    milestones: [
+      {
+        ...rung('m1', 10, true),
+        cosmetic: { id: 11, name: 'Evergreen Nameplate', type: 'NamePlate', data: {} },
+      },
+    ],
+  };
+  const renderNameplate = (user?: { id: number; username: string }) =>
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
+        <TreeFarmGoalSection goal={withNameplate} mine={[]} signedIn={!!user} onClaimed={noop} />
+      </ScriptedTrpcNetwork>,
+      { user }
+    );
+
+  test("previews on the viewer's own name", async () => {
+    await renderNameplate({ id: 5, username: 'holly_jolly' });
+    await expect.element(page.getByText('holly_jolly')).toBeVisible();
+    await expect.element(page.getByText('Sample Text')).not.toBeInTheDocument();
+  });
+
+  test('previews on a placeholder when signed out', async () => {
+    await renderNameplate();
+    await expect.element(page.getByText('Your name')).toBeVisible();
+  });
+});
+
+describe('the locked milestones', () => {
+  test('list each later rung by name and kind, marked Locked, with no target', async () => {
+    await renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
+        <TreeFarmGoalSection
+          goal={{
+            ...goal(12),
+            lockedMilestones: [
+              {
+                id: 'frame-anim',
+                name: 'Tree Farm Twinkle Frame (Animated)',
+                type: 'ProfileDecoration',
+              },
+              { id: 'badge-anim', name: 'Tree Farm Badge (Animated)', type: 'Badge' },
+            ],
+          }}
+          mine={[]}
+          signedIn
+          onClaimed={noop}
+        />
+      </ScriptedTrpcNetwork>
+    );
+    const rows = page.getByTestId('locked-milestone');
+    await expect
+      .element(rows.nth(0))
+      .toHaveTextContent(/^\?Tree Farm Twinkle FrameAnimated Avatar FrameLocked$/);
+    await expect.element(rows.nth(1)).toHaveTextContent(/^\?Tree Farm BadgeAnimated BadgeLocked$/);
+    expect(rows.elements()).toHaveLength(2);
   });
 });

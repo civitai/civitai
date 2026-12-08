@@ -35,16 +35,28 @@ type handBackCase struct {
 // handBackCases is every public route pattern's case. TestHandBackOffCoversEveryPublicRoute fails on a
 // pattern missing here, so a new public route is covered by these tests or fails them.
 var handBackCases = map[string]handBackCase{
-	"/api/trpc/" + Procedure:               {http.MethodGet, "/api/trpc/" + Procedure + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointAsPosts, "origin", true},
-	"/api/trpc/" + ProcedureModelGetAll:    {http.MethodGet, "/api/trpc/" + ProcedureModelGetAll + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointModelGetAll, "model-getall-off", true},
-	"/api/trpc/" + ProcedureInfinite:       {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
-	V1ModelsPath:                           {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
-	V1ModelsPath + "/":                     {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
-	V1ImagesPath:                           {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
-	SearchPath + "/":                       {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
-	"/api/trpc/" + ProcedureHomeBlock:      {http.MethodGet, "/api/trpc/" + ProcedureHomeBlock + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointHomeBlock, "home-block-off", true},
-	"/api/trpc/" + ProcedureRemixCards:     {http.MethodGet, "/api/trpc/" + ProcedureRemixCards + "?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D", EndpointRemixCards, "remix-gallery-cards-off", true},
-	"/api/trpc/" + ProcedureResourceSelect: {http.MethodGet, "/api/trpc/" + ProcedureResourceSelect + "?input=%7B%22json%22%3A%7B%22tab%22%3A%22all%22%2C%22selectSource%22%3A%22generation%22%7D%7D", EndpointResourceSelect, "resource-select-off", true},
+	"/api/trpc/" + Procedure:                   {http.MethodGet, "/api/trpc/" + Procedure + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointAsPosts, "origin", true},
+	"/api/trpc/" + ProcedureModelGetAll:        {http.MethodGet, "/api/trpc/" + ProcedureModelGetAll + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointModelGetAll, "model-getall-off", true},
+	"/api/trpc/" + ProcedureInfinite:           {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
+	V1ModelsPath:                               {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
+	V1ModelsPath + "/":                         {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
+	V1ImagesPath:                               {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
+	SearchPath + "/":                           {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
+	"/api/trpc/" + ProcedureHomeBlock:          {http.MethodGet, "/api/trpc/" + ProcedureHomeBlock + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointHomeBlock, "home-block-off", true},
+	"/api/trpc/" + ProcedureRemixCards:         {http.MethodGet, "/api/trpc/" + ProcedureRemixCards + "?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D", EndpointRemixCards, "remix-gallery-cards-off", true},
+	"/api/trpc/" + ProcedureResourceSelect:     {http.MethodGet, "/api/trpc/" + ProcedureResourceSelect + "?input=%7B%22json%22%3A%7B%22tab%22%3A%22all%22%2C%22selectSource%22%3A%22generation%22%7D%7D", EndpointResourceSelect, "resource-select-off", true},
+	"/api/trpc/" + ProcedureCommentSection:     {http.MethodGet, "/api/trpc/" + ProcedureCommentSection + "?input=%7B%22json%22%3A%7B%22entityType%22%3A%22image%22%2C%22entityId%22%3A1%7D%7D", EndpointCommentSection, "comment-section-off", true},
+	"/api/trpc/" + ProcedureRemixVisibility:    {http.MethodGet, "/api/trpc/" + ProcedureRemixVisibility + "?input=%7B%22json%22%3A%7B%22imageId%22%3A1%7D%7D", EndpointRemixVisibility, "remix-gallery-visibility-off", true},
+	"/api/trpc/" + ProcedureUserCreator:        {http.MethodGet, "/api/trpc/" + ProcedureUserCreator + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointUserCreator, "user-creator-off", true},
+	"/api/trpc/" + ProcedureActiveSales:        {http.MethodGet, "/api/trpc/" + ProcedureActiveSales + "?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%7D%7D", EndpointActiveSales, "active-sales-off", true},
+	"/api/trpc/" + ProcedureStorylinePosts:     {http.MethodGet, "/api/trpc/" + ProcedureStorylinePosts + "?input=%7B%22json%22%3A%7B%22postIds%22%3A%5B1%5D%7D%7D", EndpointStorylinePosts, "storyline-posts-off", true},
+	"/api/trpc/" + ProcedureStickerPlacements:  {http.MethodGet, "/api/trpc/" + ProcedureStickerPlacements + "?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D", EndpointStickerPlacements, "sticker-placements-off", true},
+	"/api/trpc/" + ProcedureVotableTags:        {http.MethodGet, "/api/trpc/" + ProcedureVotableTags + "?input=%7B%22json%22%3A%7B%22id%22%3A1%2C%22type%22%3A%22image%22%7D%7D", EndpointVotableTags, "votable-tags-off", true},
+	"/api/trpc/" + ProcedureEngagedModels:      {http.MethodGet, "/api/trpc/" + ProcedureEngagedModels + "?input=%7B%22json%22%3A%7B%22modelIds%22%3A%5B1%5D%7D%7D", EndpointEngagedModels, "engaged-models-off", true},
+	"/api/trpc/" + ProcedureDonationGoal:       {http.MethodGet, "/api/trpc/" + ProcedureDonationGoal + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointDonationGoal, "donation-goal-off", true},
+	"/api/trpc/" + ProcedurePlacementSpace:     {http.MethodGet, "/api/trpc/" + ProcedurePlacementSpace + "?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D", EndpointPlacementSpace, "placement-space-off", true},
+	"/api/trpc/" + ProcedureCheckNotifications: {http.MethodGet, "/api/trpc/" + ProcedureCheckNotifications + "?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D", EndpointCheckNotifications, "check-notifications-off", true},
+	"/api/trpc/" + ProcedureGenerationData:     {http.MethodGet, "/api/trpc/" + ProcedureGenerationData + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointGenerationData, "generation-data-off", true},
 }
 
 // handBackServer is a server with every public route mounted, each upstream one counting upstream,
@@ -140,8 +152,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 10 {
-		t.Fatalf("%d public routes, want 10 (update handBackCases)", len(routes))
+	if len(routes) != 22 {
+		t.Fatalf("%d public routes, want 22 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -272,13 +284,13 @@ func TestCheckHandBackOff(t *testing.T) {
 		wantErr  string // "" = accepted
 	}{
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
-		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards"}, all, ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
 		{"model-associated has no public route", []string{"model-associated"}, all,
-			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards"},
+			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
 		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),

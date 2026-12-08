@@ -209,6 +209,66 @@ describe('a panel whose image is under a review hold', () => {
   });
 });
 
+describe('a panel image the owner keeps', () => {
+  const row = () => ({
+    id: 1,
+    url: 'u',
+    hash: 'blur-hash' as string | null,
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Blocked',
+    blockedFor: 'tos' as string | null,
+    needsReview: null as string | null,
+    metadata: { width: 512, ruleReason: 'rule text' } as Record<string, unknown> | null,
+  });
+  const served = (viewerId: number, asModerator = false) => {
+    const chapter = {
+      panels: [{ imageUrl: 'u' as string | null, image: row() as ReturnType<typeof row> | null }],
+    };
+    withholdRestrictedPanelImages([chapter], viewerId, asModerator, true);
+    return chapter.panels[0];
+  };
+
+  it('carries the non-moderator view of its block reason and metadata, decided on the raw row', () => {
+    const panel = served(OWNER);
+    expect(panel.imageUrl).toBeNull();
+    expect(panel.image).toMatchObject({ id: 1, hash: null, blockedFor: null });
+    expect(panel.image?.metadata).toEqual({ width: 512 });
+  });
+
+  it('carries the raw row to a moderator', () => {
+    const panel = served(moderator.id, true);
+    expect(panel.image).toMatchObject({ blockedFor: 'tos' });
+    expect(panel.image?.metadata).toEqual({ width: 512, ruleReason: 'rule text' });
+  });
+});
+
+describe('a cover image served to a reader', () => {
+  const row = () => ({
+    id: 1,
+    url: 'u',
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    blockedFor: null as string | null,
+    needsReview: null as string | null,
+    metadata: { width: 512, ruleReason: 'rule text' } as Record<string, unknown> | null,
+  });
+  const cover = (viewerId?: number, asModerator = false) =>
+    withServableCover({ cover: row() }, 'cover', viewerId, asModerator).cover;
+
+  it('carries no server-owned metadata to a signed-out reader or a stranger', () => {
+    for (const viewerId of [undefined, reader.id])
+      expect(cover(viewerId)?.metadata).toEqual({ width: 512 });
+  });
+
+  it('carries the raw metadata to a moderator', () => {
+    expect(cover(moderator.id, true)?.metadata).toEqual({ width: 512, ruleReason: 'rule text' });
+  });
+});
+
 describe('a panel whose image is blocked', () => {
   const blocked = (blockedFor: string) => ({
     id: 1,
@@ -223,14 +283,17 @@ describe('a panel whose image is blocked', () => {
   });
 
   it.each(['tos', 'moderated'])(
-    'keeps its row for its owner with no media or blur hash (%s)',
+    'keeps its row for its owner with no media, blur hash or block reason (%s)',
     (blockedFor) => {
       const panel = {
         imageUrl: 'u' as string | null,
         image: blocked(blockedFor) as ReturnType<typeof blocked> | null,
       };
       withholdRestrictedPanelImages([{ panels: [panel] }], OWNER);
-      expect(panel).toMatchObject({ imageUrl: null, image: { id: 1, blockedFor, hash: null } });
+      expect(panel).toMatchObject({
+        imageUrl: null,
+        image: { id: 1, blockedFor: null, hash: null },
+      });
     }
   );
 

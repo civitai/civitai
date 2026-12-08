@@ -45,6 +45,14 @@ export async function startPglitePrisma(schema: string) {
     async recover() {
       await pg.exec('ROLLBACK');
       await prisma.$disconnect();
+      // The socket frees its one slot a few ticks after the client hangs up; a connect before
+      // then is refused ("Can't reach database server"). A loaded CI runner took over 1 s.
+      const deadline = Date.now() + 10_000;
+      while (server.getStats().activeConnections > 0) {
+        if (Date.now() > deadline)
+          throw new Error('pglite socket never released the previous connection');
+        await new Promise((r) => setTimeout(r, 5));
+      }
       await prisma.$connect();
     },
     async stop() {

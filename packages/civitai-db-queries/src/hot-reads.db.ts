@@ -204,7 +204,7 @@ export function listModelGenerationCoverage(db: Kysely<DB>, modelId: number) {
 }
 
 /**
- * The live files (`dataPurged = false`, `replacedAt IS NULL`, as the Prisma relation filter) of
+ * The live files (`dataPurged = false`, `replacedAt IS NULL`, `deletedAt IS NULL`, as the Prisma relation filter) of
  * these versions, each with its hashes; the same `modelVersionId IN (...)` filter the Prisma
  * relation read uses. The caller groups them by `modelVersionId`. Empty `versionIds` short-circuits.
  */
@@ -237,6 +237,7 @@ export async function listModelWithDetailsFiles(db: Kysely<DB>, versionIds: numb
     .where('ModelFile.modelVersionId', 'in', versionIds)
     .where('ModelFile.dataPurged', '=', false)
     .where('ModelFile.replacedAt', 'is', null)
+    .where('ModelFile.deletedAt', 'is', null)
     .execute();
 }
 

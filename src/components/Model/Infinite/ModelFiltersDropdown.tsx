@@ -18,10 +18,12 @@ import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { ModelTagFilter } from '~/components/Model/Infinite/ModelTagFilter';
+import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
 import { useModelQueryParams } from '~/components/Model/model.utils';
 import {
   COMMERCIAL_USE_FILTERS,
@@ -128,6 +130,7 @@ export function DumbModelFiltersDropdown({
       allowDerivatives: undefined,
       allowNoCredit: undefined,
       supportsGeneration: false,
+      downloadable: false,
       hidden: undefined,
       fileFormats: undefined,
       fromPlatform: false,
@@ -155,6 +158,7 @@ export function DumbModelFiltersDropdown({
         allowDerivatives: undefined,
         allowNoCredit: undefined,
         supportsGeneration: undefined,
+        downloadable: undefined,
         hidden: undefined,
         fileFormats: undefined,
         fromPlatform: undefined,
@@ -211,7 +215,7 @@ export function DumbModelFiltersDropdown({
   const filterLength =
     (mergedFilters.types?.length ?? 0) +
     (mergedFilters.baseModels?.length ?? 0) +
-    (showTagFilter && mergedFilters.tag ? 1 : 0) +
+    (showTagFilter ? modelFeedTagNames({ tag: mergedFilters.tag }).length : 0) +
     (mergedFilters.status?.length ?? 0) +
     (showCheckpointType && mergedFilters.checkpointType ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.earlyAccess ? 1 : 0) +
@@ -223,6 +227,7 @@ export function DumbModelFiltersDropdown({
     (mergedFilters.allowDerivatives ? 1 : 0) +
     (mergedFilters.allowNoCredit ? 1 : 0) +
     (mergedFilters.supportsGeneration ? 1 : 0) +
+    (mergedFilters.downloadable ? 1 : 0) +
     (mergedFilters.fromPlatform ? 1 : 0) +
     (mergedFilters.isFeatured ? 1 : 0) +
     (mergedFilters.hidden ? 1 : 0) +
@@ -371,6 +376,15 @@ export function DumbModelFiltersDropdown({
               >
                 <span>Hide Paid</span>
               </FilterChip>
+              {/* A minimum price of 1 is the paid-only set; the chip is a shortcut to it. */}
+              <FilterChip
+                checked={mergedFilters.priceMin === 1}
+                onChange={(checked) =>
+                  patchPending({ priceMin: checked ? 1 : undefined, hidePaid: undefined })
+                }
+              >
+                <span>Hide Free</span>
+              </FilterChip>
             </>
           )}
           {flags.imageGeneration && (
@@ -381,6 +395,12 @@ export function DumbModelFiltersDropdown({
               <span>On-site Generation</span>
             </FilterChip>
           )}
+          <FilterChip
+            checked={mergedFilters.downloadable}
+            onChange={(checked) => patchPending({ downloadable: checked })}
+          >
+            <span>Download Available</span>
+          </FilterChip>
           <FilterChip
             checked={mergedFilters.fromPlatform}
             onChange={(checked) => patchPending({ fromPlatform: checked })}
@@ -517,7 +537,7 @@ export function DumbModelFiltersDropdown({
       </Stack>
       {showTagFilter && (
         <Stack gap={0}>
-          <Divider label="Tag" className="text-sm font-bold" mb={4} />
+          <Divider label="Tags" className="text-sm font-bold" mb={4} />
           <ModelTagFilter value={mergedFilters.tag} onChange={(tag) => patchPending({ tag })} />
         </Stack>
       )}
@@ -630,15 +650,16 @@ export function DumbModelFiltersDropdown({
         onChange={(next) => {
           if (!next) close();
         }}
-        middlewares={{ flip: true, shift: true }}
+        middlewares={fitPopoverMiddlewares}
         withinPortal
         withArrow
       >
         <Indicator {...indicatorProps}>
           <Popover.Target>{filterButton}</Popover.Target>
         </Indicator>
-        <Popover.Dropdown maw={576} p={0} w="100%">
+        <Popover.Dropdown maw={576} p={0} w="100%" style={fitDropdownStyle}>
           <ScrollArea.Autosize
+            mih={0}
             mah={maxPopoverHeight ?? 'calc(90vh - var(--header-height) - 156px)'}
             type="hover"
           >
@@ -664,5 +685,5 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   showTagFilter?: boolean;
 };
 
-/** The dropdown's filters, plus the URL's `tag` where the picker shows. */
-type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string };
+/** The dropdown's filters, plus the URL's `tag` (one name or several) where the picker shows. */
+type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string | string[] };

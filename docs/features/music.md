@@ -5,9 +5,10 @@ the client, `ctx.features.music` on the server). With the flag off, songs are no
 surfaces below change anything.
 
 Without the flag a viewer gets no song from a generic image read either, except their own (moderators
-see them all): the image feeds (every feed route loads its rows through `getAllImagesUncaptured`, so
-`image.getInfinite`, `image.getImagesAsPostsInfinite`, `/api/v1/images`, collection, profile and model
-galleries), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
+see them all): the image feeds (every feed route the app computes loads its rows through
+`getAllImagesUncaptured`, so `image.getInfinite`, `/api/v1/images`, collection, profile and model
+galleries; `image.getImagesAsPostsInfinite` is computed by the Go feed service, which applies the same
+clause, `CanSeeSongs` in `apps/feed-go/internal/feed/query.go`), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
 detail, contest details, and a song's comment section and reactions, read or written), entity and
 collection covers, post image lists (`getImagesForPosts`) and model-version showcases. The clause is `songsHiddenSql` (`song-visibility-sql.ts`).
 `assertImageVisibleToViewer` applies it unless the caller passes the viewer's flag (`music`). The shared
@@ -47,8 +48,11 @@ are not found, and no music nav entry, chip or tab shows).
 | Rising this week           | The songs with the most plays today and the 6 days before, ties newest first, owners' and moderators' plays included; one list for everyone (`image.getRisingSongs`, refreshed every 10 minutes), narrowed on the server to the songs the viewer may open. The top 7 show as one large tile and up to six (on a phone, below `md`, the top 4: the large tile, two square ones and a wide one), laid out with no empty cell when there are fewer, and a lone song is one large tile; without a genre chip only the top 25 ids are read, with one picked every id is, and that genre's songs show. Hidden when no song has a play in the window. |
 | Card / list view           | A grid / list switch beside the sort, kept per browser. Card: the Song Card. List: a Song Row per song (index, cover, title, "creator · genre", length, menu).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Song Card (`SongCard`)     | Any song in an image feed renders as one: cover, play button, length, title, creator, genre, plays, reactions (the total of every reaction type) and comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `/music?query=`            | "Results for “…”" replaces Recently played, Rising this week and All music: `image.searchSongs` in rank order (close text matches first, then semantic matches for `semantic-song-search` holders), paged with "Load more" up to 200 songs, hydrated through the image feed so a song the viewer may not see drops out. Cards or rows as the view switch says; the genre chips still filter; sort and period don't apply and are hidden. A query the server refuses shows the search policy message. |
 | Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs, and neither the section nor its editor row shows without the `music` flag. |
+| Top search bar             | "Songs" in the header search's category picker, offered only with the `music` flag. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -66,7 +70,7 @@ then uses the Civitai primary, so Shuffle and Repeat read as on.
 | Played from                                        | Up next name                       |
 | -------------------------------------------------- | ---------------------------------- |
 | `/music`                                           | "All music", or the selected genre |
-| A profile's music tab                              | The creator's username             |
+| A profile's music tab or Music section             | The creator's username             |
 | Rising this week                                   | "Rising this week"                 |
 | Recently played                                    | "Recently played"                  |
 | A collection                                       | The collection's name              |
@@ -498,7 +502,3 @@ song's review, it is refused, with nothing written, while the song's scans are r
 which the write re-checks. A song that can never be reviewed (removed, its file gone, or its scan past
 its retry ceiling) closes its dispute as a deleted entity's closes: nothing applied, no notification. The owner's notification names the song ("your song "<title>"") and links its page.
 
-## After launch
-
-- **A music section on the profile overview.** The profile's Music tab lists a creator's songs; a
-  section creators can place on their overview waits until after launch (decided 2026-11-20).

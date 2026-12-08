@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 import type { TextScanField } from '~/server/services/text-scan/types';
@@ -29,6 +30,7 @@ import {
   COM_FACE_CHECK_UNAVAILABLE_MESSAGE,
   COM_FACE_REFUSED_EDIT_MESSAGE,
   draftSfwFace,
+  getServedModelNames,
 } from '~/server/services/model-sfw-face.service';
 
 const intent = (detected: boolean) => ({ status: 'ok', output: { detected, reason: 'stub' } });
@@ -242,5 +244,52 @@ describe('the .com face intent gate', () => {
     expect(text).toContain('Red Title');
     expect(text).toContain('Red description');
     expect(text).not.toContain('Retro Pinup Style');
+  });
+});
+
+describe('getServedModelNames: neutral version numbers', () => {
+  type VersionWhere = { status?: string; OR?: { publishedAt: null | { lte: Date } }[] };
+  // Newest first, as the model page orders them; 53 is the owner's draft.
+  const versions = [
+    { id: 54, modelId: 9, status: 'Published', publishedAt: new Date('2026-01-04') },
+    { id: 53, modelId: 9, status: 'Draft', publishedAt: null },
+    { id: 52, modelId: 9, status: 'Published', publishedAt: new Date('2026-01-02') },
+    { id: 51, modelId: 9, status: 'Published', publishedAt: new Date('2026-01-01') },
+  ];
+
+  beforeEach(() => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: 9,
+        name: 'Red title',
+        type: 'LORA',
+        nsfw: true,
+        nsfwLevel: 28,
+        sfwName: null,
+        sfwCoverImageId: null,
+        meta: null,
+      },
+    ] as never);
+    // Applies the filter the way Prisma does, so a read that counts drafts shows here.
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: VersionWhere;
+    }) =>
+      versions.filter(
+        (v) =>
+          (!where.status || v.status === where.status) &&
+          (!where.OR ||
+            where.OR.some((c) =>
+              c.publishedAt === null
+                ? v.publishedAt === null
+                : !!v.publishedAt && v.publishedAt <= c.publishedAt.lte
+            ))
+      )) as never);
+  });
+
+  it("numbers only the public list, so the owner's draft does not shift the others", async () => {
+    const served = await getServedModelNames([9], 'com', true);
+    expect(Object.fromEntries(served.versions)).toEqual({ 54: 'V3', 52: 'V2', 51: 'V1' });
   });
 });

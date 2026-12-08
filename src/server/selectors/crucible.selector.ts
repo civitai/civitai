@@ -83,8 +83,12 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       width: true,
       height: true,
       ingestion: true,
-      // Selected for the scan and review-hold checks, not for the response.
+      // Selected for the scan, review-hold and cover checks, not for the response.
       tosViolation: true,
+      blockedFor: true,
+      minor: true,
+      acceptableMinor: true,
+      poi: true,
       ...imageRestrictionSelect,
     },
   },
@@ -98,6 +102,12 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       width: true,
       height: true,
       ingestion: true,
+      // Selected for the cover checks, not for the response.
+      tosViolation: true,
+      blockedFor: true,
+      minor: true,
+      acceptableMinor: true,
+      poi: true,
       ...imageRestrictionSelect,
     },
   },

@@ -1,11 +1,13 @@
 import type { Prisma } from '@prisma/client';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
 import type { NextApiRequest } from 'next';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { fillTensorSummary } from '~/server/services/tensor-summary-fill.service';
 import { dataForModelsCache } from '~/server/redis/caches';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import { REDIS_KEYS, REDIS_SYS_KEYS, redis, sysRedis } from '~/server/redis/client';
@@ -186,12 +188,16 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       // for the file — so a hash-only rescan has to re-derive it from what is already stored.
       headerData: true,
       sizeKB: true,
+      metadata: true,
+      dataPurged: true,
+      replacedAt: true,
       pickleScanResult: true,
       virusScanResult: true,
       modelVersion: {
         select: {
           modelId: true,
           baseModel: true,
+          flags: true,
           model: { select: { userId: true, status: true, meta: true, type: true } },
         },
       },
@@ -309,7 +315,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   const written = await dbWrite.modelFile.update({
     where: { id: fileId, ...sameBytes },
     data,
-    select: { pickleScanResult: true, virusScanResult: true },
+    select: { pickleScanResult: true, virusScanResult: true, scannedAt: true },
   });
   if (isTrainingData && outcome.trainingDataRating)
     await writeTrainingDataRating(dbWrite, {
@@ -318,6 +324,20 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       rating: outcome.trainingDataRating,
     });
   const failedScan = ranScan && hasFailedScan(written);
+
+  // Not awaited: the header read can take seconds. A read that doesn't finish leaves a retry marker
+  // for the fill job.
+  if (ranScan && !failedScan)
+    void fillTensorSummary({
+      ...file,
+      scannedAt: written.scannedAt,
+      modelType: file.modelVersion?.model?.type ?? null,
+    }).catch((error) =>
+      logToAxiom(
+        { type: 'warning', ...safeError(error), name: 'tensor-summary-after-scan', fileId },
+        'webhooks'
+      )
+    );
   const coverageMoved =
     ranScan &&
     (excludedFromCoverage({ ...written, type: file.type }) || excludedFromCoverage(file));
@@ -430,11 +450,23 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // refuses to delete primary weights (replaceFileId guard), so we can't reclaim them
   // here; the client prevents that case before upload.
   const sha256 = outcome.hashes?.SHA256;
-  if (
-    sha256 &&
+  const dedupeCandidate =
+    !!sha256 &&
     file.modelVersion?.model?.userId !== constants.system.officialUserId &&
-    !primaryModelFileTypes.includes(file.type as ModelFileType)
-  ) {
+    !primaryModelFileTypes.includes(file.type as ModelFileType);
+  // Storage housekeeping, not a safety remedy: the lock keeps the version's files.
+  if (dedupeCandidate && isWeightsLocked(file.modelVersion?.flags ?? 0)) {
+    logToAxiom(
+      {
+        type: 'info',
+        name: 'official-dedupe-skipped-locked',
+        message: 'skipped the official-match dedupe for a file on a weights-locked version',
+        fileId,
+        modelVersionId: file.modelVersionId,
+      },
+      'webhooks'
+    );
+  } else if (sha256 && dedupeCandidate) {
     try {
       const match = await findOfficialFileByHash({ sha256 });
       if (match) {
@@ -450,6 +482,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
           isRequired: true,
           userId: constants.system.officialUserId,
           isModerator: true,
+          housekeeping: true,
         });
       }
     } catch (e) {

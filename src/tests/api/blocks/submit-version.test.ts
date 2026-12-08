@@ -4,6 +4,7 @@ import {
 } from '~/shared/constants/app-developer-terms.constants';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type * as SubmitRateLimit from '~/server/services/blocks/submit-rate-limit';
 
 /**
  * Handler-level coverage for POST /api/blocks/submit-version — the dedicated
@@ -32,7 +33,10 @@ const {
   mockSubmitVersion,
 } = vi.hoisted(() => ({
   mockSession: {
-    value: null as { user: { id: number; isModerator?: boolean; bannedAt: Date | null } } | null,
+    value: null as {
+      user: { id: number; isModerator?: boolean; bannedAt: Date | null };
+      impersonatedBy?: number;
+    } | null,
   },
   mockEnv: { BUNDLE_S3_ENDPOINT: 'https://s3.example', BUNDLE_S3_BUCKET: 'bundles' } as {
     BUNDLE_S3_ENDPOINT?: string;
@@ -65,9 +69,7 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
 }));
 vi.mock('~/server/services/blocks/submit-rate-limit', async (importOriginal) => {
-  const actual = await importOriginal<
-    typeof import('~/server/services/blocks/submit-rate-limit')
-  >();
+  const actual = await importOriginal<typeof SubmitRateLimit>();
   return {
     SUBMIT_RATE_LIMIT: actual.SUBMIT_RATE_LIMIT,
     takeSubmitSlot: mockTakeSubmitSlot,
@@ -85,7 +87,12 @@ vi.mock('~/server/services/blocks/publish-request.service', () => ({
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   AuthedEndpoint:
     (
-      handler: (req: NextApiRequest, res: NextApiResponse, user: { id: number }) => Promise<void>,
+      handler: (
+        req: NextApiRequest,
+        res: NextApiResponse,
+        user: { id: number },
+        session: unknown
+      ) => Promise<void>,
       allowedMethods: string[] = ['GET']
     ) =>
     async (req: NextApiRequest, res: NextApiResponse) => {
@@ -98,7 +105,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
-      await handler(req, res, session.user);
+      await handler(req, res, session.user, session);
     },
 }));
 
@@ -213,6 +220,19 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({ message: 'Apps are restricted to the Civitai team' });
     expect(mockSubmitVersion).not.toHaveBeenCalled();
     expect(mockTakeSubmitSlot).not.toHaveBeenCalled();
+  });
+
+  it('403s an impersonated session before the author check, and submits nothing', async () => {
+    mockSession.value = { ...AUTHOR, impersonatedBy: 5 };
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._status).toBe(403);
+    expect(res._body).toEqual({
+      error: 'impersonation_refused',
+      message: "App versions can't be submitted while impersonating",
+    });
+    expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
   it('403s a banned moderator, whatever the capability says', async () => {
@@ -465,7 +485,9 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({
       message:
         'Invalid manifest: storage.collections.notes.extends: at most 4 collections may declare extends',
-      manifestErrors: ['storage.collections.notes.extends: at most 4 collections may declare extends'],
+      manifestErrors: [
+        'storage.collections.notes.extends: at most 4 collections may declare extends',
+      ],
       storageExtendsErrors: [{ collection: 'notes', reason: 'extends_limit' }],
     });
   });

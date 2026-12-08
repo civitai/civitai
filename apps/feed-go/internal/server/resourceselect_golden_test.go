@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +44,14 @@ type resourceSelectFixture struct {
 		CollectionID int   `json:"collectionId"`
 		ModelIDs     []int `json:"modelIds"`
 	} `json:"bookmarks"`
+	// Pin is officialPinRecordsCache's entries a pinned first page reads (nil: none).
+	Pin *struct {
+		Key     string `json:"key"`
+		Entries []struct {
+			ID     int    `json:"id"`
+			Packed string `json:"packed"`
+		} `json:"entries"`
+	} `json:"pin"`
 	Expect struct {
 		Search        map[string]any `json:"search"`
 		MeiliResponse string         `json:"meiliResponse"`
@@ -57,7 +67,7 @@ func loadResourceSelectFixtures(t *testing.T) []resourceSelectFixture {
 		t.Fatal(err)
 	}
 	out := make([]resourceSelectFixture, 0, len(paths))
-	lookups := 0
+	lookups, pinned := 0, 0
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata
 		if err != nil {
@@ -70,11 +80,14 @@ func loadResourceSelectFixtures(t *testing.T) []resourceSelectFixture {
 		if strings.Contains(fx.Request.Input, `"lookup"`) {
 			lookups++
 		}
+		if fx.Pin != nil {
+			pinned++
+		}
 		out = append(out, fx)
 	}
-	// Positive control: the glob found the fixtures, a lookup among them.
-	if len(out) < 7 || lookups < 1 {
-		t.Fatalf("%d resource-select fixtures (%d lookups); want at least 7 and 1", len(out), lookups)
+	// Positive control: the glob found the fixtures, a lookup and pinned first pages among them.
+	if len(out) < 9 || lookups < 1 || pinned < 2 {
+		t.Fatalf("%d resource-select fixtures (%d lookups, %d pinned); want at least 9, 1 and 2", len(out), lookups, pinned)
 	}
 	return out
 }
@@ -124,6 +137,17 @@ func resourceSelectServer(reg *prometheus.Registry, fx resourceSelectFixture) (*
 			return r, nil
 		}},
 	}}
+	// officialPinRecordsCache, holding the fixture's entries (the bytes Node's cache writes).
+	rdb := testkit.NewRedis()
+	if fx.Pin != nil {
+		for _, e := range fx.Pin.Entries {
+			b, err := base64.StdEncoding.DecodeString(e.Packed)
+			if err != nil {
+				panic(err)
+			}
+			rdb.SetString(fx.Pin.Key+":"+strconv.Itoa(e.ID), b)
+		}
+	}
 	up := &proxyRecorder{}
 	s := &Server{
 		Metrics:             NewMetrics(reg),
@@ -139,6 +163,8 @@ func resourceSelectServer(reg *prometheus.Registry, fx resourceSelectFixture) (*
 			Official:         func(context.Context) ([]hydrate.OfficialModel, error) { return official, nil },
 			CoverageNext:     true,
 			LoadingOpenToAll: true,
+			ServeOfficialPin: true,
+			Pin:              &resourceselect.PackedPin{Redis: rdb},
 		},
 	}
 	return s, search, up

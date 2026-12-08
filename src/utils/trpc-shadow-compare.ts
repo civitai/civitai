@@ -18,8 +18,10 @@ let comparesStarted = 0;
  * the control leg is sent as its own unbatched GET, which is only what the app would have sent
  * anyway for a never-batched procedure. trpc-shadow-compare.test.ts pins both.
  */
+//
+// `image.getImagesAsPostsInfinite` is not here: its Node implementation is deleted and its Node route
+// forwards to the Go service, so both legs would end at Go and every compare would read as agreement.
 export const SHADOW_COMPARE_PROCEDURES: ReadonlySet<string> = new Set([
-  'image.getImagesAsPostsInfinite',
   'model.getAll',
   'image.getInfinite',
 ]);

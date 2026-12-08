@@ -298,6 +298,10 @@ function getSameOriginAllowed(): Set<string> {
   return set;
 }
 
+const isBearerOnlyMint = (req: NextApiRequest) =>
+  /^Bearer\s/i.test(req.headers.authorization ?? '') &&
+  (isRunnerMintRequest(req.body) || isDelegateMintRequest(req.body));
+
 /**
  * H1 fix: exact host equality. The shared addCorsHeaders uses startsWith,
  * which would accept `https://civitai.com.attacker.tld` for the allowlist
@@ -331,7 +335,10 @@ function setSameOriginCors(req: NextApiRequest, res: NextApiResponse): 'handled'
   // tool (curl, server-to-server) or a same-page non-CORS request — both
   // cases legitimately POSTing the token endpoint should be rare and we
   // accept the breakage in exchange for closing the DoS path.
-  if (req.method === 'POST' && !isAllowedOrigin) {
+  // A runner's or delegate agent's mint is exempt: it is a server-side caller with no Origin. Safe
+  // only while its handler never falls back to the cookie session (even on a bad bearer) and this
+  // route refuses the cross-site preflight a browser needs to attach an Authorization header.
+  if (req.method === 'POST' && !isAllowedOrigin && !isBearerOnlyMint(req)) {
     res.status(403).json({ error: 'cross-origin POST rejected' });
     return 'handled';
   }
@@ -1818,6 +1825,8 @@ const blockTokensHandler = withAxiom(async function handler(
   const maxBrowsingLevel = redCapableHost
     ? allBrowsingLevelsFlag
     : domainBrowsingCeiling(domainColor);
+  // Same red test as the ceiling: `getRequestDomainColor` reads civitai.red as blue.
+  const tokenDomain = redCapableHost ? 'red' : domainColor ?? null;
 
   // DEFENSE-IN-DEPTH cross-check (fail-closed, refuse): a mature-rated app
   // (contentRating ∈ {r, x}, the authoritative manifest field the validator
@@ -1894,7 +1903,7 @@ const blockTokensHandler = withAxiom(async function handler(
           scopes: manifestScopes,
           ctx,
           buzzBudget,
-          domain: domainColor ?? null,
+          domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
         });
@@ -1949,7 +1958,7 @@ const blockTokensHandler = withAxiom(async function handler(
     // enforcement is the same claim baked into the token above; this is the
     // plaintext mirror so the host doesn't JWT-decode and blocks can
     // self-filter their catalog reads / blur. See projectBlockInit.ts.
-    domain: domainColor ?? null,
+    domain: tokenDomain,
     maxBrowsingLevel,
     // The PER-VIEWER narrowing of the line above. `maxBrowsingLevel` is a
     // property of the domain and is identical for every viewer on it; this is

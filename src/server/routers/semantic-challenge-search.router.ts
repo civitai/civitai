@@ -1,3 +1,4 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
@@ -23,6 +24,7 @@ export const semanticChallengeSearchRouter = router({
       const result = await searchSemanticChallenges({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         isGreen: !!ctx.features.isGreen,
         canAccessUserChallenges: !!ctx.features.userChallenges,
         browsingLevelCap: requestDomainBrowsingLevelCap(ctx),

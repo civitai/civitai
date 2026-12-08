@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 export type HiddenCheckSettings = {
@@ -10,74 +11,39 @@ export type HiddenCheckSettings = {
   retireMinAnswers: number;
   /** A check failed by more than this share of its answers is retired: its known answer is likely wrong or unclear. */
   retireFailureRate: number;
+  /** A mod-confirmed check hard-failed by more than this share of its graded answers is retired: players split on it. */
+  skillCheckRetireFailureRate: number;
+  /** Answers, close ones included, a mod-confirmed check needs before its miss rate can retire it. */
+  skillCheckRetireMissMinAnswers: number;
+  /** A mod-confirmed check missed (failed or one level off) by more than this share of its answers is retired: it is borderline. */
+  skillCheckRetireMissRate: number;
   /** Share (0 to 1) of served checks drawn from the probation pool; 0 serves none. */
   probationShare: number;
 };
 
-/** Used when neither the moderator Config page nor the environment sets a value. */
+/** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
-  rate: 0.05,
+  rate: GAME.hiddenCheckRate.default,
   failureWindowHours: 24,
   severeDistance: 2,
   settleDelayMinutes: 30,
   retireMinAnswers: 20,
   retireFailureRate: 0.5,
-  probationShare: 0,
+  skillCheckRetireFailureRate: GAME.skillCheckRetireFailureRate.default,
+  skillCheckRetireMissMinAnswers: 30,
+  skillCheckRetireMissRate: GAME.skillCheckRetireMissRate.default,
+  probationShare: GAME.hiddenCheckProbationShare.default,
 };
 
-const read = (raw: string | undefined, fallback: number, valid: (n: number) => boolean) => {
-  const value = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(value) && valid(value) ? value : fallback;
-};
-
-/** A value saved on the moderator Config page wins (`stored`); without one, the environment (see `.env.example`), then the default. */
-export function hiddenCheckSettings(
-  env: Record<string, string | undefined>,
-  stored: StoredSettings = {}
-): HiddenCheckSettings {
+/** `rate`, `probationShare` and the skill-check retire rates come from the moderator Config page (`stored`), else the default. */
+export function hiddenCheckSettings(stored: StoredSettings = {}): HiddenCheckSettings {
   return {
-    rate:
-      stored.hiddenCheckRate ??
-      read(env.KNIGHTS_HIDDEN_CHECK_RATE, DEFAULT_HIDDEN_CHECKS.rate, (n) => n >= 0 && n <= 1),
-    failureWindowHours:
-      stored.hiddenCheckFailureWindowHours ??
-      read(
-        env.KNIGHTS_HIDDEN_CHECK_FAILURE_WINDOW_HOURS,
-        DEFAULT_HIDDEN_CHECKS.failureWindowHours,
-        (n) => n > 0
-      ),
-    severeDistance:
-      stored.hiddenCheckSevereDistance ??
-      read(
-        env.KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE,
-        DEFAULT_HIDDEN_CHECKS.severeDistance,
-        (n) => Number.isInteger(n) && n > 0
-      ),
-    settleDelayMinutes:
-      stored.hiddenCheckSettleDelayMinutes ??
-      read(
-        env.KNIGHTS_HIDDEN_CHECK_SETTLE_DELAY_MINUTES,
-        DEFAULT_HIDDEN_CHECKS.settleDelayMinutes,
-        (n) => n >= 0
-      ),
-    retireMinAnswers:
-      stored.hiddenCheckRetireMinAnswers ??
-      read(
-        env.KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS,
-        DEFAULT_HIDDEN_CHECKS.retireMinAnswers,
-        (n) => Number.isInteger(n) && n > 0
-      ),
-    retireFailureRate:
-      stored.hiddenCheckRetireFailureRate ??
-      read(
-        env.KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE,
-        DEFAULT_HIDDEN_CHECKS.retireFailureRate,
-        (n) => n > 0 && n <= 1
-      ),
-    probationShare: read(
-      env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE,
-      DEFAULT_HIDDEN_CHECKS.probationShare,
-      (n) => n >= 0 && n <= 1
-    ),
+    ...DEFAULT_HIDDEN_CHECKS,
+    rate: stored.hiddenCheckRate ?? DEFAULT_HIDDEN_CHECKS.rate,
+    probationShare: stored.hiddenCheckProbationShare ?? DEFAULT_HIDDEN_CHECKS.probationShare,
+    skillCheckRetireFailureRate:
+      stored.skillCheckRetireFailureRate ?? DEFAULT_HIDDEN_CHECKS.skillCheckRetireFailureRate,
+    skillCheckRetireMissRate:
+      stored.skillCheckRetireMissRate ?? DEFAULT_HIDDEN_CHECKS.skillCheckRetireMissRate,
   };
 }

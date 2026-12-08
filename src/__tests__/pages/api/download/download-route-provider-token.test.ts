@@ -8,6 +8,7 @@ import {
 } from 'kysely';
 import client from 'prom-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as GenerationFetch from '~/server/services/download-link/generation-fetch.service';
 import type * as TokenStore from '~/server/services/provider-download/provider-token.store';
 import type * as DeliveryWorker from '~/utils/delivery-worker';
@@ -95,8 +96,9 @@ vi.mock('~/server/utils/rate-limiting', () => ({
     getCount: vi.fn(),
   }),
 }));
-vi.mock('~/server/utils/endpoint-helpers', () => ({
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   PublicEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+  sendRestRateLimited: (await importOriginal<typeof EndpointHelpers>()).sendRestRateLimited,
 }));
 vi.mock('~/server/services/provider-download/provider-token.store', async (importOriginal) => ({
   ...(await importOriginal<typeof TokenStore>()),
@@ -334,6 +336,15 @@ describe('the hourly ceiling', () => {
     mockCounter.mockResolvedValue(101);
     const { res } = await run({ token: `RunPods:${SECRET}` });
     expect(res.status).toHaveBeenCalledWith(429);
+    // The ceiling counts per clock hour: the retry time is the next hour, at most an hour away.
+    const { rateLimit } = vi.mocked(res.json).mock.calls[0][0] as {
+      rateLimit: { retryAfterSeconds: number; retryAt: string };
+    };
+    const nextHour = (Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000;
+    expect(rateLimit.retryAfterSeconds).toBeGreaterThan(0);
+    expect(rateLimit.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    expect(Math.abs(new Date(rateLimit.retryAt).getTime() - nextHour)).toBeLessThan(2000);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', String(rateLimit.retryAfterSeconds));
     expect(mockCheckGenerationFetch).not.toHaveBeenCalled();
   });
 

@@ -59,12 +59,14 @@ function setEnv(vars: {
   MOD_INBOUND_TOKEN?: string;
   MOD_CASES_TOKEN?: string;
   KNIGHTS_TAG_REVIEW_TOKEN?: string;
+  MOD_CASES_READ_TOKEN?: string;
 }) {
   for (const k of [
     'WEBHOOK_TOKEN',
     'MOD_INBOUND_TOKEN',
     'MOD_CASES_TOKEN',
     'KNIGHTS_TAG_REVIEW_TOKEN',
+    'MOD_CASES_READ_TOKEN',
   ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
@@ -87,6 +89,7 @@ const saved = {
   MOD_INBOUND_TOKEN: process.env.MOD_INBOUND_TOKEN,
   MOD_CASES_TOKEN: process.env.MOD_CASES_TOKEN,
   KNIGHTS_TAG_REVIEW_TOKEN: process.env.KNIGHTS_TAG_REVIEW_TOKEN,
+  MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
 };
 
 beforeEach(() => setEnv({ WEBHOOK_TOKEN: LEGACY, MOD_INBOUND_TOKEN: INBOUND }));
@@ -206,7 +209,8 @@ describe('authenticateWebhookToken', () => {
       setEnv(distinct);
       // A scoped class is attributable on its own path only.
       const path = CREDENTIAL_SCOPE[credential] ?? undefined;
-      expect(authenticateWebhookToken(eventWith({ query: distinct[credential] }, path))).toEqual({
+      const presented = { authorization: `Bearer ${distinct[credential]}` };
+      expect(authenticateWebhookToken(eventWith(presented, path))).toEqual({
         kind: 'authenticated',
         credential,
       });
@@ -322,3 +326,58 @@ describe('KNIGHTS_TAG_REVIEW_TOKEN is scoped to the tag write-back action', () =
 
 // The no-early-exit property of the comparison loop is pinned in `webhook-endpoint-timing.test.ts`,
 // which needs a module-level mock of `node:crypto` and therefore its own file.
+
+describe('MOD_CASES_READ_TOKEN is Bearer only, on the case feed only', () => {
+  const READ = 'cases-read-token-5d';
+  const FEED = '/api/cases/feed';
+  const bearer = (t: string) => `Bearer ${t}`;
+  beforeEach(() => setEnv({ MOD_INBOUND_TOKEN: INBOUND, MOD_CASES_READ_TOKEN: READ }));
+
+  it('is accepted as a Bearer value on the feed', () => {
+    expect(authenticateWebhookToken(eventWith({ authorization: bearer(READ) }, FEED))).toEqual({
+      kind: 'authenticated',
+      credential: 'MOD_CASES_READ_TOKEN',
+    });
+  });
+
+  it('is refused as ?token= on the feed', () => {
+    expect(refusalOf(authenticateWebhookToken(eventWith({ query: READ }, FEED))).status).toBe(401);
+  });
+
+  it('refuses ?token= and a header together on the feed, even when both are valid', () => {
+    const both = { query: READ, authorization: bearer(READ) };
+    expect(refusalOf(authenticateWebhookToken(eventWith(both, FEED))).status).toBe(401);
+    const general = { query: INBOUND, authorization: bearer(READ) };
+    expect(refusalOf(authenticateWebhookToken(eventWith(general, FEED))).status).toBe(401);
+  });
+
+  it('leaves other paths reading ?token= first when a header is also sent', () => {
+    expect(
+      authenticateWebhookToken(eventWith({ query: INBOUND, authorization: bearer('junk') }))
+    ).toEqual({ kind: 'authenticated', credential: 'MOD_INBOUND_TOKEN' });
+  });
+
+  it.each(['/api/cases/feed/x', '/api/cases', '/api/cases/feedx', '/api/mod/abuse-report'])(
+    'is refused with 401 on %s',
+    (path) => {
+      expect(
+        refusalOf(authenticateWebhookToken(eventWith({ authorization: bearer(READ) }, path))).status
+      ).toBe(401);
+    }
+  );
+
+  it('is not a credential when unset: 401 on the feed', () => {
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND });
+    expect(
+      refusalOf(authenticateWebhookToken(eventWith({ authorization: bearer(READ) }, FEED))).status
+    ).toBe(401);
+  });
+
+  it('is not configured when it shares its value with another class', () => {
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND, MOD_CASES_READ_TOKEN: INBOUND });
+    expect(authenticateWebhookToken(eventWith({ authorization: bearer(INBOUND) }, FEED))).toEqual({
+      kind: 'authenticated',
+      credential: 'MOD_INBOUND_TOKEN',
+    });
+  });
+});

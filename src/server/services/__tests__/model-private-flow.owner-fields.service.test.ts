@@ -164,6 +164,7 @@ import { getTextScanMode } from '~/server/services/text-scan/mode';
 import { deleteBidsForModel } from '~/server/services/auction.service';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { clearKnightsSourcesConfigCache } from '~/server/services/knights/sources';
+import { trackModActivity } from '~/server/services/moderator.service';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -223,7 +224,11 @@ const baseInput = {
 } satisfies Partial<ModelUpsertInput>;
 
 function privateFromTraining(
-  input: Partial<ModelUpsertInput> & { user: { id: number; isModerator: boolean } }
+  input: Partial<ModelUpsertInput> & {
+    user: { id: number; isModerator: boolean };
+    impersonatedBy?: number;
+    tracker?: unknown;
+  }
 ) {
   return privateModelFromTraining({
     ...baseInput,
@@ -1153,5 +1158,45 @@ describe('privateModelFromTraining — name length cap', () => {
     mockStored({ name: 'n'.repeat(200) });
     await privateFromTraining({ user: owner, name: 'n'.repeat(200) });
     expect(updateData().name).toBe('n'.repeat(200));
+  });
+});
+
+describe('privateModelFromTraining — moderation log for text edits', () => {
+  const logged = () =>
+    vi.mocked(trackModActivity).mock.calls.map(([userId, input]) => [userId, input.activity]);
+
+  it('logs a moderator renaming someone else’s model, and records the old and new name', async () => {
+    const entityChanges = vi.fn().mockResolvedValue(undefined);
+
+    await privateFromTraining({
+      user: moderator,
+      name: 'Renamed',
+      tracker: { entityChanges },
+    });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+    expect(entityChanges.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ field: 'name', oldValue: '"Test Model"', newValue: '"Renamed"' }),
+    ]);
+  });
+
+  it('logs the impersonating moderator', async () => {
+    await privateFromTraining({ user: owner, impersonatedBy: MODERATOR_ID, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+  });
+
+  it('logs nothing for an owner rename or a moderator resave', async () => {
+    await privateFromTraining({ user: owner, name: 'Renamed' });
+    await privateFromTraining({ user: moderator });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('logs nothing when a moderator resends the stored name, padded or not', async () => {
+    await privateFromTraining({ user: moderator, name: 'Test Model' });
+    await privateFromTraining({ user: moderator, name: '  Test Model ' });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
   });
 });

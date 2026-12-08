@@ -98,6 +98,22 @@ type StepParamsSource = {
   metadata?: Pick<NormalizedStep['metadata'], 'params' | 'partialParams'> | null;
 };
 
+type SuppressibleStep = {
+  status?: NormalizedStep['status'];
+  output: readonly unknown[];
+  metadata?: Pick<NormalizedStep['metadata'], 'suppressOutput'> | null;
+};
+
+/** `StepData.suppressOutput` over raw or wrapped steps, so the patch path agrees with the queue. */
+export function isStepOutputSuppressed(steps: readonly SuppressibleStep[], index: number) {
+  const step = steps[index];
+  if (step?.metadata?.suppressOutput !== true) return false;
+  if (step.status !== 'succeeded' || step.output.length === 0) return true;
+  return !steps
+    .slice(index + 1)
+    .some((s) => s.status && orchestratorRefundableStatuses.includes(s.status));
+}
+
 /**
  * A step's effective form params. The server flags whether `step.metadata.params` is a partial
  * DELTA vs a complete snapshot, so this never has to *decide* — it just applies the directive:
@@ -322,13 +338,10 @@ export class StepData {
    */
   get suppressOutput(): boolean {
     if ((this.metadata as any)?.suppressOutput !== true) return false;
-    if (this.status !== 'succeeded' || this.output.length === 0) return true;
     const steps = this.#workflow.steps ?? [];
     const index = steps.indexOf(this);
     if (index < 0) return true;
-    return !steps
-      .slice(index + 1)
-      .some((s) => s.status && orchestratorRefundableStatuses.includes(s.status));
+    return isStepOutputSuppressed(steps, index);
   }
 
   /**

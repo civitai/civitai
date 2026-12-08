@@ -7,6 +7,7 @@ import {
   EventScoreRow,
 } from '~/components/Events/Leaderboard/EventScoreCards';
 import { useTreeFarmLeaderboard, useTreeFarmMyRanks } from './tree-farm.data';
+import { TREE_FARM_FALLBACK_NAME } from './tree-farm.types';
 import type { TreeFarmBoard } from './tree-farm.types';
 import styles from './TreeFarm.module.scss';
 
@@ -22,7 +23,6 @@ const BOARDS: Record<TreeFarmBoard, { label: string; unit: EventScoreUnit; empty
     empty: 'No trees shipped yet. Every ornament brings one closer.',
   },
 };
-const FALLBACK_NAME = 'A tree farmer';
 
 export function TreeFarmBoardTabs({
   board,
@@ -61,6 +61,7 @@ export function TreeFarmCelebrationBoard({
     key: r.user?.id ?? `gone-${i}`,
     score: r.count,
     user: r.user,
+    art: r.ornament,
   }));
 
   return (
@@ -79,7 +80,7 @@ export function TreeFarmCelebrationBoard({
             <EventScorePodiumCard
               entry={entry}
               unit={unit}
-              fallbackName={FALLBACK_NAME}
+              fallbackName={TREE_FARM_FALLBACK_NAME}
               className={clsx(styles.tile, className)}
             />
           )}
@@ -87,7 +88,7 @@ export function TreeFarmCelebrationBoard({
             <EventScoreRow
               entry={entry}
               unit={unit}
-              fallbackName={FALLBACK_NAME}
+              fallbackName={TREE_FARM_FALLBACK_NAME}
               className={styles.tile}
             />
           )}

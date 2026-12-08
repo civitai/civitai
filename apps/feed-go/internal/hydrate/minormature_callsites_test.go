@@ -59,12 +59,20 @@ var minorRuleSites = map[string]minorRuleSite{
 		"the meta of images a filtered read already chose"},
 	"internal/commentv3/sql.go": {2, 0, 0,
 		"fallbackUserImageColumn (profile-picture-fallback.sql.ts): whether a comment author's User.image names their own held upload, ids only; it serves no image row, and Node's column does not apply the rule"},
+	"internal/commentv3/visibility.go": {2, 0, 0,
+		"commentv3.getSection's image visibility: assertImageVisibleToViewer's statement, Node's own text, which already holds minorMatureImageVisibleSql({ userId }) as SQL (`COALESCE(i.\"minor\", FALSE)` …); the second read is a service-deal copy check by id. TestImageVisibleStmtIsNodes holds the text to Node's"},
 	"internal/hydrate/users.go": {1, 0, 0,
 		"profile pictures: Node's profile-picture reads do not apply the rule"},
 	"internal/hydrate/images.go": {2, 0, 0,
 		"video thumbnails of videos a filtered read already chose"},
+	"internal/remixgallery/visibility_sql.go": {4, 0, 0,
+		"placement.getRemixGalleryVisibility's host row (readHostImage: the host's own rating and flags, no entry served) and galleryHasEntries (a boolean over the cards' entry predicate), to which Node applies no rule; and the router's host check (hostVisibleSQL: assertImageVisibleToViewer's statement, Node's own text, which already holds minorMatureImageVisibleSql({ userId }) as SQL; its second read is a service-deal copy check by id). The remix-visibility goldens hold the text to Node's"},
 	"internal/remixgallery/sql.go": {9, 0, 0,
 		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
+	"internal/stickerplacements/stickerplacements.go": {1, 0, 0,
+		"keptOffPlacementIds' image read (placement.getStickerPlacementsAndCounts): the nsfwLevel of the images under a flagged sticker, by id, to decide which placements to hide; it serves no image row, and Node's findMany applies no rule"},
+	"internal/checknotifications/sql.go": {1, 0, 0,
+		"user.checkNotifications' pending review count (getPendingCollectionReviewCounts): a count over the review queue's image targets that already holds Node's minor rule as SQL text (reviewImageExclusionsSql's minorContentRestrictedSql, the reviewer's own image exempt); it serves no image row. The golden holds the text to Node's"},
 }
 
 // The relationship between the module's image reads and the minor content rule, as a ledger: every

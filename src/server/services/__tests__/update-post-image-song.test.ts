@@ -41,7 +41,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-import { updatePostImage } from '~/server/services/post.service';
+import { afterPostsPublish, updatePostImage } from '~/server/services/post.service';
 
 const SONG = 9;
 const IMAGE = 10;
@@ -82,8 +82,9 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE "Image" (
       id int PRIMARY KEY, type text NOT NULL, metadata jsonb,
-      "hideMeta" boolean NOT NULL DEFAULT false
+      "hideMeta" boolean NOT NULL DEFAULT false, "postId" int NOT NULL DEFAULT 1
     );
+    CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp);
   `);
 });
 afterAll(() => db.close());
@@ -92,7 +93,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.afterRead = undefined;
   mocks.throwOnBlockedUserContent.mockResolvedValue(undefined);
-  await db.exec(`DELETE FROM "Image";`);
+  await db.exec(`DELETE FROM "Image"; DELETE FROM "Post"; INSERT INTO "Post" VALUES (1, NULL);`);
   await insert(SONG, 'audio', stored);
   await insert(IMAGE, 'image', { width: 1, height: 1, title: 'kept' });
   await insert(VIDEO, 'video', { width: 1, height: 1 });
@@ -110,7 +111,13 @@ beforeEach(async () => {
     const hook = mocks.afterRead;
     mocks.afterRead = undefined;
     await hook?.();
-    return { ...rows[0], ingestion: 'Scanned', blockedFor: null, nsfwLevel: 1, meta: null };
+    return {
+      ...rows[0],
+      ingestion: 'Scanned',
+      blockedFor: null,
+      nsfwLevel: 1,
+      meta: null,
+    };
   }) as never);
   // Applies the columns these tests read, as Prisma would.
   dbMock.dbWrite.image.update.mockImplementation((async ({
@@ -135,6 +142,17 @@ beforeEach(async () => {
     const paramTypes = sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0));
     return (await db.query(sql.text, sql.values, { paramTypes })).affectedRows ?? 0;
   }) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => {
+    const sql = Prisma.sql(strings, ...values);
+    return (await db.query(sql.text, sql.values)).rows;
+  }) as never);
+  // The post's images, for a publish.
+  dbMock.dbWrite.image.findMany.mockImplementation(
+    (async () => (await db.query<{ id: number }>(`SELECT id FROM "Image"`)).rows) as never
+  );
 });
 
 /** Through the procedure's own input schema, as the router hands it over. */
@@ -150,11 +168,11 @@ describe("updatePostImage — a song's title and remix setting", () => {
     expect(dbMock.dbWrite.image.update.mock.calls[0][0].data).not.toHaveProperty('title');
   });
 
-  // The title is scanned with the song's lyrics (TrackLyrics), so a new one is scanned again.
-  it("sends the song's lyrics and new title to be scanned again", async () => {
+  // The title is scanned with the song's lyrics (TrackLyrics), so a committed one is scanned again.
+  it("sends the song's lyrics and committed title to be scanned again", async () => {
     dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
 
-    await update({ title: 'Night Drive' });
+    await update({ title: 'Night Drive', scanTitle: true });
 
     await vi.waitFor(() =>
       expect(dbMock.dbWrite.entityModeration.upsert).toHaveBeenCalledWith(
@@ -163,6 +181,86 @@ describe("updatePostImage — a song's title and remix setting", () => {
         })
       )
     );
+  });
+
+  // The editor saves a draft's title as it is typed; the server scans a title once per change, when
+  // it is committed (blur), at publish, or on any save once the song is public.
+  describe('when the title is scanned', () => {
+    const scans = () =>
+      dbMock.dbWrite.entityModeration.upsert.mock.calls.filter(
+        ([args]) =>
+          (args as { where: { entityType_entityId: { entityType: string } } }).where
+            .entityType_entityId.entityType === 'TrackLyrics'
+      );
+    // The scan is not awaited: let a submitted one land before counting.
+    const settled = async (count: number) => {
+      await vi.waitFor(() => expect(scans()).toHaveLength(count));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(scans()).toHaveLength(count);
+    };
+    const publish = async () => {
+      await db.exec(`UPDATE "Post" SET "publishedAt" = '2026-12-01' WHERE id = 1`);
+      await afterPostsPublish([{ postId: 1, userId: 5 }]);
+    };
+
+    beforeEach(() => {
+      dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({ text: 'la la' } as never);
+      // The submit's pending row, written as Prisma answers it.
+      dbMock.dbWrite.entityModeration.upsert.mockResolvedValue({} as never);
+    });
+
+    it('does not scan a draft title saved while typing', async () => {
+      await update({ title: 'Night' });
+      await update({ title: 'Night Dr' });
+      await settled(0);
+      expect(await storedMetadata()).toEqual({ ...stored, title: 'Night Dr' });
+    });
+
+    it('scans a draft title once when it is committed', async () => {
+      await update({ title: 'Night' });
+      await update({ title: 'Night Drive', scanTitle: true });
+      await update({ title: 'Night Drive', scanTitle: true });
+      await settled(1);
+    });
+
+    it('scans a title never committed once, at publish', async () => {
+      await update({ title: 'Night Drive' });
+      await publish();
+      await settled(1);
+    });
+
+    it('does not scan again at publish a title already scanned', async () => {
+      await update({ title: 'Night Drive', scanTitle: true });
+      await settled(1);
+      await publish();
+      await settled(1);
+    });
+
+    it('scans a title saved on a published song, once per change', async () => {
+      await db.exec(`UPDATE "Post" SET "publishedAt" = '2026-12-01' WHERE id = 1`);
+      await update({ title: 'Night Drive' });
+      await update({ title: 'Night Drive' });
+      await settled(1);
+    });
+
+    // A save that read the post as a draft, whose title lands after a publish scanned the old one.
+    it('scans a title whose save read the post before a publish that landed first', async () => {
+      mocks.afterRead = publish;
+      await update({ title: 'Night Drive' });
+      await settled(2);
+      expect(await storedMetadata()).toMatchObject({ scannedTitle: 'Night Drive' });
+    });
+
+    // Nothing records a submit that threw, so the title is left for the next save or publish.
+    it('leaves a title whose scan submit threw unclaimed, so the publish scans it', async () => {
+      dbMock.dbWrite.trackLyrics.findUnique.mockRejectedValueOnce(new Error('connection reset'));
+      await update({ title: 'Night Drive', scanTitle: true });
+      await vi.waitFor(async () =>
+        expect(await storedMetadata()).not.toHaveProperty('scannedTitle')
+      );
+      await publish();
+      await settled(1);
+    });
   });
 
   // Before the handler's re-rate: a song with no lyrics loses the title's verdict with its title.

@@ -70,6 +70,8 @@ export type SearchUploadRecord = {
   source: KeptSearchUploadSource;
   /** A hash of the URL that was scanned: the search must embed that same URL. */
   urlHash: string;
+  /** The scanned URL's host and its query parameter names, sorted: a re-upload must match both. */
+  urlShape?: string;
   /** The scan once it ended, so later pages do not read the workflow again. */
   scan?: Exclude<SearchUploadScan, { state: 'pending' }>;
   /** The blob's verdict once rated, so a later page's failed read cannot undo a pass. */
@@ -79,12 +81,21 @@ export type SearchUploadRecord = {
 };
 
 const hashUrl = (url: string) => createHash('sha256').update(url).digest('hex');
+// Matches host and parameter names only: values vary per signing, but a new or foreign parameter or
+// host could serve different bytes. Safe while a blob URL carries only signature and expiry params.
+const urlShape = (url: string) => {
+  const parsed = new URL(url);
+  return JSON.stringify([parsed.host, [...parsed.searchParams.keys()].sort()]);
+};
 
 const recordKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}` as RedisKeyTemplateCache;
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
+// One key per re-signed url, apart from the record so a concurrent save of the record cannot drop it.
+const urlKey = (uploadId: string, urlHash: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
 const refKey = (userId: number, blobId: string, source: KeptSearchUploadSource) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_REF}:${userId}:${blobId}:${source.kind}:${source.id}` as RedisKeyTemplateCache;
 const pendingKey = (userId: number) =>
@@ -227,8 +238,14 @@ export async function prepareSearchUpload({
       ? { kind: 'none', id: userId }
       : ({ kind: source.kind, id: source.id } as KeptSearchUploadSource);
   const existing = await redis.packed.get<string>(refKey(userId, blobId, kept));
-  if (existing && (await redis.packed.get<SearchUploadRecord>(recordKey(existing))))
+  const reused = existing ? await redis.packed.get<SearchUploadRecord>(recordKey(existing)) : null;
+  // A record written before urlShape was kept is never reused.
+  if (existing && reused && reused.urlShape === urlShape(url)) {
+    const urlHash = hashUrl(url);
+    if (urlHash !== reused.urlHash)
+      await redis.set(urlKey(existing, urlHash), '1', { EX: secondsLeft(reused.createdAt) });
     return { uploadId: existing };
+  }
   const uploadId = randomUUID();
   // The scan timeout runs from before the submit, so a slow submit cannot stretch it.
   const createdAt = Date.now();
@@ -258,6 +275,7 @@ export async function prepareSearchUpload({
     createdAt,
     source: kept,
     urlHash: hashUrl(url),
+    urlShape: urlShape(url),
   };
   if (kept.kind === 'none') await enqueueNoSourceSweep({ uploadId, ...record });
   const ttl = secondsLeft(record.createdAt);
@@ -582,7 +600,11 @@ export async function resolveSearchUploadAnchor({
   isModerator: boolean;
 }) {
   const record = await ownedUpload(userId, uploadId);
-  if (uploadedSourceBlobId(url) !== record.blobId || hashUrl(url) !== record.urlHash)
+  const urlHash = hashUrl(url);
+  if (
+    uploadedSourceBlobId(url) !== record.blobId ||
+    (urlHash !== record.urlHash && !(await redis.exists(urlKey(uploadId, urlHash))))
+  )
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not the uploaded image.' });
   const { scan, decision } = await decide(uploadId, record, isModerator);
   if (decision.verdict !== 'ready' || scan?.state !== 'done')

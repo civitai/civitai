@@ -62,8 +62,9 @@
              │                            SCROLLPORT's bottom, which is the
              │                            viewport bottom only when nothing
              │                            follows it in the column.
-             └ AdhesiveAd                 the last in-flow child when it renders,
-                                          and it pays the inset itself.
+             └ AdhesiveAd                 the last in-flow child when it renders
+                                          (phones; desktop's ad is inside
+                                          AppFooter), and it pays the inset itself.
 
      So whenever the ad bar is in the DOM, `AppFooter` paying as well is a
      34px gap that did not exist before this change — over-payment is a defect

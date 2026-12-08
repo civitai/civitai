@@ -17,6 +17,7 @@ import type { ReverseSearchIndexKey } from '~/components/Search/search.types';
 import { reverseSearchIndexMap } from '~/components/Search/search.types';
 import type { ToolSearchIndexRecord } from '~/server/search-index/tools.search-index';
 import type { ComicSearchIndexRecord } from '~/server/search-index/comics.search-index';
+import type { SongSearchHit } from '~/server/services/song-search.service';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 
@@ -117,6 +118,11 @@ function comicsTransform(items: Hit<ComicSearchIndexRecord>[]) {
   }));
 }
 
+type SongsTransformed = ReturnType<typeof songsTransform>;
+function songsTransform(items: Hit<SongSearchHit>[]) {
+  return items;
+}
+
 type IndexName = keyof SearchIndexDataMap;
 export type SearchIndexDataMap = {
   models: ModelsTransformed;
@@ -127,6 +133,7 @@ export type SearchIndexDataMap = {
   bounties: BountiesTransformed;
   tools: ToolsTransformed;
   comics: ComicsTransformed;
+  songs: SongsTransformed;
 };
 // type IndexName = keyof typeof searchIndexTransformMap;
 // export type SearchIndexDataTransformType<T extends IndexName> = ReturnType<
@@ -141,10 +148,11 @@ const searchIndexTransformMap = {
   bounties: bountiesTransform,
   tools: toolsTransform,
   comics: comicsTransform,
+  songs: songsTransform,
 };
 // #endregion
 
-const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
+export const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
   if (!metadata.results?.nbHits) return [];
   const index = metadata.results.index as ReverseSearchIndexKey;
   const type = reverseSearchIndexMap[index];

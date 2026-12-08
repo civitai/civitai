@@ -28,12 +28,17 @@ import {
   type ImageEntry,
 } from '../defs';
 import { familyScope, textBlock, type FamilyExt, narrowEcosystem } from '../shared';
+import { UPSCALER } from '../workflows/image-upscale.graph';
 
 /**
  * Stable Diffusion family (SD1 / SDXL / Pony / Illustrious / NoobAI).
  */
 
-const MAX_UPSCALE_RESOLUTION = 4096;
+const MAX_UPSCALE_RESOLUTION = 3840;
+
+/** createVariant takes sizes in multiples of 16, from 64 to 3840 per side. */
+export const toVariantSize = (n: number) =>
+  Math.min(MAX_UPSCALE_RESOLUTION, Math.max(64, Math.round(n / 16) * 16));
 
 const DENOISE_ALWAYS = [
   'img2img',
@@ -84,7 +89,7 @@ const upscaleDims = (
   if (!w || !h) return undefined;
   const scale =
     Math.max(w, h) * 1.5 <= MAX_UPSCALE_RESOLUTION ? 1.5 : MAX_UPSCALE_RESOLUTION / Math.max(w, h);
-  return { width: Math.round(w * scale), height: Math.round(h * scale) };
+  return { width: toVariantSize(w * scale), height: toVariantSize(h * scale) };
 };
 
 export const sd = defineGraph<FamilyExt>({ scope: familyScope })
@@ -162,6 +167,10 @@ export const sd = defineGraph<FamilyExt>({ scope: familyScope })
     const max = alwaysShow || isImg2Img || hasImages(images) ? 1 : 0.75;
     return sliderDef({ min: 0, max, step: 0.01, default: 0.75 });
   })
+  .field(
+    'upscaler',
+    workflowScoped(({ _ext }) => (_ext.workflow.endsWith(':hires-fix') ? UPSCALER : null))
+  )
   .computed(
     'upscaleWidth',
     ({ images, aspectRatio, _ext }) => upscaleDims(_ext.workflow, images, aspectRatio)?.width

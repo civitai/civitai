@@ -57,6 +57,8 @@ on:
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'
       - 'src/shared/constants/birthday2026.constants.ts'
+      - 'src/shared/constants/showcase-hat.constants.ts'
+      - 'src/server/events/showcase-hat.ts'
       # What a non-moderator reads of an image's review hold and metadata, which internal/feed/
       # owner_visible.go mirrors (TestServerOwnedMetadataKeysMatchNode).
       - 'src/shared/utils/image-blocked.ts'
@@ -80,6 +82,8 @@ on:
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'
       - 'src/shared/constants/birthday2026.constants.ts'
+      - 'src/shared/constants/showcase-hat.constants.ts'
+      - 'src/server/events/showcase-hat.ts'
       # What a non-moderator reads of an image's review hold and metadata, which internal/feed/
       # owner_visible.go mirrors (TestServerOwnedMetadataKeysMatchNode).
       - 'src/shared/utils/image-blocked.ts'
@@ -260,6 +264,11 @@ jobs:
           set -euo pipefail
           docker exec -i "${{ job.services.postgres.id }}" \
             psql -v ON_ERROR_STOP=1 -U feedgo -d feedgo_integ < testdata/integration/schema.sql
+          # "CsamReportListedImage" comes only from its migration, over schema.sql's "CsamReport", which
+          # has none of the append-only triggers the migration's existing-triggers block enables.
+          sed '/^-- begin: existing CsamReport triggers$/,/^-- end: existing CsamReport triggers$/d' \
+            ../../packages/civitai-db-schema/prisma/migrations/20280108130000_csam_report_listed_image/migration.sql \
+            | docker exec -i "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U feedgo -d feedgo_integ
 
       # -run 'Integration' keeps the unit tests (already run above) out of this step.
       - name: go test (integration)
@@ -285,15 +294,17 @@ jobs:
           feed=$(jq -r "$top | select(.Package|endswith(\"/internal/feed\")) | .Test" integration.json | wc -l)
           models=$(jq -r "$top | select(.Package|endswith(\"/internal/modelfeed\")) | .Test" integration.json | wc -l)
           comments=$(jq -r "$top | select(.Package|endswith(\"/internal/commentv3\")) | .Test" integration.json | wc -l)
+          pools=$(jq -r "$top | select(.Package|endswith(\"/internal/dbpool\")) | .Test" integration.json | wc -l)
           passed=$(jq -r "$top | .Test" integration.json | wc -l)
-          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments), failed: $failed"
+          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments, dbpool $pools), failed: $failed"
           # Positive control: below these floors (the TestIntegration* functions per package) the tests
           # stopped being discovered — a wrong tag or -run filter runs zero tests and exits 0.
           [ "$failed" -eq 0 ]
           [ "$hydrate" -ge 49 ]
           [ "$feed" -ge 23 ]
-          [ "$models" -ge 17 ]
-          [ "$comments" -ge 1 ]
+          [ "$models" -ge 20 ]
+          [ "$comments" -ge 2 ]
+          [ "$pools" -ge 1 ]
 
       # Both binaries the image ships (apps/feed-go/Dockerfile), built as it builds them. The help
       # path's exit code is cmd/feed-eval's own unit test; this does not see the image's layout.

@@ -79,9 +79,11 @@ const PACKAGE_EXPORTS = {
   './pending-deletes': './src/pending-deletes.db.ts',
   './child-safety-case': './src/child-safety-case.db.ts',
   './profile-picture-clear': './src/profile-picture-clear.db.ts',
+  './v3-shadow': './src/v3-shadow.db.ts',
   './access-token': './src/access-token.db.ts',
   './recipe-runner': './src/recipe-runner.db.ts',
   './block-delegate': './src/block-delegate.db.ts',
+  './review-vector-set': './src/review-vector-set.db.ts',
   './test-harness': './src/test/compile-harness.ts',
   './test/image-uses': './src/test/image-uses.ts',
 };

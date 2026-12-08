@@ -122,9 +122,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const ssg = await getServerProxySSGHelpers({ req, res }, session, { ...flags });
     const pageData = startImageDetailPageData({
-      ctx: { params: { imageId: req.query.imageId } },
+      ctx: { params: { imageId: req.query.imageId }, req },
       ssg,
       session,
+      features: flags,
     });
     if ('notFound' in pageData) return send(404, { error: 'Not found' });
 

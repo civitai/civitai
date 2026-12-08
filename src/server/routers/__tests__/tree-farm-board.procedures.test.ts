@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -22,7 +24,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 const { createCallerFactory, router } = await import('~/server/trpc');
-const { treeFarmBoardProcedures } = await import('~/server/routers/tree-farm-board.procedures');
+const { assertLiveReadable, treeFarmBoardProcedures } = await import(
+  '~/server/routers/tree-farm-board.procedures'
+);
 const { treeFarmRouter } = await import('~/server/routers/tree-farm.router');
 const createCaller = createCallerFactory(router(treeFarmBoardProcedures));
 
@@ -46,7 +50,7 @@ const ctxFor = (userId?: number) => {
     req: undefined,
     res: undefined,
   };
-  return { caller: createCaller(ctx as never), cache };
+  return { caller: createCaller(ctx as never), cache, ctx };
 };
 
 beforeEach(() => {
@@ -85,12 +89,98 @@ describe('reads', () => {
     expect(cache.skip).toBe(true);
   });
 
+  it("keeps a tester's preview answer to getShipped out of the edge cache", async () => {
+    const { ctx, cache } = ctxFor(TESTER);
+    const caller = createCallerFactory(treeFarmRouter)(ctx as never);
+    await expect(caller.getShipped()).resolves.toEqual({ collectionId: null });
+    expect(cache.skip).toBe(true);
+  });
+
+  // A live viewer re-reads it on the first ship's push: the edge copy would still say null.
+  it.each([
+    ['signed out', undefined, undefined],
+    ['signed in', OUTSIDER, true],
+  ])('getShipped is edge-cached only signed out: %s', async (_label, userId, skip) => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+    const { ctx, cache } = ctxFor(userId);
+    const caller = createCallerFactory(treeFarmRouter)(ctx as never);
+    await expect(caller.getShipped()).resolves.toEqual({ collectionId: null });
+    expect(cache.skip).toBe(skip);
+  });
+
+  // The home bar polls getGoal for every signed-in viewer; only a live page's re-read skips the edge.
+  // Inputs are what the client sends: authedCacheBypassLink spreads every input, undefined too, into
+  // an object and adds `authed: true` when signed in, so the home bar's call is never undefined
+  // (both non-live payloads were a 400 in 5.1.628).
+  it.each([
+    ['signed out, not live', undefined, {}, undefined],
+    ['signed in, not live', OUTSIDER, { authed: true }, undefined],
+    ['signed in, live', OUTSIDER, { live: true, authed: true }, true],
+  ])('edge-caches getGoal unless signed in and live: %s', async (_label, userId, input, skip) => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+    const { get, setNxKeepTtlWithEx } = redisMock.redis;
+    const [getImpl, lockImpl] = [
+      get.getMockImplementation(),
+      setNxKeepTtlWithEx.getMockImplementation(),
+    ];
+    // A board-built goal, so the answer is not degraded (a degraded one always skips the edge).
+    get.mockResolvedValue(JSON.stringify({ treesShipped: 3, updatedAt: '' }) as never);
+    setNxKeepTtlWithEx.mockResolvedValue(true as never);
+    try {
+      const { caller, cache } = ctxFor(userId);
+      await caller.getGoal(input as never);
+      expect(cache.skip).toBe(skip);
+    } finally {
+      get.mockImplementation(getImpl as never);
+      setNxKeepTtlWithEx.mockImplementation(lockImpl as never);
+    }
+  });
+
   it('edge-caches once the event is open to everyone', async () => {
     flipt.isPublic = true;
     vi.setSystemTime(AFTER_START);
     const { caller, cache } = ctxFor(TESTER);
     await expect(caller.getStarters()).resolves.toEqual([]);
     expect(cache.skip).toBeUndefined();
+  });
+});
+
+describe('the live reads edge cache (getLine, getGoal, getShipped)', () => {
+  const ctxWith = (user?: Record<string, unknown>) => {
+    const cache: { skip?: boolean } = {};
+    const ctx = {
+      user: user && {
+        onboarding: 15,
+        emailVerified: new Date('2026-01-01T00:00:00Z'),
+        meta: {},
+        ...user,
+      },
+      cache,
+    };
+    return { ctx, cache };
+  };
+  beforeEach(() => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+  });
+
+  it('is edge-cached signed out', async () => {
+    const { ctx, cache } = ctxWith();
+    await expect(assertLiveReadable(ctx as never)).resolves.toEqual({ isModerator: false });
+    expect(cache.skip).toBeUndefined();
+  });
+
+  // The edge keys only on the URL: a session lifts the browsing-level clamp, and a moderator gets
+  // the line health.
+  it.each([
+    ['a member', { id: OUTSIDER }, false],
+    ['a moderator', { id: OUTSIDER, isModerator: true }, true],
+  ])('keeps the answer to %s out of the edge cache', async (_label, user, isModerator) => {
+    const { ctx, cache } = ctxWith(user);
+    await expect(assertLiveReadable(ctx as never)).resolves.toEqual({ isModerator });
+    expect(cache.skip).toBe(true);
   });
 });
 
@@ -186,5 +276,21 @@ describe('a moderator on a scoped token', () => {
       boards({ ...oauth, tokenScope: TokenScope.Full }).claimStarter({ cosmeticId: 1 })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('the top-10 boards and the roster', () => {
+  // By product ruling, the top-10 boards and the roster show rows only to a viewer who opted in, so
+  // one URL answers differently per viewer. Do not add edgeCacheIt back to either.
+  it('are not edge-cached, since their rows depend on the viewer', () => {
+    const src = readFileSync(new URL('../tree-farm-board.procedures.ts', import.meta.url), 'utf8');
+    const block = (name: string, next: string) => {
+      const [from, to] = [src.indexOf(`  ${name}:`), src.indexOf(`  ${next}:`)];
+      expect({ name, found: from >= 0 && to > from }).toEqual({ name, found: true });
+      return src.slice(from, to);
+    };
+    expect(block('getGoal', 'getMyMilestones')).toContain('edgeCacheIt');
+    expect(block('getLeaderboard', 'getRoster')).not.toContain('edgeCacheIt');
+    expect(block('getRoster', 'getMyRosterOptIn')).not.toContain('edgeCacheIt');
   });
 });

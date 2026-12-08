@@ -88,6 +88,13 @@ const m = vi.hoisted(() => ({
   sleepingReadFails: 0,
   wakeFails: 0,
   removeError: null as unknown,
+  /** Every delete asked for, including one that fails. */
+  removeAttempts: [] as string[],
+  /** What the service's list holds once it refused a seed with `already_exists`. */
+  listAfterSeedError: null as null | Sandbox[],
+  /** The list read after a refused seed fails, still holding its last data (as a query does). */
+  refetchFailsAfterSeedError: false,
+  nextRefetchFails: false,
   fingerprintFetch: vi.fn(async (_input: unknown): Promise<unknown> => null),
   deleteMine: vi.fn(async (_input: unknown): Promise<unknown> => ({})),
   events: [] as string[],
@@ -129,6 +136,10 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
       data: client ? m.list : undefined,
       refetch: async () => {
         m.refetches++;
+        if (m.nextRefetchFails) {
+          m.nextRefetchFails = false;
+          return { isError: true, data: m.list };
+        }
         if (m.afterRefetch) m.list = m.afterRefetch;
         return { isError: false, data: m.list };
       },
@@ -173,7 +184,11 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
           if (result && 'sandbox' in result) {
             m.list = [...m.list, result.sandbox];
             opts.onSuccess?.(result);
-          } else if (result) opts.onError?.(result.error);
+          } else if (result) {
+            if (m.listAfterSeedError) m.list = m.listAfterSeedError;
+            if (m.refetchFailsAfterSeedError) m.nextRefetchFails = true;
+            opts.onError?.(result.error);
+          }
         }, 0);
       },
       isPending: false,
@@ -182,6 +197,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
     suspend: { mutate: vi.fn(), isPending: false, error: null },
     remove: {
       mutateAsync: async (name: string) => {
+        m.removeAttempts.push(name);
         if (m.removeError) throw m.removeError;
         m.events.push(`remove:${name}`);
         m.removed.push(name);
@@ -326,6 +342,10 @@ beforeEach(async () => {
   m.sleepingReadFails = 0;
   m.wakeFails = 0;
   m.removeError = null;
+  m.removeAttempts = [];
+  m.listAfterSeedError = null;
+  m.refetchFailsAfterSeedError = false;
+  m.nextRefetchFails = false;
   m.fingerprintFetch.mockReset();
   m.fingerprintFetch.mockResolvedValue(null);
   localStorage.removeItem('app-hibernate:lineage:anon');
@@ -551,12 +571,8 @@ describe('no usable fork session', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// "Work on this app" — `/apps/build?work=<slug>` (AppAssistantWork), through the same REAL
-// workspace: the team's own app is opened as it is (started if paused, woken if asleep) or created
-// from the work seed, and only an arrival through the button does anything.
-// ---------------------------------------------------------------------------
-
+// "Work on this app" (`?work=`) runs through the same real workspace: the arrival's outcome is the
+// page's own open, start and new chat.
 describe('"Work on this app" (?work=)', () => {
   const WORK_SLUG = 'tide-journal';
   const WORK_SEED: SandboxSeed = {
@@ -646,6 +662,65 @@ describe('"Work on this app" (?work=)', () => {
     await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
     expect(m.workStarts).toEqual([]);
     expect(m.seedCalls).toEqual([]);
+  });
+
+  const alreadyExists = () =>
+    new SandboxApiError(
+      'a sandbox for this app already exists; a seed only creates a new one',
+      409,
+      'conflict',
+      'already_exists'
+    );
+
+  test('already_exists (made meanwhile, paused): opened as in (a) — started, with the notice', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000005', { state: 'suspended' })];
+    await mountWork();
+    await expect.poll(() => m.opened).toEqual([WORK_SLUG]);
+    await expect.element(page.getByTestId('app-work-notice')).toBeInTheDocument();
+    expect(arrival().element().textContent).toBe(
+      'In review, submitted by @tide_owner; your submit waits until it’s decided.'
+    );
+    expect(m.seedCalls).toHaveLength(1);
+    expect(m.newChat).not.toHaveBeenCalled();
+    expect(page.getByTestId('app-work-problem').elements()).toHaveLength(0);
+  });
+
+  test('already_exists with an EMPTY copy (seed_lost): never opened; Try again deletes it, then loads', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000006', { state: 'seed_lost' })];
+    await mountWork();
+    const problemBox = page.getByTestId('app-work-problem');
+    await expect.element(problemBox).toBeInTheDocument();
+    expect(problemBox.element().textContent).toBe(
+      'Your app’s code couldn’t be loaded. Try again.Try again'
+    );
+    // Opening the empty copy would make it the page's app, which the fork card reports as empty.
+    expect(page.getByTestId('app-fork-problem').elements()).toHaveLength(0);
+    expect(m.removeAttempts).toEqual([]);
+    m.listAfterSeedError = null;
+    m.seedResult = { sandbox: work('sbx-work00000007') };
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls.length).toBe(2);
+    expect(m.removeAttempts).toEqual(['sbx-work00000006']);
+    await expect
+      .element(arrival())
+      .toHaveTextContent('Loaded v0.1.3 (in review). What do you want to change?');
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+  });
+
+  test('already_exists, then a list read that fails: nothing opens from its stale data', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000008', { state: 'suspended' })];
+    m.refetchFailsAfterSeedError = true;
+    await mountWork();
+    const problemBox = page.getByTestId('app-work-problem');
+    await expect.element(problemBox).toBeInTheDocument();
+    expect(problemBox.element().textContent).toBe(
+      'Your app’s code couldn’t be loaded. Try again.Try again'
+    );
+    expect(m.opened).toEqual([]);
+    expect(arrival().elements()).toHaveLength(0);
   });
 
   test('opens the TARGET, not the app worked on most recently', async () => {
@@ -792,6 +867,11 @@ describe('"Work on this app": never a copy over a sleeping one (fresh reads, Try
     m.seedResult = { sandbox: sandbox('sbx-work00000026', { app: WORK_SLUG }) };
     await userEvent.click(page.getByRole('button', { name: 'Try again' }));
     await expect.poll(() => m.seedCalls.length).toBe(2);
+    expect(m.removeAttempts).toEqual(['sbx-work00000025']);
+    await expect
+      .element(page.getByTestId('app-work-arrival'))
+      .toHaveTextContent('Loaded v0.2.0 (live). What do you want to change?');
+    expect(problemBox().elements()).toHaveLength(0);
   });
 
   test('a fresh copy says which running app it paused', async () => {
@@ -1047,6 +1127,29 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     expect(m.removed).toEqual([]);
     expect(m.workStarts).toEqual([]);
   });
+
+  // The download holds files the source fingerprint leaves out; a change to one is still a change.
+  test.each(['scratch/probe.ts', 'Dockerfile', 'notes/old.zip'])(
+    'a change only to %s while the confirm was open: nothing is deleted',
+    async (path) => {
+      exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n', [path]: 'before\n' };
+      await mountWork();
+      await expect.element(drift()).toBeInTheDocument();
+      m.events = [];
+      await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+      await expect.element(confirmButton()).toBeInTheDocument();
+      exportFiles = { ...exportFiles, [path]: 'after\n' };
+      await userEvent.click(confirmButton());
+      await expect
+        .element(page.getByTestId('app-work-reset-error'))
+        .toHaveTextContent(
+          'Your workspace changed while you were deciding, so nothing was deleted. Your download is from before the change; press again to replace it.'
+        );
+      expect(m.events).toEqual(['export', 'save:tide-journal.zip', 'export']);
+      expect(m.removed).toEqual([]);
+      expect(m.workStarts).toEqual([]);
+    }
+  );
 
   test('a download that fails stops the reset before anything is deleted', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };

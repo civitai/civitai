@@ -11,14 +11,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -49,6 +53,17 @@ type Deps struct {
 	// Hidden reads a signed-in viewer's excluded users (nil: every signed-in request that lists
 	// storylines is handed back).
 	Hidden HiddenPrefs
+	// HostsWriter, when set (FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK), writes a looked-up miss back to the
+	// hosts cache as Node's fetch writes it (writeHosts); nil writes nothing.
+	HostsWriter redis.UniversalClient
+	// Primary answers the statements Node sends to the primary (the visibility's target, space and
+	// subscription reads); nil hands the visibility back.
+	Primary Querier
+	// BlockedBy reads a signed-in viewer's blocked-by list for the visibility's host check (nil: every
+	// signed-in visibility call on another user's host is handed back, `remix-visibility-prefs-miss`).
+	BlockedBy BlockedBy
+	// Now stamps a written entry's cachedAt (nil: clock.Now).
+	Now func() time.Time
 }
 
 // maxIDs is the schema's `.max(100)` on imageIds.
@@ -59,6 +74,12 @@ const maxSafeInteger = 1<<53 - 1
 
 // maxExcluded is MAX_EXCLUDED_USER_IDS (src/server/utils/excluded-user-ids.ts).
 const maxExcluded = 30000
+
+// transportKeys are the keys the site's tRPC client adds to a signed-in browser's object input
+// (`authed`, authedCacheBypassLink) that getRemixGalleryCardSummariesSchema and
+// getRemixGalleryVisibilitySchema strip, whatever their value: ignored, as the resolvers never see
+// them.
+var transportKeys = map[string]bool{"authed": true}
 
 // CardsInput is a parsed getRemixGalleryCardSummariesSchema input.
 type CardsInput struct {
@@ -71,14 +92,15 @@ type CardsInput struct {
 // ParseCardsInput reads the input getRemixGalleryCardSummariesSchema accepts (raw is trpc.ParseInput's,
 // numbers as json.Number). Every shape it does not answer exactly is handed back:
 //
-//   - `input-unknown-key`: a key outside the schema (zod strips it; the web client never sends one);
+//   - `input-unknown-key`: a key outside the schema other than `authed` (transportKeys, ignored);
+//     zod strips it, and the web client never sends one;
 //   - `input-invalid`: `imageIds` absent, not an array of 1 to 100 positive integers, or one past
 //     Number.MAX_SAFE_INTEGER; a `browsingLevel` that is not a JSON number, or not an integer from 0 to
 //     2^31-1 (the middleware turns a numeric string into a number and a JSON null into the domain cap,
 //     and JS bitwise reads a level past int32 modulo 2^32: none is modelled).
 func ParseCardsInput(raw map[string]any) (CardsInput, error) {
 	for k := range raw {
-		if k != "imageIds" && k != "browsingLevel" {
+		if k != "imageIds" && k != "browsingLevel" && !transportKeys[k] {
 			return CardsInput{}, fallback.Newf("input-unknown-key", "%s", k)
 		}
 	}
@@ -122,16 +144,23 @@ func number(v any) (float64, bool) {
 // domain has a cap: an absent level becomes the cap), then the schema's default (PG) where nothing set
 // it, then viewerBrowsingLevel (held to SFW on the green domain).
 func (in CardsInput) CardsLevel(domainCap int, green bool) int {
+	return routerLevel(in.Level, browsing.PG, domainCap, green)
+}
+
+// routerLevel is the level a placement procedure's service is called with, for a viewer who is not a
+// moderator: applyDomainFeature on the raw input (an absent level becomes the domain's cap where it
+// has one), the schema's default where nothing set it, then viewerBrowsingLevel.
+func routerLevel(input *int, def, domainCap int, green bool) int {
 	req := 0
-	if in.Level != nil {
-		req = browsing.OnlySelectable(*in.Level)
+	if input != nil {
+		req = browsing.OnlySelectable(*input)
 	}
 	var level int
 	switch {
 	case domainCap != 0:
 		level = browsing.ClampToCap(req, domainCap)
-	case in.Level == nil:
-		level = browsing.PG
+	case input == nil:
+		level = def
 	default:
 		level = req
 	}
@@ -257,13 +286,16 @@ type preview struct {
 // hostsWithEntries is getRemixGalleryHostsWithEntries over ids (already unique and int4): the HostsKey
 // entries, a notFound marker read as no placement; every other miss (no key, a debounce marker, an
 // unreadable value or a failed read) answered with the lookup's statement, as the fetch's lookup does,
-// and not written back. Node collects each entry's own `hostId`.
+// and written back only with HostsWriter (writeHosts). Node collects each entry's own `hostId`.
 func hostsWithEntries(ctx context.Context, d *Deps, ids []int) (map[int]bool, error) {
 	out := map[int]bool{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	got := d.Hosts.Get(ctx, HostsKey, ids, 0)
+	b := hydrate.NewBatch()
+	rd := d.Hosts.Queue(b, HostsKey, ids, 0)
+	b.Exec(ctx)
+	got, writable := rd.EntriesAndWritable()
 	for _, e := range got {
 		if e.NotFound {
 			continue
@@ -282,14 +314,54 @@ func hostsWithEntries(ctx context.Context, d *Deps, ids []int) (map[int]bool, er
 		return nil, err
 	}
 	defer rows.Close()
+	found := map[int]bool{}
 	for rows.Next() {
 		var h int
 		if err := rows.Scan(&h); err != nil {
 			return nil, err
 		}
 		out[h] = true
+		found[h] = true
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	writeHosts(ctx, d, miss, writable, found)
+	return out, nil
+}
+
+// hostsTTL is REMIX_GALLERY_HOSTS_TTL (CacheTTL.day): the EX of a written entry and of a notFound
+// marker (the cache sets no notFoundTtl, and staleWhileRevalidate is off, so EX is the ttl itself).
+const hostsTTL = 24 * time.Hour
+
+// writeHosts is the write half of createCachedObject's fetch for the hosts cache
+// (packages/civitai-redis/src/cached-array.ts, `fillIfAbsent: true`): each looked-up miss Node would
+// write (writable: no key or an undecodable value; never a debounce marker's id, Node's dontCache, nor
+// a failed read) gets `{ hostId, cachedAt }` when the lookup found it and `{ hostId, notFound: true,
+// cachedAt }` when not, packed as msgpackr packs them, SET NX with the day's EX: a key a bust or another
+// fill holds is left alone. Best effort, as Node's: a failed write leaves the miss to the next read.
+func writeHosts(ctx context.Context, d *Deps, miss []int, writable, found map[int]bool) {
+	if d.HostsWriter == nil || len(writable) == 0 {
+		return
+	}
+	now := clock.Now
+	if d.Now != nil {
+		now = d.Now
+	}
+	at := now().UTC().Truncate(time.Millisecond)
+	_, _ = d.HostsWriter.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for _, id := range miss {
+			if !writable[id] {
+				continue
+			}
+			v := jspack.O("hostId", id, "cachedAt", at)
+			if !found[id] {
+				v = jspack.O("hostId", id, "notFound", true, "cachedAt", at)
+			}
+			p.SetNX(ctx, d.Hosts.Prefix+HostsKey+":"+strconv.Itoa(id), jspack.Pack(v), hostsTTL)
+		}
+		return nil
+	})
 }
 
 // entrySummaries is getRemixEntrySummaries: ids (unique, in order) narrowed to the hosts with any

@@ -12,6 +12,7 @@ internal/cache 97
 internal/config 99
 internal/exchange 100
 internal/metrics 98
+internal/registration 93
 internal/registry 98
 internal/rest 90
 internal/session 95

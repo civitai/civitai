@@ -200,6 +200,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
+import {
+  claimSongTitleScans,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -229,6 +233,7 @@ import type {
   AddSongTagInput,
   RemoveSongTagInput,
   SearchSongTagsInput,
+  GeneratedOutputRef,
 } from './../schema/post.schema';
 import {
   attachSongTag,
@@ -1215,6 +1220,7 @@ async function combinePostEditImageData(
   return _images
     .map((image) => {
       const viewed = imageForViewer(image, asModerator);
+      const cover = covers.get(image.id);
       const row = {
         ...viewed,
         /** A song's genre (`Track.genre`); null until one is picked, and for any other media. */
@@ -1229,7 +1235,7 @@ async function combinePostEditImageData(
           isModerator: asModerator,
         }).thumbnailUrl ?? null) as string | null,
         lyrics: lyrics.get(image.id) ?? null,
-        cover: covers.get(image.id) ?? null,
+        cover: cover ? imageForViewer(cover, asModerator) : null,
         /** A song's own tags, its genre's tag left out. */
         songTags: withoutGenreTag(
           songTags.get(image.id) ?? [],
@@ -1280,6 +1286,7 @@ export const getPostEditImages = async (input: PostEditInput) => {
  */
 export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   const { id, user, servableLevels } = input;
+  // Not just a shortcut: Prisma drops `NOT: {}`, so an uncapped count would be every image.
   if (servableLevels === allBrowsingLevelsFlag) return 0;
   const db = await getDbWithoutLag('postImages', id);
   return db.image.count({
@@ -1630,6 +1637,7 @@ export const updatePost = async ({
   });
 
   await preventReplicationLag('post', post.id);
+  if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
   else await userPostCountCache.refresh(post.userId);
   // A scheduled date writes publishedAt too; the scheduled-publishing job releases those reviews.
@@ -1708,6 +1716,8 @@ export async function afterPostsPublish(posts: { postId: number; userId: number 
       ids: images.map((i) => i.id),
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // A draft title the editor never committed is scanned now.
+    await scanChangedSongTitles(images.map((i) => i.id));
   }
   await userImageVideoCountCaches.refresh(userIds);
 }
@@ -2022,6 +2032,7 @@ export const addPostImage = async ({
   user: SessionUser;
   postId: number;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** Shared across a request that adds several images to one post; see `createPostOwnerCheck`. */
   assertPostOwnedBy?: AssertPostOwnedBy;
   /** `url` is a key the server minted and stored itself, not one from the client. */
@@ -2121,7 +2132,7 @@ export const addPostImage = async ({
     }
   }
 
-  const { generationWorkflowId, ...imageProps } = props;
+  const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
   const songWorkflow =
     allowAudio && generationWorkflowId
@@ -2180,7 +2191,11 @@ export const addPostImage = async ({
       text: song.lyrics,
     }).catch(handleLogError);
     if (saved) {
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      // The title the song is created with is scanned with its lyrics.
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2193,6 +2208,11 @@ export const addPostImage = async ({
       workflow: songWorkflow,
     }).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
+  if (generatedOutput)
+    await dbWrite.generatedImageSource
+      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(() => preventReplicationLag('userPostedOutputs', user.id))
+      .catch(handleLogError);
 
   const result = await dbWrite.image.findUnique({
     where: { id: partialResult.id },
@@ -2337,6 +2357,31 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws gives its claim back (`submitClaimedTitleScan`).
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
+}
+
 function writeSongTitle(imageId: number, title: string) {
   return dbWrite.$executeRaw`
     UPDATE "Image"
@@ -2365,7 +2410,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2441,10 +2486,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.
@@ -2477,7 +2523,12 @@ export async function setSongCover({
   id,
   cover,
   user,
-}: SetSongCoverInput & { user: SessionUser }): Promise<SongCover> {
+  asModerator,
+}: SetSongCoverInput & {
+  user: SessionUser;
+  /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
+  asModerator: boolean;
+}): Promise<SongCover> {
   assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
@@ -2540,7 +2591,7 @@ export async function setSongCover({
   // primary: read-your-write after linking the cover
   const saved = await dbWrite.image.findUnique({ where: { id: coverId }, select: songCoverSelect });
   if (!saved) throw throwDbError('Cover not found');
-  return saved;
+  return imageForViewer(saved, asModerator);
 }
 
 // A generated cover is a nicety on a post request too: past this, the song posts without it.

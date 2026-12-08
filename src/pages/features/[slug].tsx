@@ -14,12 +14,19 @@ function FeaturePage({
   src,
   origin,
   feature,
+  title,
   viewerAuthor,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   return (
     <>
-      <Meta title="Feature" deIndex />
-      <FeaturePageHost src={src} origin={origin} feature={feature} viewerAuthor={viewerAuthor} />
+      <Meta title={title} deIndex />
+      <FeaturePageHost
+        src={src}
+        origin={origin}
+        feature={feature}
+        title={title}
+        viewerAuthor={viewerAuthor}
+      />
     </>
   );
 }

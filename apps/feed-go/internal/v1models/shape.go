@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -73,8 +74,10 @@ func shapeModel(it *item, o shapeOptions) (superjson.Object, error) {
 		mode = *it.mode
 	}
 	versions := make([]any, 0, len(it.versions))
-	name, _ := getVal(it.base, "name").(string)
-	model := nameModel{name: name, typ: it.typ, unicode: o.unicodeNames}
+	model := nameModel{name: it.storedName, typ: it.typ, unicode: o.unicodeNames}
+	if it.files.face == modelface.Com {
+		model.name = *it.sfwName
+	}
 	for _, v := range it.versions {
 		// `x.status === 'Published' && (!data.supportsGeneration || x.covered)`: the version's own
 		// `covered`, whatever CoverageNext says (the `[id]` shaper filters on the status alone).
@@ -84,7 +87,7 @@ func shapeModel(it *item, o shapeOptions) (superjson.Object, error) {
 		if o.supportsGeneration && !truthyAny(getVal(v, "covered")) {
 			continue
 		}
-		sv, err := shapeVersion(v, model, mode, o)
+		sv, err := shapeVersion(v, model, it.files, mode, o)
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +303,7 @@ func removeEmpty(o superjson.Object) superjson.Object {
 }
 
 // shapeVersion is the per-version map of the shaper; nil when the version has no primary file.
-func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptions) (any, error) {
+func shapeVersion(v superjson.Object, model nameModel, ff fileFace, mode string, o shapeOptions) (any, error) {
 	vid, _ := intOf(getVal(v, "id"))
 	rawFiles, _ := getVal(v, "files").([]any)
 	files := make([]fileView, 0, len(rawFiles))
@@ -326,17 +329,22 @@ func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptio
 	} else {
 		version = omit(v, "status", "files", "images", "createdAt", "covered")
 	}
-	ver := nameVersion{}
-	ver.name, _ = getVal(version, "name").(string)
-	if tw, ok := getVal(version, "trainedWords").([]any); ok {
-		for _, w := range tw {
-			s, _ := w.(string)
-			ver.trainedWords = append(ver.trainedWords, s)
+	// Files are named as the download route names them: under the stored face, by the stored names.
+	ver := versionNaming(version)
+	if s, ok := ff.stored[vid]; ok && ff.face == modelface.Own {
+		ver = s
+	}
+	nameFileOf := func(f fileView) nameFile {
+		n := f.nameFile()
+		if ff.face != modelface.Own {
+			// Under a served face, `name` is the file's only name.
+			n.overrideName = ""
 		}
+		return n
 	}
 	nameFiles := make([]nameFile, len(files))
 	for i, f := range files {
-		nameFiles[i] = f.nameFile()
+		nameFiles[i] = nameFileOf(f)
 	}
 
 	outFiles := []any{}
@@ -346,8 +354,11 @@ func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptio
 				continue
 			}
 			isPrimary := f.id == primary.id
-			fileName, err := resolveFileName(model, ver, f.nameFile(), nameFiles)
-			if err != nil {
+			var fileName string
+			var err error
+			if ff.face == modelface.Neutral {
+				fileName = headerSafeName(neutralVersionFileName(model.typ, nameFileOf(f), nameFiles))
+			} else if fileName, err = resolveFileName(model, ver, nameFileOf(f), nameFiles); err != nil {
 				return nil, err
 			}
 			rest := omit(f.obj, "hashes", "metadata", "modelVersionId")
@@ -371,6 +382,9 @@ func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptio
 				url = downloadURL(vid, f.typ, f.metadata, isPrimary, 0)
 			}
 			out := rest
+			if ff.face != modelface.Own {
+				out.Set("overrideName", nil)
+			}
 			out.Set("metadata", meta)
 			out.Set("name", fileName)
 			out.Set("hashes", hashesObject(getVal(f.obj, "hashes")))

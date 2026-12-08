@@ -218,6 +218,7 @@ describe('storage-resolver attribution call-site ledger', () => {
     expect(scan('resolveDownloadUrl')).toEqual({
       'pages/api/download/vault/[vaultItemId].ts': ['vault|derived'],
       'pages/api/internal/get-presigned-url.ts': ['internal-presigned|internal'],
+      'server/services/tensor-summary-fill.service.ts': ['tensor-summary|internal'],
       'server/api-routes/mod/training-data/resolve.ts': ['training-data|derived'],
       'server/controllers/model.controller.ts': ['link|derived', 'link|derived'],
       'server/services/download-link/download-link.service.ts': ['other|internal'],
@@ -237,10 +238,9 @@ describe('storage-resolver attribution call-site ledger', () => {
     expect(scan('getFileForModelVersion')).toEqual({
       'pages/api/download/models/[modelVersionId].ts': ['download-route|derived'],
       'pages/api/v1/model-files/[id]/tensor-metadata.ts': ['other|derived'],
-      'server/services/csam.service-new.ts': ['other|internal'],
-      'server/services/csam.service.ts': ['other|internal'],
-      // The linked-component fallback resolves the linked version for the same caller.
-      'server/services/file.service.ts': ['threaded'],
+      // A bounty entry file that is a model file, and the linked-component fallback, resolve for
+      // the download route that called them; the report packs' fetch is internal.
+      'server/services/file.service.ts': ['threaded', 'threaded', 'other|internal'],
       'server/services/resource-file.service.ts': ['other|derived'],
       'server/services/wildcard-pack.service.ts': ['wildcard|derived'],
     });

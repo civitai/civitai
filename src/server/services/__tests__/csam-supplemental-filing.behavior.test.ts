@@ -12,6 +12,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import * as imageService from '~/server/services/image.service';
 import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Filing a supplemental report: which images it may attach, and how many it says it left
@@ -73,7 +74,8 @@ const dialect = (pg: PGlite): Dialect => {
 const queryRaw = async (strings: TemplateStringsArray, ...values: unknown[]) =>
   (await db.pg.query(strings.map((part, i) => (i ? `$${i}` : '') + part).join(''), values)).rows;
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "needsReview" TEXT,
@@ -90,7 +92,7 @@ CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "activity" TEXT NOT NULL, "entityType" TEXT,
   "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-`;
+` + csamReportListingSql();
 
 const SET_ASIDE_MIGRATION = readFileSync(
   new URL(

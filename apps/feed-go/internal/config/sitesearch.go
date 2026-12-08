@@ -18,7 +18,7 @@ type SiteSearch struct {
 	FallbackURL string
 	// Host is NEXT_PUBLIC_SEARCH_HOST and APIKey SEARCH_TOKEN_API_KEY, else SEARCH_API_KEY (`??`: an
 	// unset SEARCH_TOKEN_API_KEY, not an empty one, reads the second): the backend and key postToSearch
-	// uses. Only the public route calls the backend (the shadow reshapes the response Node recorded).
+	// uses.
 	Host   string
 	APIKey string
 	// APIKeyNext is APIKey's value once the backend's master key is rotated: SEARCH_TOKEN_API_KEY_NEXT
@@ -35,19 +35,6 @@ type SiteSearch struct {
 	// `site-search-passthrough` flag, and while it is on answer a request Node passes through as Node
 	// does (sitesearch.Compute). Off, the flag is not read.
 	LeanPassthrough bool
-	// ParityFacetCounts is FEED_GO_SEARCH_PARITY_FACET_COUNTS (default off): a serve-side parity
-	// replay whose hits are the same, in the same order, and whose every difference is a churnable count
-	// over the matched set is result `facet_counts` instead of `membership` when every index the request
-	// read moved between the served call and Node's answer (server.ServeParity.SearchFacetCounts,
-	// server.SearchDeps.IndexStamps).
-	ParityFacetCounts bool
-	// MetadataAPIKey is FEED_GO_SEARCH_METADATA_API_KEY: the key the churn check above reads each
-	// index's metadata with (`GET /indexes/<uid>`; the backend's indexes.get action), on the same Host.
-	// Unset or blank, the check reads with APIKey, the key the search calls use. Nothing else reads it.
-	MetadataAPIKey string
-	// MetadataAPIKeyNext is FEED_GO_SEARCH_METADATA_API_KEY_NEXT: MetadataAPIKey's value once the
-	// backend's master key is rotated, used as APIKeyNext is. Unset = MetadataAPIKey only.
-	MetadataAPIKeyNext string
 	// ServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site, a search the
 	// profanity check refuses (verdict profane) is answered here with the Node app's 422 refusal,
 	// after the rate limit counted it as Node does, instead of handed back (`search-profanity`). An
@@ -56,8 +43,7 @@ type SiteSearch struct {
 	// ProfanityUnicode is FEED_GO_SEARCH_PROFANITY_UNICODE (default off): the SFW site's profanity
 	// check decides text past ASCII too (profanity.Checker.Unicode: obscenity's confusables, UTF-16
 	// indexing, JavaScript's trim and toLowerCase), instead of calling every such query unproven
-	// (`text`). What it cannot prove stays unproven under its own reason. Read by the shadow and the
-	// public route alike.
+	// (`text`). What it cannot prove stays unproven under its own reason. Read by the public route.
 	ProfanityUnicode bool
 	// AnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public request whose method is not
 	// POST is answered here as the Node route's wrapper answers it (MixedAuthEndpoint: the CORS
@@ -108,6 +94,16 @@ type SiteSearch struct {
 	// AnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets the
 	// wrapper's 403 here (getApiAuthSession's refusal), instead of the `search-banned` hand-back.
 	AnswerBanned bool
+	// AnswerUnknownKey is FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY (default off): a public request whose API key
+	// the primary has no ApiKey row for (FEED_GO_BEARER_KEY_MISS_FILL's read found none: an unknown,
+	// deleted or expired key) is searched signed out with the credentialed headers, as Node answers it
+	// (getSessionFromBearerToken returns null and MixedAuthEndpoint's headers are a header read), instead
+	// of handed back (`bearer-key-unknown`); with AnswerRegionBlocked, a blocked region's such request
+	// gets the handler's 451 with those headers (DESIGN.md §16.15, §18.7). Needs FEED_GO_BEARER_AUTH and
+	// FEED_GO_SEARCH_SERVE_CREDENTIAL (ValidateUnknownKey); inert without FEED_GO_BEARER_KEY_MISS_FILL
+	// (no miss is read, so none is ever unknown). The env name's FEED_GO_SEARCH_ prefix ties it to the
+	// site-search route alone.
+	AnswerUnknownKey bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -130,7 +126,6 @@ func LoadSiteSearch() SiteSearch {
 		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 
-		ParityFacetCounts:       boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
 		ServeProfanity:          boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
 		ProfanityUnicode:        boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
 		AnswerMethod:            boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
@@ -143,8 +138,7 @@ func LoadSiteSearch() SiteSearch {
 		AnswerBodyParser:        boolEnv("FEED_GO_SEARCH_ANSWER_BODY_PARSER", false),
 		StripUnknownKeys:        boolEnv("FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", false),
 		AnswerBanned:            boolEnv("FEED_GO_SEARCH_ANSWER_BANNED", false),
-		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
-		MetadataAPIKeyNext:      strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT")),
+		AnswerUnknownKey:        boolEnv("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY", false),
 	}
 }
 
@@ -157,6 +151,25 @@ func (c SiteSearch) Validate() error {
 	}
 	if c.Serve && c.Host == "" {
 		return errors.New("FEED_GO_SERVE_SEARCH is on without NEXT_PUBLIC_SEARCH_HOST: the public /api/search route reads the search backend the Node app reads")
+	}
+	return nil
+}
+
+// ValidateUnknownKey refuses FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY without bearerAuth (FEED_GO_BEARER_AUTH:
+// no API key is resolved, so none is ever found to have no row) or without
+// FEED_GO_SEARCH_SERVE_CREDENTIAL (the route hands back every API credential as `bearer-token` before
+// reading it): either way the setting would claim what it cannot do.
+func (c SiteSearch) ValidateUnknownKey(bearerAuth bool) error {
+	if !c.AnswerUnknownKey {
+		return nil
+	}
+	switch {
+	case !bearerAuth && !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH and FEED_GO_SEARCH_SERVE_CREDENTIAL: site search reads no API key without both")
+	case !bearerAuth:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH: site search reads API keys with the key resolver that switch turns on")
+	case !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_SEARCH_SERVE_CREDENTIAL: site search hands back every API credential unread without that switch")
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import {
 } from '~/shared/constants/browsing-settings-addons';
 import { getBlockedBrowsingTags, getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { isBlockedTagName, stripBlockedTagIds } from '~/server/utils/blocked-browsing-tags';
+import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
 import { isViewerUsername } from '~/utils/is-viewer';
 import type { Context } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
@@ -137,24 +138,19 @@ export async function enforceBlockedBrowsingTags(
 }
 
 /**
- * Model-feed equivalent of `enforceBlockedBrowsingTags`. Models filter by a
- * single tag name (`tag`/`tagname`) rather than an id array, so W2 short-circuits
- * when that name is blocked.
+ * Model-feed equivalent of `enforceBlockedBrowsingTags`. Models filter by tag
+ * names (`tag`/`tagname`) rather than an id array, and a model must carry every
+ * one, so W2 short-circuits when any of them is blocked.
  */
 export async function enforceBlockedBrowsingTagsForModels(
-  input: AddonTarget & { tag?: string; tagname?: string },
+  input: AddonTarget & { tag?: string | string[]; tagname?: string },
   viewer: Viewer,
   opts?: EnforcementOptions
 ): Promise<{ emptyResult: boolean }> {
   const { blocked, resolved } = await loadBlockedBrowsingContext(input, viewer);
 
-  const requestedTagName = input.tagname ?? input.tag;
-  if (
-    isBlockedTagName(
-      requestedTagName,
-      blocked.map((t) => t.name.toLowerCase())
-    )
-  )
+  const blockedNames = blocked.map((t) => t.name.toLowerCase());
+  if (modelFeedTagNames(input).some((name) => isBlockedTagName(name, blockedNames)))
     return { emptyResult: true };
 
   applyAddonExclusions(input, resolved, viewer, opts);
@@ -211,8 +207,9 @@ export async function getShowcaseImageFilter({
 }
 
 /**
- * `getShowcaseImageFilter`, except that the minor exclusion applies to a rated SFW image only if it is
- * set for some SFW level: it is for mature images. An unrated image is held to it like a mature one. Tag and poi rules still apply at `browsingLevel`.
+ * `getShowcaseImageFilter`, except that the minor exclusion is judged by the image's own level:
+ * a mature or unrated image keeps it, but a rated SFW image is held to it only when an addon sets
+ * it for some SFW level. Tag and poi rules still apply at `browsingLevel`.
  */
 export async function getShowcaseImageFilterByImageLevel(
   args: Parameters<typeof getShowcaseImageFilter>[0]

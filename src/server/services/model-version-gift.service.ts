@@ -15,11 +15,7 @@ import {
 } from '~/server/services/model-version-access.service';
 import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
 import { getPaidAccess } from '~/server/services/paid-access.service';
-import {
-  throwBadRequestError,
-  throwNotFoundError,
-  throwRateLimitError,
-} from '~/server/utils/errorHandling';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import {
   GIFT_CLAIM_NOTICE,
   GIFT_CLAIMER_NAMES_VISIBLE_SINCE,
@@ -32,7 +28,7 @@ import {
   GIFT_MINT_MAX_PER_CALL,
 } from '~/server/services/model-version-gift.constants';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
-import { throwRateLimited } from '~/server/utils/rate-limit-error';
+import { throwRateLimited, throwUsageLimited } from '~/server/utils/rate-limit-error';
 import { sessionClient } from '~/server/auth/session-client';
 import { countCreatorGiftClaims } from '~/server/services/gift-claim-count';
 import { createNotification } from '~/server/services/notification.service';
@@ -43,9 +39,11 @@ import { type UsageLimitSubject, usageLimitMessage } from '~/shared/constants/us
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 
-const GIFT_CLAIM_RATE_LIMIT = { max: 10, windowSeconds: 60 };
-const GIFT_MINT_RATE_LIMIT = { max: 20, windowSeconds: 3600 };
-const GIFT_REMOVE_RATE_LIMIT = { max: 100, windowSeconds: 3600 };
+const GIFT_RATE_LIMITS = {
+  claim: 'gifts.version-claims',
+  mint: 'gifts.version-mints',
+  remove: 'gifts.version-removals',
+} as const;
 
 export const GIFT_CODE_PREFIX = 'cvg_';
 // Crockford base32: no I, L, O or U. 26 characters of 5 bits each is 130 bits of entropy.
@@ -79,17 +77,22 @@ function newCodeRow(code: string) {
   return { codeHash: hashGiftCode(code), codeHint: code.slice(-4) };
 }
 
-async function assertRateLimit(
-  name: string,
-  userId: number,
-  { max, windowSeconds }: { max: number; windowSeconds: number }
-) {
+async function assertRateLimit(name: keyof typeof GIFT_RATE_LIMITS, userId: number) {
+  const id = GIFT_RATE_LIMITS[name];
+  const { limit, def } = await resolveUsageLimit(id, undefined);
+  const windowSeconds = def.window.type === 'rolling' ? def.window.seconds : 60 * 60;
   const result = await checkFixedWindow(
     prefixCacheKey(`model-gift:${name}:user:${userId}`),
-    max,
+    limit,
     windowSeconds
   );
-  if (!result.allowed) throw throwRateLimitError('Too many attempts. Please try again shortly.');
+  if (!result.allowed)
+    throwUsageLimited(
+      id,
+      result.retryAfterSeconds,
+      'Too many attempts. Please try again shortly.',
+      result.count === undefined ? undefined : { limit, used: result.count - 1, windowSeconds }
+    );
 }
 
 async function getGiftableVersion(modelVersionId: number) {
@@ -177,7 +180,7 @@ export async function createGiftLink({
   expiresAt?: Date | null;
   label?: string | null;
 }) {
-  await assertRateLimit('mint', userId, GIFT_MINT_RATE_LIMIT);
+  await assertRateLimit('mint', userId);
   const { gateActive } = await assertOwnsVersion(userId, modelVersionId);
   assertGated(gateActive);
   const code = generateGiftCode();
@@ -212,7 +215,7 @@ export async function mintGiftCodes({
 }) {
   if (!Number.isInteger(count) || count < 1 || count > GIFT_MINT_MAX_PER_CALL)
     throw throwBadRequestError(`count must be between 1 and ${GIFT_MINT_MAX_PER_CALL}.`);
-  await assertRateLimit('mint', userId, GIFT_MINT_RATE_LIMIT);
+  await assertRateLimit('mint', userId);
   const { gateActive } = await assertOwnsVersion(userId, modelVersionId);
   assertGated(gateActive);
   const batchId = randomUUID();
@@ -720,7 +723,7 @@ export async function removeGiftClaim({
   giftLinkId: number;
   claimerId: number;
 }) {
-  await assertRateLimit('remove', userId, GIFT_REMOVE_RATE_LIMIT);
+  await assertRateLimit('remove', userId);
   await assertCanManageGifts({ userId, isModerator, modelVersionId });
   await revokeGiftRedemption(dbWrite, {
     giftLinkId,
@@ -833,7 +836,7 @@ class GiftLimitReached extends Error {
 export async function claimGift({ user, code }: { user: { id: number }; code: string }) {
   const userId = user.id;
   // Before the lookup, so failed guesses count against the limit too.
-  await assertRateLimit('claim', userId, GIFT_CLAIM_RATE_LIMIT);
+  await assertRateLimit('claim', userId);
 
   const normalized = normalizeGiftCode(code);
   if (!normalized) throw throwBadRequestError(INVALID_GIFT_MESSAGE);

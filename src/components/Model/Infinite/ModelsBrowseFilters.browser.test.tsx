@@ -132,18 +132,19 @@ const answerTags = (path: string, input: unknown) => {
   return { items, nextCursor: undefined };
 };
 
-const mount = async () =>
-  renderWithProviders(
-    <ScriptedTrpcNetwork answer={answerTags}>
-      <HiddenPreferencesProvider>
-        <IsClientProvider>
-          <FiltersProvider>
-            <Toolbar />
-          </FiltersProvider>
-        </IsClientProvider>
-      </HiddenPreferencesProvider>
-    </ScriptedTrpcNetwork>
-  );
+// A new `visit` remounts the store, as a page load does, so it reads localStorage again.
+const tree = (visit = 0) => (
+  <ScriptedTrpcNetwork key={visit} answer={answerTags}>
+    <HiddenPreferencesProvider>
+      <IsClientProvider>
+        <FiltersProvider>
+          <Toolbar />
+        </FiltersProvider>
+      </IsClientProvider>
+    </HiddenPreferencesProvider>
+  </ScriptedTrpcNetwork>
+);
+const mount = async () => renderWithProviders(tree());
 
 /** The filters the feed most recently asked the server for. */
 const lastRequest = () => mocks.requested.at(-1) ?? {};
@@ -172,23 +173,41 @@ describe('/models filters and the address bar', () => {
     expect(lastRequest().types).toEqual(['LORA']);
   });
 
+  test('Download Available is written to the URL and applied to the feed', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Download Available', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.downloadable).toBe(true);
+    expect(lastRequest().downloadable).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => lastRequest().downloadable).toBeFalsy();
+    expect(router.query.downloadable).toBeUndefined();
+  });
+
   test('a URL carrying filters loads filtered, and the URL is left as it was', async () => {
     // The stored filters differ on purpose: a bookmark must not inherit the visitor's own.
     localStorage.setItem(
       'model-filters',
       JSON.stringify({ types: ['Checkpoint'], checkpointType: 'Merge' })
     );
-    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'] };
+    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' };
 
     await mount();
 
     await expect.poll(() => lastRequest().baseModels).toEqual(['SDXL 1.0']);
     expect(lastRequest().types).toEqual(['LORA']);
+    expect(lastRequest().downloadable).toBe(true);
     // Not even on the first render, before the store has caught up with the URL.
     expect(mocks.requested.map((request) => request.checkpointType)).toEqual(
       mocks.requested.map(() => undefined)
     );
-    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'] });
+    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' });
     // Nothing may have stripped the params, and the stored filters must not have leaked in.
     expect(router.replace).not.toHaveBeenCalled();
   });
@@ -288,6 +307,65 @@ describe('/models filters and the address bar', () => {
 
     await expect.poll(() => router.query.publishedFrom).toBeUndefined();
     await expect.poll(() => lastRequest().publishedFrom).toBeUndefined();
+  });
+
+  test('a published range picked in the menu does not come back on the next bare visit', async () => {
+    const view = await mount();
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Published from'), '2024-12-01');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBe('2024-12-01');
+    expect(router.query.publishedTo).toBe('2024-12-01');
+
+    // A fresh page load: the store is read back from localStorage, the URL is bare.
+    router.query = {};
+    mocks.requested.length = 0;
+    await view.rerender(tree(1));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a published range left in the stored filters does not come back on a bare /models', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({
+        types: ['Checkpoint'],
+        publishedFrom: '2026-11-26',
+        publishedTo: '2026-11-26',
+      })
+    );
+
+    await mount();
+
+    await expect.poll(() => router.query.types).toEqual(['Checkpoint']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a stored range alone is not shown, nor carried along by the next filter picked', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({ publishedFrom: '2026-11-26', publishedTo: '2026-11-26' })
+    );
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect.element(page.getByLabelText('Published from')).toHaveValue('');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    await expect.poll(() => lastRequest().types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(lastRequest().publishedFrom).toBeUndefined();
   });
 
   test('a sort picked in the toolbar is written to the URL', async () => {
@@ -410,6 +488,32 @@ describe('/models filters and the address bar', () => {
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
     await expect.poll(() => lastRequest().hidePaid).toBe(true);
     expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('Hide Free asks for paid models only and clears Hide Paid', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Hide Free', { exact: true }));
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('1');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(1);
+    expect(lastRequest().hidePaid).toBeUndefined();
+    expect(String(router.query.priceMin)).toBe('1');
+  });
+
+  // The chip stands for a minimum of 1 only, so it can't claim (or, unticked, wipe) a typed minimum.
+  test('a typed minimum price above 1 leaves Hide Free unticked', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).not.toBeChecked();
   });
 
   test('a commercial use picked in the menu sends every license value it stands for', async () => {
@@ -592,10 +696,10 @@ describe('the tag picker in the /models filters menu', () => {
   const filterCount = () =>
     document.querySelector('.mantine-Indicator-indicator')?.textContent ?? null;
   /** The feed's request follows the URL by a render; it must arrive and then stay. */
-  const expectFeedTag = async (tag: string) => {
-    await expect.poll(() => lastRequest().tag).toBe(tag);
+  const expectFeedTag = async (tag: string | string[]) => {
+    await expect.poll(() => lastRequest().tag).toEqual(tag);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(lastRequest().tag).toBe(tag);
+    expect(lastRequest().tag).toEqual(tag);
   };
 
   test('a tag picked in the menu goes in the URL, counts as a filter and reaches the feed', async () => {
@@ -623,7 +727,32 @@ describe('the tag picker in the /models filters menu', () => {
     await expect.poll(() => router.query.tag).toBeUndefined();
   });
 
-  test('a category chip and then the picker leave one tag, the picked one', async () => {
+  test('two picked tags both go in the URL and reach the feed, each counted', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cat ears');
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'cats']);
+    await expectFeedTag(['cat ears', 'cats']);
+    expect(filterCount()).toBe('2');
+  });
+
+  test('the tags a URL holds show in the picker, and a picked one adds to them', async () => {
+    router.query = { tag: ['cat ears', 'anime'] };
+    await mount();
+    await expectFeedTag(['cat ears', 'anime']);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cats', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'anime', 'cats']);
+  });
+
+  test('a category chip and then the picker leave both tags', async () => {
     await mount();
 
     await userEvent.click(page.getByRole('button', { name: 'anime', exact: true }));
@@ -632,8 +761,8 @@ describe('the tag picker in the /models filters menu', () => {
     await pickTag('cat', 'cats');
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
 
-    await expect.poll(() => router.query.tag).toBe('cats');
-    await expectFeedTag('cats');
+    await expect.poll(() => router.query.tag).toEqual(['anime', 'cats']);
+    await expectFeedTag(['anime', 'cats']);
   });
 
   test('the picker and then a category chip leave one tag, the chip', async () => {

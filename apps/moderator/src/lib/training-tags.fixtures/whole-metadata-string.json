@@ -1,0 +1,23 @@
+{
+  "description": "the whole __metadata__ passed as one JSON string",
+  "input": "{\"ss_tag_frequency\": \"{\\\"x\\\": {\\\"blue sky\\\": 1}}\"}",
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "x",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "blue sky",
+        "count": 1
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

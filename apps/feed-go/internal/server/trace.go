@@ -123,8 +123,32 @@ func PublicEndpoint(path string) string {
 		return EndpointHomeBlock
 	case ProcedureRemixCards:
 		return EndpointRemixCards
+	case ProcedureRemixVisibility:
+		return EndpointRemixVisibility
 	case ProcedureResourceSelect:
 		return EndpointResourceSelect
+	case ProcedureCommentSection:
+		return EndpointCommentSection
+	case ProcedureUserCreator:
+		return EndpointUserCreator
+	case ProcedureActiveSales:
+		return EndpointActiveSales
+	case ProcedureStorylinePosts:
+		return EndpointStorylinePosts
+	case ProcedureStickerPlacements:
+		return EndpointStickerPlacements
+	case ProcedureVotableTags:
+		return EndpointVotableTags
+	case ProcedureEngagedModels:
+		return EndpointEngagedModels
+	case ProcedureDonationGoal:
+		return EndpointDonationGoal
+	case ProcedurePlacementSpace:
+		return EndpointPlacementSpace
+	case ProcedureCheckNotifications:
+		return EndpointCheckNotifications
+	case ProcedureGenerationData:
+		return EndpointGenerationData
 	}
 	return ""
 }

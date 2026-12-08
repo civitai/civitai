@@ -62,6 +62,8 @@ export function PostImageDropzone({
         else images.push({ type: 'added', data: { ...data, index: data.index! } });
         return images;
       });
+      // An output added to an already-published post is posted now; publish never runs for it.
+      queryUtils.orchestrator.getPostedOutputs.invalidate();
     },
     onError: (_err, payload) => {
       // Release the dedupe slot so a retry (if ever wired up) isn't blocked.
@@ -110,6 +112,7 @@ export function PostImageDropzone({
             height: props.metadata.height,
             hash: props.metadata.hash,
             generationWorkflowId: props.generationWorkflowId,
+            generatedOutput: props.generatedOutput,
             externalDetailsUrl,
           });
 
@@ -210,7 +213,7 @@ export function PostImageDropzone({
     });
   }
 
-  const handleDrop = (args: { file: File; meta?: Record<string, unknown> }[]) => {
+  const handleDrop = (args: MediaUploadFile[]) => {
     for (const { file } of args) if (!isPickSnapshot(file)) pickedFilesRef.current.add(file);
     setUnreadablePicks(0);
     handleUpload(args);

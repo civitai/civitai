@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -187,6 +188,27 @@ func TestServeV1ModelsOnServesTheList(t *testing.T) {
 	}
 	if s.InFlight() != 0 {
 		t.Fatalf("serve slot not released: %d", s.InFlight())
+	}
+}
+
+// On a red board the list's file names follow the caller's region (Node's downloadNameVariesByRegion),
+// which the shared cache does not key on: the 200 is `private, no-store` there, and public elsewhere.
+func TestServeV1ModelsListOnRedBoardIsNotShared(t *testing.T) {
+	for _, tc := range []struct {
+		host, cc string
+	}{
+		{"red.example.test", "private, no-store"},
+		{"green.example.test", "public, s-maxage=300, stale-while-revalidate=150"},
+	} {
+		s, _, _ := serveV1Server(t, prometheus.NewRegistry(), true)
+		s.Hosts = browsing.HostColors{"green": {"green.example.test"}, "red": {"red.example.test"}}
+		r := v1Request("/api/v1/models?limit=2", nil)
+		r.Host = tc.host
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsHTTP(w, r)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != tc.cc {
+			t.Fatalf("%s: code=%d Cache-Control=%q, want 200 %q", tc.host, w.Code, w.Header().Get("Cache-Control"), tc.cc)
+		}
 	}
 }
 

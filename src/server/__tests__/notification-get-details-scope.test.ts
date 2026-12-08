@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// As in production: civitai.red is both the blue and the red domain. Read when the modules load.
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    SERVER_DOMAIN_GREEN: 'civitai.com',
+    SERVER_DOMAIN_BLUE: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  });
+});
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
 import {
@@ -7,6 +15,7 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 
 /**
  * `/api/notification/getDetails` enriches a notification with the CONTENT of whatever it points at —
@@ -25,10 +34,17 @@ const populateNotificationDetails = vi.fn(async (..._a: unknown[]) => undefined)
 vi.mock('~/server/notifications/client', () => ({ notifications: { queryNotifications } }));
 vi.mock('~/server/notifications/detail-fetchers', () => ({ populateNotificationDetails }));
 const getRequestBrowsingLevel = vi.fn((..._a: unknown[]): number => sfwBrowsingLevelsFlag);
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelUtils>()),
-  getRequestBrowsingLevel,
-}));
+// The reader's level is set here; the host part of `modelFaceReader` runs as is.
+vi.mock('~/server/utils/browsing-level', async (importOriginal) => {
+  const actual = await importOriginal<typeof BrowsingLevelUtils>();
+  return {
+    ...actual,
+    modelFaceReader: (request: Parameters<typeof actual.modelFaceReader>[0]) => ({
+      ...actual.modelFaceReader(request),
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(request)),
+    }),
+  };
+});
 vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof EndpointHelpers>()),
   // Unwrap the auth wrapper: the session is not what is under test, the ownership check is.
@@ -53,8 +69,14 @@ const OWN = {
 
 /** Minimal req/res pair. `node-mocks-http` is not a dependency here; the sibling REST-envelope suite
  *  hand-rolls the same shape for the same reason. */
-const post = (body: unknown) => {
-  const req = { method: 'POST', url: '/api/test', headers: {}, query: {}, body } as NextApiRequest;
+const post = (body: unknown, host?: string) => {
+  const req = {
+    method: 'POST',
+    url: '/api/test',
+    headers: host ? { host } : {},
+    query: {},
+    body,
+  } as NextApiRequest;
   let statusCode = 200;
   let payload: unknown;
   const res = {
@@ -88,6 +110,16 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
 
     expect(populateNotificationDetails).toHaveBeenCalledTimes(1);
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'com',
+      showSfwFace: true,
+    });
+  });
+
+  it('reads the face for the host the reader is on', async () => {
+    await post({ id: 1 }, 'civitai.red').promise;
+
+    expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'red',
       showSfwFace: true,
     });
   });
@@ -98,6 +130,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
 
     expect(populateNotificationDetails).toHaveBeenCalledTimes(1);
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
+      site: 'com',
       showSfwFace: false,
     });
   });
