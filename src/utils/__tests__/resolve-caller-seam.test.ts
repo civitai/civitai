@@ -238,11 +238,9 @@ describe('storage-resolver attribution call-site ledger', () => {
     expect(scan('getFileForModelVersion')).toEqual({
       'pages/api/download/models/[modelVersionId].ts': ['download-route|derived'],
       'pages/api/v1/model-files/[id]/tensor-metadata.ts': ['other|derived'],
-      'server/services/csam.service-new.ts': ['other|internal'],
-      'server/services/csam.service.ts': ['other|internal'],
       // A bounty entry file that is a model file, and the linked-component fallback, resolve for
-      // the download route that called them.
-      'server/services/file.service.ts': ['threaded', 'threaded'],
+      // the download route that called them; the report packs' fetch is internal.
+      'server/services/file.service.ts': ['threaded', 'threaded', 'other|internal'],
       'server/services/resource-file.service.ts': ['other|derived'],
       'server/services/wildcard-pack.service.ts': ['wildcard|derived'],
     });

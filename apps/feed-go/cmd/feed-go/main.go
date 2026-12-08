@@ -1193,6 +1193,7 @@ func run(log *slog.Logger) error {
 				ServeFilters:      mc.ServeFilters,
 				ServeAvailability: mc.ServeAvailability,
 				ServeUser:         mc.ServeUser,
+				ServeTagname:      mc.ServeTagname,
 				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,

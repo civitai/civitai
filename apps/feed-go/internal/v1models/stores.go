@@ -508,7 +508,7 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 		}
 		p.images[vid] = imgs
 	}
-	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase); err != nil {
+	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase, in.misses.showcaseStale); err != nil {
 		return nil, err
 	}
 	p.showsImage = viewerShowcaseFilter(d.showcaseFilter(ctx, in), in.ViewerID)
@@ -907,12 +907,18 @@ func viewerShowcaseFilter(filter func(superjson.Object) bool, viewerID int) func
 // a failed query, a failed cache GET or a failed lag-flag read is v1-models-showcase-miss-failed, never
 // a curation or a miss). With readThrough (missServe.showcase) a miss Node's fetch would look up is
 // decided as Node decides it (hydrate.Sources.ShowcaseStateReadThrough: a debounce marker looked up,
-// a lag-flagged version on the primary). Not gated on Node's
+// a lag-flagged version on the primary). With revalidate too (missServe.showcaseStale) a stale
+// uncurated entry is answered as Node's reader that wins the revalidate lock answers it
+// (hydrate.Sources.ShowcaseStateRevalidating: the replica, unless a recent write flagged the version,
+// which keeps v1-models-showcase-stale). Not gated on Node's
 // `model-version-showcase-serve` flag: off, a fallback here is only a lost answer, never a different
 // one (DESIGN.md §16.9).
-func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int, readThrough bool) error {
+func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int, readThrough, revalidate bool) error {
 	state := s.ShowcaseState
-	if readThrough {
+	switch {
+	case readThrough && revalidate:
+		state = s.ShowcaseStateRevalidating
+	case readThrough:
 		state = s.ShowcaseStateReadThrough
 	}
 	st, err := state(ctx, r, listed)

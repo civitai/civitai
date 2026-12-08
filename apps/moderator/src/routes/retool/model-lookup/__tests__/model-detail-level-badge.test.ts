@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as nsfwLevels from '$lib/nsfw-levels';
+import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
 
 /**
  * Model Lookup's header badges, server-rendered from the real panel with the real level helper. This
@@ -15,6 +16,7 @@ import * as nsfwLevels from '$lib/nsfw-levels';
  * level directly called them all blocked. Do not go back to `getBrowsingLevelLabel(model.nsfwLevel)`.
  */
 (globalThis as Record<string, unknown>).__lookupLevels = nsfwLevels;
+(globalThis as Record<string, unknown>).__reasonLabel = modelUnpublishReasonLabel;
 
 const require = createRequire(import.meta.url);
 const SVELTE = path.dirname(require.resolve('svelte/package.json'));
@@ -34,8 +36,8 @@ const IMPORTS: [RegExp, string][] = [
     "const bulkImageManagerUrl = () => '#'; const entityUrl = () => '#'; const userLookupUrl = () => '#'; const userUrl = () => '#';",
   ],
   [
-    /import \{ humanizeUnpublishReason \} from '\$lib\/articles';/,
-    'const humanizeUnpublishReason = (r) => r;',
+    /import \{ modelUnpublishReasonLabel \} from '\$lib\/model-unpublish-reasons';/,
+    'const modelUnpublishReasonLabel = globalThis.__reasonLabel;',
   ],
   [
     /import \{ LINK_CLASS, dateTime, num \} from '\$lib\/format';/,
@@ -164,5 +166,31 @@ describe('Model Lookup level badge', () => {
     expect(shown).toEqual(
       expect.arrayContaining(['UnpublishedViolation', 'ToS violation', 'deleted', 'mature'])
     );
+  });
+});
+
+describe('Model Lookup unpublish reason', () => {
+  const reasonRow = (key: string) => {
+    document.body.innerHTML = render(Panel, {
+      props: {
+        model: model({ status: 'Unpublished', meta: { unpublishedReason: key } }),
+        actors: {},
+        civitaiUrl: 'https://example.test',
+      },
+    }).body;
+    return document.body.textContent ?? '';
+  };
+
+  it.each([
+    ['mature-underage', 'Minors displayed in a mature context', 'Mature Underage'],
+    ['photo-real-underage', 'Photorealistic depiction of a minor', 'Photo Real Underage'],
+  ])('shows the label for %s, not the humanized key', (key, label, humanized) => {
+    const text = reasonRow(key);
+    expect(text).toContain(label);
+    expect(text).not.toContain(humanized);
+  });
+
+  it('shows an unknown or legacy key as stored', () => {
+    expect(reasonRow('retired-reason')).toContain('retired-reason');
   });
 });
