@@ -12,6 +12,10 @@ import { showErrorNotification } from '~/utils/notifications';
 import { isDefined } from '~/utils/type-guards';
 import { trpc } from '~/utils/trpc';
 import { withMetadata } from '~/components/Post/EditV2/PostImageCards/song-metadata';
+import {
+  titleSaveOnCommit,
+  titleSavesWhileTyping,
+} from '~/components/Post/EditV2/PostImageCards/song-title-save';
 
 export const songDimmed = 'text-gray-6 dark:text-dark-2';
 
@@ -60,6 +64,8 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const updateImage = usePostEditStore((state) => state.updateImage);
   const registerPendingSave = usePostEditStore((state) => state.registerPendingSave);
+  // Any publish date, scheduled included, as the server's scan rule reads it.
+  const published = usePostEditStore((state) => !!state.post?.publishedAt);
   const debounce = useDebouncer(1000);
   // A draft's typing saves send scanTitle: false, so a pause mid-word doesn't scan a fragment; blur and pending-save flush send true.
   const typedRef = useRef(savedTitle.trim());
@@ -97,11 +103,14 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
     [id, mutate]
   );
 
-  // Sends the title unless it was already sent as committed.
   const commit = useCallback(() => {
     debounce.cancel();
-    const title = typedRef.current;
-    if (title !== sentRef.current || title !== committedRef.current) save(title, true);
+    const next = titleSaveOnCommit({
+      typed: typedRef.current,
+      sent: sentRef.current,
+      committed: committedRef.current,
+    });
+    if (next) save(next.title, next.scanTitle);
   }, [debounce, save]);
 
   useEffect(
@@ -147,7 +156,7 @@ function SongTitleInput({ id, title: savedTitle }: { id: number; title: string }
             const value = e.currentTarget.value.replace(/\r?\n/g, ' ');
             setTitle(value);
             typedRef.current = value.trim();
-            debounce(() => save(value.trim(), false));
+            if (titleSavesWhileTyping({ published })) debounce(() => save(value.trim(), false));
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
