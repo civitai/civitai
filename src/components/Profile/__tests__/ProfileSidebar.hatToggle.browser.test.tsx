@@ -56,6 +56,23 @@ const framed = {
   ],
 };
 
+// A sidebar background, worn: the art the redesigned sidebar draws across its top.
+const withSidebarArt = {
+  ...user,
+  showcaseHat: null,
+  cosmetics: [
+    {
+      equippedAt: new Date(),
+      cosmetic: {
+        id: 2,
+        name: 'sidebar art',
+        type: 'SidebarBackground',
+        data: { url: 'sidebar-art.png', type: 'image' },
+      },
+    },
+  ],
+};
+
 let profile: Omit<typeof user, 'showcaseHat' | 'cosmetics'> & {
   showcaseHat: AvatarShowcaseHat | null;
   cosmetics: unknown[];
@@ -69,14 +86,14 @@ function Setter() {
   return null;
 }
 
-async function renderSidebar(profileRedesign = true) {
+async function renderSidebar(profileRedesign = true, width = 1000) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer}>
       <FeatureFlagsProvider flags={{ profileRedesign } as FeatureAccess}>
         <AccountProvider>
           <BrowserSettingsProvider>
             <Setter />
-            <ContainerProvider containerName="main" style={{ width: 1000 }}>
+            <ContainerProvider containerName="main" style={{ width }}>
               <ProfileSidebar username="maker" />
             </ContainerProvider>
           </BrowserSettingsProvider>
@@ -178,5 +195,35 @@ describe('ProfileSidebar showcase-hat and frame room', () => {
     // The sidebar's root Stack is the first in document order.
     const sidebar = view.container.querySelector('.mantine-Stack-root') as HTMLElement;
     expect(parseFloat(getComputedStyle(sidebar).paddingTop)).toBe(16);
+  });
+});
+
+describe('ProfileSidebar background art', () => {
+  afterEach(() => {
+    profile = user;
+  });
+  const PHONE = 390;
+  const art = (view: Awaited<ReturnType<typeof renderSidebar>>) =>
+    view.container.querySelector('img[src*="sidebar-art"]');
+
+  // On phones the profile renders this sidebar inline at the top; the art must show there too.
+  test('a phone-width redesigned sidebar draws the worn background art', async () => {
+    profile = withSidebarArt;
+    const view = await renderSidebar(true, PHONE);
+    await vi.waitFor(() => expect(art(view)).toBeTruthy());
+    // The art sits behind the sidebar's content, so the sidebar is its own positioned layer.
+    const sidebar = view.container.querySelector('.mantine-Stack-root') as HTMLElement;
+    expect(getComputedStyle(sidebar).position).toBe('relative');
+    // The component harness loads no Tailwind, so the `isolate` utility is read as a class here.
+    expect(sidebar.classList.contains('isolate')).toBe(true);
+  });
+
+  test('the legacy profile draws no background art at any width', async () => {
+    profile = withSidebarArt;
+    const view = await renderSidebar(false, PHONE);
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('.mantine-Stack-root')).toBeTruthy()
+    );
+    expect(art(view)).toBeNull();
   });
 });
