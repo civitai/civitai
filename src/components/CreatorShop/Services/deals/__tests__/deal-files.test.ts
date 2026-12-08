@@ -85,7 +85,6 @@ describe('upload checks before sending', () => {
     expect(
       uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: videoMax + 1 })
     ).toBe(SERVICE_FINAL_VIDEO_TOO_LARGE);
-    // A video as large as a post upload may take can be delivered.
     expect(
       uploadRefusal('Final', {
         name: 'clip.mp4',

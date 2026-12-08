@@ -625,6 +625,43 @@ describe('completing an upload', () => {
     expect((await fileRow(fileId)).status).not.toBe('Failed');
   });
 
+  it('keeps a large removed upload by copying it in parts', async () => {
+    const size = 200 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: size, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    await files.deleteServiceDealFile({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(4);
+    expect(sent).not.toContain('CopyObjectCommand');
+  });
+
+  it('refuses an upload larger than declared without copying it', async () => {
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size: 1000 });
+    s3.headObject.mockResolvedValue({ status: 'present', size: 500 * 1024 * 1024 });
+    s3.send.mockResolvedValue(body(ZIP));
+    await expect(files.completeServiceDealUpload({ fileId, userId: SELLER })).rejects.toMatchObject(
+      { code: 'BAD_REQUEST', message: expect.stringMatching(/declared size/) }
+    );
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent).not.toContain('CopyObjectCommand');
+    expect(sent).not.toContain('UploadPartCopyCommand');
+    expect((await fileRow(fileId)).status).toBe('Failed');
+  });
+
   it('fails a file whose bytes changed after the seller said they were done', async () => {
     const dealId = await accepted();
     const { fileId } = await upload(dealId, { size: 1000 });
@@ -1014,7 +1051,6 @@ describe('who can download what', () => {
       code: 'BAD_REQUEST',
       message: expect.stringMatching(/video cannot be more than 2 GB/),
     });
-    // As large as a post upload may be.
     await expect(
       upload(dealId, { ...video, size: constants.mediaUpload.maxVideoFileSize })
     ).resolves.toBeTruthy();

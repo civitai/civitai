@@ -81,7 +81,7 @@ export async function copyObject({
         parts[index] = { ETag: CopyPartResult.ETag, PartNumber: index + 1 };
       }
     };
-    // A failed part stops the other workers taking new parts.
+    // Not limitConcurrency: a failed part must stop the other workers taking new parts.
     await Promise.all(
       Array.from({ length: Math.min(COPY_CONCURRENCY, count) }, () =>
         worker().catch((error) => {

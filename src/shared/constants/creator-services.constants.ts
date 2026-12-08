@@ -148,7 +148,6 @@ export const SERVICE_PREVIEW_GIVE_UP_MS = 6 * HOUR;
 
 /** A video Final is delivered bare: the scan reads the video file itself, never one inside a .zip. */
 export const SERVICE_FINAL_VIDEO_EXTENSIONS = ['mp4', 'webm'] as const;
-/** A video Final has the site's video upload limits, and goes through the same scan. */
 export const SERVICE_FINAL_VIDEO_MAX_BYTES = constants.mediaUpload.maxVideoFileSize;
 const { maxVideoDurationSeconds } = constants.mediaUpload;
 const videoLength =

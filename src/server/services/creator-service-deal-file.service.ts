@@ -424,13 +424,21 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
   const heldKey = `${UPLOAD_KEY_ROOT}/files/${file.dealId}/${
     file.round
   }/${file.kind.toLowerCase()}/${randomUUID()}`;
+  const sizeMismatch = async () => {
+    const reason = 'The uploaded file did not match its declared size.';
+    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
+    await discardFailedUpload(bucket, file, heldKey);
+    throw throwBadRequestError(reason);
+  };
+  // Refused before copying, so an upload larger than declared is never copied at the server's cost.
+  if (uploaded.size !== null && uploaded.size !== file.size) return sizeMismatch();
   try {
     await copyObject({
       client: getS3Client(),
       bucket,
       sourceKey: file.s3Key,
       destKey: heldKey,
-      size: uploaded.size ?? file.size,
+      size: file.size,
     });
   } catch (error) {
     // Not a verdict on the file: the bucket could not be read. Nothing is deleted.
@@ -446,12 +454,7 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
   // The copy is what gets measured. The uploader can no longer change it.
   const held = await headObject(bucket, heldKey);
   if (held.status === 'unknown') throw couldNotCheck();
-  if (held.status === 'absent' || held.size !== file.size) {
-    const reason = 'The uploaded file did not match its declared size.';
-    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
-    await discardFailedUpload(bucket, file, heldKey);
-    throw throwBadRequestError(reason);
-  }
+  if (held.status === 'absent' || held.size !== file.size) return sizeMismatch();
 
   if (file.kind !== 'Preview' && fileExtension(file.fileName) === 'zip') {
     const refusal = await zipRefusal(bucket, heldKey);
