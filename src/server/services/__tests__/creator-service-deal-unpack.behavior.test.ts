@@ -179,6 +179,7 @@ const {
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
   SERVICE_FINAL_SCAN_STALE_MS,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_UNPACK_STALE_MS,
   SERVICE_ZIP_MAX_ENTRIES,
   SERVICE_ZIP_MAX_ENTRY_BYTES,
@@ -300,7 +301,19 @@ async function final(dealId: number, fileName: string, content: Buffer) {
     size: content.byteLength,
   });
   s3.headObject.mockResolvedValue({ status: 'present', size: content.byteLength });
-  s3.send.mockResolvedValue(body(content.subarray(0, 64)));
+  // A file over one part is copied in parts (`copyObject`).
+  s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+    switch (command.constructor.name) {
+      case 'HeadObjectCommand':
+        return { ContentLength: content.byteLength, ETag: '"v1"' };
+      case 'CreateMultipartUploadCommand':
+        return { UploadId: 'up-1' };
+      case 'UploadPartCopyCommand':
+        return { CopyPartResult: { ETag: '"part"' } };
+      default:
+        return body(content.subarray(0, 64));
+    }
+  });
   await files.completeServiceDealUpload({ fileId, userId: SELLER });
   const row = await fileRow(fileId);
   expect(row.status).toBe('Ready');
@@ -4105,13 +4118,25 @@ describe('a video Final', () => {
     const dealId = await accepted();
     const fileId = await final(dealId, 'clip.mp4', CLIP);
     await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
-      constants.mediaUpload.maxVideoFileSize + 1,
+      SERVICE_FINAL_VIDEO_MAX_BYTES + 1,
       fileId,
     ]);
     serveClip();
     await unpack.unpackFinals({ probeVideo: probe.video });
     expect((await fileRow(fileId)).failReason).toMatch(/too large/);
     expect(s3.uploadImageBufferToStore).not.toHaveBeenCalled();
+  });
+
+  it('does not refuse a stored video at exactly the size cap', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'clip.mp4', CLIP);
+    await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
+      SERVICE_FINAL_VIDEO_MAX_BYTES,
+      fileId,
+    ]);
+    serveClip();
+    await unpack.unpackFinals({ probeVideo: probe.video });
+    expect((await fileRow(fileId)).failReason ?? '').not.toMatch(/too large/);
   });
 
   it('refuses, without retrying or copying, a video whose container cannot be read', async () => {

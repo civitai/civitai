@@ -221,6 +221,29 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 	}
 }
 
+// Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them on site (PR #11929).
+func TestReadMetaOnSiteSong(t *testing.T) {
+	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
+		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
+		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		if got := fallback.Reason(err); got != ReasonOnSite {
+			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
+		}
+	}
+	for _, meta := range []string{
+		`{"prompt": "a cat", "steps": 20}`,
+		`{"prompt": "a song", "workflow": "txt2img", "ecosystem": "SeedAudio"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SDXL"}`,
+		`{"prompt": "a song", "workflow": "txt2music"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,
+	} {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+			t.Errorf("%s: %v, want served", meta, err)
+		}
+	}
+}
+
 // ---- ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY) ----------------------------------------------------
 
 // With the comfy port on, `comfy` is read as imageMetaOutput's preprocess and comfyMetaSchema read it:

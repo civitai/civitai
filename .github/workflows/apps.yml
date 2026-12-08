@@ -574,3 +574,14 @@ jobs:
             -f "description=Batch verification crashed at step: $step. The next batch run re-verifies." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=App batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict step posted success on HEAD.
+      - name: Fail unless the posted verdict is success
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=App tests (main batch) not verified::the verdict posted on ${GITHUB_SHA:0:10} is ${STATE:-none (not posted)}"
+            exit 1
+          fi

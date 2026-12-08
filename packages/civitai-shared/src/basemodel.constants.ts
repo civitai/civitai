@@ -108,12 +108,16 @@ export type SupportOverride = {
 // Other Types (unchanged from v1)
 // -----------------------------------------------------------------------------
 
+/** A sentence with links in it: plain text, or text that links to `href`. */
+export type LicenseTextPart = string | { text: string; href: string };
+
 export type LicenseRecord = {
   id: number;
   name: string;
   url?: string;
   notice?: string;
   poweredBy?: string;
+  usageTerms?: LicenseTextPart[];
   // Set only when the licence obliges us to name the model in the product's own
   // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
   // several licences use for a liability disclaimer rather than an attribution.
@@ -159,6 +163,13 @@ export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 /** The upscaler used when none is picked: CivitaiOfficial's copy of Remacri, so it carries no creator fee. */
 export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
 export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
+
+/** RelayVSR x4 (CivitaiOfficial): the standalone image upscaler's default and Hi-res Fix's upscaler. */
+export const RELAYVSR_UPSCALER = { modelId: 3076433, versionId: 3506190 } as const;
+/** The orchestrator runs RelayVSR by this name, and only on its comfy engine. */
+export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
+/** The orchestrator refuses a RelayVSR source larger than this many pixels. */
+export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
 
 export const ECO = {
   // Root ecosystems - Image models
@@ -237,6 +248,7 @@ export const ECO = {
   Anima: 59,
   Grok: 61,
   HappyHorse: 52,
+  HappyWan: 104,
   // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
@@ -745,6 +757,13 @@ export const ecosystems: EcosystemRecord[] = [
     displayName: 'HappyHorse',
     familyId: 18,
     sortOrder: 130,
+  },
+  {
+    id: ECO.HappyWan,
+    key: 'HappyWan',
+    displayName: 'HappyWan',
+    familyId: 18,
+    sortOrder: 135,
   },
 
   // Krea AI Family (familyId: 20)
@@ -1348,6 +1367,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // HappyHorse - checkpoint only
   { ecosystemId: ECO.HappyHorse, supportType: 'generation', modelTypes: checkpointOnly },
+  { ecosystemId: ECO.HappyWan, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Flux.3 - checkpoint only (FLUX 3 Image, BFL via FAL, closed weights)
   { ecosystemId: ECO.Flux3, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1931,6 +1951,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.HappyWan,
+    defaults: {
+      model: { id: 3507254 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.Other,
     defaults: {
       model: { id: DEFAULT_UPSCALER.versionId },
@@ -2471,6 +2498,7 @@ export const BM = {
   Ernie: 83,
   AceAudio: 84,
   HappyHorse: 85,
+  HappyWan: 124,
   Lens: 88,
   Krea2: 89,
   MAI: 90,
@@ -2538,6 +2566,15 @@ export const supportOverrides: SupportOverride[] = [
 // =============================================================================
 // Licenses (unchanged from v1)
 // =============================================================================
+
+// Relative hrefs so each domain links its own ToS; `#tos-bria-fibo` is added by rehypeTosSectionIds, not the file.
+export const fiboUsageTerms: LicenseTextPart[] = [
+  'Using FIBO 2.0 means you agree to the ',
+  { text: 'FIBO 2.0 Platform License', href: '/content/licenses/fibo-2-platform-license' },
+  ' and ',
+  { text: 'Section 8.10 of our Terms', href: '/content/tos#tos-bria-fibo' },
+  '.',
+];
 
 export const licenses: LicenseRecord[] = [
   {
@@ -2940,6 +2977,7 @@ export const licenses: LicenseRecord[] = [
     name: 'FIBO 2.0 Platform License',
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
     poweredBy: 'Powered by Bria AI',
+    usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
 ];
@@ -3314,6 +3352,17 @@ export const baseModelRecords: BaseModelRecord[] = [
       "Alibaba's video generation model with synchronized audio, supporting text-to-video and image-to-video",
     type: 'video',
     ecosystemId: ECO.HappyHorse,
+    licenseId: 27,
+  },
+
+  // HappyWan
+  {
+    id: BM.HappyWan,
+    name: 'HappyWan',
+    description:
+      "Alibaba's video generation model with native audio: text, first/last frame and multi-reference to video, plus video editing and extension",
+    type: 'video',
+    ecosystemId: ECO.HappyWan,
     licenseId: 27,
   },
 

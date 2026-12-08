@@ -1,6 +1,5 @@
-import { Alert, Loader, Paper, SegmentedControl, Switch, Text } from '@mantine/core';
+import { Alert, Loader, Paper, SegmentedControl, Text } from '@mantine/core';
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
 import {
@@ -12,15 +11,13 @@ import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { slotPlan } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import { Stat } from '~/components/Events/ScoredEvent/roster/RosterStat';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
-import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { RouterOutput } from '~/types/router';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-import { TREE_FARM_EVENT, TREE_FARM_FALLBACK_NAME } from './tree-farm.types';
+import { TREE_FARM_FALLBACK_NAME } from './tree-farm.types';
 
 type CheerItem = RouterOutput['treeFarm']['getRoster']['items'][number];
 type CheerSort = 'owned' | 'ornaments' | 'trees';
@@ -49,31 +46,6 @@ export function useSetCheerOptIn() {
     },
     onError: (error) => showErrorNotification({ title: 'Could not save', error }),
   });
-}
-
-function CheerOptIn() {
-  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery();
-  const { mutate, isPending } = useSetCheerOptIn();
-  return (
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="flex flex-col gap-1">
-        <Switch
-          label="Show me on the Celebration board"
-          description="Your avatar, username, ornaments and counts. Off by default."
-          checked={status?.optedIn ?? false}
-          disabled={(!status && !isError) || isPending}
-          onChange={(e) => mutate({ optIn: e.currentTarget.checked })}
-          data-testid="cheer-opt-in"
-        />
-        {status?.optedIn && (
-          <Text size="xs" c="dimmed">
-            You&apos;re in. You&apos;ll appear shortly, once you own or have placed an ornament.
-          </Text>
-        )}
-      </div>
-      <ShowcaseHatButton event={TREE_FARM_EVENT} />
-    </div>
-  );
 }
 
 function openShelf(item: CheerItem) {
@@ -169,7 +141,7 @@ function CheerCard({
         style={{ background: `linear-gradient(90deg, ${COLOR}, ${GLOW})` }}
         aria-hidden
       />
-      <RankChip rank={item.rank} className="absolute right-3 top-5" />
+      <RankChip rank={item.rank} className="absolute right-3 top-5 z-10" />
       <div className="flex flex-col gap-3 p-3">
         {hero && item.showcase && (
           <HatArt url={item.showcase.url} color={GLOW} width={256} className="!aspect-[5/4]" />
@@ -179,35 +151,6 @@ function CheerCard({
         <Shelf item={item} />
       </div>
     </Paper>
-  );
-}
-
-export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
-  const currentUser = useCurrentUser();
-  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
-    enabled: !!currentUser,
-  });
-
-  return (
-    <div className="flex flex-col gap-4 @container">
-      {header}
-      <div className="flex flex-col gap-1">
-        <h1 className="m-0 text-3xl font-extrabold">Celebration board</h1>
-        <Text c="dimmed">Players who chose to show their ornaments.</Text>
-      </div>
-      {currentUser && <CheerOptIn />}
-      {currentUser && !status && !isError ? (
-        <EventLeaderboardSkeleton podiumHeight={320} restHeight={200} testId="cheer" />
-      ) : status?.optedIn ? (
-        <CheerList />
-      ) : (
-        <Alert color="gray" data-testid="cheer-locked">
-          {currentUser
-            ? 'Turn on \u201cShow me on the Celebration board\u201d to see everyone who joined in.'
-            : 'Sign in and turn on \u201cShow me on the Celebration board\u201d to see everyone who joined in.'}
-        </Alert>
-      )}
-    </div>
   );
 }
 

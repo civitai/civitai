@@ -12,6 +12,7 @@ import {
   imageModerateInput,
   imageTagModerateInput,
   relabelBuildBatchInput,
+  v3LabHashPurgeInput,
 } from '@civitai/moderation';
 import { hqTaskFromUrl } from '@civitai/shared/clickup-url';
 import {
@@ -35,6 +36,7 @@ import { dbRead, dbWrite } from '../db';
 import { triageFeedback } from '../feedback.service';
 import { getModeratorDb } from '../moderator-db';
 import { relabelBuildBatchAction } from '../relabel-batch-build';
+import { labDb, purgeExpiredUploadHashes } from '../v3-lab/runs';
 import { heldRemovalMessage, type HeldRemoval } from '../removal-hold';
 import { withheldRefusal } from '../retracted-media';
 import { moderateImageTags } from '../image-tags.service';
@@ -283,6 +285,12 @@ const caseTickAction: ModAction<z.infer<typeof caseTickInput>> = {
   handler: () => caseTick(defaultCaseTickDeps(dbWrite)),
 };
 
+/** Backs the main app's daily `v3-lab-hash-purge` job. A scheduled caller, no acting moderator. */
+const v3LabHashPurge: ModAction<z.infer<typeof v3LabHashPurgeInput>> = {
+  schema: v3LabHashPurgeInput,
+  handler: async () => ({ cleared: await purgeExpiredUploadHashes(labDb()) }),
+};
+
 export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.imageModerate]: imageModerate,
   [MOD_ACTION.abuseReport]: abuseReport,
@@ -296,4 +304,5 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.caseTick]: caseTickAction,
   [MOD_ACTION.blocklistAdd]: blocklistAdd,
   [MOD_ACTION.blocklistRemove]: blocklistRemove,
+  [MOD_ACTION.v3LabHashPurge]: v3LabHashPurge,
 };

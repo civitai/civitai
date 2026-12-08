@@ -14,17 +14,17 @@ import {
   type FeedGoShadowConfig,
 } from '~/server/trpc/feed-go-shadow';
 
-const SHADOW_URL = 'http://feed-go.test:9090/internal/shadow/image.getImagesAsPostsInfinite';
-const PROBE_URL = 'http://feed-go.test:9090/internal/probe/image.getImagesAsPostsInfinite';
 const PROBE_INF_URL = 'http://feed-go.test:9090/internal/probe/image.getInfinite';
 const PROBE_MODELS_URL = 'http://feed-go.test:9090/internal/probe/model.getAll';
+// The default route here is model.getAll: image.getImagesAsPostsInfinite, the default before, is
+// neither mirrored nor probed (its Node implementation is deleted).
+const PROBE_URL = PROBE_MODELS_URL;
 const PROBE_V1_IMAGES_URL = 'http://feed-go.test:9090/internal/probe/api/v1/images';
 const INPUT = '{"json":{"modelVersionId":9,"limit":20}}';
 const STARTED_AT = 1_763_200_000_123.25;
 
 function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig {
   return {
-    url: SHADOW_URL,
     v1ImagesUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/images',
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
     modelGetAllUrl: 'http://feed-go.test:9090/internal/shadow/model.getAll',
@@ -35,7 +35,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     timeoutMs: 500,
     maxInFlight: 4,
     maxPerSecond: 1000,
-    probeUrl: PROBE_URL,
     probeInfiniteUrl: PROBE_INF_URL,
     probeModelGetAllUrl: PROBE_MODELS_URL,
     probeRate: 1,
@@ -47,7 +46,7 @@ function request(overrides: Record<string, unknown> = {}) {
   return {
     method: 'GET',
     headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t; theme=dark' },
-    query: { trpc: 'image.getImagesAsPostsInfinite', input: INPUT },
+    query: { trpc: 'model.getAll', input: INPUT },
     ...overrides,
   } as {
     method?: string;
@@ -74,10 +73,10 @@ function harness(
   );
   const shadow = createFeedGoShadow({
     config: config(opts.config),
-    enabled: () => opts.shadow ?? true,
     enabledV1Images: () => true,
     enabledInfinite: () => true,
-    enabledModelGetAll: () => true,
+    // The default route's shadow flag.
+    enabledModelGetAll: () => opts.shadow ?? true,
     enabledModelAssociated: () => true,
     enabledProbe: () => opts.probe ?? true,
     random: opts.random ?? (() => 0),
@@ -148,7 +147,10 @@ describe('the Go-first probe', () => {
 
   it.each([
     ['the shadow sampler off (flag)', { shadow: false }],
-    ['the shadow sampler off (no URL)', { config: { url: undefined, probeUrl: undefined } }],
+    [
+      'the shadow sampler off (no URL)',
+      { config: { modelGetAllUrl: undefined, probeModelGetAllUrl: undefined } },
+    ],
     ['the shadow sampler off (rate 0)', { config: { rate: 0 } }],
   ])('never probes with %s', async (_name, opts) => {
     const h = harness(opts as Parameters<typeof harness>[0]);
@@ -161,7 +163,7 @@ describe('the Go-first probe', () => {
   it.each([
     ['the probe flag off', { probe: false }],
     ['probe rate 0', { config: { probeRate: 0 } }],
-    ['no probe URL', { config: { probeUrl: undefined } }],
+    ['no probe URL', { config: { probeModelGetAllUrl: undefined } }],
   ])('%s: the shadow comparison still runs, the probe does not', async (_name, opts) => {
     const h = harness(opts as Parameters<typeof harness>[0]);
     expect(serve(h)).toBeDefined();

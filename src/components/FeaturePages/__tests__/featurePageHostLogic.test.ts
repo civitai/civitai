@@ -34,6 +34,7 @@ function setup(
     retractComment: vi.fn(async () => ({ comment: 'urn:data.civitai.com:c1' })),
     reportComment: vi.fn(async () => ({ comment: 'urn:data.civitai.com:c1' })),
     navigate: vi.fn(),
+    onHeight: vi.fn(),
   };
   const host = createFeaturePageHost(deps);
   // The component sends fp-init as it mounts.
@@ -172,6 +173,30 @@ describe('feature page host messages', () => {
     const { frame, send } = setup({ viewerAuthor: author });
     send({ type: 'fp-ready' });
     expect(frame.postMessage.mock.calls[0][0].payload.viewer).toEqual({ author });
+  });
+});
+
+describe('feature page frame height', () => {
+  it('sizes the iframe to the height its frame posts, rounded up', () => {
+    const { deps, send } = setup();
+    send({ type: 'fp-height', payload: { height: 2412.4 } });
+    expect(deps.onHeight).toHaveBeenCalledWith(2413);
+  });
+
+  it('ignores a height from another window or origin, or one that is not a positive number', () => {
+    const { deps, send } = setup();
+    send({ type: 'fp-height', payload: { height: 900 } }, { source: {} });
+    send({ type: 'fp-height', payload: { height: 900 } }, { origin: 'https://civitai.com' });
+    for (const height of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, '900', null])
+      send({ type: 'fp-height', payload: { height } });
+    send({ type: 'fp-height' });
+    expect(deps.onHeight).not.toHaveBeenCalled();
+  });
+
+  it('caps the height, so a frame cannot make the page endless', () => {
+    const { deps, send } = setup();
+    send({ type: 'fp-height', payload: { height: 5e9 } });
+    expect(deps.onHeight).toHaveBeenCalledWith(100_000);
   });
 });
 

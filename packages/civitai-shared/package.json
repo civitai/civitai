@@ -69,6 +69,7 @@
     "./csam-report-listing": "./src/csam-report-listing.ts",
     "./csam-report-listing-harness": "./src/csam-report-listing-harness.ts",
     "./minor-review-activity": "./src/minor-review-activity.ts",
+    "./minor-ruling-tags": "./src/minor-ruling-tags.ts",
     "./held-url": "./src/held-url.ts",
     "./retracted-media": "./src/retracted-media.ts",
     "./account-action-texts": "./src/account-action-texts.ts",
@@ -79,6 +80,7 @@
     "./report-reward": "./src/report-reward.ts",
     "./new-order-levels": "./src/new-order-levels.ts",
     "./new-order": "./src/new-order.ts",
+    "./nsfw-axes": "./src/nsfw-axes.ts",
     "./new-order-config": "./src/new-order-config.ts",
     "./knights-shop": "./src/knights-shop.ts",
     "./sensitive-block-scopes": "./src/sensitive-block-scopes.ts",
@@ -92,7 +94,9 @@
     "./confusable-fold": "./src/confusable-fold.ts",
     "./username-lookalike": "./src/username-lookalike.ts",
     "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
-    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts"
+    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts",
+    "./safe-fetch": "./src/safe-fetch.ts",
+    "./ssrf-hostname": "./src/ssrf-hostname.ts"
   },
   "scripts": {
     "test": "vitest run",

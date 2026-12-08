@@ -387,7 +387,7 @@ const featureFlags = createFeatureFlags({
   // Serialize-perf: LAZY per-post image load on `image.getImagesAsPostsInfinite` (the #2
   // producer of oversized/event-loop-freezing tRPC responses). Model galleries carry
   // multi-image showcase posts (17% have >12 images; p90/p99 ≈ 20). When ON the server
-  // returns only the first `GALLERY_POST_IMAGE_SLICE` (6) images per post PLUS the true
+  // (the Go feed service, `GalleryPostImageSlice`) returns only the first 6 images per post PLUS the true
   // `imageCount`; the card carousel lazy-loads the remainder on approach via
   // `trpc.image.getInfinite({ postId })`. So the gallery is NOT truncated — only the initial
   // payload shrinks (a large cut on the heavy tail). OFF = byte-identical to today (all
@@ -631,6 +631,7 @@ const featureFlags = createFeatureFlags({
   // bar, and the images feed's ?similarTo=. Checked on top of `imageSearch` / `feedSearch`, so its
   // rollout is its own. Mods until the Flipt flag exists; once it does, keep mods in its rule.
   moreLikeThis: { availability: ['mod'], fliptKey: 'more-like-this' },
+  similarImagesHoverPreview: { availability: [], fliptKey: 'similar-images-hover-preview' },
   // "More like this" steering: Prefer a tag within the closest matches. Checked on top of `moreLikeThis`.
   moreLikeThisSteer: { availability: ['mod'], fliptKey: 'more-like-this-steer' },
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`

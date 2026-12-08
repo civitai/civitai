@@ -5,9 +5,10 @@ the client, `ctx.features.music` on the server). With the flag off, songs are no
 surfaces below change anything.
 
 Without the flag a viewer gets no song from a generic image read either, except their own (moderators
-see them all): the image feeds (every feed route loads its rows through `getAllImagesUncaptured`, so
-`image.getInfinite`, `image.getImagesAsPostsInfinite`, `/api/v1/images`, collection, profile and model
-galleries), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
+see them all): the image feeds (every feed route the app computes loads its rows through
+`getAllImagesUncaptured`, so `image.getInfinite`, `/api/v1/images`, collection, profile and model
+galleries; `image.getImagesAsPostsInfinite` is computed by the Go feed service, which applies the same
+clause, `CanSeeSongs` in `apps/feed-go/internal/feed/query.go`), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
 detail, contest details, and a song's comment section and reactions, read or written), entity and
 collection covers, post image lists (`getImagesForPosts`) and model-version showcases. The clause is `songsHiddenSql` (`song-visibility-sql.ts`).
 `assertImageVisibleToViewer` applies it unless the caller passes the viewer's flag (`music`). The shared

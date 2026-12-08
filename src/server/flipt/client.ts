@@ -258,6 +258,12 @@ export enum FLIPT_FEATURE_FLAGS {
   IMAGE_INDEX_FEED = 'image-index-feed',
   // Takedown CDN sync: the `cdn-access-sync` and `cdn-access-reconcile` jobs. Ships dark.
   CDN_ACCESS_SYNC = 'cdn-access-sync',
+  // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
+  // deletes are still recorded and retracted once it is on.
+  CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
+  // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
+  // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
+  ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
   // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
@@ -326,27 +332,27 @@ export enum FLIPT_FEATURE_FLAGS {
   // boolean, read at most once per 5s per process. A no-op unless TRPC_FAST_SUPERJSON_SHARED_REFS
   // is on too (the fast walk would bail on the shared users). See `feed-shared-users.ts`.
   IMAGE_FEED_SHARED_USERS = 'image-feed-shared-users',
-  // Mirrors a sampled fraction of image.getImagesAsPostsInfinite requests (input, the headers the
-  // answer depends on, Node's response) to the feed-go shadow comparator, after the response is
-  // written. DEFAULT-OFF. Global boolean, read at most once per 5s per process; also needs
-  // FEED_GO_SHADOW_URL and FEED_GO_SHADOW_SAMPLE_RATE > 0. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored image.getImagesAsPostsInfinite, whose Node implementation is deleted (the Go
+  // feed service computes it; the procedure forwards there). Declared only because ports/manifest.json
+  // still names it as that port's shadow flag (status `ramp` requires one); the sign-off edit that
+  // moves the port to `go-only` removes this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW = 'feed-go-shadow',
   // The same mirror for the public REST `GET /api/v1/images` (the query string, the headers, Node's
   // JSON body), to feed-go's `/internal/shadow/api/v1/images`. Its own flag so the REST route is
   // enabled separately from the gallery procedure. DEFAULT-OFF. Global boolean, read at most once
   // per 5s per process; shares FEED_GO_SHADOW_URL and the rate / in-flight / per-second knobs with
-  // FEED_GO_SHADOW. See `src/server/trpc/feed-go-shadow.ts`.
+  // the other mirrored routes. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_IMAGES = 'feed-go-shadow-v1-images',
   // Mirror sampled `image.getInfinite` requests (raw input, the headers the answer depends on,
   // Node's superjson envelope) to feed-go's `/internal/shadow/image.getInfinite`. Its own flag so
   // this procedure is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the
-  // in-flight cap with FEED_GO_SHADOW, with its own per-second bucket. Default OFF.
+  // in-flight cap with the other mirrored routes, with its own per-second bucket. Default OFF.
   // See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
   // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
   // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
-  // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
+  // the other mirrored routes, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
   // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
   // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
@@ -401,12 +407,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Mirror sampled `model.getAssociatedResourcesCardData` requests (raw input, the headers the answer
   // depends on, Node's superjson envelope) to feed-go's
   // `/internal/shadow/model.getAssociatedResourcesCardData`. Its own flag; shares FEED_GO_SHADOW_URL,
-  // the sample rate and the in-flight cap with FEED_GO_SHADOW, with its own per-second bucket.
+  // the sample rate and the in-flight cap with the other mirrored routes, with its own per-second bucket.
   // Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_ASSOCIATED = 'feed-go-shadow-model-associated',
   // The Go-first cache-presence probe: for a request the feed-go shadow sampler sampled, a POST at
   // the START of the request (before the handler fills the caches) to feed-go's
-  // `/internal/probe/image.getImagesAsPostsInfinite`, which records the serve-time cache misses a
+  // `/internal/probe/<procedure>` (image.getInfinite, model.getAll; GET /api/v1/images at its own
+  // rate), which records the serve-time cache misses a
   // Go-first serve would meet. DEFAULT-OFF. Global boolean, read at most once per 5s per process;
   // also needs FEED_GO_SHADOW_URL and FEED_GO_GOFIRST_PROBE_SAMPLE_RATE > 0 (a fraction of the shadow
   // samples). See `src/server/trpc/feed-go-shadow.ts`.
@@ -420,7 +427,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // The same mirror for the public REST `GET /api/v1/models` and `GET /api/v1/models/[id]`, to
   // feed-go's `/internal/shadow/api/v1/models` and `/internal/shadow/api/v1/models/id`. One flag for
   // both routes. DEFAULT-OFF. Global boolean, read at most once per 5s per process; shares
-  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with FEED_GO_SHADOW, with a per-second bucket
+  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with the other mirrored routes, with a per-second bucket
   // per route. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_MODELS = 'feed-go-shadow-v1-models',
   // NO READER: mirrored `POST /api/search/*`, whose Node implementation is deleted (the Go feed
@@ -662,6 +669,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `log` | `enforce`; any other answer, a missing flag or an error included, is off.
   // Read by bearer-scope-tighten.ts.
   BEARER_SCOPE_TIGHTEN = 'bearer-scope-tighten',
+  // Variant: `off` | `enforce`; any other answer (`log`, a disabled or missing flag, an
+  // uninitialized client, an error) is log-only: counted and logged, never refused. Read by
+  // src/server/trpc/caller-rate-limit.ts. Turning it off takes the `off` variant, not disabling.
+  TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
   // Variant: `off` | `log`; any other answer, a missing flag included, enforces. Read by
