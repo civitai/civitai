@@ -14,8 +14,8 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
 /**
  * A landing page's Featured hero. At `md` and up: fixed fifth-width columns (so a tile is the same
  * size on every page), the first item as a big tile beside the rest, two per column (a 3x2 grid at
- * 7); with an odd count the first small tile is as tall as the hero. Below `md`: one hero tile plus a
- * thumbnail strip of every item, auto-advancing until touched.
+ * 7); with an odd number of small tiles the first one is as tall as the hero. Below `md`: one hero
+ * tile plus a thumbnail strip of every item, auto-advancing until touched, hovered or focused.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
  * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.

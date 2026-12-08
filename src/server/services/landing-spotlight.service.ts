@@ -58,7 +58,7 @@ const SURFACE_ENTITY: Record<Surface, EntityType> = {
 };
 const MODEL_ONLY_FIELDS = ['modelVersionId', 'coverImageId', 'articleId', 'isLaunch'] as const;
 
-// Every domain a reader can be keyed under, and `none` for an unknown host, as the Hot key spells it.
+// Every domain a reader can be keyed under, and `none` for an unknown host (`getLandingHot`'s key does the same).
 const SPOTLIGHT_DOMAINS = [...colorDomainNames, 'none'] as const;
 
 const spotlightCacheKey = (surface: Surface, domain: ColorDomain | 'none') =>
@@ -235,7 +235,11 @@ function coverSkipReason(coverImage: CoverImage | null, now: Date): string | nul
   return null;
 }
 
-/** Why a row would not show in the hero right now, or null. Stricter than the write checks, so a row that passed on write can still be skipped. */
+/**
+ * Why a row would not show in the hero right now, or null. For a Models row it is stricter than the
+ * write checks (cover since hidden, cover post not yet published), so a row that passed on write can
+ * still be skipped.
+ */
 export function spotlightSkipReason(row: SpotlightRow, now = new Date()): string | null {
   const { article } = row;
   if (row.entityType !== SURFACE_ENTITY[row.surface])
