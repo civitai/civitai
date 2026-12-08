@@ -501,6 +501,29 @@ describe('a scan or editor save', () => {
     expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
   });
 
+  it.each([
+    ['rates an article without a content image a kept delete hid', '{"keptHide": "h1"}', 'Scanned'],
+    ['still blocks on a blocked content image without the marker', '{}', 'Blocked'],
+  ])('%s', async (_name, metadata, ingestion) => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '${metadata}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], nsfwLevel: 1, ingestion: 'Pending' });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion });
+  });
+
+  it('waits on an unscanned image that carries the marker', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata)
+      VALUES (${KEPT_HIDDEN}, 0, 'Pending', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], nsfwLevel: 1, ingestion: 'Pending' });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ ingestion: 'Pending' });
+  });
+
   it('still counts a cover blocked without a kept delete', async () => {
     await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor")
       VALUES (${COVER}, 32, 'Blocked', 'moderated')`);
