@@ -5,6 +5,7 @@ import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { SpotlightEditor } from '~/components/Moderation/Spotlight/SpotlightEditor';
 import type { SpotlightRow } from '~/components/Moderation/Spotlight/spotlight.api';
+import { SPOTLIGHT_RESOLVE_DEBOUNCE_MS } from '~/components/Moderation/Spotlight/useSpotlightLink';
 import type { ResolvedSpotlight } from '~/server/schema/landing-spotlight.schema';
 
 const row = (id: number, extra: Partial<SpotlightRow> = {}): SpotlightRow => ({
@@ -180,17 +181,20 @@ describe('SpotlightEditor', () => {
 
   test('filling the title from the link settles: no update loop', async () => {
     const errors = vi.spyOn(console, 'error');
-    await renderWithDialogs();
-    await page.getByRole('button', { name: 'Add' }).click();
-    await linkInput().fill('https://civitai.com/models/6');
-    await expect.element(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Model 6');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      await renderWithDialogs();
+      await page.getByRole('button', { name: 'Add' }).click();
+      await linkInput().fill('https://civitai.com/models/6');
+      await expect.element(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Model 6');
+      await new Promise((resolve) => setTimeout(resolve, 300));
 
-    const loops = errors.mock.calls.filter((args) =>
-      args.some((arg) => String(arg).includes('Maximum update depth'))
-    );
-    errors.mockRestore();
-    expect(loops).toHaveLength(0);
+      const loops = errors.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('Maximum update depth'))
+      );
+      expect(loops).toHaveLength(0);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   test('an older link answering after a newer one does not replace it', async () => {
@@ -220,6 +224,11 @@ describe('SpotlightEditor', () => {
     await page.getByRole('button', { name: 'Edit' }).click();
 
     await expect.element(linkInput()).toHaveValue('https://civitai.com/models/6?modelVersionId=77');
+    // Checked once the form is open, well inside the debounce: the open link is not left to it.
+    const opened = performance.now();
+    const resolved = () => fetchMock.mock.calls.some(([url]) => String(url).includes('/resolve?'));
+    await vi.waitFor(() => expect(resolved()).toBe(true), { interval: 5 });
+    expect(performance.now() - opened).toBeLessThan(SPOTLIGHT_RESOLVE_DEBOUNCE_MS / 2);
     await expect
       .element(page.getByRole('button', { name: 'Cover 60' }))
       .toHaveAttribute('aria-pressed', 'true');

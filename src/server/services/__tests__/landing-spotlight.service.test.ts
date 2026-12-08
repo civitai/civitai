@@ -24,6 +24,7 @@ import {
   listSpotlights,
   reorderSpotlights,
   resolveSpotlight,
+  spotlightCsamReview,
   updateSpotlight,
 } from '~/server/services/landing-spotlight.service';
 import { isSessionCaller } from '~/server/utils/moderator-endpoint';
@@ -114,6 +115,17 @@ const SCHEMA = `
   ${serverCopyTablesSql};
   ${postModelTablesSql};
   ${WITHHELD_RULE_TABLES_SQL}
+  -- What the version showcase's community read (getVersionShowcases) joins besides the above.
+  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS settings jsonb,
+    ADD COLUMN IF NOT EXISTS "bannedAt" timestamp(3), ADD COLUMN IF NOT EXISTS "deletedAt" timestamp(3);
+  ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS "gallerySettings" jsonb,
+    ADD COLUMN IF NOT EXISTS "sfwOnly" bool NOT NULL DEFAULT false;
+  ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS name text, ADD COLUMN IF NOT EXISTS meta jsonb,
+    ADD COLUMN IF NOT EXISTS "hideMeta" bool NOT NULL DEFAULT false;
+  ALTER TABLE "TagsOnImageDetails" ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'WD14';
+  CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
+  CREATE TABLE "CreatorGalleryHiddenUser" ("creatorId" int, "userId" int);
+  CREATE TABLE IF NOT EXISTS "ImageResourceNew" ("imageId" int NOT NULL, "modelVersionId" int NOT NULL);
   ${MIGRATION}
 `;
 
@@ -712,6 +724,14 @@ describe('the Music surface', () => {
   });
 });
 
+describe("the editor's CSAM grant", () => {
+  it("is the caller's csamReports flag, and nothing else grants it", () => {
+    expect(spotlightCsamReview({ csamReports: true })).toEqual({ csamReview: true });
+    expect(spotlightCsamReview({ csamReports: false })).toEqual({ csamReview: false });
+    expect(spotlightCsamReview({ isModerator: true } as never)).toEqual({ csamReview: false });
+  });
+});
+
 describe('resolving a pasted link', () => {
   const resolve = (
     surface: 'Models' | 'Music',
@@ -734,6 +754,7 @@ describe('resolving a pasted link', () => {
       `https://civitai.green/models/${id}/some-slug`,
       `civitai.red/models/${id}/`,
       `/models/${id}`,
+      `models/${id}/some-slug/reviews`,
     ])
       expect(await resolve('Models', url)).toMatchObject({
         kind: 'model',
@@ -780,7 +801,15 @@ describe('resolving a pasted link', () => {
     await expect(resolve('Music', '/articles/901', { target: 'article' })).rejects.toThrow(
       /no article/
     );
-    for (const garbage of ['hello', 'https://example.com/models/1', '/models/abc', '/models/'])
+    for (const garbage of [
+      'hello',
+      'https://example.com/models/1',
+      'https://civitai.example/models/1',
+      'https://image.civitai.com/models/1',
+      '/models/abc',
+      '/models/',
+      '/models/2147483648',
+    ])
       await expect(resolve('Models', garbage)).rejects.toThrow(/model link/);
   });
 
@@ -805,6 +834,42 @@ describe('resolving a pasted link', () => {
     const resolved = await resolve('Models', `/models/${restricted.entityId}`);
     expect(resolved).toMatchObject({ eligible: false, reasons: [row.skipReason] });
     expect(row.skipReason).toBe('model is restricted');
+  });
+
+  it('gives the reason a write refuses an unpublished or non-public article', async () => {
+    const model = await seedModel();
+    await sql(`INSERT INTO "Article" (id, title, status) VALUES (902, 'Draft', 'Draft')`);
+    await sql(`INSERT INTO "Article" (id, title, availability) VALUES (903, 'Private', 'Private')`);
+
+    for (const articleId of [902, 903]) {
+      const resolved = await resolve('Models', `/articles/${articleId}`, { target: 'article' });
+      const written = await refusal(
+        createSpotlight(
+          { surface: 'Models', title: 'T', ...model, articleId, createdById: MOD },
+          { db }
+        )
+      );
+      expect(written).not.toBeNull();
+      expect(resolved).toMatchObject({ kind: 'article', eligible: false, reasons: [written] });
+    }
+  });
+
+  it('is a 404 for a model, song or article that does not exist', async () => {
+    for (const [surface, url, target] of [
+      ['Models', '/models/999999', 'entity'],
+      ['Music', '/images/999999', 'entity'],
+      ['Models', '/articles/999999', 'article'],
+    ] as const)
+      await expect(resolve(surface, url, { target })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('says so when no image on the model can be its cover', async () => {
+    const model = await seedModel({ nsfwLevel: R });
+    expect(await resolve('Models', `/models/${model.entityId}`)).toMatchObject({
+      eligible: false,
+      reasons: ['no image on this model passes the cover rule'],
+      coverCandidates: [],
+    });
   });
 
   it('refuses a version of another model as the write does', async () => {
@@ -846,6 +911,15 @@ describe('resolving a pasted link', () => {
   it('offers as covers only images the write accepts, withholding a CSAM-listed one without the grant', async () => {
     const model = await seedModel();
     const id = model.entityId;
+    // Community images on the model's version, by another creator, each on its own public post.
+    const showcase: [number, string, string, boolean][] = [
+      // [image, site, source, removed]
+      [id + 200, 'com', 'Community', false],
+      [id + 201, 'com', 'Community', true],
+      [id + 202, 'red', 'Community', false],
+      [id + 203, 'com', 'Owner', false],
+      [id + 204, 'com', 'Community', false],
+    ];
     await sql(`
       INSERT INTO "Post" (id, "userId", "publishedAt", "modelVersionId") VALUES
         (${id + 1000}, ${OFFICIAL}, NULL, ${id}),
@@ -857,8 +931,20 @@ describe('resolving a pasted link', () => {
         (${id + 103}, 'draft-post', ${PG}, ${OFFICIAL}, ${id + 1000}, NULL),
         (${id + 104}, 'someone-else', ${PG}, ${OTHER_USER}, ${id + 2000}, NULL),
         (${id + 105}, 'csam-listed', ${PG}, ${OFFICIAL}, ${id}, NULL);
-      INSERT INTO "CsamReport" ("userId", details, images)
-        VALUES (${OTHER_USER}, '{}', jsonb_build_array(jsonb_build_object('id', ${id + 105})));
+      ${showcase
+        .map(
+          ([image, site, source, removed]) => `
+        INSERT INTO "Post" (id, "userId", "publishedAt", "modelVersionId")
+          VALUES (${image}, ${OTHER_USER}, now() - interval '1 day', ${id});
+        INSERT INTO "Image" (id, url, "nsfwLevel", "userId", "postId")
+          VALUES (${image}, 'showcase-${image}', ${PG}, ${OTHER_USER}, ${image});
+        INSERT INTO "ModelVersionShowcaseItem" ("modelVersionId", site, "imageId", source, removed, "addedById")
+          VALUES (${id}, '${site}', ${image}, '${source}', ${removed}, ${OFFICIAL});`
+        )
+        .join('')}
+      INSERT INTO "CsamReport" ("userId", details, images) VALUES
+        (${OTHER_USER}, '{}', jsonb_build_array(jsonb_build_object('id', ${id + 105}))),
+        (${OTHER_USER}, '{}', jsonb_build_array(jsonb_build_object('id', ${id + 204})));
     `);
     const candidates = async (csamReview: boolean) => {
       const resolved = await resolve('Models', `/models/${id}`, { csamReview });
@@ -866,10 +952,10 @@ describe('resolving a pasted link', () => {
       return resolved.coverCandidates.map((cover) => cover.id).sort((a, b) => a - b);
     };
 
-    expect(await candidates(false)).toEqual([id, id + 100]);
-    expect(await candidates(true)).toEqual([id, id + 100, id + 105]);
+    expect(await candidates(false)).toEqual([id, id + 100, id + 200]);
+    expect(await candidates(true)).toEqual([id, id + 100, id + 105, id + 200, id + 204]);
     // Every offered cover is one the write takes; every image left out is one it refuses.
-    for (const coverImageId of [id, id + 100, id + 105])
+    for (const coverImageId of [id, id + 100, id + 105, id + 200, id + 204])
       expect(
         await refusal(
           createSpotlight(
@@ -878,7 +964,15 @@ describe('resolving a pasted link', () => {
           )
         )
       ).toBeNull();
-    for (const coverImageId of [id + 101, id + 102, id + 103, id + 104])
+    for (const coverImageId of [
+      id + 101,
+      id + 102,
+      id + 103,
+      id + 104,
+      id + 201,
+      id + 202,
+      id + 203,
+    ])
       expect(
         await refusal(
           createSpotlight(

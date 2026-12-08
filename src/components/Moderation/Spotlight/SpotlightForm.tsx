@@ -36,6 +36,10 @@ const LINK_PLACEHOLDER: Record<SpotlightSurface, string> = {
   Music: 'https://civitai.com/images/<id>',
 };
 
+type ResolvedEntityLink = Exclude<ResolvedSpotlight, { kind: 'article' }>;
+const isResolvedEntity = (result: ResolvedSpotlight): result is ResolvedEntityLink =>
+  result.kind !== 'article';
+
 export function SpotlightForm({ surface, row, submitLabel, onSubmit, onCancel }: Props) {
   const form = useForm({
     schema: spotlightFormSchema,
@@ -48,19 +52,8 @@ export function SpotlightForm({ surface, row, submitLabel, onSubmit, onCancel }:
   const [url, articleUrl, title] = form.watch(['url', 'articleUrl', 'title']);
   const entity = useSpotlightLink(surface, url ?? '');
   const article = useSpotlightLink(surface, isModels ? articleUrl ?? '' : '', 'article');
-  const resolved = entity.result?.kind === 'article' ? null : entity.result;
+  const resolved = entity.result && isResolvedEntity(entity.result) ? entity.result : null;
   const candidates = resolved?.kind === 'model' ? resolved.coverCandidates : [];
-
-  // An edit re-checks the row's own links at once rather than after the debounce.
-  const { resolveNow: resolveEntity } = entity;
-  const { resolveNow: resolveArticle } = article;
-  useEffect(() => {
-    const initial = spotlightFormValues(surface, row);
-    if (initial.url) resolveEntity(initial.url);
-    if (isModels && initial.articleUrl) resolveArticle(initial.articleUrl);
-    // Only the values the form opened with.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // The title follows the linked entity's name until the moderator writes their own.
   const autoTitle = useRef<string | null>(null);

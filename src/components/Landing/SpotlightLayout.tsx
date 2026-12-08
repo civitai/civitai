@@ -12,11 +12,10 @@ type SpotlightLayoutItem = { id: number; title: string };
 const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) / 2), 5);
 
 /**
- * A landing page's Featured hero. At `md` and up: columns a fifth of the width whatever the count,
- * so a tile is the same size on every page: the first item as a big tile over two of them beside
- * the rest, two per column (a 3x2 grid at 7), the width past the last column left empty; with an
- * odd count the first small tile is as tall as the hero. Below `md`: one hero tile plus a thumbnail strip of every
- * item, auto-advancing until touched.
+ * A landing page's Featured hero. At `md` and up: fixed fifth-width columns (so a tile is the same
+ * size on every page), the first item as a big tile beside the rest, two per column (a 3x2 grid at
+ * 7); with an odd count the first small tile is as tall as the hero. Below `md`: one hero tile plus a
+ * thumbnail strip of every item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
  * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
@@ -60,9 +59,8 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
   return (
     <section aria-label="Featured" className="flex flex-col gap-5 max-md:gap-2.5">
       <div
+        // 80px = the four gap-5 gaps; keep in step with the gap.
         className="grid grid-cols-1 gap-5 md:[grid-template-columns:repeat(var(--spotlight-columns),calc((100%-80px)/5))]"
-        // Only the columns the tiles fill, each a fifth of the width (less the gaps), so a tile is
-        // the same size whatever the count and the grid fills in the same order.
         style={{ '--spotlight-columns': spotlightColumns(items.length) } as CSSProperties}
       >
         <div
@@ -78,7 +76,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           items.slice(1).map((item, index, rest) => (
             <div
               key={item.id}
-              // A grid, so the tile is laid out as a block and fills the cell even when it is an inline element (a link).
+              // grid, not block: an inline tile (a link) would not fill the cell.
               className={clsx(
                 'grid',
                 rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto'

@@ -1,6 +1,11 @@
 import * as z from 'zod';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityType } from '~/shared/utils/prisma/enums';
+import {
+  parseCivitaiArticleId,
+  parseCivitaiImageId,
+  parseCivitaiUrlSafe,
+} from '~/utils/civitai-url';
 
 export const SPOTLIGHT_TITLE_MAX = 80;
 export const SPOTLIGHT_HOOK_MAX = 160;
@@ -120,36 +125,27 @@ export type SpotlightLink =
   | { kind: 'song'; id: number }
   | { kind: 'article'; id: number };
 
-const MAX_INT4 = 2_147_483_647;
-const LINK_PATH = /^\/(models|images|articles)\/(\d+)(?:\/[^/]*)?\/?$/;
-const LINK_KIND = { models: 'model', images: 'song', articles: 'article' } as const;
-const toId = (text: string | null) => {
-  const id = text && /^\d+$/.test(text) ? Number(text) : NaN;
-  return id > 0 && id <= MAX_INT4 ? id : null;
-};
+/** A civitai link (any of the site's hosts, or a bare path) to what a spotlight row can feature, or null. */
+export function parseSpotlightUrl(
+  input: string,
+  opts?: { hosts?: string[] }
+): SpotlightLink | null {
+  const link = readSpotlightLink(input, opts);
+  // Ids are int4 columns: a larger one matches no row and would fail the lookup query.
+  const ids = link ? [link.id, link.kind === 'model' ? link.modelVersionId : null] : [];
+  return ids.every((id) => id == null || id <= MAX_INT4_ID) ? link : null;
+}
 
-/** A civitai link (any domain color, or a bare path) to what a spotlight row can feature, or null. */
-export function parseSpotlightUrl(input: string): SpotlightLink | null {
-  const text = input.trim();
-  const absolute = /^https?:\/\//i.test(text)
-    ? text
-    : text.startsWith('/')
-    ? null
-    : `https://${text}`;
-  let url: URL;
-  try {
-    url = new URL(absolute ?? text, 'https://civitai.com');
-  } catch {
-    return null;
-  }
-  if (absolute && !/(^|\.)civitai\.[a-z]+$/i.test(url.hostname) && url.hostname !== 'localhost')
-    return null;
-  const match = LINK_PATH.exec(url.pathname);
-  const id = toId(match?.[2] ?? null);
-  if (!match || !id) return null;
-  const kind = LINK_KIND[match[1] as keyof typeof LINK_KIND];
-  if (kind !== 'model') return { kind, id };
-  return { kind, id, modelVersionId: toId(url.searchParams.get('modelVersionId')) };
+const MAX_INT4_ID = 2_147_483_647;
+
+function readSpotlightLink(input: string, opts?: { hosts?: string[] }): SpotlightLink | null {
+  const ref = parseCivitaiUrlSafe(input, opts);
+  if (ref?.type === 'model')
+    return { kind: 'model', id: ref.modelId, modelVersionId: ref.modelVersionId ?? null };
+  const songId = parseCivitaiImageId(input, opts);
+  if (songId) return { kind: 'song', id: songId };
+  const articleId = parseCivitaiArticleId(input, opts);
+  return articleId ? { kind: 'article', id: articleId } : null;
 }
 
 /** The link a row's ids stand for, as `parseSpotlightUrl` reads it back. */

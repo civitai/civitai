@@ -77,7 +77,7 @@ export const spotlightFormSchema = z.object({
   url: z.string().trim().min(1, 'Paste a link.'),
   title,
   hook,
-  // Models only: a Music form has neither input, and the form drops a field with no input.
+  // Models only.
   articleUrl: z.string().trim().optional(),
   isLaunch: z.boolean().optional(),
 });

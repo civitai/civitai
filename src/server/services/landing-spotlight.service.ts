@@ -31,7 +31,7 @@ import { isDefined } from '~/utils/type-guards';
 import type { SessionCaller } from '~/server/utils/moderator-endpoint';
 import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderator-endpoint';
 import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
-import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { getAllServerHosts, getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   getIsSafeBrowsingLevel,
   isPublicOnlyBrowsingLevel,
@@ -778,6 +778,8 @@ async function coverCandidates(
     }),
     db.modelVersion.findMany({ where: { modelId }, select: { id: true } }),
   ]);
+  // Not getVersionShowcaseImageIds: that is one curated version's carousel, owner images included;
+  // a cover may be any version's featured community image.
   const showcased = versions.length
     ? await db.modelVersionShowcaseItem.findMany({
         where: {
@@ -815,6 +817,14 @@ async function coverCandidates(
   return shown.filter((image) => allowed.has(image.id)).map(toSpotlightImage);
 }
 
+/**
+ * The CSAM grant `list` and `resolve` read covers with: the caller's own `csamReports`. An object to
+ * spread, so the routes set `csamReview` only through here.
+ */
+export function spotlightCsamReview(flags: { csamReports?: boolean }) {
+  return { csamReview: !!flags.csamReports };
+}
+
 /** What each surface and target takes, and how to say so when the link is something else. */
 function expectedLink(surface: Surface, target: ResolveSpotlightInput['target']) {
   if (target === 'article') {
@@ -828,7 +838,7 @@ function expectedLink(surface: Surface, target: ResolveSpotlightInput['target'])
 
 function parseLink(surface: Surface, url: string, target: ResolveSpotlightInput['target']) {
   const expected = expectedLink(surface, target);
-  const link = parseSpotlightUrl(url);
+  const link = parseSpotlightUrl(url, { hosts: getAllServerHosts() });
   if (!link) throw throwBadRequestError(`Not a civitai ${expected.kind} link. ${expected.hint}`);
   if (link.kind !== expected.kind)
     throw throwBadRequestError(
@@ -853,7 +863,6 @@ async function resolveModel(
     coverCandidates(db, link.id, csamReview),
   ]);
   if (!model) throw throwNotFoundError(`Model ${link.id} not found.`);
-  // The write's refusal names the problem; when it accepts, the hero's stricter check may not.
   const reason =
     modelWriteRefusal(model.id, model, version) ??
     modelSkipReason(model, version?.row ? { id: version.id, ...version.row } : null);
@@ -908,7 +917,6 @@ async function resolveSong(
     entityType: EntityType.Image,
     entityId: image.id,
     name: typeof title === 'string' && title ? title : `${isSong ? 'Song' : 'Image'} ${image.id}`,
-    // A pasted image or video says what it is, beside the "not a song" reason.
     type: isSong ? 'Song' : image.type === MediaType.video ? 'Video' : 'Image',
     status: publishedAt && publishedAt <= new Date() ? 'Published' : 'Unpublished',
     owner: image.user,

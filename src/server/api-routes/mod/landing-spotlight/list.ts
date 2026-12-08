@@ -1,6 +1,6 @@
 import { listSpotlightSchema } from '~/server/schema/landing-spotlight.schema';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
-import { listSpotlights } from '~/server/services/landing-spotlight.service';
+import { listSpotlights, spotlightCsamReview } from '~/server/services/landing-spotlight.service';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 
 export default defineModeratorEndpoint('landingSpotlight.list', {
@@ -16,7 +16,7 @@ export default defineModeratorEndpoint('landingSpotlight.list', {
   async handler(input, ctx) {
     const items = await listSpotlights({
       ...input,
-      csamReview: !!getFeatureFlags({ user: ctx.actor, req: ctx.req }).csamReports,
+      ...spotlightCsamReview(getFeatureFlags({ user: ctx.actor, req: ctx.req })),
     });
     return { items };
   },

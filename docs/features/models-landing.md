@@ -62,11 +62,11 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   mod-actions skill (`spotlight.mjs`).
 - Add and edit take a pasted link, not ids: the model link on any domain or its path, with
   `?modelVersionId=` for a version, and an optional article link. The read-only
-  `/api/mod/landing-spotlight/resolve` reads it 400 ms after typing stops, or at once on paste, and
+  `/api/mod/landing-spotlight/resolve` reads it after typing stops, or at once on paste, and
   returns the model's name, type, status and owner, whether it can be featured with the reasons it
   cannot (the message `create` would refuse with, else the hero's `skipReason`), and the covers
   `create` accepts: the official account's published PG images on the model, then its civitai.com
-  showcase picks, at most 24, without those withheld from a moderator lacking the CSAM grant. The
+  showcase picks (a capped list), without those withheld from a moderator lacking the CSAM grant. The
   form shows a preview card, fills the title from the name until the moderator writes one, and picks
   the cover from that grid; Add or Save stays off until the model (and an article, if given) can be
   featured and a cover is picked. Only the latest link's answer is kept. An edit opens on the row's
