@@ -293,9 +293,11 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     const loadedIn = `status = 'full', "postId" = ${imageId}, "fullAt" = now() - interval '5 minutes'`;
     await sql.query(`UPDATE "EventTree" SET ${loadedIn}`);
 
-    await shipDueTrees();
+    const [{ id }] = (await sql.query(`SELECT id FROM "EventTree"`)).rows;
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: [id] });
     await sql.query(`UPDATE "EventTree" SET ${loadedIn}, slot = 0`);
-    await shipDueTrees();
+    // Shipped again but not published: viewers must re-read the shipped list, not add the tree.
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: null });
 
     expect(afterPostPublish).toHaveBeenCalledTimes(1);
     expect(await count(`SELECT count(*) AS n FROM "CollectionItem"`)).toBe(1);

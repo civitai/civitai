@@ -82,7 +82,6 @@ const subscribeSurfaces = (listener: () => void) => {
   return () => void surfaceListeners.delete(listener);
 };
 
-/** Counts the caller as a live surface, on screen while `inView`. */
 export function useMarkLiveSurface(inView: boolean) {
   useEffect(() => {
     bumpSurfaces(1, 0);

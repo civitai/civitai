@@ -125,7 +125,6 @@ export function TreeFarmEventPage() {
   );
 }
 
-/** Registers the goal section as a live surface. */
 function GoalSurface({ children }: { children: React.ReactNode }) {
   return <div ref={useTreeFarmLiveSurface()}>{children}</div>;
 }
