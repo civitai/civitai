@@ -7,6 +7,7 @@ import type * as ImageService from '~/server/services/image.service';
 import type * as Flipt from '~/server/flipt/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
+import { explicitMinorTagIds, minorRelatedTagIds } from '@civitai/shared';
 import { styleTags, tagsNeedingReview } from '~/libs/tags';
 import { scanTagsNeedMinorReview } from '~/server/utils/tag-rules';
 import { TagSource } from '~/shared/utils/prisma/enums';
@@ -569,4 +570,13 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] });
     expect(rulingLookups()).toHaveLength(1);
   });
+});
+
+// Decision (breakout 12/08, D2): the explicit tags stay out of minorRelatedTagIds. A not-a-minor
+// ruling disables every tag in that list and re-rates the image without it, so a spread would let
+// a ruling lower the level of an image one of these tags blocks. Do not merge the lists.
+it('a ruling never disables the explicit-only tags', () => {
+  const explicitOnly = explicitMinorTagIds.filter((id) => ![114467, 6641].includes(id));
+  expect(explicitOnly).toHaveLength(5);
+  expect(explicitOnly.filter((id) => minorRelatedTagIds.includes(id))).toEqual([]);
 });

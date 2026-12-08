@@ -92,7 +92,7 @@ function readAgeVerdict({
   if (age && skippedForNoHuman(age, human)) return { state: 'no-person', ...verdict };
   const ran = !!age?.ran && !age.error;
   const noHuman = human?.ran === true && human.label === NO_HUMAN_LABEL;
-  if (ran && (age.detections.length > 0 || noHuman)) return { state: 'ran', ...verdict };
+  if (ran && ((age.detections ?? []).length > 0 || noHuman)) return { state: 'ran', ...verdict };
   return { state: 'unknown', ...verdict };
 }
 

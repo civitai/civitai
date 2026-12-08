@@ -9,6 +9,7 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 }));
 
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
+import { decideMinor, MINOR_DECISION_ROUTE, MINOR_DECISION_SOURCE } from '~/server/utils/tag-rules';
 
 const detection = (ageBand: string, under18Probability: number, isMinor: boolean) =>
   ({ ageBand, under18Probability, isMinor } as never);
@@ -84,5 +85,83 @@ describe('recordImageScanningResult', () => {
       scan: { ...scan, ageDetections: [], minorDetected: false },
     });
     expect(row('minor')).toBeUndefined();
+  });
+});
+
+// The minor decision's row is written with the age-verdict flag off too, so the off period counts
+// what on would decide (breakout 12/08, D2-D5).
+describe('the minor decision row', () => {
+  beforeEach(() => mockInsert.mockReset().mockResolvedValue(undefined));
+  const decisionRow = () =>
+    insertedRows().find((r) =>
+      (Object.values(MINOR_DECISION_ROUTE) as unknown[]).includes(r.label)
+    );
+  const offDecision = (minorFrame: boolean, tagMinor: boolean) => {
+    const tagRule = { minor: tagMinor, review: false };
+    const decided = decideMinor({
+      on: false,
+      ageFrames: [
+        { state: 'ran', skipReason: null, minor: minorFrame, child: false, personCount: 1 },
+      ],
+      explicitTagHit: false,
+      tagRule,
+      checkedLevel: 4,
+      isVideo: false,
+      standingClearRuling: false,
+    });
+    return { record: decided.record, tagRuleMinor: tagRule.minor };
+  };
+
+  it('records what on would decide while off, with whether the tag rule flagged', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(true, false),
+    });
+    expect(decisionRow()).toMatchObject({
+      label: MINOR_DECISION_ROUTE.review,
+      labelValue: MINOR_DECISION_SOURCE.model,
+      score: 1,
+      triggered: 0,
+    });
+  });
+
+  it('records a tag-rule flag the verdict clears', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(false, true),
+    });
+    expect(decisionRow()).toMatchObject({
+      label: MINOR_DECISION_ROUTE.none,
+      labelValue: MINOR_DECISION_SOURCE.none,
+      triggered: 1,
+    });
+  });
+
+  it('writes no row when neither flags', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(false, false),
+    });
+    expect(decisionRow()).toBeUndefined();
+  });
+
+  it('a row it cannot build is skipped, and the other rows are still written', async () => {
+    const broken = {
+      get record(): never {
+        throw new Error('unreadable');
+      },
+      tagRuleMinor: true,
+    };
+    await expect(
+      recordImageScanningResult({ workflowId: 'wf', imageId: 1, scan, minorDecision: broken })
+    ).resolves.toBeUndefined();
+    expect(decisionRow()).toBeUndefined();
+    expect(row('csam')).toBeDefined();
   });
 });
