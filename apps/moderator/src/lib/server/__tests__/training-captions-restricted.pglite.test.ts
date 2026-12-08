@@ -75,7 +75,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "ModelFile" (
       id int PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL,
-      "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb, metadata jsonb
+      "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb, metadata jsonb,
+      url text NOT NULL DEFAULT 'datasets/d.zip', "deletedAt" timestamp
     );
   `);
   dbHandle.current = new Kysely({ dialect: pgliteDialect(pg) });
@@ -207,24 +208,37 @@ describe('readTrainingCaptions', () => {
     expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
-  it('answers studio for a Training Studio run, audited, with no resolve or storage request', async () => {
-    // The model's Studio link alone does not make this version a Studio run: its own run must match.
-    await pg.exec(`
-      UPDATE "Model" SET meta = '{"trainingStudioWorkflowId":"wf-studio"}' WHERE id = ${MODEL};
-      UPDATE "ModelFile" SET metadata = '{"trainingResults":{"workflowId":"wf-zip"}}' WHERE id = ${
-        FILE + 1
-      };
-    `);
+  it('answers studio for an unarchived Studio run, audited, with no resolve or storage request', async () => {
+    const file = (metadata: object, url = 'datasets/d.zip') =>
+      pg.query(`UPDATE "ModelFile" SET metadata = $1, url = $2 WHERE id = ${FILE + 1}`, [
+        JSON.stringify(metadata),
+        url,
+      ]);
+    // The url is still the trained epoch, but no Studio link on version or model: an ordinary run.
+    await file({ selectedEpochUrl: 'https://o.example/epoch' }, 'https://o.example/epoch');
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+
+    await pg.exec(
+      `UPDATE "Model" SET meta = '{"trainingStudioWorkflowId":"wf-studio"}' WHERE id = ${MODEL}`
+    );
+    // The owner can write the row's trainingResults; naming the model's Studio run there changes nothing.
+    await file({ trainingResults: { workflowId: 'wf-studio' } });
+    expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
+    // Archived: the url is the dataset zip now, so its captions are read.
+    await file({
+      trainingResults: { workflowId: 'wf-studio' },
+      selectedEpochUrl: 'https://o.example/epoch',
+    });
     expect((await readTrainingCaptions(V, MOD, server.fetchFn)).status).toBe('ok');
 
     vi.clearAllMocks();
     server.served.length = 0;
-    await pg.exec(`UPDATE "ModelFile" SET metadata = '{"trainingResults":{"workflowId":"wf-studio"}}'
-      WHERE id = ${FILE + 1}`);
+    await pg.exec(`DELETE FROM "ModActivity"`);
+    await file({ selectedEpochUrl: 'https://o.example/epoch' }, 'https://o.example/epoch');
     expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'studio' });
     expect(callModEndpoint).not.toHaveBeenCalled();
     expect(server.served).toEqual([]);
-    expect(await audits()).toEqual([`${MOD.id}:${V}`, `${MOD.id}:${V}`]);
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
   it('serves the CSAM review grant holder on a restricted version, and still audits it', async () => {

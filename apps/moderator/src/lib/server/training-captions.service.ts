@@ -8,6 +8,7 @@ import { dbRead, dbWrite } from './db';
 import { holdsCsamReview } from './held-media';
 import { insertModActivity } from './mod-activity';
 import { readZipCaptions } from './training-captions/zip-captions';
+import { pickBestTrainingFile } from './training-moderation.service';
 import { callModEndpoint } from './user-actions.service';
 
 export const CAPTIONS_ACTIVITY = 'trainingData:captions';
@@ -124,25 +125,37 @@ export async function readTrainingCaptions(
 }
 
 /**
- * A Training Studio run keeps its captions in the workflow, not in a zip, and its `Training Data` row
- * points at the trained model. Same link rule as `getTrainingVersionDetail`: the version's (else its
- * model's) Studio workflow id must be this version's own run. The primary, because the replica drops
- * the TOASTed `metadata`.
+ * A Training Studio run whose dataset is not archived yet: its captions are in the workflow, and its
+ * `Training Data` row points at the trained epoch. The resolver's rule (`mod/training-data/resolve`):
+ * the server-owned Studio link on version or model meta, and the url still the selected epoch, on the
+ * same file it picks. Not the row's `trainingResults`, which the owner can edit. Primary, because the
+ * replica drops the TOASTed `metadata`.
+ * shortcut: the resolver also counts a trusted orchestrator url; such a row reads `unavailable` here.
  */
 async function isStudioRun(versionId: number): Promise<boolean> {
-  const row = await dbWrite
+  const link = await dbWrite
     .selectFrom('ModelVersion as mv')
     .innerJoin('Model as m', 'm.id', 'mv.modelId')
-    .innerJoin('ModelFile as f', (j) =>
-      j.onRef('f.modelVersionId', '=', 'mv.id').on('f.type', '=', 'Training Data')
+    .select(
+      sql<
+        string | null
+      >`COALESCE(mv.meta->>'trainingStudioWorkflowId', m.meta->>'trainingStudioWorkflowId')`.as(
+        'workflowId'
+      )
     )
-    .select('f.id')
     .where('mv.id', '=', versionId)
-    .where(
-      sql<boolean>`f.metadata->'trainingResults'->>'workflowId' = COALESCE(mv.meta->>'trainingStudioWorkflowId', m.meta->>'trainingStudioWorkflowId')`
-    )
     .executeTakeFirst();
-  return !!row;
+  if (!link?.workflowId) return false;
+  const files = await dbWrite
+    .selectFrom('ModelFile')
+    .select(['url', 'metadata', 'deletedAt'])
+    .where('modelVersionId', '=', versionId)
+    .where('type', '=', 'Training Data')
+    .where('dataPurged', '=', false)
+    .execute();
+  const file = pickBestTrainingFile(files);
+  const epoch = (file?.metadata as { selectedEpochUrl?: string } | null)?.selectedEpochUrl;
+  return !!epoch && file?.url === epoch;
 }
 
 /**

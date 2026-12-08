@@ -5,6 +5,8 @@ import { readTrainingCaptions } from '$lib/server/training-captions.service';
 
 /** A version's training captions as text, read when a mod opens them in Model Lookup. */
 export const GET: RequestHandler = async ({ params, locals, fetch }) => {
+  // Model Lookup access, deliberately not `canViewTrainingData`: a product decision that any Model
+  // Lookup moderator sees caption text. The dataset itself stays behind the training-data grants.
   const versionId = requireIdParam(locals, params.versionId, '/retool/model-lookup', 'versionId');
   const captions = await readTrainingCaptions(versionId, locals.user, fetch);
   return json(captions, { headers: { 'cache-control': 'no-store' } });
