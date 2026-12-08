@@ -2,7 +2,7 @@ import { Badge } from '@mantine/core';
 import { IconClock2 } from '@tabler/icons-react';
 import { memo } from 'react';
 import cardClasses from '~/components/Cards/Cards.module.css';
-import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 import { AddArtFrameMenuItem } from '~/components/Decorations/AddArtFrameMenuItem';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
@@ -45,7 +45,12 @@ export function PostsCard({
         className="border shadow"
         style={!cosmetic?.data ? { height } : undefined}
       >
-        <ImageGuard2 image={image} connectType="post" connectId={id}>
+        <ImageGuard2
+          image={image}
+          connectType="post"
+          connectId={id}
+          explainLabel={guardLabelFor(image.type)}
+        >
           {(safe) => (
             <>
               {image.onSite && <OnsiteIndicator isRemix={!!image.remixOfId} />}

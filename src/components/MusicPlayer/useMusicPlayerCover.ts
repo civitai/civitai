@@ -90,8 +90,8 @@ function publishLooseSongBatch(reads: LooseSongReads) {
 
 /**
  * The cover of a song shown outside any song list (a notification, a collection cover, a post
- * card). The songs that mount together are read together, so a page of song cards sends one
- * `getSongCovers` request rather than one per card.
+ * card), and whether it is still being read. The songs that mount together are read together, so a
+ * page of song cards sends one `getSongCovers` request rather than one per card.
  */
 export function useLooseSongCover(songId: number, { enabled }: { enabled: boolean }) {
   const reads = looseSongReadsFor(useQueryClient());
@@ -113,12 +113,13 @@ export function useLooseSongCover(songId: number, { enabled }: { enabled: boolea
     () => undefined
   );
   const browsingLevel = useBrowsingLevelDebounced();
-  const { data } = trpc.image.getSongCovers.useQuery(
+  const { data, isError } = trpc.image.getSongCovers.useQuery(
     { ids: batch ?? [] },
     { enabled: !!batch, staleTime: SONG_LIST_STALE_MS }
   );
-  const cover = data?.find((candidate) => candidate.songId === songId);
-  return cover && Flags.intersects(browsingLevel, cover.nsfwLevel) ? cover : undefined;
+  const found = data?.find((candidate) => candidate.songId === songId);
+  const cover = found && Flags.intersects(browsingLevel, found.nsfwLevel) ? found : undefined;
+  return { cover, loading: enabled && !data && !isError };
 }
 
 /** The cover the player shows for `songId` and the accent taken from it. */

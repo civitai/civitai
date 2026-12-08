@@ -13,7 +13,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
-import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -197,6 +197,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
             connectType={contentType as any}
             image={image}
             explain={explain}
+            explainLabel={guardLabelFor(image.type)}
           >
             {(safe) => {
               // Never for blurred media: that keeps its link, as on every other card.

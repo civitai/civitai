@@ -45,7 +45,7 @@ import { useCollection } from './collection.utils';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ownContentPickerFilters } from '~/components/Image/image.utils';
-import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 
 export function AddUserContentModal({ collectionId }: Props) {
   const dialog = useDialogContext();
@@ -257,7 +257,7 @@ export function SelectableImageCard({ data: image }: { data: ImageGetInfinite[nu
       withBorder
     >
       <div style={{ position: 'relative' }}>
-        <ImageGuard2 image={image}>
+        <ImageGuard2 image={image} explainLabel={guardLabelFor(image.type)}>
           {(safe) => (
             <>
               <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />

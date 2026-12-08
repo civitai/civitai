@@ -4,7 +4,7 @@ import { IconDotsVertical, IconLayoutGrid, IconUser } from '@tabler/icons-react'
 import clsx from 'clsx';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import { FeedCard } from '~/components/Cards/FeedCard';
-import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
 import { collectionTypeData } from '~/components/Collections/collection.utils';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -180,7 +180,13 @@ export function ImageCover({ data, coverImages }: { data: HeaderData; coverImage
   return (
     <>
       {coverImages.map((image, i) => (
-        <ImageGuard2 key={image.id} image={image} connectType="collection" connectId={data.id}>
+        <ImageGuard2
+          key={image.id}
+          image={image}
+          connectType="collection"
+          connectId={data.id}
+          explainLabel={guardLabelFor(image.type)}
+        >
           {(safe) => (
             <>
               {/* TODO - update  ImageGuard2 to allow blurToggle to be given an image from outside of context */}

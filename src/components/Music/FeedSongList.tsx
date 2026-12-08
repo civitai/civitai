@@ -95,13 +95,20 @@ export function FeedSongGenresProvider({
   );
 }
 
-/** A song's cover: from its feed's read, else read with the other songs on screen. */
-export function useFeedSongCover(songId: number) {
+/**
+ * A song's cover: from its feed's read, else read with the other songs on screen. `loading` is
+ * known only for that own read; a feed's read reports none.
+ */
+export function useFeedSongCoverState(songId: number) {
   const feedCovers = useContext(SongCoversContext);
   const features = useFeatureFlags();
   // Without the music flag the server refuses the read; the song shows the default art.
-  const ownCover = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
-  return feedCovers ? feedCovers.get(songId) : ownCover;
+  const own = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
+  return feedCovers ? { cover: feedCovers.get(songId), loading: false } : own;
+}
+
+export function useFeedSongCover(songId: number) {
+  return useFeedSongCoverState(songId).cover;
 }
 
 /**

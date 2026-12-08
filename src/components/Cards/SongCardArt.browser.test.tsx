@@ -63,11 +63,18 @@ const song = songAt(7);
 // blur, not the browsing-level filter on covers, keeps the cover hidden.
 const blurredSong = songAt(9, NsfwLevel.R);
 
-function onNetwork(ui: React.ReactElement, { music = true } = {}) {
+type CoverAnswer = 'served' | 'none' | 'unanswered';
+
+function onNetwork(
+  ui: React.ReactElement,
+  { music = true, covers = 'served' }: { music?: boolean; covers?: CoverAnswer } = {}
+) {
   const answer = (path: string, input: unknown) => {
     if (path !== 'image.getSongCovers') return undefined;
     const { ids } = input as { ids: number[] };
     coverRequests.push(ids);
+    if (covers === 'unanswered') return undefined;
+    if (covers === 'none') return [];
     return ids.map(
       (songId) => ({ songId, url: coverUrl(songId), nsfwLevel: NsfwLevel.PG } as PlayerSongCover)
     );
@@ -83,7 +90,10 @@ function onNetwork(ui: React.ReactElement, { music = true } = {}) {
   );
 }
 
-function renderOnNetwork(ui: React.ReactElement, options?: { music?: boolean }) {
+function renderOnNetwork(
+  ui: React.ReactElement,
+  options?: { music?: boolean; covers?: CoverAnswer }
+) {
   return renderWithProviders(onNetwork(ui, options));
 }
 
@@ -250,5 +260,33 @@ describe('a song on a card built for images', () => {
     expect(coverMounted(song.id) || coverMounted(8)).toBe(false);
     await expect.element(page.getByTestId('music-cover-placeholder').first()).toBeVisible();
     expect(document.querySelector('audio')).toBeNull();
+  });
+
+  test('a blurred song shows a plain tile under a guard that names it a song', async () => {
+    renderOnNetwork(<AspectRatioImageCard href="/posts/1" image={blurredSong} />);
+
+    await expect.poll(() => coverRequests.flat(), { timeout: 5000 }).toContain(blurredSong.id);
+    await expect.element(page.getByText('This song is rated')).toBeVisible();
+    expect(page.getByText('This image is rated').elements()).toHaveLength(0);
+    await expect.element(page.getByTestId('song-cover-tile')).toBeInTheDocument();
+    expect(page.getByTestId('music-cover-placeholder').elements()).toHaveLength(0);
+  });
+
+  test('a song whose cover is still being read shows a plain tile', async () => {
+    renderOnNetwork(<NotificationThumbnail image={song as never} />, { covers: 'unanswered' });
+
+    await expect.poll(() => coverRequests.flat(), { timeout: 5000 }).toContain(song.id);
+    await expect.element(page.getByTestId('song-cover-tile')).toBeInTheDocument();
+    expect(page.getByTestId('music-cover-placeholder').elements()).toHaveLength(0);
+  });
+
+  test('a song the read finds no cover for shows the default song art', async () => {
+    renderOnNetwork(<NotificationThumbnail image={song as never} />, { covers: 'none' });
+
+    await expect
+      .element(page.getByTestId('music-cover-placeholder'), { timeout: 5000 })
+      .toBeVisible();
+    expect(coverRequests.flat()).toContain(song.id);
+    expect(page.getByTestId('song-cover-tile').elements()).toHaveLength(0);
   });
 });
