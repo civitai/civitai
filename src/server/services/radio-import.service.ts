@@ -299,8 +299,24 @@ async function importRadioSong(
     });
   } catch (error) {
     // Without its radio id a re-run cannot find the post and would post the song again.
-    await deletePost({ id: post.id, isModerator: ctx.user.isModerator, actor: ctx.user });
-    throw error;
+    const removed = await deletePost({
+      id: post.id,
+      isModerator: ctx.user.isModerator,
+      actor: ctx.user,
+    }).then(
+      () => true,
+      () => false
+    );
+    if (removed) throw error;
+    // The post stays without its radio id: report it so it can be removed by hand.
+    return {
+      id: song.id,
+      status: 'failed',
+      genre,
+      postId: post.id,
+      imageId,
+      reason: `orphan post, remove it: ${errorMessage(error)}`,
+    };
   }
 
   const base = { id: song.id, genre, postId: post.id, imageId };
@@ -390,7 +406,7 @@ export async function publishScannedRadioSongs({
       metadata: true,
       images: {
         where: { type: MediaType.audio },
-        select: { ingestion: true, nsfwLevel: true },
+        select: { ingestion: true, nsfwLevel: true, needsReview: true, blockedFor: true },
       },
     },
   });
@@ -403,11 +419,14 @@ export async function publishScannedRadioSongs({
         takenDown: wasTakenDown(metadata),
       };
     })
-    .filter((post): post is typeof post & { radioSongId: string } => !!post.radioSongId)
-    .slice(0, limit);
+    .filter((post): post is typeof post & { radioSongId: string } => !!post.radioSongId);
 
+  // `limit` caps the publishes, not the drafts read: drafts that stay drafts would otherwise fill
+  // every batch once there are more of them than `limit`.
+  let attempts = 0;
   const results: RadioPublishResult[] = [];
   for (const post of radio) {
+    if (attempts >= limit) break;
     const base = { postId: post.id, radioSongId: post.radioSongId };
     if (post.takenDown) {
       results.push({ ...base, status: 'taken-down' });
@@ -423,10 +442,12 @@ export async function publishScannedRadioSongs({
       results.push({ ...base, ...verdict, status: 'pending-scan' });
       continue;
     }
-    if (!PUBLISHABLE_LEVELS.includes(song.nsfwLevel)) {
+    // A hold on a draft's song marks the song, not the post.
+    if (!PUBLISHABLE_LEVELS.includes(song.nsfwLevel) || song.needsReview || song.blockedFor) {
       results.push({ ...base, ...verdict, status: 'held' });
       continue;
     }
+    attempts++;
     if (dryRun) {
       results.push({ ...base, ...verdict, status: 'dry-run' });
       continue;

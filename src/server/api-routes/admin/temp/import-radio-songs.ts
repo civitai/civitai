@@ -12,8 +12,9 @@
  *     most 25 songs per call.
  *   { "action": "publish", "ownerId": 123, "dryRun"?: true, "limit"?: 200 }
  *     Publishes the radio drafts whose song is scanned at PG or PG-13. A song still being scanned
- *     is `pending-scan`, one rated higher or blocked is `held`; both stay drafts. A post a moderator
- *     or a hold took down is `taken-down` and is never republished. Defaults to a dry run.
+ *     is `pending-scan`, one rated higher, blocked or held for review is `held`; both stay drafts.
+ *     A post a moderator or a hold took down is `taken-down` and is never republished. `limit`
+ *     caps the publishes per call. Defaults to a dry run.
  */
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
