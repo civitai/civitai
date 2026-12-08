@@ -35,9 +35,8 @@ export { KEPT_HIDE_MARKER };
 
 /**
  * An image a kept delete hid, for the "Image" row aliased `alias`: Blocked, with `metadata` carrying
- * `KEPT_HIDE_MARKER`. The hide writes both, and `KEPT_HIDE_TRIGGER` drops the marker on any later
- * ingestion write, so a row with the marker and any other ingestion is not one the hide left. Rated as
- * if deleted where a rating must not tell its owner of the hide.
+ * `KEPT_HIDE_MARKER`, as the hide writes them together. Rated as if deleted where a rating must not
+ * tell its owner of the hide.
  */
 export function keptHiddenSqlText(alias: string): string {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error(`Not an alias: ${alias}`);
