@@ -1,6 +1,5 @@
 import { Card, Divider, Text } from '@mantine/core';
 import { IconForms } from '@tabler/icons-react';
-import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
 import { ImageMeta } from '~/components/Image/DetailV2/ImageMeta';
 import { ImageResources } from '~/components/Image/DetailV2/ImageResources';
@@ -8,7 +7,7 @@ import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationData
 import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { GENERATION_DATA_CARD_KEY } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
-import { encodeMetadata } from '~/utils/metadata';
+import { CopyAllMetaButton } from '~/components/Image/DetailV2/CopyAllMetaButton';
 
 export function ImageGenerationData({
   imageId,
@@ -52,30 +51,7 @@ export function ImageGenerationData({
   const { meta, resources } = data ?? {};
   if (!meta && !resources?.length) return null;
 
-  const copyAll = meta && (
-    <CopyButton value={() => encodeMetadata(meta)}>
-      {({ copy, copied, Icon, color }) => (
-        <Text
-          component="button"
-          type="button"
-          // Padded well past the label: in the collapsible header this sits on
-          // top of the collapse toggle, and a miss of a few pixels folded the
-          // section away instead of copying (Freshdesk 73048).
-          className="flex cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs hover:bg-gray-1 dark:hover:bg-dark-5"
-          color={color}
-          onClick={() => {
-            copy();
-            sendSidebarEvent('generationData', 'copyAll');
-          }}
-          data-activity="copy:image-meta"
-          c="blue.4"
-        >
-          <Icon size={14} />
-          <span>{copied ? 'COPIED' : 'COPY ALL'}</span>
-        </Text>
-      )}
-    </CopyButton>
-  );
+  const copyAll = meta && <CopyAllMetaButton meta={meta} card="generationData" />;
 
   const body = (
     <>

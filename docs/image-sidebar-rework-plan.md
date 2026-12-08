@@ -1,6 +1,6 @@
 # Plan: image detail sidebar rework (tasks 2–7)
 
-**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query); task 2 built; later tasks are added as sections when they are
+**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query); tasks 2 and 3 built; later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
 The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,

@@ -77,6 +77,22 @@ function sourceAspectRatio(image: { width?: number | null; height?: number | nul
  *   The two are meant to differ; do not harmonise them by copying either.
  */
 export const ImageRemixOfDetails = ({ imageId }: { imageId: number }) => {
+  const images = useRemixSources(imageId);
+  if (!images.length) return null;
+
+  return (
+    <Card className="flex flex-col gap-3 rounded-xl">
+      <Text className="flex items-center gap-2 text-xl font-semibold">
+        <IconArrowBackUp />
+        <span>{images.length > 1 ? 'Remixed from these' : 'Remixed from'}</span>
+      </Text>
+      <ImageRemixOfBody images={images} />
+    </Card>
+  );
+};
+
+/** The verified sources this viewer may see; empty while they load. */
+export function useRemixSources(imageId: number) {
   const { data: generationData } = useImageProcessData(imageId);
   const remixOfIds = generationData?.remixOfIds ?? [];
 
@@ -103,37 +119,35 @@ export const ImageRemixOfDetails = ({ imageId }: { imageId: number }) => {
   // actually tests against — it is not the viewer's saved preference.
   const { items: images } = useApplyHiddenPreferences({ type: 'images', data: sources });
 
-  if (!remixOfIds.length || isLoading || !images.length) return null;
+  return !remixOfIds.length || isLoading ? [] : images;
+}
 
+type RemixSource = ReturnType<typeof useRemixSources>[number];
+
+/** The source tiles, without a card (the "How it was made" Remixed from tab). */
+export function ImageRemixOfBody({ images }: { images: RemixSource[] }) {
   return (
-    <Card className="flex flex-col gap-3 rounded-xl">
-      <Text className="flex items-center gap-2 text-xl font-semibold">
-        <IconArrowBackUp />
-        <span>{images.length > 1 ? 'Remixed from these' : 'Remixed from'}</span>
-      </Text>
-
-      <div className={images.length > 1 ? 'grid grid-cols-2 gap-3' : undefined}>
-        {images.map((image) => {
-          const ratio = sourceAspectRatio(image);
-          // The square frame is the height ceiling; the tile fits inside it on
-          // whichever axis binds first. `w-full` for wide, `h-full` for tall —
-          // set on both the link and the card, because the link is the flex item
-          // that has to stop filling the frame.
-          const fit = ratio >= 1 ? 'w-full' : 'h-full';
-          return (
-            <div key={image.id} className="flex aspect-square items-center justify-center">
-              <RoutedDialogLink name="imageDetail" state={{ imageId: image.id }} className={fit}>
-                <AspectRatioImageCard
-                  image={image}
-                  aspectRatio={ratio}
-                  className={fit}
-                  header={<UserAvatarSimple {...image.user} />}
-                />
-              </RoutedDialogLink>
-            </div>
-          );
-        })}
-      </div>
-    </Card>
+    <div className={images.length > 1 ? 'grid grid-cols-2 gap-3' : undefined}>
+      {images.map((image) => {
+        const ratio = sourceAspectRatio(image);
+        // The square frame is the height ceiling; the tile fits inside it on
+        // whichever axis binds first. `w-full` for wide, `h-full` for tall —
+        // set on both the link and the card, because the link is the flex item
+        // that has to stop filling the frame.
+        const fit = ratio >= 1 ? 'w-full' : 'h-full';
+        return (
+          <div key={image.id} className="flex aspect-square items-center justify-center">
+            <RoutedDialogLink name="imageDetail" state={{ imageId: image.id }} className={fit}>
+              <AspectRatioImageCard
+                image={image}
+                aspectRatio={ratio}
+                className={fit}
+                header={<UserAvatarSimple {...image.user} />}
+              />
+            </RoutedDialogLink>
+          </div>
+        );
+      })}
+    </div>
   );
-};
+}

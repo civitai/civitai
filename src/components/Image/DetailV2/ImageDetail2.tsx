@@ -91,6 +91,7 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
@@ -1113,7 +1114,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </CollapsibleCard>
                         </>
                       ) : (
-                        <ImageSidebarEventsProvider imageId={image.id}>
+                        <ImageSidebarEventsProvider
+                          imageId={image.id}
+                          howMade={!!features.imageDetailHowMade}
+                        >
                           <VotableTags
                             entityType="image"
                             entityId={image.id}
@@ -1124,11 +1128,19 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             mediaType={image.type}
                           />
                           <ImageDetailPostCard post={post} />
-                          <ImageProcess imageId={image.id} />
-                          <ImageRemixOfDetails imageId={image.id} />
+                          {features.imageDetailHowMade ? (
+                            <ImageHowMadeCard imageId={image.id} />
+                          ) : (
+                            <>
+                              <ImageProcess imageId={image.id} />
+                              <ImageRemixOfDetails imageId={image.id} />
+                            </>
+                          )}
                           {/* Its copy and its entries are for images and videos. */}
                           {!isSong && <RemixGalleryCard imageId={image.id} />}
-                          <ImageGenerationData imageId={image.id} collapsible />
+                          {!features.imageDetailHowMade && (
+                            <ImageGenerationData imageId={image.id} collapsible />
+                          )}
                           <div ref={comments ? setDiscussion : undefined}>
                             <CollapsibleCard
                               title="Discussion"

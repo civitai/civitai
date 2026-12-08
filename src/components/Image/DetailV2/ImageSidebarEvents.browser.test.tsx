@@ -187,15 +187,43 @@ describe('image detail sidebar interaction events', () => {
     localStorage.setItem('image-detail-section:generation-data', 'false');
     localStorage.setItem('showAllTags', 'true');
 
-    const first = await inSidebar(<span>first</span>);
+    // A second image view remounts the provider (a new key), as navigating to the next image does.
+    const tree = (view: string) => (
+      <ScriptedTrpcNetwork answer={answer}>
+        <FeatureFlagsProvider flags={flags}>
+          <ImageSidebarEventsProvider key={view} imageId={IMAGE_ID}>
+            <span>{view}</span>
+          </ImageSidebarEventsProvider>
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>
+    );
+    const screen = await renderWithProviders(tree('first'));
     await expect.element(page.getByText('first')).toBeVisible();
-    first.unmount();
-    inSidebar(<span>second</span>);
+    await screen.rerender(tree('second'));
     await expect.element(page.getByText('second')).toBeVisible();
 
     expect(sent()).toEqual([
       event({ card: 'generationData', action: 'initialClosed' }),
       event({ card: 'tags', action: 'initialOpen' }),
     ]);
+  });
+
+  test("with How it was made on, the fold reported is that card's", async () => {
+    sessionStorage.removeItem(STATE_SENT);
+    localStorage.removeItem('image-detail-section:generation-data');
+    localStorage.setItem('image-detail-section:how-made', 'false');
+
+    render(
+      <ImageSidebarEventsProvider imageId={IMAGE_ID} howMade>
+        <span>first</span>
+      </ImageSidebarEventsProvider>
+    );
+    await expect.element(page.getByText('first')).toBeVisible();
+
+    expect(sent()).toEqual([
+      event({ card: 'howMade', action: 'initialClosed' }),
+      event({ card: 'tags', action: 'initialClosed' }),
+    ]);
+    localStorage.removeItem('image-detail-section:how-made');
   });
 });

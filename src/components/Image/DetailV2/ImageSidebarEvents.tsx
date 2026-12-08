@@ -3,6 +3,8 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'r
 import {
   collapsibleCardStorageKey,
   GENERATION_DATA_CARD_KEY,
+  HOW_MADE_CARD_KEY,
+  howMadeDefaultOpen,
   SHOW_ALL_TAGS_KEY,
 } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { enqueueTrackEvent } from '~/components/TrackView/trackEventBuffer';
@@ -36,9 +38,12 @@ function takeFirstViewOfSession() {
  * `useImageSidebarEvent`; the same components rendered anywhere else report nothing. */
 export function ImageSidebarEventsProvider({
   imageId,
+  howMade = false,
   children,
 }: {
   imageId: number;
+  /** "How it was made" replaces Generation data, so its fold is the one reported. */
+  howMade?: boolean;
   children: ReactNode;
 }) {
   const send = useMemo<SendImageSidebarEvent>(
@@ -52,15 +57,26 @@ export function ImageSidebarEventsProvider({
   useEffect(() => {
     if (!takeFirstViewOfSession()) return;
     const state = (open: boolean) => (open ? 'initialOpen' : 'initialClosed');
-    send(
-      'generationData',
-      state(
-        readLocalStorageValue({
-          key: collapsibleCardStorageKey(GENERATION_DATA_CARD_KEY),
-          defaultValue: true,
-        })
-      )
-    );
+    if (howMade)
+      send(
+        'howMade',
+        state(
+          readLocalStorageValue({
+            key: collapsibleCardStorageKey(HOW_MADE_CARD_KEY),
+            defaultValue: howMadeDefaultOpen(),
+          })
+        )
+      );
+    else
+      send(
+        'generationData',
+        state(
+          readLocalStorageValue({
+            key: collapsibleCardStorageKey(GENERATION_DATA_CARD_KEY),
+            defaultValue: true,
+          })
+        )
+      );
     send('tags', state(readLocalStorageValue({ key: SHOW_ALL_TAGS_KEY, defaultValue: false })));
     // Once per session, on the first image's mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
