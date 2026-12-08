@@ -654,6 +654,10 @@ export async function purgeResizeCache({
             });
             return 'busy';
           }
+          // A retraction's counts, on a 503 partial failure as on a 2xx.
+          const counts = retract
+            ? retractionCounts(await (async () => res.json())().catch(() => null))
+            : null;
           // 🔴 `fetch` DOES NOT REJECT ON A NON-2xx. Without this branch a 401 (missing/most likely
           // stale shared secret), a 409 refusal or a 503 partial failure all land in the success
           // path and vanish — so invalidation could stop working COMPLETELY and produce not one log
@@ -661,10 +665,6 @@ export async function purgeResizeCache({
           // with a rejected call, this branch is the only place it becomes visible on this side, and
           // the first symptom of a stale shared secret would otherwise be stale images with no
           // signal anywhere.
-          // A retraction's counts, on a 503 partial failure as on a 2xx.
-          const counts = retract
-            ? retractionCounts(await (async () => res.json())().catch(() => null))
-            : null;
           if (!res.ok) {
             logToAxiom({
               type: 'warning',

@@ -4177,6 +4177,23 @@ describe('takedown retraction shortfall', () => {
     expect((await retryRows())[0].data).toMatchObject({ gaveUpAt: expect.any(String) });
   });
 
+  it("gives up on a hard-deleted takedown's retraction under its own path", async () => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({
+                        url: GONE,
+                        retract: true,
+                        purgeEdge: false,
+                        attempts: PERSIST_RETRY_MAX_ATTEMPTS - 1,
+                      })}::jsonb)`;
+    retractBody = shortOf({ notRetracted: 1, retracted: 1 });
+    expect(await retryTakedownPersists()).toMatchObject({ gaveUp: 1 });
+    expect(errorLogs('cdn-access-retraction-shortfall-gave-up')).toEqual([
+      expect.objectContaining({ path: 'deleted-takedown', imageKey: GONE }),
+    ]);
+  });
+
   // 🔴 The resend marker widens the retry's guard only for its own rows. A retraction row without
   // it, on a url an image still uses, sends no retraction: that image was kept by its delete.
   it('a retry row without the resend marker keeps the gone-only guard', async () => {
