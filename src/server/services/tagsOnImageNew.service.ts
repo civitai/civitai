@@ -11,9 +11,9 @@ import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import {
   MINOR_TAGS_DISABLED_ACTIVITY,
   minorTagsDisabledActivityRows,
-  minorTagsToDisableSql,
   type MinorTagsDisabledKind,
 } from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';

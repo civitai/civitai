@@ -7,9 +7,9 @@ import { NsfwLevel } from '@civitai/shared';
 import {
   MINOR_TAGS_DISABLED_ACTIVITY,
   minorTagsDisabledActivityRows,
-  minorTagsToDisableSql,
   type MinorTagsDisabledKind,
 } from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
 import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
