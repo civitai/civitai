@@ -110,9 +110,11 @@ describe('reads', () => {
   });
 
   // The home bar polls getGoal for every signed-in viewer; only a live page's re-read skips the edge.
+  // Inputs are what the client sends: authedCacheBypassLink adds `authed: true` to every signed-in
+  // input, so the home bar's call arrives as `{ authed: true }`, never undefined (a 400 in 5.1.628).
   it.each([
-    ['not live', undefined, undefined],
-    ['live', { live: true }, true],
+    ['not live', { authed: true }, undefined],
+    ['live', { live: true, authed: true }, true],
   ])('edge-caches a signed-in getGoal only when %s', async (_label, input, skip) => {
     flipt.isPublic = true;
     vi.setSystemTime(AFTER_START);
@@ -126,7 +128,7 @@ describe('reads', () => {
     setNxKeepTtlWithEx.mockResolvedValue(true as never);
     try {
       const { caller, cache } = ctxFor(OUTSIDER);
-      await caller.getGoal(input);
+      await caller.getGoal(input as never);
       expect(cache.skip).toBe(skip);
     } finally {
       get.mockImplementation(getImpl as never);
