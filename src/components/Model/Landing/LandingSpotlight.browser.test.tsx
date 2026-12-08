@@ -1,3 +1,5 @@
+import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cdp, page } from 'vitest/browser';
@@ -133,6 +135,34 @@ describe('LandingSpotlight', () => {
     await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
     expect(page.getByText('New launch').query()).toBeNull();
     expect(page.getByRole('link', { name: 'Read the launch' }).query()).toBeNull();
+  });
+
+  // Grid cells left empty beside the hero: the tracks times the rows, less what the tiles fill.
+  const emptyCells = (count: number) => {
+    const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .parentElement!;
+    const style = getComputedStyle(grid);
+    const tracks = (value: string) => value.split(' ').filter(Boolean).length;
+    const cells = tracks(style.gridTemplateColumns) * tracks(style.gridTemplateRows);
+    return cells - (4 + (count - 1));
+  };
+
+  test.each([1, 3, 7])('on desktop %i items leave no empty cell', async (count) => {
+    await page.viewport(1280, 900);
+    await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    expect(emptyCells(count)).toBe(0);
+  });
+
+  test('on desktop 7 items keep the hero beside a 3x2 grid', async () => {
+    await page.viewport(1280, 900);
+    await show(Array.from({ length: 7 }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .parentElement!;
+    expect(getComputedStyle(grid).gridTemplateColumns.split(' ')).toHaveLength(5);
   });
 
   test('titles and hooks render as text, never HTML', async () => {

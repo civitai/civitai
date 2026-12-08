@@ -52,6 +52,8 @@ const row = (id: number, extra: Partial<SpotlightRow> = {}): SpotlightRow => ({
   createdById: 1,
   updatedAt: `2026-12-08T10:00:0${id}.123Z`,
   skipReason: null,
+  heroPosition: null,
+  thumbnail: null,
   ...extra,
 });
 
@@ -104,7 +106,7 @@ describe('spotlight form payload per surface', () => {
       'Cover image id must be a positive whole number.'
     );
     await expect(createSpotlight('Music', { ...filled, entityId: '' })).rejects.toThrow(
-      'Song image id is required.'
+      'Song id is required.'
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });

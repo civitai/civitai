@@ -8,9 +8,14 @@ export const SPOTLIGHT_ADVANCE_MS = 6000;
 
 type SpotlightLayoutItem = { id: number; title: string };
 
+// Static class names, so Tailwind sees them: the hero's two columns plus one per two other items.
+const GRID_COLUMNS = ['grid-cols-2', 'grid-cols-3', 'grid-cols-4', 'grid-cols-5'] as const;
+const gridColumns = (count: number) =>
+  GRID_COLUMNS[Math.min(Math.ceil((count - 1) / 2), GRID_COLUMNS.length - 1)];
+
 /**
- * A landing page's Featured hero. At `md` and up: the first item as a big tile beside a 3x2 grid of
- * the rest. Below `md` (phones and tablets, where the grid's tiles get too small for their type):
+ * A landing page's Featured hero. At `md` and up: the first item as a big tile beside the rest, two
+ * per column (a 3x2 grid at 7), with only as many columns as they fill. Below `md` (phones and tablets, where the grid's tiles get too small for their type):
  * one hero tile plus a thumbnail strip of every item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
@@ -54,7 +59,14 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
 
   return (
     <section aria-label="Featured" className="flex flex-col gap-5 max-md:gap-2.5">
-      <div className="grid grid-cols-5 gap-5 max-md:grid-cols-1">
+      <div
+        className={clsx(
+          'grid gap-5 max-md:grid-cols-1',
+          gridColumns(items.length),
+          // A lone item stays hero-sized, as a lone Rising song does, rather than a page-wide square.
+          items.length === 1 && 'md:max-w-[440px]'
+        )}
+      >
         <div
           data-testid="spotlight-hero"
           className="col-span-2 row-span-2 max-md:col-span-1"

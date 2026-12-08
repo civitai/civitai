@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { SPOTLIGHT_HOOK_MAX, SPOTLIGHT_TITLE_MAX } from '~/server/schema/landing-spotlight.schema';
+import type { MediaType } from '~/shared/utils/prisma/enums';
 
 export const SPOTLIGHT_SURFACES = ['Models', 'Music'] as const;
 export type SpotlightSurface = (typeof SPOTLIGHT_SURFACES)[number];
@@ -21,6 +22,10 @@ export type SpotlightRow = {
   /** Kept as the string the API sent, so `enable` gets back exactly the version the moderator saw. */
   updatedAt: string;
   skipReason: string | null;
+  /** 1-based place in the hero, or null when the row is not on it. */
+  heroPosition: number | null;
+  /** A Models row's cover, a Music row's song cover. */
+  thumbnail: { id: number; url: string; type: MediaType } | null;
 };
 
 export const SPOTLIGHT_CONFLICT_MESSAGE =
@@ -28,7 +33,11 @@ export const SPOTLIGHT_CONFLICT_MESSAGE =
 
 export const ENTITY_LABEL: Record<SpotlightSurface, string> = {
   Models: 'Model id',
-  Music: 'Song image id',
+  Music: 'Song id',
+};
+
+export const ENTITY_DESCRIPTION: Partial<Record<SpotlightSurface, string>> = {
+  Music: 'The number in civitai.com/images/<id>',
 };
 
 const ENTITY_TYPE: Record<SpotlightSurface, string> = { Models: 'Model', Music: 'Image' };

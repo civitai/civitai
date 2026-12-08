@@ -369,7 +369,7 @@ node .claude/skills/mod-actions/spotlight.mjs delete <id> [--writable]
 
 | Command | R/W | Description |
 |---------|-----|-------------|
-| `list` | READ | Every row of a surface in order, live or not, with why a live row is skipped right now (`/api/mod/landing-spotlight/list`) |
+| `list` | READ | Every row of a surface in order, live or not, with why a live row is skipped right now and its place on the hero (`heroPosition`) (`/api/mod/landing-spotlight/list`) |
 | `create` | WRITE | Add a row first in order, disabled (`landing-spotlight/create`) |
 | `update <id>` | WRITE | Change a row; any change disables it (`landing-spotlight/update`) |
 | `disable <id>` | WRITE | Take a row out of the hero (`landing-spotlight/disable`) |

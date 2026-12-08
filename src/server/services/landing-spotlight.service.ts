@@ -251,16 +251,17 @@ function toSongItem(row: SpotlightRow): SongSpotlightItem {
   return { id: row.id, title: row.title, hook: row.hook, songId: row.entityId };
 }
 
-/** The enabled rows of `surface` that pass `spotlightSkipReason`, in order, at most the hero's size. */
+/** The rows the hero shows, from `rows` in position order: enabled, passing `spotlightSkipReason`, at most its size. */
+const heroRows = (rows: SpotlightRow[]) =>
+  rows.filter((row) => row.enabled && spotlightSkipReason(row) === null).slice(0, SPOTLIGHT_LIMIT);
+
 async function liveRows(surface: Surface, db: Db) {
   const rows = await db.landingSpotlight.findMany({
     where: { surface, enabled: true },
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
     select: rowSelect,
   });
-  return (await withEntities(db, rows))
-    .filter((row) => spotlightSkipReason(row) === null)
-    .slice(0, SPOTLIGHT_LIMIT);
+  return heroRows(await withEntities(db, rows));
 }
 
 function logReadFailure(e: unknown) {
@@ -418,13 +419,32 @@ async function assertSpotlightContent(
 
 type WriteDeps = { db?: Db };
 
+type Thumbnail = { id: number; url: string; type: MediaType };
+
+/** The songs' own covers (Track.coverImageId), keyed by song id, in one read. */
+async function songCovers(db: Db, songIds: number[]): Promise<Map<number, Thumbnail>> {
+  if (!songIds.length) return new Map();
+  const tracks = await db.track.findMany({
+    where: { imageId: { in: songIds }, coverImageId: { not: null } },
+    select: { imageId: true, coverImage: { select: { id: true, url: true, type: true } } },
+  });
+  return new Map(
+    tracks.flatMap((track) => (track.coverImage ? [[track.imageId, track.coverImage]] : []))
+  );
+}
+
 export async function listSpotlights({ surface }: { surface: Surface }, db: Db = dbRead) {
-  const rows = await db.landingSpotlight.findMany({
+  const stored = await db.landingSpotlight.findMany({
     where: { surface },
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
     select: rowSelect,
   });
-  return (await withEntities(db, rows)).map((row) => ({
+  const [rows, covers] = await Promise.all([
+    withEntities(db, stored),
+    songCovers(db, idsOf(stored, EntityType.Image)),
+  ]);
+  const heroPosition = new Map(heroRows(rows).map((row, index) => [row.id, index + 1]));
+  return rows.map((row) => ({
     id: row.id,
     position: row.position,
     enabled: row.enabled,
@@ -439,7 +459,16 @@ export async function listSpotlights({ surface }: { surface: Surface }, db: Db =
     createdById: row.createdById,
     updatedAt: row.updatedAt,
     skipReason: spotlightSkipReason(row),
+    /** 1-based place in the hero, or null when the row is not on it. */
+    heroPosition: heroPosition.get(row.id) ?? null,
+    thumbnail: thumbnailOf(row, covers),
   }));
+}
+
+function thumbnailOf(row: SpotlightRow, songCovers: Map<number, Thumbnail>): Thumbnail | null {
+  if (row.entityType === EntityType.Image) return songCovers.get(row.entityId) ?? null;
+  const cover = row.coverImage;
+  return cover ? { id: cover.id, url: cover.url, type: cover.type } : null;
 }
 
 /** Adds a row at the front, disabled: a person enables it from the moderator screen. */

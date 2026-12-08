@@ -6,6 +6,7 @@ import type {
   SpotlightSurface,
 } from '~/components/Moderation/Spotlight/spotlight.api';
 import {
+  ENTITY_DESCRIPTION,
   ENTITY_LABEL,
   spotlightFormSchema,
   spotlightFormValues,
@@ -49,6 +50,7 @@ export function SpotlightForm({ surface, row, submitLabel, onSubmit, onCancel }:
           <InputText
             name="entityId"
             label={ENTITY_LABEL[surface]}
+            description={ENTITY_DESCRIPTION[surface]}
             withAsterisk
             inputMode="numeric"
           />

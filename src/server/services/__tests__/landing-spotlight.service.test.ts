@@ -96,6 +96,7 @@ const SCHEMA = `
     id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
     status text NOT NULL
   );
+  CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE);
   ${serverCopyTablesSql};
   ${postModelTablesSql};
   ${WITHHELD_RULE_TABLES_SQL}
@@ -289,6 +290,59 @@ describe('the hero read', () => {
     expect(await getLandingSpotlight({ domain: 'green' }, broken)).toEqual([]);
     expect(await getLandingSpotlight({ domain: 'green' }, db)).toEqual([]);
     expect(await getLandingSpotlight({ domain: 'blue' }, db)).toHaveLength(1);
+  });
+});
+
+describe('the editor list', () => {
+  it('numbers the rows the hero shows, in the order it shows them, and no other', async () => {
+    const first = await seedRow(await seedModel(), { position: 0 });
+    const refused = await seedRow(await seedModel({ nsfwLevel: R }), { position: 1 });
+    const off = await seedRow(await seedModel(), { enabled: false, position: 2 });
+    const rest: number[] = [];
+    for (let position = 3; position <= 9; position++)
+      rest.push(await seedRow(await seedModel(), { position }));
+
+    const rows = await listSpotlights({ surface: 'Models' }, db);
+    const heroPosition = Object.fromEntries(rows.map((row) => [row.id, row.heroPosition]));
+
+    expect(heroPosition[first]).toBe(1);
+    expect(heroPosition[refused]).toBeNull();
+    expect(heroPosition[off]).toBeNull();
+    expect(rest.map((id) => heroPosition[id])).toEqual([2, 3, 4, 5, 6, 7, null]);
+    // The same rows, in the same order, as the hero itself.
+    const numbered = rows
+      .filter((row) => row.heroPosition !== null)
+      .sort((a, b) => (a.heroPosition ?? 0) - (b.heroPosition ?? 0));
+    expect(numbered.map((row) => row.id)).toEqual(
+      (await getLandingSpotlight({}, db)).map((item) => item.id)
+    );
+  });
+
+  it("returns each row's thumbnail: a Models row's cover, a Music row's song cover", async () => {
+    const model = await seedModel();
+    const modelRow = await seedRow(model);
+    const withCover = await seedSong();
+    const withoutCover = await seedSong();
+    await sql(`
+      INSERT INTO "Image" (id, url, "userId") VALUES (950, 'song-cover', ${OTHER_USER});
+      INSERT INTO "Track" ("imageId", "coverImageId") VALUES (${withCover}, 950);
+    `);
+    const coveredRow = await seedSongRow(withCover, { position: 0 });
+    const bareRow = await seedSongRow(withoutCover, { position: 1 });
+
+    const [models, music] = await Promise.all([
+      listSpotlights({ surface: 'Models' }, db),
+      listSpotlights({ surface: 'Music' }, db),
+    ]);
+    const thumb = (rows: typeof models, id: number) => rows.find((r) => r.id === id)?.thumbnail;
+
+    expect(thumb(models, modelRow)).toEqual({
+      id: model.coverImageId,
+      url: `cover-${model.coverImageId}`,
+      type: 'image',
+    });
+    expect(thumb(music, coveredRow)).toEqual({ id: 950, url: 'song-cover', type: 'image' });
+    expect(thumb(music, bareRow)).toBeNull();
   });
 });
 

@@ -1,6 +1,8 @@
 import { ActionIcon, Anchor, Badge, Button, Card, Group, Stack, Text } from '@mantine/core';
-import { IconArrowDown, IconArrowUp } from '@tabler/icons-react';
+import { IconArrowDown, IconArrowUp, IconPhotoOff } from '@tabler/icons-react';
 import { useState } from 'react';
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { SpotlightForm } from '~/components/Moderation/Spotlight/SpotlightForm';
 import type {
@@ -9,6 +11,8 @@ import type {
   SpotlightSurface,
 } from '~/components/Moderation/Spotlight/spotlight.api';
 
+export type SpotlightRowAction = 'save' | 'enable' | 'disable' | 'delete' | 'up' | 'down';
+
 type Props = {
   surface: SpotlightSurface;
   row: SpotlightRow;
@@ -16,6 +20,8 @@ type Props = {
   isLast: boolean;
   /** Any write in flight on the page: one at a time, so a reorder never races an edit. */
   busy: boolean;
+  /** This row's write in flight, shown as loading on its control. */
+  pending: SpotlightRowAction | null;
   onSave: (values: SpotlightFormInput) => Promise<boolean>;
   onEnable: () => void;
   onDisable: () => void;
@@ -29,6 +35,7 @@ export function SpotlightRowCard({
   isFirst,
   isLast,
   busy,
+  pending,
   onSave,
   onEnable,
   onDisable,
@@ -41,12 +48,25 @@ export function SpotlightRowCard({
   return (
     <Card withBorder padding="md">
       <Stack gap="sm">
-        <Group justify="space-between" align="flex-start" wrap="nowrap">
-          <Stack gap={4} className="min-w-0">
+        <Group align="flex-start" wrap="nowrap">
+          <SpotlightThumbnail thumbnail={row.thumbnail} />
+          <Stack gap={4} className="min-w-0 flex-1">
             <Group gap="xs">
               <Badge color={row.enabled ? 'green' : 'gray'} variant="light">
                 {row.enabled ? 'Live' : 'Off'}
               </Badge>
+              {row.heroPosition !== null ? (
+                <Badge color="blue" variant="light">
+                  On hero #{row.heroPosition}
+                </Badge>
+              ) : (
+                row.enabled &&
+                !row.skipReason && (
+                  <Text size="xs" c="dimmed">
+                    Live, past the 7th
+                  </Text>
+                )
+              )}
               {row.isLaunch && (
                 <Badge color="blue" variant="light">
                   New launch
@@ -80,22 +100,28 @@ export function SpotlightRowCard({
             )}
           </Stack>
           <Group gap={4} wrap="nowrap">
-            <ActionIcon
-              variant="default"
-              aria-label="Move up"
-              disabled={busy || isFirst}
-              onClick={() => onMove('up')}
-            >
-              <IconArrowUp size={16} />
-            </ActionIcon>
-            <ActionIcon
-              variant="default"
-              aria-label="Move down"
-              disabled={busy || isLast}
-              onClick={() => onMove('down')}
-            >
-              <IconArrowDown size={16} />
-            </ActionIcon>
+            <Tooltip label="Move up">
+              <ActionIcon
+                variant="default"
+                aria-label="Move up"
+                loading={pending === 'up'}
+                disabled={busy || isFirst}
+                onClick={() => onMove('up')}
+              >
+                <IconArrowUp size={16} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label="Move down">
+              <ActionIcon
+                variant="default"
+                aria-label="Move down"
+                loading={pending === 'down'}
+                disabled={busy || isLast}
+                onClick={() => onMove('down')}
+              >
+                <IconArrowDown size={16} />
+              </ActionIcon>
+            </Tooltip>
           </Group>
         </Group>
 
@@ -114,23 +140,66 @@ export function SpotlightRowCard({
         ) : (
           <Group gap="xs">
             {row.enabled ? (
-              <Button size="xs" variant="default" disabled={busy} onClick={onDisable}>
+              <Button
+                size="xs"
+                variant="default"
+                loading={pending === 'disable'}
+                disabled={busy}
+                onClick={onDisable}
+              >
                 Disable
               </Button>
             ) : (
-              <Button size="xs" color="green" disabled={busy} onClick={onEnable}>
+              <Button
+                size="xs"
+                color="green"
+                loading={pending === 'enable'}
+                disabled={busy}
+                onClick={onEnable}
+              >
                 Enable
               </Button>
             )}
             <Button size="xs" variant="default" disabled={busy} onClick={() => setEditing(true)}>
               Edit
             </Button>
-            <Button size="xs" variant="subtle" color="red" disabled={busy} onClick={onDelete}>
+            <Button
+              size="xs"
+              variant="subtle"
+              color="red"
+              loading={pending === 'delete'}
+              disabled={busy}
+              onClick={onDelete}
+            >
               Delete
             </Button>
           </Group>
         )}
       </Stack>
     </Card>
+  );
+}
+
+function SpotlightThumbnail({ thumbnail }: { thumbnail: SpotlightRow['thumbnail'] }) {
+  if (!thumbnail)
+    return (
+      <div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-gray-2 dark:bg-dark-5">
+        <IconPhotoOff size={20} className="text-gray-6" />
+      </div>
+    );
+  return (
+    <div className="size-16 shrink-0 overflow-hidden rounded-md bg-gray-2 dark:bg-dark-5">
+      <EdgeMedia
+        src={thumbnail.url}
+        type={thumbnail.type}
+        name={thumbnail.id.toString()}
+        imageId={thumbnail.id}
+        width={128}
+        anim={false}
+        alt=""
+        className="size-full object-cover"
+        wrapperProps={{ className: 'size-full' }}
+      />
+    </div>
   );
 }

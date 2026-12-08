@@ -57,8 +57,11 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   of any kind); `enable` takes the `updatedAt` the person reviewed and answers CONFLICT if the row
   changed since. `list` and `reorder` take a `surface`; a row keeps its surface, and the model-only
   fields (`modelVersionId`, `coverImageId`, `articleId`, `isLaunch`) are refused on a Music row. The
-  person side is the main app's `/moderator/spotlight` page (both surfaces); the agent side is the
+  person side is the main app's `/moderator/spotlight` page (both surfaces; each row shows its
+  thumbnail and, from `list`'s `heroPosition`, its place on the hero); the agent side is the
   mod-actions skill (`spotlight.mjs`).
+- At `md` and up the hero tile sits beside the rest, two per column: a 3x2 grid at 7, fewer columns
+  for fewer rows, so no column is left empty.
 - A write busts every domain's entry. Signed-out pages can lag a few minutes: the edge copy lives
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
 - Below `md` (phones and tablets): one hero tile and a thumbnail strip (the layout, timer included,

@@ -102,7 +102,7 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
       >
         <Title
           className={clsx(
-            'font-bold text-white',
+            'line-clamp-2 font-bold text-white',
             large
               ? 'text-4xl font-extrabold leading-[1.1] max-md:text-[26px]'
               : 'text-[17px] leading-[1.2]'
@@ -114,8 +114,8 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
           <span
             className={clsx(
               large
-                ? 'text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]'
-                : 'text-[13px] leading-[1.35] text-white/75'
+                ? 'line-clamp-3 text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]'
+                : 'line-clamp-2 text-[13px] leading-[1.35] text-white/75'
             )}
           >
             {hook}
@@ -133,11 +133,11 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
       <FeedSongPlayButton
         song={song}
         title={title}
-        size={large ? 64 : 48}
-        iconSize={large ? 26 : 20}
+        size={large ? 64 : 56}
+        iconSize={large ? 26 : 22}
         variant="disc"
         className={clsx(
-          'absolute right-4 top-4 hover:scale-105 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+          'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hover:scale-105 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
           playing || large ? 'opacity-100' : 'opacity-0'
         )}
       />

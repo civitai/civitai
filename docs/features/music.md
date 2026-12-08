@@ -95,7 +95,7 @@ on the main app's `/moderator/spotlight?surface=Music` page.
 list per domain (`CacheTTL.sm`, busted by every write; not edge-cached), and `[]` without reading
 anything when `music` is off. The client reads the songs through the image feed, so the viewer's own
 visibility and hidden preferences drop a pick, and keeps the rows' order. The layout is the /models
-hero's: at `md` and up a big tile beside a 3x2 grid, below `md` a hero tile and a thumbnail strip that
+hero's: at `md` and up a big tile beside the rest, two per column (a 3x2 grid at 7, fewer columns for fewer picks), below `md` a hero tile and a thumbnail strip that
 advances every 6 s until touched (never under `prefers-reduced-motion`). Each tile has the cover,
 title, hook and a play button that plays from the hero's songs; the tile opens the song.
 

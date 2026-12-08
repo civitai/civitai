@@ -55,11 +55,11 @@ function HeroTile({ item, canGenerate }: { item: LandingSpotlightItem; canGenera
         <TypeChip type={item.model.type} />
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2.5 bg-gradient-to-b from-transparent to-black/90 px-6 pb-6 pt-24 max-md:gap-2 max-md:px-4 max-md:pb-4 max-md:pt-14">
-        <h3 className="text-4xl font-extrabold leading-[1.1] text-white max-md:text-[26px]">
+        <h3 className="line-clamp-2 text-4xl font-extrabold leading-[1.1] text-white max-md:text-[26px]">
           {item.title}
         </h3>
         {item.hook && (
-          <p className="text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
+          <p className="line-clamp-3 text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
             {item.hook}
           </p>
         )}
@@ -113,8 +113,12 @@ function SmallTile({ item }: { item: LandingSpotlightItem }) {
         <TypeChip type={item.model.type} small />
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-b from-transparent to-black/85 px-3.5 pb-3.5 pt-10">
-        <span className="text-[17px] font-bold leading-[1.2] text-white">{item.title}</span>
-        {item.hook && <span className="text-[13px] leading-[1.35] text-white/75">{item.hook}</span>}
+        <span className="line-clamp-2 text-[17px] font-bold leading-[1.2] text-white">
+          {item.title}
+        </span>
+        {item.hook && (
+          <span className="line-clamp-2 text-[13px] leading-[1.35] text-white/75">{item.hook}</span>
+        )}
       </div>
     </NextLink>
   );
