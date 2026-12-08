@@ -310,7 +310,16 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         name="duration"
         render={({ value, meta, onChange }) => (
           <SliderInput
-            label={ecosystem === 'YuE2' ? 'Maximum duration (seconds)' : 'Duration (seconds)'}
+            label={
+              ecosystem === 'YuE2' || ecosystem === 'MiniMaxMusic3'
+                ? 'Maximum duration (seconds)'
+                : 'Duration (seconds)'
+            }
+            description={
+              ecosystem === 'MiniMaxMusic3'
+                ? 'The model picks the length, up to this limit.'
+                : undefined
+            }
             value={value}
             onChange={onChange}
             min={meta?.min ?? 1}
