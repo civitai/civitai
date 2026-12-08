@@ -20,7 +20,6 @@ export const capFeedBrowsingLevel = ({
     ? Flags.intersection(browsingLevel, publicBrowsingLevelsFlag)
     : browsingLevel;
 
-/** The debounced page browsing level with the green-domain feed cap applied. */
 export function useFeedBrowsingLevel(includePG13: boolean | undefined) {
   return capFeedBrowsingLevel({
     browsingLevel: useBrowsingLevelDebounced(),
