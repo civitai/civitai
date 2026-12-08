@@ -53,7 +53,7 @@ import clsx from 'clsx';
 import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Placement/queue-routes';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
-import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
+import { AdhesiveAd, ImageDetailFooterAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
 import { AdSide } from '~/components/Ads/AdPlacements';
 import { NoAdsOnPage } from '~/components/Ads/AdsProvider';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
@@ -126,7 +126,7 @@ import { TrackView } from '~/components/TrackView/TrackView';
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { useCarouselNavigation } from '~/hooks/useCarouselNavigation';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useIsMobile } from '~/hooks/useIsMobile';
+import { useIsMobile, useIsMobileDevice } from '~/hooks/useIsMobile';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -326,6 +326,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const storyline = useStorylineMode();
   // The header's `@max-md`, for the ⋯ menu, which is portaled out of the container.
   const narrowStage = useIsMobile({ breakpoint: 'md' });
+  // Device, not stage width: matches AdhesiveAd's own gate.
+  const mobileDevice = useIsMobileDevice();
+  const bottomAdHidden = useBottomAdHidden();
   const isLastImage = getStorylineStep(carouselNavigation.index, items.length, 'next') === 'end';
   const navigation = withStorylineNavigation(
     carouselNavigation,
@@ -919,13 +922,15 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                     </>
                   )}
                 </ImageGuard2>
+                {!hideAds && !bottomAdHidden && mobileDevice !== true && <ImageDetailFooterAd />}
               </div>
               <div
                 className={`@max-md:absolute @max-md:inset-0 ${
                   !active
                     ? // COLLAPSED, and on `/images/[imageId]` this 60px strip is the
-                      // bottom of the layout viewport whenever `hideAds` suppresses
-                      // the ad bar below it — the route passes `footer: null`, so
+                      // bottom of the layout viewport whenever no ad bar renders below
+                      // it (`hideAds`, `useBottomAdHidden`, or not a mobile device) —
+                      // the route passes `footer: null`, so
                       // nothing else is down there. The strip has to grow by the
                       // inset or its controls sit 12px above the physical bottom,
                       // i.e. inside the home indicator. Same expression as the
@@ -1165,7 +1170,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                 </ScrollArea>
               </div>
             </div>
-            {hideAds ? <NoAdsOnPage /> : <AdhesiveAd closeable={false} preserveLayout />}
+            {hideAds ? <NoAdsOnPage /> : !bottomAdHidden && <AdhesiveAd />}
           </div>
         </BrowsingSettingsAddonsProvider>
       </BrowsingLevelProvider>
