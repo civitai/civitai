@@ -126,9 +126,12 @@ export async function getUnclaimedMilestoneCounts(cosmeticIds: number[]) {
   if (!cosmeticIds.length) return [];
   return dbRead.$queryRaw<{ userId: number; unclaimed: number }[]>`
     WITH c AS MATERIALIZED (
+      -- From the event's trees on the Placement targetId index: a whole-table scan otherwise.
       SELECT id FROM (
-        SELECT DISTINCT p."placerId" AS id FROM "Placement" p
-        WHERE p.surface = 'sticker' AND p.data->>'event' = ${EVENT}
+        SELECT DISTINCT p."placerId" AS id FROM "EventTree" t
+        JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
+          AND p."targetId" = t."imageId" AND p.status = 'approved'
+        WHERE t.event = ${EVENT} AND t.status <> 'failed'
       ) placers
       WHERE ${Prisma.raw(participationText('placers.id'))}
     )
