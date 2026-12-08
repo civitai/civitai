@@ -14,6 +14,7 @@ vi.stubGlobal('fetch', fetchStub);
 const { moderateImageHandler } = await import('~/server/controllers/image.controller');
 
 const SONG = 41;
+const IMAGE = 42;
 const ctx = { user: { id: 2, isModerator: true }, req: { headers: {} } } as never;
 // The song re-rater the moderation registry registers at server start.
 const rerateSong = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
@@ -36,11 +37,20 @@ describe('moderateImageHandler', () => {
     expect(rerateSong).toHaveBeenCalledExactlyOnceWith(SONG);
   });
 
-  it("still answers the unblock when the lift's recompute throws", async () => {
-    dbMock.dbWrite.$executeRawUnsafe.mockRejectedValueOnce(new Error('connection reset'));
+  it('still answers the unblock when the song re-rate throws', async () => {
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('connection reset'));
     await expect(
       moderateImageHandler({ input: { ids: [SONG], reviewAction: 'unblock' }, ctx })
     ).resolves.toBeUndefined();
+  });
+
+  it('recomputes nothing for an unblocked image that is not a song', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    await moderateImageHandler({ input: { ids: [IMAGE], reviewAction: 'unblock' }, ctx });
+    expect(fetchStub).toHaveBeenCalledOnce();
+    expect(dbMock.dbWrite.$executeRawUnsafe).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(rerateSong).not.toHaveBeenCalled();
   });
 
   it('re-rates nothing for a block', async () => {

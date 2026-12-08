@@ -2225,7 +2225,7 @@ export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] =
 }
 
 /** A song's failed re-rate only logs: the lift has committed. */
-async function rerateLiftedSongs(ids: number[]) {
+export async function rerateLiftedSongs(ids: number[]) {
   // primary: the lift just reset these rows
   const songs = await dbWrite.$queryRaw<{ id: number }[]>`
     SELECT id FROM "Image" WHERE id = ANY(${ids}::int[]) AND type = 'audio'`;

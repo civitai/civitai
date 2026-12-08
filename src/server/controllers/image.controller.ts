@@ -39,7 +39,7 @@ import {
   updateImageAcceptableMinor,
   raiseOwnImageNsfwLevel,
   updateImageNsfwLevel,
-  rerateLiftedImages,
+  rerateLiftedSongs,
   getOpenImageReportIds,
   updateImageReportStatusByReason,
   logCsamBlocklistNoHash,
@@ -188,9 +188,10 @@ export const moderateImageHandler = async ({
       }),
     });
     // The spoke, called with the service token, has no moderator session to ask for a lifted song's
-    // re-rate: rated here, as an approved appeal is. The unblock has landed, so a failure only logs.
+    // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
+    // landed, so a failure only logs.
     if (input.reviewAction === 'unblock')
-      await rerateLiftedImages(input.ids).catch((e: Error) =>
+      await rerateLiftedSongs(input.ids).catch((e: Error) =>
         logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
       );
   } catch (error) {
