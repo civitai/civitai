@@ -6,7 +6,7 @@ import type { SessionUser } from '@civitai/auth';
 import { logToAxiom } from './axiom';
 import { dbRead, dbWrite } from './db';
 import { holdsCsamReview } from './held-media';
-import { recordModActivity } from './mod-activity';
+import { insertModActivity } from './mod-activity';
 import { readZipCaptions } from './training-captions/zip-captions';
 import { callModEndpoint } from './user-actions.service';
 
@@ -17,7 +17,7 @@ const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
 
 /**
  * Whether a version's captions are withheld from a viewer without the CSAM review grant. One boolean
- * over the version, its model and the owner's own showcase images, read on the primary so a mark the
+ * over the version, its model and its images, read on the primary so a mark the
  * replica has not seen still counts. Anything but a clean `false` (no such version, NULL, an error,
  * the timeout) reads as restricted.
  */
@@ -75,12 +75,23 @@ export async function readTrainingCaptions(
   user: Pick<SessionUser, 'id' | 'roles'>,
   fetchFn: typeof fetch
 ): Promise<TrainingCaptions> {
-  void recordModActivity({
-    userId: user.id,
-    entityType: 'modelVersion',
-    entityId: versionId,
-    activity: CAPTIONS_ACTIVITY,
-  });
+  // Awaited, and a failed write serves nothing: every view of captions has its audit row.
+  try {
+    await insertModActivity({
+      userId: user.id,
+      entityType: 'modelVersion',
+      entityId: versionId,
+      activity: CAPTIONS_ACTIVITY,
+    });
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'training-captions-audit',
+      message: e instanceof Error ? e.message : String(e),
+      versionId,
+    });
+    return { status: 'unavailable' };
+  }
 
   if (!holdsCsamReview(user) && (await isCaptionsRestricted(versionId)))
     return { status: 'unavailable' };
@@ -129,7 +140,9 @@ async function readFromStorage(
     'Training data'
   );
   const url = resolved.ok ? (resolved.body as { url?: string }).url : undefined;
-  if (!url) return { status: 'unavailable' };
+  // Only an absolute https URL: the event fetch would send a relative one to this app's own routes.
+  if (!url || !URL.canParse(url) || new URL(url).protocol !== 'https:')
+    return { status: 'unavailable' };
 
   const out = await readZipCaptions(fetchFn, url);
   if (out.status === 'unavailable') {

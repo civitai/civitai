@@ -16,10 +16,9 @@ import { datasetZip, rangeServer } from '../training-captions/__tests__/zip-rang
 
 vi.setConfig({ hookTimeout: 60_000 });
 
-const { dbHandle, callModEndpoint, recordModActivity } = vi.hoisted(() => ({
+const { dbHandle, callModEndpoint } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
   callModEndpoint: vi.fn(),
-  recordModActivity: vi.fn(),
 }));
 
 vi.mock('../db', () => ({
@@ -36,7 +35,6 @@ vi.mock('../access', () => ({
     path === '/images/csam' ? !!user?.roles?.includes('csam') : true,
 }));
 vi.mock('../user-actions.service', () => ({ callModEndpoint }));
-vi.mock('../mod-activity', () => ({ recordModActivity }));
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
@@ -72,6 +70,9 @@ beforeAll(async () => {
     );
     ALTER TABLE "Model" ADD "userId" int;
     ALTER TABLE "CsamReport" ADD type text NOT NULL DEFAULT 'Image';
+    CREATE TABLE "ModActivity" (
+      id serial PRIMARY KEY, "userId" int, "entityType" text, "entityId" int, activity text NOT NULL
+    );
     CREATE TABLE "ModelFile" (
       id int PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL,
       "dataPurged" boolean NOT NULL DEFAULT false, "headerData" jsonb
@@ -87,7 +88,7 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   await pg.exec(`
-    TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "ModelFile" CASCADE;
+    TRUNCATE "Model", "ModelVersion", "Post", "Image", "CsamReport", "TextScanHold", "ModelFile", "ModActivity" CASCADE;
     INSERT INTO "Model" (id, meta, "userId") VALUES (${MODEL}, '{}', ${OWNER});
     INSERT INTO "ModelVersion" (id, meta, "modelId") VALUES (${V}, '{}', ${MODEL});
     INSERT INTO "Post" (id, "modelVersionId", "userId", metadata) VALUES (1, ${V}, ${OWNER}, '{}'), (2, ${V}, 99, '{}');
@@ -102,6 +103,15 @@ beforeEach(async () => {
 
 let server: ReturnType<typeof rangeServer>;
 
+/** The captions audit rows written, as `userId:entityId`. */
+const audits = async () =>
+  (
+    await pg.query<{ row: string }>(
+      `SELECT "userId" || ':' || "entityId" AS row FROM "ModActivity"
+       WHERE activity = '${CAPTIONS_ACTIVITY}' AND "entityType" = 'modelVersion' ORDER BY id`
+    )
+  ).rows.map((r) => r.row);
+
 describe('isCaptionsRestricted', () => {
   it('is false for a clean version (the control every leg below is read against)', async () => {
     expect(await isCaptionsRestricted(V)).toBe(false);
@@ -112,7 +122,7 @@ describe('isCaptionsRestricted', () => {
     expect(await isCaptionsRestricted(V)).toBe(true);
   });
 
-  it("leg 1 reads the owner's posts only, not other users' review images", async () => {
+  it('leg 1 scope', async () => {
     await pg.exec(`UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 21`);
     expect(await isCaptionsRestricted(V)).toBe(false);
   });
@@ -184,9 +194,7 @@ describe('readTrainingCaptions', () => {
       'a cat, sitting',
       'a cat',
     ]);
-    expect(recordModActivity).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: MOD.id, entityId: V, activity: CAPTIONS_ACTIVITY })
-    );
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
   it('answers unavailable on a restricted version, before any resolve or storage request', async () => {
@@ -196,16 +204,14 @@ describe('readTrainingCaptions', () => {
     });
     expect(callModEndpoint).not.toHaveBeenCalled();
     expect(server.served).toEqual([]);
-    expect(recordModActivity).toHaveBeenCalledTimes(1);
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
   it('serves the CSAM review grant holder on a restricted version, and still audits it', async () => {
     await restrict();
     const out = await readTrainingCaptions(V, GRANTED, server.fetchFn);
     expect(out.status).toBe('ok');
-    expect(recordModActivity).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: GRANTED.id, entityId: V, activity: CAPTIONS_ACTIVITY })
-    );
+    expect(await audits()).toEqual([`${GRANTED.id}:${V}`]);
   });
 });
 
@@ -217,9 +223,7 @@ describe('getTrainingTags falling back to captions', () => {
       { tag: 'a cat', count: 2 },
       { tag: 'sitting', count: 1 },
     ]);
-    expect(recordModActivity).toHaveBeenCalledWith(
-      expect.objectContaining({ activity: CAPTIONS_ACTIVITY, entityId: V })
-    );
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
   });
 
   it('refuses a restricted version: no captions, no storage request', async () => {
@@ -229,8 +233,31 @@ describe('getTrainingTags falling back to captions', () => {
     expect(view?.source).toBe('metadata');
     expect(view?.tags).toEqual([]);
     expect(server.served).toEqual([]);
-    expect(recordModActivity).toHaveBeenCalledWith(
-      expect.objectContaining({ activity: CAPTIONS_ACTIVITY, entityId: V })
-    );
+    expect(await audits()).toEqual([`${MOD.id}:${V}`]);
+  });
+});
+
+describe('the captions audit row', () => {
+  it('serves nothing when the audit row cannot be written', async () => {
+    await pg.exec(`ALTER TABLE "ModActivity" RENAME TO "ModActivityGone"`);
+    try {
+      expect(await readTrainingCaptions(V, MOD, server.fetchFn)).toEqual({ status: 'unavailable' });
+      expect(server.served).toEqual([]);
+    } finally {
+      await pg.exec(`ALTER TABLE "ModActivityGone" RENAME TO "ModActivity"`);
+    }
+  });
+
+  it('serves nothing for a resolved URL that is not absolute https', async () => {
+    // A version no earlier test has read, so no held read can answer for it.
+    await pg.exec(`INSERT INTO "ModelVersion" (id, meta, "modelId") VALUES (101, '{}', ${MODEL});
+      INSERT INTO "ModelFile" (id, "modelVersionId", type) VALUES (1010, 101, 'Training Data')`);
+    for (const url of ['/api/training-data/1', 'http://storage.example/d.zip']) {
+      callModEndpoint.mockResolvedValue({ ok: true, body: { url } });
+      expect(await readTrainingCaptions(101, GRANTED, server.fetchFn), url).toEqual({
+        status: 'unavailable',
+      });
+    }
+    expect(server.served).toEqual([]);
   });
 });

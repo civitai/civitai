@@ -4,9 +4,13 @@ import { readZipCaptions } from '../zip-captions';
 import {
   datasetZip,
   fakeImage,
+  directoryEntry,
+  handZip,
   IMAGE_MARKER,
   imageMarkerOffsets,
+  localHeader,
   rangeServer,
+  wholeFileAs206,
 } from './zip-range-fixture';
 
 const URL = 'https://storage.example/dataset.zip';
@@ -100,5 +104,100 @@ describe('readZipCaptions: caps', () => {
     expect(out.truncated).toBe(true);
     expect(total).toBeLessThanOrEqual(CAPTION_LIMITS.totalBytes);
     expect(out.captions.length).toBe(Math.floor(CAPTION_LIMITS.totalBytes / 2000));
+  });
+});
+
+describe('readZipCaptions: a lying server or zip never gets an image byte fetched', () => {
+  const image = Buffer.from(fakeImage(40_000));
+  const touched = (zip: Buffer, served: [number, number][]) =>
+    imageMarkerOffsets(zip).filter((at) => served.some(([s, e]) => at >= s && at <= e)).length;
+
+  it('the honest hand-written zip reads, as the control for the cases below', async () => {
+    const zip = handZip([
+      { name: 'a.png', data: image },
+      { name: 'a.txt', data: Buffer.from('a cat') },
+    ]);
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    expect(out.status === 'ok' && out.captions[0].text).toBe('a cat');
+    expect(touched(zip, server.served)).toBe(0);
+  });
+
+  it('refuses a 206 that is not the range asked for, before reading its body', async () => {
+    const zip = handZip([
+      { name: 'a.png', data: image },
+      { name: 'a.txt', data: Buffer.from('a cat') },
+    ]);
+    const server = wholeFileAs206(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    expect(server.state.served).toBe(1);
+  });
+
+  it('refuses an end record that puts the directory over entry data', async () => {
+    const honest = handZip([
+      { name: 'a.png', data: image },
+      { name: 'a.txt', data: Buffer.from('a cat') },
+    ]);
+    const cdOffset = honest.readUInt32LE(honest.length - 6);
+    const cdSize = honest.readUInt32LE(honest.length - 10);
+    const zip = handZip(
+      [
+        { name: 'a.png', data: image },
+        { name: 'a.txt', data: Buffer.from('a cat') },
+      ],
+      { cdOffset: 0, cdSize: cdOffset + cdSize }
+    );
+    const server = rangeServer(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    // Bytes must be read to be told apart from a directory: the first 1 KB chunk, not the claimed 40 KB.
+    const read = server.served.reduce((n, [s, e]) => n + e - s + 1, 0);
+    expect(read).toBeLessThanOrEqual(1024 + 42);
+  });
+
+  it('refuses a caption entry that points into an image entry', async () => {
+    const zip = handZip([{ name: 'a.png', data: image }], {
+      extraDirectory: [{ name: 'b.txt', offset: 30 + 5 + 10_000, size: 2048 }],
+    });
+    const server = rangeServer(zip);
+    expect((await readZipCaptions(server.fetchFn, URL)).status).toBe('unavailable');
+    expect(touched(zip, server.served)).toBe(0);
+  });
+
+  it('refuses one that points at a header hidden inside an image', async () => {
+    const hidden = Buffer.concat([
+      image.subarray(0, 10_000),
+      localHeader('b.txt', 4),
+      Buffer.from('hey!'),
+      image.subarray(10_000),
+    ]);
+    const zip = handZip([{ name: 'a.png', data: hidden }], {
+      extraDirectory: [{ name: 'b.txt', offset: 30 + 5 + 10_000, size: 4 }],
+    });
+    const server = rangeServer(zip);
+    const out = await readZipCaptions(server.fetchFn, URL);
+    expect(out.status).toBe('unavailable');
+    expect(JSON.stringify(out)).not.toContain('hey!');
+    expect(touched(zip, server.served)).toBe(0);
+  });
+
+  it('refuses an end record that points at a directory hidden inside an image', async () => {
+    // Inside the image: a header and text for b.txt, then a one-record directory naming it.
+    const at = 30 + 5 + 10_000;
+    const header = Buffer.concat([localHeader('b.txt', 4), Buffer.from('hey!')]);
+    const fakeDir = directoryEntry({ name: 'b.txt', size: 4, offset: at });
+    const hidden = Buffer.concat([
+      image.subarray(0, 10_000),
+      header,
+      fakeDir,
+      image.subarray(10_000),
+    ]);
+    const zip = handZip([{ name: 'a.png', data: hidden }], {
+      cdOffset: at + header.length,
+      cdSize: fakeDir.length,
+      entries: 1,
+    });
+    const out = await readZipCaptions(rangeServer(zip).fetchFn, URL);
+    expect(out.status).toBe('unavailable');
+    expect(JSON.stringify(out)).not.toContain('hey!');
   });
 });

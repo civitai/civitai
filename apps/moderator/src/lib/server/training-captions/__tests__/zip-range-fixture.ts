@@ -63,3 +63,70 @@ export function rangeServer(buf: Buffer, { ranges = true }: { ranges?: boolean }
   }) as typeof fetch;
   return { fetchFn, served, state };
 }
+
+type HandEntry = { name: string; size: number; offset: number };
+
+/**
+ * A stored zip written by hand, so a test can make it lie: extra directory entries pointing anywhere,
+ * or an end record claiming another directory offset and size.
+ */
+export function handZip(
+  files: { name: string; data: Buffer }[],
+  opts: { extraDirectory?: HandEntry[]; cdOffset?: number; cdSize?: number; entries?: number } = {}
+): Buffer {
+  const parts: Buffer[] = [];
+  const dir: Buffer[] = [];
+  let off = 0;
+  for (const f of files) {
+    const h = localHeader(f.name, f.data.length);
+    dir.push(directoryEntry({ name: f.name, size: f.data.length, offset: off }));
+    const b = Buffer.concat([h, f.data]);
+    parts.push(b);
+    off += b.length;
+  }
+  for (const e of opts.extraDirectory ?? []) dir.push(directoryEntry(e));
+  const cd = Buffer.concat(dir);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(opts.entries ?? dir.length, 8);
+  end.writeUInt16LE(opts.entries ?? dir.length, 10);
+  end.writeUInt32LE(opts.cdSize ?? cd.length, 12);
+  end.writeUInt32LE(opts.cdOffset ?? off, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+
+/** A central directory record for a stored entry. */
+export function directoryEntry({ name, size, offset }: HandEntry): Buffer {
+  const n = Buffer.from(name);
+  const h = Buffer.alloc(46);
+  h.writeUInt32LE(0x02014b50, 0);
+  h.writeUInt32LE(size, 20);
+  h.writeUInt32LE(size, 24);
+  h.writeUInt16LE(n.length, 28);
+  h.writeUInt32LE(offset, 42);
+  return Buffer.concat([h, n]);
+}
+
+/** A stored entry's local header for `name` holding `size` bytes. */
+export function localHeader(name: string, size: number): Buffer {
+  const n = Buffer.from(name);
+  const h = Buffer.alloc(30);
+  h.writeUInt32LE(0x04034b50, 0);
+  h.writeUInt32LE(size, 18);
+  h.writeUInt32LE(size, 22);
+  h.writeUInt16LE(n.length, 26);
+  return Buffer.concat([h, n]);
+}
+
+/** A server that answers every range request with the whole file as a 206, claiming all of it. */
+export function wholeFileAs206(buf: Buffer) {
+  const state = { served: 0 };
+  const fetchFn = (async () => {
+    state.served++;
+    return new Response(new Uint8Array(buf), {
+      status: 206,
+      headers: { 'content-range': `bytes 0-${buf.length - 1}/${buf.length}` },
+    });
+  }) as unknown as typeof fetch;
+  return { fetchFn, state };
+}

@@ -46,21 +46,20 @@ async function rangeGet(
   const header = 'suffix' in range ? `bytes=-${range.suffix}` : `bytes=${range.start}-${range.end}`;
   const res = await fetchFn(url, { headers: { range: header } });
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range') ?? '');
-  const ok =
-    res.status === 206 &&
-    match &&
-    ('suffix' in range
-      ? Number(match[2]) === Number(match[3]) - 1
-      : Number(match[1]) === range.start && Number(match[2]) <= range.end);
+  const [first, last, size] = match ? match.slice(1).map(Number) : [NaN, NaN, NaN];
+  // Exactly the range asked for, clipped only at the end of the file: a server that sends more (a
+  // suffix answered with the whole file, say) is refused before its body is read.
+  const wantFirst = 'suffix' in range ? Math.max(0, size - range.suffix) : range.start;
+  const wantLast = 'suffix' in range ? size - 1 : Math.min(range.end, size - 1);
+  const ok = res.status === 206 && first === wantFirst && last === wantLast;
   if (!ok || !res.body) {
     await res.body?.cancel().catch(() => {});
     throw new ZipRangeUnavailable(`range request answered ${res.status}`);
   }
-  const start = Number(match[1]);
-  const expected = Number(match[2]) - start + 1;
+  const expected = last - first + 1;
   const bytes = await readAtMost(res.body, expected);
   if (bytes.length !== expected) throw new ZipRangeUnavailable('range body length mismatch');
-  return { bytes, start, total: Number(match[3]) };
+  return { bytes, start: first, total: size };
 }
 
 /** Reads the body, refusing it the moment it runs past `limit` bytes. */
@@ -84,6 +83,7 @@ async function readAtMost(body: ReadableStream<Uint8Array>, limit: number): Prom
 type Entry = {
   name: string;
   nameLen: number;
+  extraLen: number;
   method: number;
   flags: number;
   compressedSize: number;
@@ -110,23 +110,60 @@ async function readDirectoryLocation(fetchFn: Fetch, url: string) {
   let entries = buf.readUInt16LE(at + 10);
   let size = buf.readUInt32LE(at + 12);
   let offset = buf.readUInt32LE(at + 16);
+  // The directory ends where the end record (or the zip64 record) begins; a record pointing anywhere
+  // else would make the directory read cover entry data.
+  let cdEnd = tail.start + at;
 
   if (entries === 0xffff || size === MAX32 || offset === MAX32) {
     const loc = at - ZIP64_LOCATOR_LEN;
     if (loc < 0 || buf.readUInt32LE(loc) !== ZIP64_LOCATOR_SIG)
       throw new ZipRangeUnavailable('zip64 locator missing');
     const z64At = u64(buf, loc + 8);
+    // The zip64 record must sit right before its locator (no extensible data), as writers emit it.
+    if (z64At + 56 !== tail.start + loc) throw new ZipRangeUnavailable('zip64 record out of place');
     const z64 = await rangeGet(fetchFn, url, { start: z64At, end: z64At + 55 });
     if (z64.bytes.readUInt32LE(0) !== ZIP64_EOCD_SIG)
       throw new ZipRangeUnavailable('zip64 record missing');
     entries = u64(z64.bytes, 32);
     size = u64(z64.bytes, 40);
     offset = u64(z64.bytes, 48);
+    cdEnd = z64At;
   }
   if (entries > ZIP_READ_LIMITS.entries || size > ZIP_READ_LIMITS.centralDirectoryBytes)
     throw new ZipRangeUnavailable('central directory over the read bound');
-  if (offset + size > tail.total) throw new ZipRangeUnavailable('central directory out of range');
+  if (offset + size !== cdEnd) throw new ZipRangeUnavailable('central directory out of place');
   return { entries, size, offset, total: tail.total };
+}
+
+/**
+ * The central directory's bytes, fetched in growing chunks and checked record by record as they
+ * arrive, so an end record that points the directory at entry data stops after the first small chunk
+ * instead of reading the whole claimed size.
+ */
+async function readDirectoryBytes(fetchFn: Fetch, url: string, offset: number, size: number) {
+  const chunks: Buffer[] = [];
+  let have = 0;
+  let next = 0; // offset of the next record not yet checked
+  let chunk = 1024;
+  while (have < size) {
+    const end = Math.min(size, have + chunk);
+    chunks.push(
+      (await rangeGet(fetchFn, url, { start: offset + have, end: offset + end - 1 })).bytes
+    );
+    have = end;
+    chunk = Math.min(chunk * 2, 1024 * 1024);
+    const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    while (next + 46 <= have) {
+      if (buf.readUInt32LE(next) !== CD_SIG)
+        throw new ZipRangeUnavailable('malformed central directory');
+      next +=
+        46 +
+        buf.readUInt16LE(next + 28) +
+        buf.readUInt16LE(next + 30) +
+        buf.readUInt16LE(next + 32);
+    }
+  }
+  return Buffer.concat(chunks);
 }
 
 function parseDirectory(buf: Buffer, count: number): Entry[] {
@@ -165,7 +202,7 @@ function parseDirectory(buf: Buffer, count: number): Entry[] {
         e += 4 + len;
       }
     }
-    out.push({ name, nameLen, method, flags, compressedSize, size, offset });
+    out.push({ name, nameLen, extraLen, method, flags, compressedSize, size, offset });
     p = extraEnd + commentLen;
   }
   return out;
@@ -248,6 +285,21 @@ async function readCaption(
   return { text: decodeCaption(plain.subarray(0, cap)), cut };
 }
 
+/**
+ * Refuses a zip whose entries, as the directory declares them, overlap each other or the directory.
+ * Without this a caption entry could point into an image entry's data, and reading the "caption"
+ * would fetch image bytes.
+ */
+export function assertNoOverlap(entries: Entry[], directoryOffset: number) {
+  const sorted = [...entries].sort((a, b) => a.offset - b.offset);
+  let free = 0;
+  for (const e of sorted) {
+    if (e.offset < free) throw new ZipRangeUnavailable('overlapping entries');
+    free = e.offset + 30 + e.nameLen + e.extraLen + e.compressedSize;
+  }
+  if (free > directoryOffset) throw new ZipRangeUnavailable('entry overlaps the directory');
+}
+
 /** Runs `fn` over `items` with at most `n` in flight, in order of results. */
 async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -265,13 +317,10 @@ async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): 
 export async function readZipCaptions(fetchFn: Fetch, url: string): Promise<ZipCaptionsResult> {
   try {
     const dir = await readDirectoryLocation(fetchFn, url);
-    const cd =
-      dir.size === 0
-        ? Buffer.alloc(0)
-        : (await rangeGet(fetchFn, url, { start: dir.offset, end: dir.offset + dir.size - 1 }))
-            .bytes;
+    const cd = await readDirectoryBytes(fetchFn, url, dir.offset, dir.size);
     const entries = parseDirectory(cd, dir.entries);
 
+    assertNoOverlap(entries, dir.offset);
     // Each entry's region ends where the next entry (or the directory) begins.
     const starts = [...new Set(entries.map((e) => e.offset)), dir.offset].sort((a, b) => a - b);
     const regionEnd = (offset: number) => {
