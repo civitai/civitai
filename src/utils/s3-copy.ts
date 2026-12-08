@@ -21,8 +21,11 @@ type CopyInput = {
   bucket: string;
   sourceKey: string;
   destKey: string;
-  /** The size the caller expects; at or under one part, the object is copied whole without a HEAD. */
-  size: number;
+  /**
+   * The size the caller expects: at or under one part, the object is copied whole without a HEAD;
+   * above, a source of any other size is refused. Left out, whatever is at the source is copied.
+   */
+  size?: number;
   partBytes?: number;
 };
 
@@ -43,14 +46,15 @@ export async function copyObject({
   const copyWhole = async () => {
     await client.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource }));
   };
-  if (expectedSize <= partBytes) return copyWhole();
+  if (expectedSize !== undefined && expectedSize <= partBytes) return copyWhole();
 
   const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }));
-  const size = head.ContentLength;
+  const size = head?.ContentLength;
   // The source may have been rewritten since the caller measured it: never copy what was not expected.
-  if (size !== expectedSize)
+  if (expectedSize !== undefined && size !== expectedSize)
     throw new Error(`multipart copy: source is ${size} bytes, expected ${expectedSize}`);
-  if (!head.ETag) throw new Error('multipart copy: source has no ETag');
+  if (typeof size !== 'number' || size <= partBytes) return copyWhole();
+  if (!head?.ETag) throw new Error('multipart copy: source has no ETag');
   const CopySourceIfMatch = head.ETag;
 
   const { UploadId } = await client.send(

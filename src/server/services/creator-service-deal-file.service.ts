@@ -441,7 +441,8 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
       size: file.size,
     });
   } catch (error) {
-    // Not a verdict on the file: the bucket could not be read. Nothing is deleted.
+    // Not a verdict on the file: the bucket could not be read, or the upload changed under the copy.
+    // Nothing is deleted; a retry measures it again.
     logToAxiom({
       type: 'error',
       name: 'service-deal-file-copy',
@@ -552,11 +553,11 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
     // Only hidden here; purgeRemovedFiles deletes what nothing keeps. The work below must depend
     // on the file alone, never on what keeps it.
     const [file] = await tx.$queryRaw<
-      { id: number; s3Key: string; watermarkedKey: string | null; size: number }[]
+      { id: number; s3Key: string; watermarkedKey: string | null }[]
     >`
       UPDATE "ServiceDealFile" f SET "removedAt" = now()
       WHERE f."id" = ${fileId}::int
-      RETURNING f."id", f."s3Key", f."watermarkedKey", f."size"`;
+      RETURNING f."id", f."s3Key", f."watermarkedKey"`;
     return { file, copies };
   });
 
@@ -564,8 +565,7 @@ async function deleteFile(fileId: number, scope: Prisma.Sql) {
   await deleteEntryCopies(removed.copies);
   // An upload never completed still sits at the uploader's key, which they can write to: the
   // server keeps its own copy instead.
-  if (isUploaderKey(file.s3Key))
-    await keepServerCopy(await getBucket(), file.id, file.s3Key, file.size);
+  if (isUploaderKey(file.s3Key)) await keepServerCopy(await getBucket(), file.id, file.s3Key);
   if (file.watermarkedKey) await dropPreviewCopy(file.id, file.watermarkedKey);
   return { id: file.id };
 }
@@ -929,17 +929,17 @@ export async function purgeRemovedFiles({ limit = 50 } = {}) {
  * retries leaves the row and the object at the uploader's key, and is logged: a removed row on a
  * `service-deals/uploads/` key is one with no server copy.
  */
-async function keepServerCopy(bucket: string, fileId: number, uploaderKey: string, size: number) {
+async function keepServerCopy(bucket: string, fileId: number, uploaderKey: string) {
   const serverKey = `${UPLOAD_KEY_ROOT}/held/${fileId}/${randomUUID()}`;
   let lastError: unknown;
   for (let attempt = 0; attempt < HELD_COPY_ATTEMPTS; attempt++) {
     try {
+      // No expected size: an upload that never completed is kept as it stands, whatever its size.
       await copyObject({
         client: getS3Client(),
         bucket,
         sourceKey: uploaderKey,
         destKey: serverKey,
-        size,
       });
       await dbWrite.$executeRaw`
         UPDATE "ServiceDealFile" SET "s3Key" = ${serverKey}::text

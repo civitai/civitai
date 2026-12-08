@@ -86,6 +86,26 @@ describe('copyObject', () => {
     }
   });
 
+  it('with no expected size, copies whatever is at the source', async () => {
+    const bucket = fakeBucket({ size: 30 * MB });
+    await copyObject({
+      client: bucket.client,
+      bucket: 'b',
+      sourceKey: 'k',
+      destKey: 'd',
+      partBytes: 10 * MB,
+    });
+    expect(bucket.names().filter((n) => n === 'UploadPartCopy')).toHaveLength(3);
+    expect(bucket.names()).toContain('CompleteMultipartUpload');
+  });
+
+  it('starts no new part after one fails', async () => {
+    // 10 parts, 8 workers: parts 9 and 10 would only be taken after the first round.
+    const bucket = fakeBucket({ size: 100 * MB, failPart: 1, slowParts: true });
+    await expect(run(bucket, 100 * MB)).rejects.toThrow('part 1 failed');
+    expect(bucket.names().filter((n) => n === 'UploadPartCopy')).toHaveLength(8);
+  });
+
   it('aborts only after every part in flight has settled', async () => {
     const bucket = fakeBucket({ size: 30 * MB, failPart: 1, slowParts: true });
     await expect(run(bucket, 30 * MB)).rejects.toThrow('part 1 failed');

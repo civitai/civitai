@@ -655,6 +655,35 @@ describe('completing an upload', () => {
     expect(kept.s3Key).not.toBe(uploaderKey);
   });
 
+  it('keeps a removed upload whose stored size is not the declared one', async () => {
+    const declared = 200 * 1024 * 1024;
+    const stored = 300 * 1024 * 1024;
+    const dealId = await accepted();
+    const { fileId } = await upload(dealId, { size: declared });
+    s3.headObject.mockResolvedValue({ status: 'present', size: stored });
+    s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+      switch (command.constructor.name) {
+        case 'HeadObjectCommand':
+          return { ContentLength: stored, ETag: '"v1"' };
+        case 'CreateMultipartUploadCommand':
+          return { UploadId: 'up-1' };
+        case 'UploadPartCopyCommand':
+          return { CopyPartResult: { ETag: '"part"' } };
+        default:
+          return body(ZIP);
+      }
+    });
+    await files.deleteServiceDealFile({ fileId, userId: SELLER });
+
+    const sent = s3.send.mock.calls.map(([command]) => command.constructor.name);
+    expect(sent.filter((name) => name === 'UploadPartCopyCommand')).toHaveLength(5);
+    const [kept] = await q<{ s3Key: string }>(
+      `SELECT "s3Key" FROM "ServiceDealFile" WHERE id = $1`,
+      [fileId]
+    );
+    expect(kept.s3Key).toMatch(/^service-deals\/held\//);
+  });
+
   it('refuses an upload larger than declared without copying it', async () => {
     const dealId = await accepted();
     const { fileId } = await upload(dealId, { size: 1000 });
