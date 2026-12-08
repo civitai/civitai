@@ -117,12 +117,10 @@ export function linePollMs({ onScreen, live, signedIn }: PollState) {
   if (live) return 60_000;
   return signedIn ? 15_000 : 30_000;
 }
-// Live, a rung push re-reads the goal, so its poll only backstops a dropped one.
 export function goalPollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
   return live ? 5 * 60_000 : 60_000;
 }
-// Per viewer and uncached, so only ever a slow backstop for a dropped rung push.
 export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
   return onScreen ? 5 * 60_000 : false;
 }

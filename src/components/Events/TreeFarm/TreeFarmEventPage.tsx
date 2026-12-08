@@ -125,7 +125,7 @@ export function TreeFarmEventPage() {
   );
 }
 
-/** The goal section shows the pushed count: a live surface, measured here so the section stays provider-free. */
+/** Registers the goal section as a live surface, so the section needs no signals provider. */
 function GoalSurface({ children }: { children: React.ReactNode }) {
   return <div ref={useTreeFarmLiveSurface()}>{children}</div>;
 }
