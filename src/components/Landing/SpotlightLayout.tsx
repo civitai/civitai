@@ -1,6 +1,6 @@
 import { useReducedMotion } from '@mantine/hooks';
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { useIsMobile } from '~/hooks/useIsMobile';
 
@@ -8,15 +8,14 @@ export const SPOTLIGHT_ADVANCE_MS = 6000;
 
 type SpotlightLayoutItem = { id: number; title: string };
 
-// Static class names, so Tailwind sees them: the hero's two columns plus one per two other items.
-const GRID_COLUMNS = ['grid-cols-2', 'grid-cols-3', 'grid-cols-4', 'grid-cols-5'] as const;
-const gridColumns = (count: number) =>
-  GRID_COLUMNS[Math.min(Math.ceil((count - 1) / 2), GRID_COLUMNS.length - 1)];
+/** The hero's two columns plus one per two other items, at most five. */
+const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) / 2), 5);
 
 /**
- * A landing page's Featured hero. At `md` and up: the first item as a big tile beside the rest, two
- * per column (a 3x2 grid at 7), with only as many columns as they fill; with an odd count the first
- * small tile is as tall as the hero. Below `md`: one hero tile plus a thumbnail strip of every
+ * A landing page's Featured hero. At `md` and up: columns a fifth of the width whatever the count,
+ * so a tile is the same size on every page: the first item as a big tile over two of them beside
+ * the rest, two per column (a 3x2 grid at 7), the width past the last column left empty; with an
+ * odd count the first small tile is as tall as the hero. Below `md`: one hero tile plus a thumbnail strip of every
  * item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
@@ -61,12 +60,10 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
   return (
     <section aria-label="Featured" className="flex flex-col gap-5 max-md:gap-2.5">
       <div
-        className={clsx(
-          'grid gap-5 max-md:grid-cols-1',
-          gridColumns(items.length),
-          // A lone item would otherwise stretch to a page-wide square.
-          items.length === 1 && 'md:max-w-[440px]'
-        )}
+        className="grid grid-cols-1 gap-5 md:[grid-template-columns:repeat(var(--spotlight-columns),calc((100%-80px)/5))]"
+        // Only the columns the tiles fill, each a fifth of the width (less the gaps), so a tile is
+        // the same size whatever the count and the grid fills in the same order.
+        style={{ '--spotlight-columns': spotlightColumns(items.length) } as CSSProperties}
       >
         <div
           data-testid="spotlight-hero"
