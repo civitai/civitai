@@ -24,7 +24,7 @@ import {
 } from './milestone-pace';
 import { stickerOrnamentSql } from './ornament-row';
 import { getPaceKnobs } from './tuning';
-import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
+import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
@@ -798,7 +798,6 @@ export async function getTreeFarmRoster({
   );
   if (!listed.has(viewerId)) return hidden;
   const userIds = page.entries.map((entry) => Number(entry.value)).filter((id) => listed.has(id));
-  // One shelf read: the showcase falls back to a shelf's first ornament.
   const shelfRead = getOwnedOrnaments(userIds);
   const [userMap, showcase, shelves] = await Promise.all([
     readOrEmpty(
@@ -900,27 +899,37 @@ export const showcasePicksSql = (userIds: number[]) => {
   `;
 };
 
+/** Of `userIds`, those who switched their showcase off: they get no default either. */
+export const showcaseOffSql = (userIds: number[]) => Prisma.sql`
+  SELECT u.id AS "userId" FROM "User" u
+  WHERE u.id = ANY(${userIds}::int[])
+    AND (u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT}) = ${SHOWCASE_OFF}
+`;
+
 export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: string };
 
 /**
  * Each user's showcase ornament: their pick in User.settings, only while they still hold it, and
  * never one withheld from the shop or rated off the trees. With no such pick, the first ornament on
- * their shelf: the earliest obtained that every shelf shows. Pass `shelves` when already reading them.
+ * their shelf (the earliest obtained that every shelf shows), unless they switched it off. Pass
+ * `shelves` when already reading them.
  */
 export async function getShowcaseOrnaments(
   userIds: number[],
   shelves: Promise<Map<number, TreeFarmShowcaseOrnament[]>> = getOwnedOrnaments(userIds)
 ) {
   if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
-  const [picks, owned] = await Promise.all([
+  const [picks, off, owned] = await Promise.all([
     dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds)),
+    dbRead.$queryRaw<{ userId: number }[]>(showcaseOffSql(userIds)),
     shelves,
   ]);
   const ids = [...new Set(picks.map((p) => p.cosmeticId))];
   const { cosmetics, withheld } = ids.length
     ? await loadOrnamentRules(ids)
     : { cosmetics: {}, withheld: new Set<number>() };
-  return withDefaultShowcase(userIds, shownOrnaments(picks, cosmetics, withheld), owned);
+  const defaulted = userIds.filter((id) => !off.some((row) => row.userId === id));
+  return withDefaultShowcase(defaulted, shownOrnaments(picks, cosmetics, withheld), owned);
 }
 
 export function withDefaultShowcase(
