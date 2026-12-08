@@ -136,9 +136,15 @@ export function mediaSlotsFromBlobs(
  */
 export function orchestratorBlobType(blob: unknown): string | null {
   if (blob === null || typeof blob !== 'object') return null;
-  const { type, format } = blob as { type?: unknown; format?: unknown };
+  const { type, format, duration } = blob as {
+    type?: unknown;
+    format?: unknown;
+    duration?: unknown;
+  };
   if (typeof type === 'string') return type;
-  return typeof format === 'string' && format.length > 0 ? MODEL3D_BLOB_TYPE : null;
+  if (typeof format === 'string' && format.length > 0) return MODEL3D_BLOB_TYPE;
+  // Likewise `duration`: of the blob types only `VideoBlob` declares it.
+  return typeof duration === 'number' ? 'video' : null;
 }
 
 /** A surfaceable entry as an output position (no blob type known — a registry entry's). */

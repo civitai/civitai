@@ -196,8 +196,11 @@ export async function fetchGenerationOutputImage(
    * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
    */
   signal?: AbortSignal,
-  /** Accept MP4 / WebM bytes instead of an image: the output declared itself a video. */
-  video = false
+  /**
+   * `true`: accept MP4 / WebM bytes instead of an image (the output declared itself a video).
+   * `'detect'`: the output declared no type, so accept either, video first.
+   */
+  video: boolean | 'detect' = false
 ): Promise<{ bytes: Buffer; contentType: string }> {
   // The real output blob url 301s to a SAME-host content url, so we FOLLOW
   // redirects manually (up to MAX_OUTPUT_REDIRECTS hops) instead of the browser
@@ -288,13 +291,21 @@ export async function fetchGenerationOutputImage(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
   // Validate by MAGIC BYTES (not the spoofable content-type header / url ext).
-  const contentType = video ? sniffVideoMimeType(bytes) : sniffSupportedImage(bytes);
+  const contentType =
+    video === 'detect'
+      ? sniffVideoMimeType(bytes) ?? sniffSupportedImage(bytes)
+      : video
+      ? sniffVideoMimeType(bytes)
+      : sniffSupportedImage(bytes);
   if (!contentType) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: video
-        ? 'generation output is not a supported video'
-        : 'generation output is not a supported image',
+      message:
+        video === 'detect'
+          ? 'generation output is not a supported image or video'
+          : video
+          ? 'generation output is not a supported video'
+          : 'generation output is not a supported image',
     });
   }
 
@@ -334,12 +345,13 @@ export async function stageGenerationOutputImage({
   /**
    * Stage an MP4 / WebM instead of an image. No blurhash; the duration is read from the bytes,
    * and `width` / `height` stay the orchestrator's or unset: `createImage` probes a video row
-   * that has none.
+   * that has none. `'detect'`: whichever the bytes are, video first.
    */
-  video?: boolean;
+  video?: boolean | 'detect';
 }) {
   if (video && transform) throw new Error('a video output cannot be transformed');
   const fetched = await fetchGenerationOutputImage(imageUrl, signal, video);
+  const isVideo = fetched.contentType.startsWith('video/');
   const bytes = transform ? await transform(fetched.bytes) : fetched.bytes;
   const contentType = transform ? sniffSupportedImage(bytes) : fetched.contentType;
   if (!contentType)
@@ -362,7 +374,7 @@ export async function stageGenerationOutputImage({
     throw error;
   }
 
-  if (video) {
+  if (isVideo) {
     // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes
     // a row with no dimensions. The longest length the file states is the one a cap must see. A file
     // this reader cannot measure (a fragmented MP4) keeps the orchestrator's dimensions, unmeasured.
@@ -435,7 +447,8 @@ export async function persistBlockWorkflowOutputImage(opts: {
   height: number | null;
   /**
    * The orchestrator blob's media type. `'video'` publishes an MP4 / WebM as a `video` row, which
-   * `createImage` sends down the video scan path; anything else must be an image.
+   * `createImage` sends down the video scan path; `'image'` must be an image. Undeclared (the
+   * orchestrator omits `type` on some step outputs): whichever the bytes are.
    */
   mediaType?: string | null;
   userId: number;
@@ -443,15 +456,14 @@ export async function persistBlockWorkflowOutputImage(opts: {
   appId: string;
 }): Promise<{ imageId: number }> {
   const { imageUrl, width, height, userId, appId } = opts;
-  const video = opts.mediaType === 'video';
-
   const staged = await stageGenerationOutputImage({
     imageUrl,
     width,
     height,
     source: 'block-workflow-output',
-    video,
+    video: opts.mediaType === 'video' ? true : opts.mediaType == null ? 'detect' : false,
   });
+  const video = staged.mimeType.startsWith('video/');
 
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({

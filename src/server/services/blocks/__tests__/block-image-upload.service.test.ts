@@ -361,7 +361,31 @@ describe('persistBlockWorkflowOutputImage — video output', () => {
     expect(arg).not.toHaveProperty('nsfwLevel');
   });
 
-  it.each([['image'], [null], ['audio']])(
+  it('🔴 publishes video bytes on an output that declared no type as a video row', async () => {
+    // Some step outputs reach the projection without a blob `type`; the bytes decide.
+    await expect(publish(MP4_BYTES, null)).resolves.toEqual({ imageId: 4242 });
+    expect(mockUpload.mock.calls[0][1]).toMatchObject({ contentType: 'video/mp4' });
+    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({
+      type: 'video',
+      mimeType: 'video/mp4',
+    });
+  });
+
+  it('publishes image bytes on an output that declared no type as an image row', async () => {
+    await expect(publish(JPEG_BYTES, null)).resolves.toEqual({ imageId: 4242 });
+    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({ type: 'image' });
+  });
+
+  it('refuses bytes that are neither image nor video on an output that declared no type', async () => {
+    const err = await captureError(() => publish(Buffer.from('not media at all'), null));
+    expect(err).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'generation output is not a supported image or video',
+    });
+    expect(mockCreateImage).not.toHaveBeenCalled();
+  });
+
+  it.each([['image'], ['audio']])(
     'refuses video bytes on an output declared %s',
     async (mediaType) => {
       const err = await captureError(() => publish(MP4_BYTES, mediaType));

@@ -1441,6 +1441,12 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType({ available: true })).toBe(null);
     expect(orchestratorBlobType(null)).toBe(null);
   });
+
+  it('orchestratorBlobType: a duration with no type makes a video (only VideoBlob declares one)', () => {
+    expect(orchestratorBlobType({ duration: 6, available: true })).toBe('video');
+    expect(orchestratorBlobType({ type: 'image', duration: 6 })).toBe('image');
+    expect(orchestratorBlobType({ duration: null })).toBe(null);
+  });
 });
 
 describe('output positions carry the media type publish routes on', () => {
@@ -1478,5 +1484,42 @@ describe('output positions carry the media type publish routes on', () => {
       ['https://cdn/i0.png', 'image'],
       ['https://cdn/v1.mp4', 'video'],
     ]);
+  });
+  // A video blob that reaches the projection without its `type` (the orchestrator omits it on a
+  // blob declared as its subtype) is still a video position, on every step shape LC clips use.
+  it.each([
+    [
+      'videoGen primary video',
+      'videoGen',
+      {
+        video: { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+      },
+    ],
+    [
+      'videoGen additional videos',
+      'videoGen',
+      {
+        additionalVideos: [
+          { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+        ],
+      },
+    ],
+    [
+      'comfy blobs',
+      'comfy',
+      {
+        blobs: [
+          { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+        ],
+      },
+    ],
+  ])('%s: a typeless video blob with a duration is a video position', (_l, $type, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [{ $type, name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output }],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
   });
 });
