@@ -7,6 +7,7 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { skipEdgeCache } from '~/server/routers/event.router';
 import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
@@ -27,8 +28,7 @@ import { usageLimits } from '~/shared/constants/usage-limits';
  * same, but a skip set in the resolver is invisible to the trpc-batching guard, which reads this.
  */
 const skipEdgeCacheSignedIn = middleware(async ({ ctx, next }) => {
-  // In place: edgeCacheIt writes the response's TTLs onto this same object.
-  if (ctx.cache && ctx.user) Object.assign(ctx.cache, { skip: !!ctx.user });
+  if (ctx.user) skipEdgeCache(ctx);
   return next();
 });
 

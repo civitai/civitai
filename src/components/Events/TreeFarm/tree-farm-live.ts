@@ -112,8 +112,8 @@ export function useTreeFarmOnScreen() {
 }
 
 /**
- * How often the line and the goal poll. On screen, either the topic is live or they poll, so a
- * visible surface never goes without both, including with signals down.
+ * How often the line and the goal poll, on screen only. The line always polls, slower while the topic
+ * is live; the goal polls only while it is not, and while live is re-read by a rung push.
  */
 export function linePollMs({ onScreen, live, signedIn }: PollState) {
   if (!onScreen) return false;
