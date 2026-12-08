@@ -10,7 +10,7 @@
   const SHOWN = 200;
 
   let query = $state('');
-  // Read once on first open, from the toggle handler rather than an $effect.
+  // Read on first open, and again on the next open after a failure.
   let read = $state<Promise<TrainingCaptions> | null>(null);
   let failed = false;
   const toggle = (open: boolean) => {

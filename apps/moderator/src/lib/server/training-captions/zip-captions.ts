@@ -49,7 +49,7 @@ export const ZIP_READ_LIMITS = {
 const RANGE_TIMEOUT_MS = 15_000;
 const READ_DEADLINE_MS = 60_000;
 
-/** GET `[start, end]` inclusive. Anything but a 206 for exactly that range is refused and its body cancelled. */
+/** GET `[start, end]` inclusive. Anything but a 206 for that range (clipped at end of file) is refused and its body cancelled. */
 async function rangeGet(
   fetchFn: Fetch,
   url: string,
@@ -333,7 +333,7 @@ export function assertNoOverlap(entries: Entry[], directoryOffset: number) {
   if (free > directoryOffset) throw new ZipRangeUnavailable('entry overlaps the directory');
 }
 
-/** Runs `fn` over `items` with at most `n` in flight, in order of results. */
+// The first failure stops new items from starting.
 async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
