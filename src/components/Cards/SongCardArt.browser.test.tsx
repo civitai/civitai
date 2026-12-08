@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
+import { PostsCard } from '~/components/Post/Infinite/PostsCard';
 import { SelectableImageCard } from '~/components/Collections/AddUserContentModal';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { NotificationThumbnail } from '~/components/Notifications/NotificationThumbnail';
@@ -109,6 +110,22 @@ describe('a song on a card built for images', () => {
     await expect
       .element(page.getByRole('link', { name: 'My post' }))
       .toHaveAttribute('href', '/posts/3');
+  });
+
+  test('a profile Posts tab card shows the cover and opens the post', async () => {
+    const post = {
+      id: 3,
+      images: [song],
+      imageCount: 1,
+      stats: null,
+      cosmetic: null,
+      publishedAt: new Date('2026-01-01'),
+      user: { id: 99 },
+    };
+    renderOnNetwork(<PostsCard data={post as never} />);
+
+    await expectCoverRendered();
+    expect(document.querySelector('a[href="/posts/3"]')).not.toBeNull();
   });
 
   test('a selectable card (collection select mode, review) toggles on click', async () => {
