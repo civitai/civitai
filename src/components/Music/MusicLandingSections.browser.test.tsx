@@ -299,9 +299,10 @@ describe('Featured (MusicSpotlight)', () => {
     songId,
   });
   const renderHero = () => renderSections(<MusicSpotlight />);
-  const playLabels = () =>
+  // The strip's thumbnails, in order: on /music they show at every width.
+  const thumbLabels = () =>
     page
-      .getByRole('button', { name: /^Play Pick /, includeHidden: true })
+      .getByRole('button', { name: /^Show Pick / })
       .elements()
       .map((el) => el.getAttribute('aria-label'));
 
@@ -318,12 +319,15 @@ describe('Featured (MusicSpotlight)', () => {
     await expect.element(page.getByRole('region', { name: 'Featured' })).toBeInTheDocument();
     await expect.element(page.getByRole('heading', { name: 'Pick 1' })).toBeVisible();
     await expect.element(page.getByText('Hook 1')).toBeVisible();
-    expect(playLabels()).toEqual(['Play Pick 1', 'Play Pick 3', 'Play Pick 4']);
+    expect(thumbLabels()).toEqual(['Show Pick 1', 'Show Pick 3', 'Show Pick 4']);
+    // One hero at a time on desktop too, not a grid of tiles.
+    expect(page.getByRole('heading', { name: /^Pick / }).elements()).toHaveLength(1);
   });
 
-  test("a tile plays from the hero's songs, in the hero's order", async () => {
+  test("the picked song plays from the hero's songs, in the hero's order", async () => {
     server.spotlight = [row(1, 3), row(2, 1), row(3, 2)];
     await renderHero();
+    await page.getByRole('button', { name: 'Show Pick 2' }).click();
     await page.getByRole('button', { name: 'Play Pick 2' }).click();
 
     expect(playFromList).toHaveBeenCalledWith({
