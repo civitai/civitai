@@ -66,6 +66,10 @@ and the bounty entry page pass `collapsible`, so `variant` is chosen per caller 
   can apply moderation tags. Kept mods-only; the question goes to the moderation owner with the
   sign-off ask.
 - Chip click still links to the tag feed (`getTagFeedHref`).
+- **Before widening past mods:** every visible chip stays mounted (median 32, the full list) so the
+  row cut can re-measure; the full variant mounts 6 when collapsed. Measure the compact list's mount
+  time at a p99 tag count on a low-end phone before widening; if it is too slow, mount only the
+  shown chips plus one row ahead (code review, perf lane).
 - The add input carries `data-autofocus`: inside the modal, Mantine's focus trap otherwise focuses the
   modal's first control, which blurs the input shut (found by the Suggest a tag test).
 - Flag off: `variant="full"`, exactly today.
@@ -112,8 +116,8 @@ Searches: `grep -rn "<Tabs" src/components` (Mantine `Tabs` in `Apps/ReportTabs.
 
 - `TabbedCollapsibleCard({ title, icon, actions, storageKey, tabs, onToggle, onTabChange })`, tabs
   `{ value, label, count?, hidden?, content }[]`. Selected tab in localStorage
-  `image-detail-tab:${storageKey}`; a stored tab that is hidden now falls back to the first visible
-  one. Renders nothing when every tab is hidden.
+  `image-detail-tab:${storageKey}`; a stored tab that is hidden now falls back to the default tab, then
+  the first visible one. Renders nothing when every tab is hidden.
 - Card "How it was made", `storageKey="how-made"`, actions = Copy all (when there is meta). Tabs and
   the rule that hides each, the same rule its card uses today:
   - **Prompt** (`ImageMeta`): hidden without meta. Signed-out viewer while generation data needs

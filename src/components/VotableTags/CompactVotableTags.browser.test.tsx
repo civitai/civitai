@@ -199,6 +199,13 @@ describe('the ⋯ menu', () => {
       .toEqual([{ tags: ['castle'], vote: 1, type: 'image', id: IMAGE_ID }]);
   });
 
+  test('Hide content with a tag opens the hidden-tags editor', async () => {
+    tags = manyTags.slice(0, 3);
+    render(compact);
+    await openMenuItem('Hide content with a tag');
+    await expect.element(page.getByRole('dialog', { name: 'Hidden Tags' })).toBeVisible();
+  });
+
   test('only moderators get Edit tags, which shows the moderation tag adder', async () => {
     tags = manyTags.slice(0, 3);
     render(compact);

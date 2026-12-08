@@ -1,7 +1,7 @@
 /**
  * How many of `itemWidths` fit in `rows` wrapped rows of `containerWidth`, laid out as a wrapping
  * flex row with `gap`, when `tailWidths` (the "+N" and "⋯" chips) must still fit after them.
- * `leading` items (the rating badge) always show and are never counted as hidden.
+ * `leadingWidths` items (the rating badge) always show and are never counted as hidden.
  */
 export function countFittingItems({
   leadingWidths,

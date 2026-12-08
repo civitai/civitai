@@ -32,6 +32,22 @@ function sourceAspectRatio(image: { width?: number | null; height?: number | nul
   return image.width / image.height;
 }
 
+/** The "Remixed from" card: the sources `useRemixSources` returns, in a card. */
+export const ImageRemixOfDetails = ({ imageId }: { imageId: number }) => {
+  const images = useRemixSources(imageId);
+  if (!images.length) return null;
+
+  return (
+    <Card className="flex flex-col gap-3 rounded-xl">
+      <Text className="flex items-center gap-2 text-xl font-semibold">
+        <IconArrowBackUp />
+        <span>{images.length > 1 ? 'Remixed from these' : 'Remixed from'}</span>
+      </Text>
+      <ImageRemixOfBody images={images} />
+    </Card>
+  );
+};
+
 /**
  * "This is a remix of X" — the source image(s) this one was derived from.
  *
@@ -76,22 +92,6 @@ function sourceAspectRatio(image: { width?: number | null; height?: number | nul
  *   this image's own provenance, so the host's rating is the coherent scope.
  *   The two are meant to differ; do not harmonise them by copying either.
  */
-export const ImageRemixOfDetails = ({ imageId }: { imageId: number }) => {
-  const images = useRemixSources(imageId);
-  if (!images.length) return null;
-
-  return (
-    <Card className="flex flex-col gap-3 rounded-xl">
-      <Text className="flex items-center gap-2 text-xl font-semibold">
-        <IconArrowBackUp />
-        <span>{images.length > 1 ? 'Remixed from these' : 'Remixed from'}</span>
-      </Text>
-      <ImageRemixOfBody images={images} />
-    </Card>
-  );
-};
-
-/** The verified sources this viewer may see; empty while they load. */
 export function useRemixSources(imageId: number) {
   const { data: generationData } = useImageProcessData(imageId);
   const remixOfIds = generationData?.remixOfIds ?? [];

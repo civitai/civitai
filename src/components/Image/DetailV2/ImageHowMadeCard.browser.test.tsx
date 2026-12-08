@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
+// The phone-width case measures layout: both sheets must load or the tab list's classes are inert.
+import '~/styles/globals.css';
+import '@mantine/core/styles.layer.css';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork, type ScriptedAnswer } from '../../../../test/scriptedTrpcNetwork';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
@@ -46,10 +49,17 @@ const everything = {
 const empty = { ...promptOnly, meta: null };
 
 let generationData: Record<string, unknown> = promptOnly;
+const publicProcess = {
+  tools: [{ id: 1, name: 'ComfyUI', notes: null, priority: 1 }],
+  techniques: [],
+  remixOfIds: [],
+  external: null,
+};
 let calls: string[] = [];
 const answer: ScriptedAnswer = (path) => {
   calls.push(path);
   if (path === 'image.getGenerationData') return generationData;
+  if (path === 'image.getPublicProcessData') return publicProcess;
   if (path === 'hiddenPreferences.getHidden') return EMPTY_HIDDEN_CACHE;
   return undefined;
 };
@@ -58,20 +68,27 @@ const answer: ScriptedAnswer = (path) => {
 const posted: unknown[] = [];
 const realFetch = window.fetch;
 
-function render(ui: React.ReactElement) {
+function render(
+  ui: React.ReactElement,
+  {
+    width = 450,
+    flags = {},
+    signedIn = true,
+  }: { width?: number; flags?: Record<string, boolean>; signedIn?: boolean } = {}
+) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
-      <FeatureFlagsProvider flags={{} as unknown as FeatureAccess}>
+      <FeatureFlagsProvider flags={flags as unknown as FeatureAccess}>
         <BrowserSettingsProvider>
           <HiddenPreferencesProvider>
             <ImageSidebarEventsProvider imageId={IMAGE_ID} howMade>
-              <div style={{ width: 450 }}>{ui}</div>
+              <div style={{ width }}>{ui}</div>
             </ImageSidebarEventsProvider>
           </HiddenPreferencesProvider>
         </BrowserSettingsProvider>
       </FeatureFlagsProvider>
     </ScriptedTrpcNetwork>,
-    { user: { id: 1, isModerator: false } }
+    signedIn ? { user: { id: 1, isModerator: false } } : {}
   );
 }
 
@@ -190,6 +207,41 @@ describe('How it was made', () => {
     );
     await expect.element(tab(/Resources/)).toBeVisible();
     expect(calls.filter((path) => path === 'image.getGenerationData')).toHaveLength(1);
+  });
+});
+
+describe('How it was made, narrow and signed out', () => {
+  test('at phone width the tabs stay on one row and scroll sideways', async () => {
+    generationData = { ...everything, remixOfIds: [] };
+    render(<ImageHowMadeCard imageId={IMAGE_ID} />, { width: 300 });
+    await expect.element(tab(/Resources/)).toBeVisible();
+
+    const list = page.getByRole('tablist').element() as HTMLElement;
+    const tops = page
+      .getByRole('tab')
+      .elements()
+      .map((t) => Math.round(t.getBoundingClientRect().top));
+    expect(new Set(tops).size).toBe(1);
+    expect(getComputedStyle(list).overflowX).toBe('auto');
+  });
+
+  test('signed out while generation data needs sign-in: a sign-in prompt, and Process from the public read', async () => {
+    generationData = everything;
+    render(<ImageHowMadeCard imageId={IMAGE_ID} />, {
+      flags: { generationDataRequiresLogin: true },
+      signedIn: false,
+    });
+    await expect.element(page.getByText('Sign in to see generation data')).toBeVisible();
+    expect(calls).not.toContain('image.getGenerationData');
+    expect(
+      page
+        .getByRole('tab')
+        .elements()
+        .map((t) => t.textContent)
+    ).toEqual(['Prompt', 'Process']);
+
+    await tab('Process').click();
+    await expect.element(page.getByText('ComfyUI')).toBeVisible();
   });
 });
 
