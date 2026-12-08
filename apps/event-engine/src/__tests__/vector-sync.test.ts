@@ -1683,8 +1683,21 @@ describe('reconcile', () => {
   test('a write run is unchanged by the dry-run split: it deletes the same points and logs no split', async () => {
     const pg = reconcilePg(driftRows(), [8]);
     const store = driftStore();
-    const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
-    expect(result.extraByRule).toEqual({});
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
+      expect(result.extraByRule).toEqual({});
+      const bucket = info.mock.calls.find(
+        ([, msg]) => msg === 'vector-reconcile: bucket'
+      )?.[0] as unknown as Record<string, unknown>;
+      expect(bucket).toBeDefined();
+      expect(bucket).not.toHaveProperty('extraByRule');
+      expect(bucket).not.toHaveProperty('extraSample');
+    } finally {
+      info.mockRestore();
+    }
+    // syncImageIds' own row reads, measured before the split existed; an explain read makes 3.
+    expect(pg.queries.filter((q) => q.includes('i.id = ANY'))).toHaveLength(2);
     expect([...store.points.keys()].sort((a, b) => a - b)).toEqual([1, 2, 8]);
   });
 });
