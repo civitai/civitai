@@ -37,7 +37,7 @@ export const ENTITY_LABEL: Record<SpotlightSurface, string> = {
 };
 
 export const ENTITY_DESCRIPTION: Partial<Record<SpotlightSurface, string>> = {
-  Music: 'The number in civitai.com/images/<id>',
+  Music: "The number in the song's link: civitai.com/images/<id>",
 };
 
 const ENTITY_TYPE: Record<SpotlightSurface, string> = { Models: 'Model', Music: 'Image' };

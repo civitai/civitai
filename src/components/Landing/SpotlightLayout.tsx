@@ -1,7 +1,7 @@
 import { useReducedMotion } from '@mantine/hooks';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useIsMobile } from '~/hooks/useIsMobile';
 
 export const SPOTLIGHT_ADVANCE_MS = 6000;
@@ -15,7 +15,8 @@ const gridColumns = (count: number) =>
 
 /**
  * A landing page's Featured hero. At `md` and up: the first item as a big tile beside the rest, two
- * per column (a 3x2 grid at 7), with only as many columns as they fill. Below `md` (phones and tablets, where the grid's tiles get too small for their type):
+ * per column (a 3x2 grid at 7), with only as many columns as they fill; with an odd count the first
+ * small tile is as tall as the hero. Below `md` (phones and tablets, where the grid's tiles get too small for their type):
  * one hero tile plus a thumbnail strip of every item, auto-advancing until touched.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
@@ -77,7 +78,18 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           {renderHero(hero)}
         </div>
         {!isCompact &&
-          items.slice(1).map((item) => <Fragment key={item.id}>{renderTile(item)}</Fragment>)}
+          items.slice(1).map((item, index, rest) => (
+            <div
+              key={item.id}
+              // With an odd tile count one column has a single tile: the first, so the row-by-row fill
+              // still closes both rows.
+              className={clsx(
+                rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto [&>*]:h-full'
+              )}
+            >
+              {renderTile(item)}
+            </div>
+          ))}
       </div>
       {next && (
         <div className="hidden" aria-hidden>

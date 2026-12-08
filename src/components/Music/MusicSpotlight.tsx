@@ -114,7 +114,7 @@ function SongTile({ tile, large = false }: { tile: SongSpotlightTile; large?: bo
           <span
             className={clsx(
               large
-                ? 'line-clamp-3 text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]'
+                ? 'line-clamp-3 text-base leading-[1.45] text-white/85 max-md:line-clamp-1 max-md:text-sm max-md:leading-[1.4]'
                 : 'line-clamp-2 text-[13px] leading-[1.35] text-white/75'
             )}
           >

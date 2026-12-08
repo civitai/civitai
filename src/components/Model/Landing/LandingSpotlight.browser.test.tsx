@@ -144,10 +144,16 @@ describe('LandingSpotlight', () => {
     const style = getComputedStyle(grid);
     const tracks = (value: string) => value.split(' ').filter(Boolean).length;
     const cells = tracks(style.gridTemplateColumns) * tracks(style.gridTemplateRows);
-    return cells - (4 + (count - 1));
+    const span = (value: string) => Number(/^span (\d+)$/.exec(value)?.[1] ?? 1);
+    const occupied = [...grid.children].reduce((sum, child) => {
+      const { gridColumnEnd, gridRowEnd } = getComputedStyle(child);
+      return sum + span(gridColumnEnd) * span(gridRowEnd);
+    }, 0);
+    expect(grid.children).toHaveLength(count);
+    return cells - occupied;
   };
 
-  test.each([1, 3, 7])('on desktop %i items leave no empty cell', async (count) => {
+  test.each([1, 2, 3, 4, 6, 7])('on desktop %i items leave no empty cell', async (count) => {
     await page.viewport(1280, 900);
     await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
     await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();

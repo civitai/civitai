@@ -87,9 +87,15 @@ export function SpotlightRowCard({
               </Anchor>
               {surface === 'Models' && (
                 <Text span c="dimmed">
-                  {` · Version ${row.modelVersionId ?? '-'} · Cover ${
-                    row.coverImageId ?? '-'
-                  } · Article ${row.articleId ?? '-'}`}
+                  {[
+                    `Version ${row.modelVersionId ?? '-'}`,
+                    `Cover ${row.coverImageId ?? '-'}`,
+                    `Article ${row.articleId ?? '-'}`,
+                  ].map((part) => (
+                    <span key={part} className="whitespace-nowrap">
+                      {` · ${part}`}
+                    </span>
+                  ))}
                 </Text>
               )}
             </Text>
