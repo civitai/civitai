@@ -80,6 +80,7 @@ async function listed(input: Partial<Input>) {
   return rows.map((r) => r.id).sort((a, b) => a - b);
 }
 
+// The policy is the models feed's listing (getModelsRaw) plus the 3D rule in semantic-model3d-eligibility.ts.
 describe('3D models feed listing', () => {
   it.each([
     ['unlisted', 2],
