@@ -248,6 +248,7 @@ export const ECO = {
   Anima: 59,
   Grok: 61,
   HappyHorse: 52,
+  HappyWan: 104,
   // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
@@ -756,6 +757,13 @@ export const ecosystems: EcosystemRecord[] = [
     displayName: 'HappyHorse',
     familyId: 18,
     sortOrder: 130,
+  },
+  {
+    id: ECO.HappyWan,
+    key: 'HappyWan',
+    displayName: 'HappyWan',
+    familyId: 18,
+    sortOrder: 135,
   },
 
   // Krea AI Family (familyId: 20)
@@ -1359,6 +1367,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // HappyHorse - checkpoint only
   { ecosystemId: ECO.HappyHorse, supportType: 'generation', modelTypes: checkpointOnly },
+  { ecosystemId: ECO.HappyWan, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Flux.3 - checkpoint only (FLUX 3 Image, BFL via FAL, closed weights)
   { ecosystemId: ECO.Flux3, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1942,6 +1951,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.HappyWan,
+    defaults: {
+      model: { id: 3507254 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.Other,
     defaults: {
       model: { id: DEFAULT_UPSCALER.versionId },
@@ -2482,6 +2498,7 @@ export const BM = {
   Ernie: 83,
   AceAudio: 84,
   HappyHorse: 85,
+  HappyWan: 124,
   Lens: 88,
   Krea2: 89,
   MAI: 90,
@@ -3335,6 +3352,17 @@ export const baseModelRecords: BaseModelRecord[] = [
       "Alibaba's video generation model with synchronized audio, supporting text-to-video and image-to-video",
     type: 'video',
     ecosystemId: ECO.HappyHorse,
+    licenseId: 27,
+  },
+
+  // HappyWan
+  {
+    id: BM.HappyWan,
+    name: 'HappyWan',
+    description:
+      "Alibaba's video generation model with native audio: text, first/last frame and multi-reference to video, plus video editing and extension",
+    type: 'video',
+    ecosystemId: ECO.HappyWan,
     licenseId: 27,
   },
 
