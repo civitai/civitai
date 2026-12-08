@@ -716,8 +716,8 @@ describe('the roster', () => {
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
   });
 
-  // civitai/civitai#11950: with no valid pick, show the first ornament (requested via the Holiday
-  // Event lead); "off", which the picker's None tile stores, shows none (the lead's call).
+  // civitai/civitai#11950: with no valid pick, show the first ornament; "off", which the picker's
+  // None tile stores, shows none.
   describe('showcase', () => {
     const pick = (userId: number, cosmeticId: number | typeof SHOWCASE_OFF) =>
       h.pg.query(
@@ -745,9 +745,30 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, undefined]);
     });
 
+    // The roster's user lookup fails on this schema and drops the harness connection; about one read
+    // in five, the showcase query dies with it and the roster degrades to no showcase. Retry only
+    // those reads: a dropped connection is the harness, not the roster.
+    const rosterOnLiveConnection = async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        let dropped = false;
+        dbMock.dbRead.$queryRaw.mockImplementation((async (...args: never[]) => {
+          try {
+            return await (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
+          } catch (e) {
+            if (String(e).includes('unexpected message from server')) dropped = true;
+            throw e;
+          }
+        }) as never);
+        const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
+        if (!dropped) return page;
+        await h.recover();
+      }
+      throw new Error('the harness connection dropped on 5 roster reads in a row');
+    };
+
     it('carries the default and the off switch onto the roster rows', async () => {
       await pick(2, SHOWCASE_OFF);
-      const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
+      const page = await rosterOnLiveConnection();
       expect(page.items.map((i) => [i.userId, i.showcase?.cosmeticId ?? null])).toEqual([
         [2, null],
         [1, O1],
