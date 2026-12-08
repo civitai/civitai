@@ -697,9 +697,8 @@ export type DeclaredStorageCollection = {
   showAuthor: boolean;
   /**
    * A top-level document field the host sets on every write: `'red'` when the writer's token was
-   * minted on civitai.red or the client sent `'red'`, else `'com'`. The client can only narrow it
-   * (a clip made on .red stays `'red'` when copied from .com). A token minted with no domain
-   * (dev, review and runner tokens) stamps `'com'` unless the client sent `'red'`.
+   * minted on civitai.red or the client sent `'red'`, else `'com'`, so a client can move it to
+   * `'red'` but never off it.
    */
   stampOrigin?: string;
   ttlSeconds?: number;

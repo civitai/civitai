@@ -85,7 +85,13 @@ describe('stampOrigin: the host sets the origin field on every write', () => {
   });
 
   it('refuses a body that is not an object', async () => {
-    await expectCode(store.put(as('red'), CLIPS, 'k5', ['not', 'an', 'object']), 'invalid_request');
+    await expectCode(
+      store.put(as('red'), CLIPS, 'k5', ['not', 'an', 'object'] as unknown as Record<
+        string,
+        unknown
+      >),
+      'invalid_request'
+    );
   });
 
   it('leaves a collection without stampOrigin untouched', async () => {

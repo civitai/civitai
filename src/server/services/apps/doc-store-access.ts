@@ -352,7 +352,7 @@ export async function resolveImportAccess(
       await dependency(getGrantedScopes({ userId: viewerUid, appBlockId: source.id, db: 'write' }))
     ).has(APP_STORAGE_PUBLISH_SCOPE);
   return {
-    ctx: { appId: source.id, ns: PUBLISHED_NS, viewerUid },
+    ctx: { appId: source.id, ns: PUBLISHED_NS, viewerUid, writerOrigin: consumer.ctx.writerOrigin },
     blockId: from,
     scopes: publishes
       ? [APP_STORAGE_BASE_SCOPE, APP_STORAGE_PUBLISH_SCOPE]

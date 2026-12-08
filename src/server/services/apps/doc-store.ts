@@ -2670,6 +2670,16 @@ function buildDocStore(deps: DocStoreDeps) {
     });
   }
 
+  function withStampedOrigin(ctx: DocStoreContext, coll: DocCollection, data: unknown): unknown {
+    const field = coll.config.stampOrigin;
+    if (field === undefined) return data;
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw invalid(`a document in ${coll.name} must be an object`);
+    }
+    const sent = (data as Record<string, unknown>)[field];
+    return { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
+  }
+
   /**
    * A shared `put` that would change no stored row, answered without writing: the stored document
    * with its current seq and record id, untouched (no version, seq or `updated_at` bump, no index
@@ -2697,16 +2707,6 @@ function buildDocStore(deps: DocStoreDeps) {
    * step would drop a field it sent). Read in a second statement of the same transaction; a write
    * between the two re-stamps the document with the current major itself.
    */
-  function withStampedOrigin(ctx: DocStoreContext, coll: DocCollection, data: unknown): unknown {
-    const field = coll.config.stampOrigin;
-    if (field === undefined) return data;
-    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-      throw invalid(`a document in ${coll.name} must be an object`);
-    }
-    const sent = (data as Record<string, unknown>)[field];
-    return { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
-  }
-
   async function putIfUnchanged(
     ctx: DocStoreContext,
     coll: DocCollection,
