@@ -81,8 +81,10 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           items.slice(1).map((item, index, rest) => (
             <div
               key={item.id}
+              // A grid, so the tile is laid out as a block and fills the cell even when it is an inline element (a link).
               className={clsx(
-                rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto [&>*]:h-full'
+                'grid',
+                rest.length % 2 === 1 && index === 0 && 'row-span-2 [&>*]:aspect-auto'
               )}
             >
               {renderTile(item)}

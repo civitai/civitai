@@ -161,6 +161,21 @@ describe('LandingSpotlight', () => {
     expect(emptyCells(count)).toBe(0);
   });
 
+  test.each([2, 4, 7])('on desktop each of %i items fills its grid cell', async (count) => {
+    await page.viewport(1280, 900);
+    await show(Array.from({ length: count }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .parentElement!;
+    for (const cell of [...grid.children]) {
+      const tile = cell.firstElementChild!.getBoundingClientRect();
+      const box = cell.getBoundingClientRect();
+      expect(tile.height).toBeGreaterThan(0);
+      expect(Math.round(tile.height)).toBe(Math.round(box.height));
+    }
+  });
+
   test('on desktop 7 items keep the hero beside a 3x2 grid', async () => {
     await page.viewport(1280, 900);
     await show(Array.from({ length: 7 }, (_, i) => makeItem(i + 1)));
