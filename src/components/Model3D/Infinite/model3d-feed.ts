@@ -1,13 +1,10 @@
 import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { pageRefusal } from '~/components/Search/search-refusal';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { Model3DSort } from '~/server/schema/model3d.schema';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import type { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
@@ -20,23 +17,6 @@ export function useModel3DSearchText() {
   const { semanticModel3DSearch } = useFeatureFlags();
   return model3dSearchText(semanticModel3DSearch, useFeedSearchQuery());
 }
-
-/**
- * The level the feed and its search ask for. On the green (SFW) domain the feed defaults to PG
- * only; viewers opt in to PG-13 through the filter. Mirrors `ImagesInfinite`.
- */
-export const model3dBrowsingLevel = ({
-  browsingLevel,
-  domainColor,
-  includePG13,
-}: {
-  browsingLevel: number;
-  domainColor: string;
-  includePG13: boolean;
-}) =>
-  domainColor === 'green' && !includePG13
-    ? Flags.intersection(browsingLevel, publicBrowsingLevelsFlag)
-    : browsingLevel;
 
 export type Model3DFeedInput = {
   sort: Model3DSort;
@@ -55,11 +35,7 @@ export type Model3DFeedInput = {
  */
 export function useQueryModel3Ds(filters: Model3DFeedInput) {
   const searchText = useModel3DSearchText();
-  const browsingLevel = model3dBrowsingLevel({
-    browsingLevel: useBrowsingLevelDebounced(),
-    domainColor: useDomainColor(),
-    includePG13: filters.includePG13,
-  });
+  const browsingLevel = useFeedBrowsingLevel(filters.includePG13);
   const tagIds = filters.tagIds.length ? filters.tagIds : undefined;
 
   const search = trpc.semanticModel3DSearch.search.useInfiniteQuery(
