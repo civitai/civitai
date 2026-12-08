@@ -645,6 +645,20 @@ describe('runReleaseNotesCheck (the agent review section)', () => {
     });
   });
 
+  it('🔴 skips a first version (no previous approved version): no model call, no flags', async () => {
+    const callModel = vi.fn<ReleaseNotesModelCall>(async () => ({
+      findings: [{ notes: 'developer', problem: 'unsupported', claim: 'everything' }],
+    }));
+    expect(
+      await runReleaseNotesCheck(
+        { db: db(), publishRequestId: PENDING, reportId: REPORT, loadDiff: async () => null },
+        { flagOn: on, callModel }
+      )
+    ).toBe('no-diff');
+    expect(callModel).not.toHaveBeenCalled();
+    expect(await getReleaseNotesCheck(db(), REPORT)).toBeNull();
+  });
+
   it('stores nothing for a version without notes, or while the flag is off', async () => {
     const callModel = vi.fn(async () => ({ findings: [] }));
     expect(

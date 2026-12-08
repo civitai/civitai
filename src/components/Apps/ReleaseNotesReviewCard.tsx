@@ -5,14 +5,14 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { trpc } from '~/utils/trpc';
 import { OFFSITE_CHANGELOG_MAX, pickReleaseNotes } from '~/shared/utils/app-release-notes';
 
+export const RELEASE_NOTES_POLL_MS = 3_000;
+
 /**
  * "What's new" on the first view of a version under review: the developer's typed notes and the
  * notes generated from the diff, each labelled, and which one the store will show. While the
  * version is pending a moderator can correct either before approving (`updateReleaseNotes`, which
  * records the edit). Both texts are author- or model-written: rendered as plain text only.
  */
-export const RELEASE_NOTES_POLL_MS = 3_000;
-
 export function ReleaseNotesReviewCard({
   publishRequestId,
   editable,

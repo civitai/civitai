@@ -752,13 +752,15 @@ export function parseReleaseNotesCheck(reply: unknown): {
   return { findings, summary };
 }
 
-export type ReleaseNotesCheckOutcome = 'disabled' | 'no-notes' | 'checked' | 'failed';
+export type ReleaseNotesCheckOutcome = 'disabled' | 'no-notes' | 'no-diff' | 'checked' | 'failed';
 
 /**
  * After an agent review's report lands: compare the request's notes with what its diff changed,
  * and store the result against that report for the review panel. Gated on `app-release-notes`.
- * A request with no notes stores nothing. A failure is stored as `failed`, so the panel says the
- * check did not run rather than showing nothing. Never throws.
+ * A request with no notes, or with no previous approved version to diff against (a first version,
+ * a first listing submit), stores nothing: there is nothing to check the claims against. A failure
+ * is stored as `failed`, so the panel says the check did not run rather than showing nothing.
+ * Never throws.
  */
 export async function runReleaseNotesCheck(
   args: {
@@ -781,13 +783,14 @@ export async function runReleaseNotesCheck(
     const checked = { developer: notes.developerNotes, generated: notes.generatedNotes };
     try {
       const diff = await args.loadDiff();
+      if (!diff) return 'no-diff';
       const user = [
         '# Developer notes',
         notes.developerNotes ?? '(none)',
         '# Generated notes',
         notes.generatedNotes ?? '(none)',
         '# Changes',
-        (diff && describeReleaseNotesDiff(diff)) || '(no changes recorded)',
+        describeReleaseNotesDiff(diff) || '(no changes recorded)',
       ].join('\n');
       const reply = await (deps.callModel ?? callReleaseNotesModel)({
         system: CHECK_SYSTEM_PROMPT,

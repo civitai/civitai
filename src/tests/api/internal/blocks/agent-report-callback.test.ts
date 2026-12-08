@@ -69,8 +69,28 @@ vi.mock('~/server/db/client', () => ({
       updateMany: mockUpdateMany,
       findFirst: mockReleaseNotes.reportFindFirst,
     },
-    appListingPublishRequest: { findFirst: mockFindFirst, findUnique: async () => null },
-    appBlockPublishRequest: { findUnique: async () => null },
+    // A version WITH a diff (the check is skipped without one): an on-site update, and a
+    // listing revision whose name changed.
+    appListingPublishRequest: {
+      findFirst: mockFindFirst,
+      findUnique: async () => ({ appListingId: 'apl_shadow_cb' }),
+    },
+    appListing: {
+      findUnique: async (a: { where: { id: string } }) =>
+        a.where.id === 'apl_shadow_cb'
+          ? { name: 'Photo Sync 2', revisionOfId: 'apl_parent_cb' }
+          : { name: 'Photo Sync', revisionOfId: null },
+    },
+    appBlockPublishRequest: {
+      findUnique: async () => ({
+        id: 'pubreq_cb_diff',
+        slug: 'cb-app',
+        bundleKey: '',
+        forgejoCommitSha: null,
+        fileSummary: { added: ['src/new.ts'], removed: [], changed: [] },
+        manifestDiffSummary: { kind: 'update', added: [], removed: [], changed: [] },
+      }),
+    },
     appReleaseNote: { findUnique: mockReleaseNotes.notesFindUnique },
     keyValue: { upsert: mockReleaseNotes.kvUpsert },
   },
