@@ -91,6 +91,7 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
@@ -1141,9 +1142,14 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             </>
                           )}
                           {/* Its copy and its entries are for images and videos. */}
-                          {!isSong && <RemixGalleryCard imageId={image.id} />}
+                          {!features.imageDetailExplore && !isSong && (
+                            <RemixGalleryCard imageId={image.id} />
+                          )}
                           {!features.imageDetailHowMade && (
                             <ImageGenerationData imageId={image.id} collapsible />
+                          )}
+                          {features.imageDetailExplore && (
+                            <ImageExploreCard imageId={image.id} isSong={isSong} />
                           )}
                           <div ref={comments ? setDiscussion : undefined}>
                             <CollapsibleCard

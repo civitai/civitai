@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, type TRPCLink } from '@trpc/client';
+import { createTRPCClient, TRPCClientError, type TRPCLink } from '@trpc/client';
 import { createTRPCReact } from '@trpc/react-query';
 import { observable } from '@trpc/server/observable';
 import { useState, type ReactNode } from 'react';
@@ -8,7 +8,7 @@ import type { AppRouter } from '~/server/routers';
 /**
  * The answer to one tRPC operation by procedure path, read when the operation is sent.
  * `undefined` leaves it unanswered: an unscripted procedure never resolves rather than resolving
- * empty, so a background query cannot pass for an answered one.
+ * empty, so a background query cannot pass for an answered one. An `Error` fails the call.
  */
 export type ScriptedAnswer = (path: string, input: unknown) => unknown;
 
@@ -41,6 +41,7 @@ export function ScriptedTrpcNetwork({
         observable((observer) => {
           const data = answer(op.path, op.input);
           if (data === undefined) return;
+          if (data instanceof Error) return observer.error(TRPCClientError.from(data));
           observer.next({ result: { type: 'data', data } });
           observer.complete();
         });

@@ -210,7 +210,7 @@ export async function getPublicCollectionsByImage({
             width: image.width,
             height: image.height,
             hash: image.hash,
-            metadata: image.metadata,
+            metadata: image.metadata as MixedObject | null,
             nsfwLevel: image.nsfwLevel,
             userId: image.userId,
             poi: image.poi,
