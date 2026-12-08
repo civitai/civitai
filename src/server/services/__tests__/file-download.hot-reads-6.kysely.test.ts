@@ -233,7 +233,7 @@ describe("getFileForModelVersion (the version's files)", () => {
 /**
  * A kept (soft-deleted) Training Data row, with the version's files read by the real
  * `listDownloadFiles` SQL on PGlite: the report archiver falls back to it, a moderator reaches it by
- * file id, and nobody else reaches it at all.
+ * file id, and nobody else reaches it at all. That access rule was settled in civitai/civitai#11994.
  */
 let pg: PGlite;
 const kysely = pgliteKysely(() => pg);
