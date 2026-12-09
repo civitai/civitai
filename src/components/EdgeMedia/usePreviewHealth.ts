@@ -37,7 +37,9 @@ export function usePreviewHealth(
       }, STARVED_AFTER_MS);
     };
 
-    let last = { total: 0, dropped: 0 };
+    // The counters cover the element's whole life; start from where they are now.
+    const start = video.getVideoPlaybackQuality?.();
+    let last = { total: start?.totalVideoFrames ?? 0, dropped: start?.droppedVideoFrames ?? 0 };
     const sample = setInterval(() => {
       const q = video.getVideoPlaybackQuality?.();
       if (!q || video.paused) return;

@@ -349,24 +349,31 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
 
     const [canPlay, setCanPlay] = useState(false);
     const isPreview = !controls && !html5Controls;
+    // Held across re-runs of the observer effect below: `loaded` flips after the slot is granted,
+    // and releasing then would hand the slot on while this preview keeps playing.
+    const slotRef = useRef<(() => void) | undefined>(undefined);
+    const releaseSlot = () => {
+      slotRef.current?.();
+      slotRef.current = undefined;
+    };
+    useEffect(() => releaseSlot, [videoUrl]);
+
     useEffect(() => {
       const videoElem = ref.current;
-      if (!videoElem || !options?.anim || autoPlay) return;
+      if (!videoElem || !options?.anim || autoPlay) return releaseSlot();
       let dwell: ReturnType<typeof setTimeout> | undefined;
-      let releaseSlot: (() => void) | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
           // Already playing and still in view (a ratio crossing): keep the slot, no restart.
-          if (inView && isPreview && releaseSlot) return;
-          releaseSlot?.();
-          releaseSlot = undefined;
+          if (inView && isPreview && slotRef.current) return;
+          releaseSlot();
           if (!inView || !isPreview) return setCanPlay(inView);
           // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
           // video covers would start each one it passes, so only one the viewer stops on plays.
           dwell = setTimeout(() => {
-            releaseSlot = previewBudget.request(
+            slotRef.current = previewBudget.request(
               intersectionRatio,
               () => setCanPlay(true),
               () => setCanPlay(false)
@@ -378,7 +385,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       observer.observe(videoElem);
       return () => {
         clearTimeout(dwell);
-        releaseSlot?.();
         observer.unobserve(videoElem);
         observer.disconnect();
       };

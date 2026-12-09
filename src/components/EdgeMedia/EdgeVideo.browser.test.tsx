@@ -463,6 +463,20 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     expect(playingNow()).toBe(4);
   });
 
+  test('a preview that has loaded keeps its slot', async () => {
+    previewBudget.resetForTest(4);
+    await mountMany(5);
+    await allInView();
+
+    // Loading flips state after the slot was granted; the waiting fifth must stay waiting.
+    document.querySelectorAll('video').forEach((v) => v.dispatchEvent(new Event('canplay')));
+    await nextFrames();
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+    await nextFrames();
+
+    expect(playingNow()).toBe(4);
+  });
+
   test('a waiting preview starts once a playing one leaves view', async () => {
     previewBudget.resetForTest(4);
     await mountMany(5);
