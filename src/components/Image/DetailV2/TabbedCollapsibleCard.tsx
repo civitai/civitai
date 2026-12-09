@@ -51,7 +51,7 @@ export function TabbedCollapsibleCard({
     defaultValue: null,
   });
   // This page's pick, which a tab that is not remembered still needs. A link into the card
-  // (`expandFor`) drops it, so the link lands on the default tab.
+  // (`expandFor`) drops it, so the link gets the usual fallback (remembered tab, then default).
   const [picked, setPicked] = useState<{ tab: string; for?: number } | null>(null);
 
   const shown = tabs.filter((tab) => !tab.hidden);

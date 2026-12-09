@@ -236,8 +236,14 @@ describe('the Similar tab', () => {
   test('is listed first and sends nothing until clicked; In collections opens', async () => {
     render({ flags: SIMILAR });
     await expect.element(tab('Similar')).toBeVisible();
-    expect(page.getByRole('tab').elements()[0].textContent).toBe('Similar');
     await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
+    // Both tabs present: Similar comes first.
+    expect(
+      page
+        .getByRole('tab')
+        .elements()
+        .map((el) => el.textContent)
+    ).toEqual(['Similar', 'In collections']);
     await settle();
     expect(similarReads()).toHaveLength(0);
   });
@@ -264,7 +270,8 @@ describe('the Similar tab', () => {
     await tab('Similar').click();
     await expect.poll(() => tiles().length).toBe(3);
     expect(similarReads()).toHaveLength(1);
-    expect(similarReads()[0].input).toMatchObject({ imageId: IMAGE_ID });
+    // The hover card's level (the viewer's, with the feed cap), so the two share a cache entry.
+    expect(similarReads()[0].input).toEqual({ imageId: IMAGE_ID, browsingLevel: ALL_LEVELS });
     expect(tiles().map((tile) => tile.getAttribute('href'))).toEqual([
       '/images/201',
       '/images/202',

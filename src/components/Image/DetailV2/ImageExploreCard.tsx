@@ -26,9 +26,9 @@ import { trpc } from '~/utils/trpc';
 export const EXPLORE_CARD_KEY = 'explore';
 
 /**
- * "More like this": the public collections holding this image and its remix gallery, as tabs.
- * Both list other people's content, so they follow the viewer's own level and addons rather than
- * the host image's rating. The card is hidden when neither tab has anything to show.
+ * "More like this": similar images, the public collections holding this image and its remix gallery,
+ * as tabs. All list other people's content, so they follow the viewer's own level and addons rather
+ * than the host image's rating. The card is hidden when no tab has anything to show.
  */
 type ExploreCardProps = {
   imageId: number;

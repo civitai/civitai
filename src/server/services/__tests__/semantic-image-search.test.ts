@@ -112,7 +112,10 @@ vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   ]),
 }));
 
-import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
+import {
+  searchSemanticImages,
+  searchSimilarImages,
+} from '~/server/services/semantic-image-search.service';
 
 /** A session's views (`credentialViews`); the narrow-key cases pass their own after it. */
 const SESSION_VIEWS = { asModerator: true, asOwner: true };
@@ -253,6 +256,29 @@ describe('a stale index cannot surface a hidden image', () => {
     });
     expect(page.items.map((x) => x.id)).toEqual([101, 103]);
     expect(page.nextCursor).toBeUndefined();
+  });
+
+  it("the image page's Similar tab: 8 at most, on its own cache-counter series", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const counter = semanticSearchCandidateCache();
+    counter.reset();
+    const ids = Array.from({ length: 12 }, (_, i) => 20 + i);
+    h.fakeGetAllImages = visibleOnly(new Set(ids));
+    const { source } = rankedSource(ids);
+
+    const items = await searchSimilarImages({
+      ...SESSION_VIEWS,
+      imageId: 20,
+      browsingLevel: PG,
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(items.map((x) => x.id)).toEqual([21, 22, 23, 24, 25, 26, 27, 28]);
+    const series = (await counter.get()).values.map((v) => v.labels.index);
+    expect(series).toEqual(['image-similar']);
   });
 
   it('never returns the source image of "more like this"', async () => {

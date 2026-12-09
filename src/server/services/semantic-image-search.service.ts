@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { NsfwLevel } from '~/server/common/enums';
+import { IMAGE_SIMILAR_LIMIT } from '~/server/schema/semantic-image-search.schema';
 import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { dbRead } from '~/server/db/client';
@@ -417,4 +418,21 @@ export async function searchSemanticImages({
     // A narrowed steered search stays `narrowed`.
     isSteered(query) && !wordVerdicts.some(Boolean) ? 'steered' : undefined
   );
+}
+
+/** The image page's Similar tab: a fixed page of the search, on the tab's own cache-counter series. */
+export async function searchSimilarImages({
+  imageId,
+  browsingLevel,
+  ...viewer
+}: { imageId: number; browsingLevel?: number } & Pick<
+  Parameters<typeof searchSemanticImages>[0],
+  'user' | 'asModerator' | 'asOwner' | 'domain' | 'candidateSource'
+>) {
+  const { items } = await searchSemanticImages({
+    input: { imageId, browsingLevel, limit: IMAGE_SIMILAR_LIMIT },
+    ...viewer,
+    metricIndex: 'image-similar',
+  });
+  return items;
 }
