@@ -20,5 +20,5 @@ describe('scan-label-void under tsx', () => {
       { cwd: app, encoding: 'utf8', timeout: 60_000 }
     );
     expect(out.trim()).toBe('loaded');
-  });
+  }, 60_000);
 });
