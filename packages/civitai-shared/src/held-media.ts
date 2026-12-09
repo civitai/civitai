@@ -157,7 +157,7 @@ export function minorVoteReasonSql(vote: string): string {
   return `("${vote}"."reason" = 'school-nsfw' or "${vote}"."reason" like 'minor-%')`;
 }
 
-/** Whether the "ScanLabelFlag" aliased `flag` reports a minor. Read and pinned as `minorVoteReasonSql`. */
+/** Whether the "ScanLabelFlag" aliased `flag` reports a minor. Same readers and migration constraint as `minorVoteReasonSql`. */
 export function minorScanFlagSql(flag: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(flag)) throw new Error(`Bad table alias: ${flag}`);
   return `${flag}.snapshot ->> 'minorDetected' = 'true'`;

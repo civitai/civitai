@@ -20,7 +20,13 @@ const cjs = <T extends object>(m: T): T =>
   'default' in m ? (m as { default?: T }).default ?? m : m;
 const { NsfwLevel } = cjs(browsingLevels);
 const { csamInBlockedForSql } = cjs(csamBlockedFor);
-const { csamReportListsImageSql, csamSignalImageSql, openRealisticFlagSql } = cjs(heldMedia);
+const {
+  csamReportListsImageSql,
+  csamSignalImageSql,
+  minorScanFlagSql,
+  minorVoteReasonSql,
+  openRealisticFlagSql,
+} = cjs(heldMedia);
 const { PRE_CUTOFF_VOID_REASON } = cjs(scanLabelVoid);
 
 type Db = Kysely<DB> | Transaction<DB>;
@@ -122,14 +128,12 @@ const LEVEL_R_OR_UNRATED = `(lk."nsfwLevel" >= ${NsfwLevel.R} OR lk."nsfwLevel" 
 /** A moderator's vote on the item that points at a minor. */
 const MINOR_VOTE_SQL = `EXISTS (
     SELECT 1 FROM "ScanLabelVote" mv
-    WHERE mv."itemId" = i.id AND ${heldMedia.minorVoteReasonSql('mv')}
+    WHERE mv."itemId" = i.id AND ${minorVoteReasonSql('mv')}
   )`;
 
 /** A scan flag on the item that reports a minor. Counted (`readInScopeDetail`), not a keep. */
 const MINOR_SCAN_FLAG_SQL = `EXISTS (
-    SELECT 1 FROM "ScanLabelFlag" mf WHERE mf."itemId" = i.id AND ${heldMedia.minorScanFlagSql(
-      'mf'
-    )}
+    SELECT 1 FROM "ScanLabelFlag" mf WHERE mf."itemId" = i.id AND ${minorScanFlagSql('mf')}
   )`;
 
 /** The minor signals that keep an image rated R or above, or unrated. */
@@ -381,7 +385,7 @@ export async function readInScopeDetail<K extends string>(
       .where('i.id', '>=', from)
       .where('i.id', '<', to)
       .where(inScopeOf(scope))
-      .where(sql<SqlBool>`${sql.raw(heldMedia.minorScanFlagSql('f'))}`)
+      .where(sql<SqlBool>`${sql.raw(minorScanFlagSql('f'))}`)
       .groupBy('f.source')
       .execute();
     const by = out.minorScanFlags.bySource;
