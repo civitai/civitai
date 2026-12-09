@@ -1,7 +1,7 @@
 /**
  * The tables the Go feed service's model-face port reads (apps/feed-go/internal/modelface): the
- * display name `getDisplayName` gives every model type (the neutral file names), the neutral model name,, and the
- * file metadata values a neutral file name's variant suffix is built from.
+ * the neutral model name, the display name `getDisplayName` gives every model type (the neutral
+ * file names), and the file metadata values a neutral file name's variant suffix is built from.
  *
  * Writes apps/feed-go/internal/modelface/modelface.json:
  *

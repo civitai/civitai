@@ -150,10 +150,31 @@ describe('model face on notifications', () => {
     expect(getNotificationMessage(n)?.message).toBe('maker released a new LoRA: Red title');
   });
 
-  it('links a masked model by its bare id, not a slug of the stand-in', async () => {
-    const masked = notification('model-flagged-minor', { modelId: 9, modelName: 'Red title' });
+  it.each([
+    'old-draft',
+    'model-hash-fix',
+    'model-version-showcase-featured',
+    'model-gallery-post-pinned',
+    'model-version-unpublished',
+    'model-unpublished',
+    'model-republish-declined',
+    'model-text-scan-flagged',
+    'model-flagged-minor',
+  ])('links a masked model by its bare id, not a slug of the stand-in, in %s', async (type) => {
+    const masked = notification(type, {
+      modelId: 9,
+      modelName: 'Red title',
+      versionId: 91,
+      modelVersionId: 91,
+      versionName: 'v1',
+      modelVersionName: 'v1',
+      label: 'x',
+      reason: 'other',
+    });
     await populateNotificationDetails([masked], OFF_SITE_READER);
-    expect(getNotificationMessage(masked)?.url).toBe('/models/9');
+    const url = getNotificationMessage(masked)?.url ?? '';
+    expect(url).toMatch(/^\/models\/9(\?|$)/);
+    expect(url).not.toContain('mature');
   });
 
   it('control: a model that keeps its name keeps its slug', async () => {

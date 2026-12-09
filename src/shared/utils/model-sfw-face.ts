@@ -439,7 +439,11 @@ export function neutralVersionText<
   );
 }
 
-/** The title a mature model gets where it has no face to show. One edit changes every surface. */
+/**
+ * The title a mature model gets where it has no face to show. feed-go reads it from
+ * `modelface.json`: after an edit, run `pnpm exec tsx scripts/feed-go-modelface.ts` and regenerate
+ * the golden fixtures.
+ */
 export const NEUTRAL_MODEL_NAME = 'Mature model (hidden by your browsing settings)';
 
 /**

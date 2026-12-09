@@ -237,9 +237,10 @@ export function modelSlugPath(details: {
   modelName?: string;
   modelNameHidden?: boolean;
 }): string {
-  return details.modelNameHidden
-    ? `/models/${details.modelId}`
-    : `/models/${details.modelId}/${slugit(details.modelName ?? '')}`;
+  return getModelUrl({
+    modelId: details.modelId as number,
+    modelName: details.modelNameHidden ? null : details.modelName,
+  });
 }
 
 /**

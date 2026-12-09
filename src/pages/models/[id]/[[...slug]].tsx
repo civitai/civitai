@@ -1029,10 +1029,10 @@ export default function ModelDetailsV2({
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
       ogOnViewedHost: true,
-      canonical:
-        model.servedFace === 'neutral'
-          ? `/models/${model.id}`
-          : `/models/${model.id}/${slugit(model.name)}`,
+      canonical: getModelUrl({
+        modelId: model.id,
+        modelName: model.servedFace === 'neutral' ? null : model.name,
+      }),
       alternate: `/models/${model.id}`,
       schema: metaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
