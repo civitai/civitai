@@ -461,6 +461,19 @@ describe('model-file-scan.service', () => {
       expect(updateCall.data.virusScanMessage).toBeNull();
     });
 
+    it('does not advance scannedAt when the virus verdict comes back Pending', async () => {
+      setupFileFound();
+
+      await applyScanOutcome({
+        fileId: 1,
+        virusScan: { result: ScanResultCode.Pending, message: null },
+      });
+
+      const updateCall = mockDbWrite.modelFile.update.mock.calls[0][0];
+      expect(updateCall.data.virusScanResult).toBe(ScanResultCode.Pending);
+      expect(updateCall.data.scannedAt).toBeUndefined();
+    });
+
     it('fills the tensor summary of a file pricing reads once its scan has run', async () => {
       // Purged bytes, so the fill stores its marker without reading from storage.
       setupFileFound({
@@ -2474,6 +2487,8 @@ describe('model-file-scan.service', () => {
 
         expect(data).toMatchObject({ pickleScanResult: ScanResultCode.Error });
         expect(data).not.toHaveProperty('scannedAt');
+        expect(data).not.toHaveProperty('virusScanResult');
+        expect(data.rawScanResult).toMatchObject({ steps: expect.arrayContaining([CLAM_LIMITS]) });
       });
 
       it('marks a Pending file scanned when it writes a virus Danger', async () => {

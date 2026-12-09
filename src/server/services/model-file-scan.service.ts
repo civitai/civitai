@@ -298,11 +298,13 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
   const ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
-  // An unverified virus scan does not make a file with no verdict yet count as scanned, so it stays
-  // out of coverage.
+  // scannedAt counts the file as scanned for generation, so neither an unverified first scan nor a
+  // write that leaves the virus verdict Pending stamps it.
   const unverifiedFirstScan =
     outcome.virusUnverified && file.virusScanResult === ScanResultCode.Pending;
-  if (ranScan && !unverifiedFirstScan) data.scannedAt = new Date();
+  const resultingVirusVerdict = outcome.virusScan?.result ?? file.virusScanResult;
+  if (ranScan && !unverifiedFirstScan && resultingVirusVerdict !== ScanResultCode.Pending)
+    data.scannedAt = new Date();
 
   if (outcome.virusScan) {
     data.virusScanResult = outcome.virusScan.result;
