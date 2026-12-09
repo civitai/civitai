@@ -1,10 +1,9 @@
 -- `semanticSearchAudit.negativeQuery` — ClickHouse DDL.
 --
 -- 🔴 MANUAL. Apply by hand BEFORE the `moreLikeThisText` Flipt flag is turned on for anyone. The
--- writer sends the key only on a "More like this" search steered away from a text (Less of), and
--- the insert skips unknown fields, so a release live before the column exists loses that text,
--- never a batch. The same setting would also hide a misspelled key; the audit service's tests pin
--- the row's keys to this table's columns instead.
+-- writer sends the key only on a "More like this" search steered away from a text (Less of), which
+-- needs the flag, so the site release can go first. With the flag on and no column, every audit
+-- batch holding a Less of row is refused whole.
 --
 -- Values: the "Less of" text of a steered "More like this" search. Empty on every other row.
 --

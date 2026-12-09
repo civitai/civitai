@@ -279,13 +279,7 @@ function semanticSearchAudit(): SemanticSearchAudit {
       }
     }, CONFIG_TTL_MS),
     insert: async (values) => {
-      // A key whose column is not there yet is dropped, not the batch.
-      await client.insert({
-        table: SEMANTIC_SEARCH_AUDIT_TABLE,
-        values,
-        format: 'JSONEachRow',
-        clickhouse_settings: { input_format_skip_unknown_fields: 1 },
-      });
+      await client.insert({ table: SEMANTIC_SEARCH_AUDIT_TABLE, values, format: 'JSONEachRow' });
     },
     // The status read is gated with the rest of the audit flag; off, every rule withholds.
     withheldRules: async () =>
