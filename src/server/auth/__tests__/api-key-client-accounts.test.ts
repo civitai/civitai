@@ -59,13 +59,13 @@ function installHashStore() {
 }
 
 const fromAddress = (address: string) =>
-  ({ headers: { 'cf-connecting-ip': address }, socket: {} } as unknown);
+  ({ headers: { 'cf-connecting-ip': address, 'cf-ray': 'test-ray' }, socket: {} } as unknown);
 
 const counterValue = async () =>
   (await apiKeyMultiAccountClientCounter.get()).values.reduce((sum, v) => sum + v.value, 0);
 const signalLogs = () =>
   loggingMock.logToAxiom.mock.calls
-    .map(([payload]: [Record<string, unknown>]) => payload)
+    .map((call: unknown[]) => call[0] as Record<string, unknown>)
     .filter((payload: Record<string, unknown>) => payload?.name === LOG_NAME);
 
 // Documentation-range addresses; user and key ids pairwise distinct so a log names its source.
@@ -141,9 +141,17 @@ describe('recordApiKeyClientAccount', () => {
     expect((await counterValue()) - before).toBe(0);
   });
 
-  it('skips a request whose address does not resolve', async () => {
-    for (const account of [A, B, C])
-      await recordApiKeyClientAccount({ headers: {}, socket: {} }, account);
+  // Abuse signals key on the edge-attested address only (client-address-window.ts).
+  it.each([
+    ['no address at all', { headers: {}, socket: {} }],
+    [
+      'an edge address header without the edge’s corroborating header',
+      { headers: { 'cf-connecting-ip': CLIENT }, socket: {} },
+    ],
+    ['only a transport peer', { headers: {}, socket: { remoteAddress: CLIENT } }],
+    ['a forwarded-for chain', { headers: { 'x-forwarded-for': CLIENT }, socket: {} }],
+  ])('skips a request with %s', async (_, request) => {
+    for (const account of [A, B, C]) await recordApiKeyClientAccount(request, account);
 
     expect(redisMock.redis.multi).not.toHaveBeenCalled();
     expect((await counterValue()) - before).toBe(0);

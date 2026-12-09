@@ -101,19 +101,23 @@ async function refuse(guard: string, address = CLIENT) {
     body: {},
     cookies: {},
     socket: {},
-    headers: { 'x-webhook-token': 'wrong-token', 'cf-connecting-ip': address },
+    headers: {
+      'x-webhook-token': 'wrong-token',
+      'cf-connecting-ip': address,
+      'cf-ray': 'test-ray',
+    },
   };
   await guards[guard](req as unknown as NextApiRequest, res);
   return { status, body };
 }
 
 const fromAddress = (address: string) =>
-  ({ headers: { 'cf-connecting-ip': address }, socket: {} } as unknown);
+  ({ headers: { 'cf-connecting-ip': address, 'cf-ray': 'test-ray' }, socket: {} } as unknown);
 const counterValue = async () =>
   (await apiKeyUsedByRejectedClientCounter.get()).values.reduce((sum, v) => sum + v.value, 0);
 const signalLogs = () =>
   loggingMock.logToAxiom.mock.calls
-    .map(([payload]: [Record<string, unknown>]) => payload)
+    .map((call: unknown[]) => call[0] as Record<string, unknown>)
     .filter((payload: Record<string, unknown>) => payload?.name === LOG_NAME);
 const rejectionCount = (address = CLIENT) => {
   const entry = [...store.keys()].find(
@@ -240,7 +244,10 @@ describe('the tRPC moderator middleware records its refusals', () => {
       cache: { edgeTTL: 0 },
       features: {},
     } as never);
-  const req = (address: string) => ({ headers: { 'cf-connecting-ip': address }, socket: {} });
+  const req = (address: string) => ({
+    headers: { 'cf-connecting-ip': address, 'cf-ray': 'test-ray' },
+    socket: {},
+  });
 
   const nonMod = { id: 601, isModerator: false, onboarding: 0x1f };
 
@@ -283,7 +290,8 @@ describe('the tRPC moderator middleware records its refusals', () => {
     // Skipped, not attempted and failed: no address is no error.
     expect(
       loggingMock.logToAxiom.mock.calls.filter(
-        ([payload]: [Record<string, unknown>]) => payload?.name === 'privileged-route-rejections'
+        (call: unknown[]) =>
+          (call[0] as Record<string, unknown>)?.name === 'privileged-route-rejections'
       )
     ).toHaveLength(0);
   });
@@ -318,5 +326,15 @@ describe('which refusals count', () => {
     recordPrivilegedRouteRejection(fromAddress(CLIENT), 403);
     await settle();
     expect(rejectionCount()).toBe(2);
+  });
+
+  it('counts none from a request whose address is not edge-attested', async () => {
+    recordPrivilegedRouteRejection(
+      { headers: { 'cf-connecting-ip': OTHER_CLIENT }, socket: {} },
+      401
+    );
+    recordPrivilegedRouteRejection({ headers: {}, socket: { remoteAddress: OTHER_CLIENT } }, 401);
+    await settle();
+    expect(store.size).toBe(0);
   });
 });

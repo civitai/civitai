@@ -122,7 +122,6 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
-        // Not awaited, never throws; personal API keys only (decided by the hook).
         recordPersonalApiKeyAuthentication(req, result);
       }
     }

@@ -739,7 +739,11 @@ describe('defineModeratorEndpoint runs the API-key client signals for the key it
     });
     const { handler } = build();
     const { req, res } = createMocks({
-      headers: { authorization: 'Bearer good', 'cf-connecting-ip': '203.0.113.5' },
+      headers: {
+        authorization: 'Bearer good',
+        'cf-connecting-ip': '203.0.113.5',
+        'cf-ray': 'test-ray',
+      },
       body: { value: 1 },
     });
     await handler(req as never, res as never);

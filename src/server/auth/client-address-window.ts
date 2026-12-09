@@ -1,17 +1,17 @@
-import type { NextApiRequest } from 'next';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { ClusterCacheUnavailableError } from '~/server/redis/cluster-cache-guard';
-import { resolveClientIp, UNRESOLVED_CLIENT_IP } from '~/server/utils/client-ip';
+import { getEdgeAttestedClientIp } from '~/server/utils/client-ip';
 
 /**
  * The per-client-address, fixed-window plumbing shared by the API-key client signals
  * (api-key-client-accounts.ts, privileged-route-rejections.ts). Signals only: nothing built on this
  * refuses, challenges or revokes anything.
  *
- * The address is `resolveClientIp`, the attribution derivation the analytics tracker uses. A request
- * whose address does not resolve is skipped: that label is shared by every such caller, so it would
- * read as one client.
+ * The address is `getEdgeAttestedClientIp`: the address the edge stamped, accepted only with the
+ * edge's corroborating header, and never the transport peer (behind a proxy that is the proxy, which
+ * would fold every caller into one address). These are abuse signals, so an address the caller
+ * could have written itself is not used. A request without one is skipped.
  *
  * Windows are fixed (the hour since the epoch), not sliding, so a busy shared address cannot carry
  * one window's state into the next. Each key also carries a TTL of one window.
@@ -23,12 +23,12 @@ export const CLIENT_SIGNAL_GUARD_FN = 'apiKeyClientSignals';
 
 export type ClientWindow = { ip: string; window: number };
 
-/** The request's client address and current window, or null when the address does not resolve. */
+/** The request's edge-attested client address and current window, or null when it has none. */
 export function clientWindow(req: unknown, now = Date.now()): ClientWindow | null {
   // A caller with no request (a server-side tRPC caller, say) has no client address.
   if (!req || typeof req !== 'object') return null;
-  const ip = resolveClientIp(req as NextApiRequest);
-  if (ip === UNRESOLVED_CLIENT_IP) return null;
+  const ip = getEdgeAttestedClientIp(req as Parameters<typeof getEdgeAttestedClientIp>[0]);
+  if (!ip) return null;
   return { ip, window: Math.floor(now / (CLIENT_WINDOW_SECONDS * 1000)) };
 }
 

@@ -11,18 +11,16 @@ type BearerSessionLike = {
 } | null;
 
 /**
- * THE hook for a successful personal-API-key authentication: every place that resolves a bearer
- * credential to a session calls this with the request and the session (or null). It runs the
- * API-key client signals (api-key-client-accounts.ts, privileged-route-rejections.ts) for a personal
- * key and ignores anything else — no session, a system key, an OAuth token. Signals only: nothing is
- * refused.
+ * Run the API-key client signals (api-key-client-accounts.ts, privileged-route-rejections.ts) after a
+ * bearer lookup, with the request and the session it resolved (or null). Only a personal API key
+ * reports; anything else — no session, a system key, an OAuth token — is ignored. Signals only:
+ * nothing is refused.
  *
- * Not awaited and never throws, so it cannot delay or change an authentication. Calling it twice for
- * one request (a wrapper that resolves the key, then a handler that resolves it again) reports
- * nothing twice: each signal reports at most once per address (and key) per window.
+ * Called after personal-key bearer lookups. A caller that resolves a key elsewhere without calling
+ * it does not report.
  *
- * Callers: `resolveSession` (get-server-auth-session.ts), the moderator endpoint's own bearer lookup
- * (moderator-endpoint.ts) and `withBlockScope`'s hub-token lookup (block-scope.middleware.ts).
+ * Not awaited and never throws, so it cannot delay or change an authentication. Two calls for one
+ * request report nothing twice: each signal reports at most once per address (and key) per window.
  */
 export function recordPersonalApiKeyAuthentication(req: unknown, session: BearerSessionLike): void {
   if (

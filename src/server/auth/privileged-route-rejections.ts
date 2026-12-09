@@ -16,10 +16,8 @@ import {
  * nothing is refused, challenged or revoked.
  *
  * Two halves, both per address and fixed window (client-address-window.ts):
- *   - `recordPrivilegedRouteRejection` — called by the privileged-route guards in
- *     src/server/utils/endpoint-helpers.ts, src/server/utils/moderator-endpoint.ts and the tRPC
- *     moderator middleware (src/server/trpc.ts) when they refuse a request. It counts the refusal on the cache cluster. This is the ONE place a refusal is recorded;
- *     a guard calls it, it does not count on its own.
+ *   - `recordPrivilegedRouteRejection` — the one place a refusal is counted, called by the guards in
+ *     endpoint-helpers.ts, moderator-endpoint.ts and trpc.ts.
  *   - `checkApiKeyFromRejectedClient` — called on a successful personal-API-key authentication, through
  *     `recordPersonalApiKeyAuthentication` (api-key-client-signals.ts). When the
  *     address's count in the current window is at least the threshold, it increments

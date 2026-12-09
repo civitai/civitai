@@ -112,6 +112,7 @@ describe('the API-key client signals on the bearer path', () => {
   const fromClient = (authorization: string) => {
     const req = request({ authorization });
     req.headers['cf-connecting-ip'] = '203.0.113.7';
+    req.headers['cf-ray'] = 'test-ray';
     return req;
   };
   const multiReturning = (exec: () => Promise<unknown>) => () => {

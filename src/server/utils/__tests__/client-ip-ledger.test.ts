@@ -241,10 +241,10 @@ const DERIVATION_SITES: Record<string, { symbol: string; why: string }> = {
     why: 'Per-address cap on the registry adapter’s open subscriptions — a limiter, not the control.',
   },
   'server/auth/client-address-window.ts': {
-    symbol: 'resolveClientIp',
+    symbol: 'getEdgeAttestedClientIp',
     why:
-      'The API-key client detection signals (accounts per client, privileged-route refusals per ' +
-      'client). Attribution only — nothing is refused — and the unresolvable label is skipped, not keyed.',
+      'The API-key client abuse signals (accounts per client, privileged-route refusals per client). ' +
+      'Edge-attested only: an uncorroborated header or the proxy peer must not key them. No address is skipped.',
   },
   // ── Enforcement ──────────────────────────────────────────────────────────
   'pages/api/v1/block-tokens/index.ts': {

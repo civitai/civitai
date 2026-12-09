@@ -96,7 +96,7 @@ function makeRes() {
   return res as unknown as NextApiResponse & { statusCode: number; body: unknown };
 }
 
-async function drive(bearer: string, host?: string) {
+async function drive(bearer: string, host?: string, extraHeaders: Record<string, string> = {}) {
   let seen: BlockScopedNextApiRequest['blockClaims'];
   const handler = vi.fn(async (req: NextApiRequest, res: NextApiResponse) => {
     seen = (req as BlockScopedNextApiRequest).blockClaims;
@@ -105,7 +105,7 @@ async function drive(bearer: string, host?: string) {
   const route = withBlockScope(handler as never, { endpoint: 'me', requiredScope: SCOPE });
   const req = {
     method: 'GET',
-    headers: { authorization: `Bearer ${bearer}`, ...(host ? { host } : {}) },
+    headers: { authorization: `Bearer ${bearer}`, ...(host ? { host } : {}), ...extraHeaders },
     query: {},
     url: '/api/v1/blocks/me',
     socket: { remoteAddress: '127.0.0.1' },
@@ -406,11 +406,14 @@ describe('withBlockScope with a hub-issued OAuth token', () => {
       subject: { type: 'apiKey', id: 5 },
     });
 
-    await drive('civ_personal_key');
+    await drive('civ_personal_key', undefined, {
+      'cf-connecting-ip': '203.0.113.11',
+      'cf-ray': 'test-ray',
+    });
 
     await vi.waitFor(() =>
       expect(redisMock.redis.get).toHaveBeenCalledWith(
-        expect.stringMatching(/^caches:privileged-route-rejections:\d+:127\.0\.0\.1$/)
+        expect.stringMatching(/^caches:privileged-route-rejections:\d+:203\.0\.113\.11$/)
       )
     );
   });

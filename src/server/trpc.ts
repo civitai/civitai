@@ -492,9 +492,6 @@ const isEmailVerified = middleware(({ ctx, next }) => {
 
 // An impersonated session acts as the user, never as a moderator: `user` is the impersonated
 // account, so a moderator impersonating another moderator would otherwise act in their name.
-//
-// Every refusal here (401/403) is counted against the client address for the privileged-route
-// refusal signal (src/server/auth/privileged-route-rejections.ts); a caller with no request has none.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
   let moderator: NonNullable<typeof user>;
   try {
