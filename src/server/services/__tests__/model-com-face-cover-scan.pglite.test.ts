@@ -59,6 +59,7 @@ afterAll(() => db.close());
 beforeEach(async () => {
   await db.exec(`
     DELETE FROM "Model"; DELETE FROM "ModelVersion"; DELETE FROM "Post"; DELETE FROM "Image";
+    DELETE FROM "ImageConnection";
     INSERT INTO "Model" VALUES (${MODEL_ID}, ${OWNER}, true, 28, 'Retro Style', ${COVER_ID});
     INSERT INTO "ModelVersion" VALUES (1, ${MODEL_ID}, 28, 'Published');
     INSERT INTO "Post" VALUES (1, 1, ${OWNER}, now());
@@ -92,5 +93,54 @@ describe('a mature model on civitai.com through its .com cover', () => {
 
   it('stays off .com when its cover is a ToS violation', async () => {
     expect(await comLevelsWithCover({ tosViolation: true })).toBe(0);
+  });
+});
+
+const X = 16;
+
+async function modelLevel(id: number) {
+  await updateModelNsfwLevels([id]);
+  const { rows } = await db.query<{ nsfwLevel: number }>(
+    `SELECT "nsfwLevel" FROM "Model" WHERE id = $1`,
+    [id]
+  );
+  return rows[0].nsfwLevel;
+}
+
+/** A description image of `modelId`, connected as `entityType`. */
+async function descriptionImage(
+  id: number,
+  modelId: number,
+  entityType: 'Model' | 'ModelSfw',
+  { level, ingestion = 'Scanned' }: { level: number; ingestion?: string }
+) {
+  await db.query(`INSERT INTO "Image" VALUES ($1, NULL, $2, NULL, false, false, $3)`, [
+    id,
+    level,
+    ingestion,
+  ]);
+  await db.query(`INSERT INTO "ImageConnection" VALUES ($1, $2, $3)`, [id, entityType, modelId]);
+}
+
+describe('a model description image', () => {
+  it('adds its level to a model with a Published version', async () => {
+    await db.exec(`
+      INSERT INTO "Model" VALUES (8, ${OWNER}, false, ${PG}, NULL, NULL);
+      INSERT INTO "ModelVersion" VALUES (2, 8, ${PG}, 'Published');
+    `);
+    await descriptionImage(50, 8, 'Model', { level: X });
+    expect(await modelLevel(8)).toBe(PG | X);
+  });
+
+  it('only adds bits to a model with no Published version', async () => {
+    await db.exec(`INSERT INTO "Model" VALUES (9, ${OWNER}, false, 2, NULL, NULL);`);
+    await descriptionImage(51, 9, 'Model', { level: X });
+    expect(await modelLevel(9)).toBe(2 | X);
+  });
+
+  it('adds nothing until it is scanned', async () => {
+    await db.exec(`INSERT INTO "Model" VALUES (9, ${OWNER}, false, 2, NULL, NULL);`);
+    await descriptionImage(52, 9, 'Model', { level: X, ingestion: 'Pending' });
+    expect(await modelLevel(9)).toBe(2);
   });
 });
