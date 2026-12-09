@@ -43,7 +43,7 @@ const int = (n: number) => {
   return op('J', b);
 };
 const global = (module: string, name: string) => op('c', `${module}\n${name}\n`);
-const tuple = (...items: Buffer[]) => op('(', ...items, 't');
+const tuple = (...items: (number | string | Buffer)[]) => op('(', ...items, 't');
 const orderedDict = op(global('collections', 'OrderedDict'), ')', 'R');
 const tensor = (storage: string, shape: Buffer[], { stride = shape } = {}) =>
   op(
@@ -60,7 +60,7 @@ const tensor = (storage: string, shape: Buffer[], { stride = shape } = {}) =>
   );
 const dict = (entries: [string, Buffer][]) =>
   op('}', '(', ...entries.flatMap(([key, value]) => [str(key), value]), 'u');
-const pickle = (...body: Buffer[]) => op(0x80, 2, ...body, '.');
+const pickle = (...body: (number | string | Buffer)[]) => op(0x80, 2, ...body, '.');
 
 const expectRefused = (bytes: Uint8Array, message?: RegExp, withinMs = 2000) => {
   const started = performance.now();
@@ -244,7 +244,7 @@ const host =
       .split('-')
       .map(Number);
     if (fail(start)) return new Response('unavailable', { status: 503 });
-    return new Response(bytes.subarray(start, end + 1), {
+    return new Response(Uint8Array.from(bytes.subarray(start, end + 1)), {
       status: 206,
       headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` },
     });
