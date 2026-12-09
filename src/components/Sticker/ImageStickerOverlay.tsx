@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MEDIA_OVERLAY_ATTR, useDrawnMediaBox } from '~/components/EdgeMedia/useDrawnMediaBox';
+import { seamlessHandleOf } from '~/components/EdgeMedia/seamless-loop/seamless-handle';
 import { DraftStickerLayer } from '~/components/Sticker/DraftStickerLayer';
 import { EVENT_HAT_CORNERS } from '~/components/Sticker/peek-toggle-corner';
 import { StickerPlacementOverlay } from '~/components/Sticker/StickerPlacementOverlay';
@@ -138,7 +139,8 @@ export function ImageStickerOverlay({
   // `tagName`, not `instanceof`: this renders on the server, which has no HTMLVideoElement.
   const video =
     features.stickerVideoTracks && media?.tagName === 'VIDEO' ? (media as HTMLVideoElement) : null;
-  const { hiddenIds, bindPose } = useTrackPlayback(imageId, video);
+  // The seamless loop player's proxy has the picture's box but no time of its own.
+  const { hiddenIds, bindPose } = useTrackPlayback(imageId, seamlessHandleOf(video) ?? video);
 
   if (!active) return null;
 

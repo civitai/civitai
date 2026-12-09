@@ -777,6 +777,10 @@ const featureFlags = createFeatureFlags({
   // (`getStickerTracks`) and the pin control. Without it a track sticker draws at its `data` pose.
   stickerVideoTracks: { availability: ['mod'], fliptKey: 'sticker-video-tracks' },
   stickerAutoTrack: { availability: ['mod'], fliptKey: 'sticker-auto-track' },
+  // The image detail view's looping videos play through the seamless player (WebCodecs, an
+  // AudioWorklet output) instead of `<video loop>`. Turned off in Flipt, today's element returns
+  // on the next page load. Read-back: the `seamless-loop-*` Faro events.
+  seamlessVideoLoop: { availability: ['mod'], fliptKey: 'seamless-video-loop' },
   // The sticker book profile tab. Its own flag rather than riding `stickers`:
   // the tab publishes what a creator owns and what their work has collected on a
   // PUBLIC profile, which is a disclosure decision separate from whether

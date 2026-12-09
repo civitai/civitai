@@ -40,6 +40,8 @@ const workers = [
   { in: 'src/utils/signals/worker.ts', out: 'public/workers/signals.worker.js' },
   { in: 'src/workers/civitai-link.worker.ts', out: 'public/workers/civitai-link.worker.js' },
   { in: 'src/workers/file-hash.worker.ts', out: 'public/workers/file-hash.worker.js' },
+  // An AudioWorklet module rather than a worker; it bundles the same way.
+  { in: 'src/workers/seamless-audio.worklet.ts', out: 'public/workers/seamless-audio.worklet.js' },
 ];
 
 const watch = process.argv.includes('--watch');
