@@ -396,6 +396,24 @@ describe('linking a url whose key cannot be proved', () => {
     expect((await hold())?.refused).toEqual([KEY]);
   });
 
+  it('🔴 keeps a refused url refused through a run that cannot read its record', async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
+    await link();
+    redis.clear();
+    lookupsDown();
+    await link({ now: at(MINUTE) });
+    lookupsUp();
+    await link({ now: at(2 * MINUTE) });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it('control: defers a url never refused when its record cannot be read', async () => {
+    lookupsDown();
+    await link({ now: at(MINUTE) });
+    expect(await hold()).toMatchObject({ refused: [], deferred: [KEY] });
+  });
+
   it('holds nothing for a url never held whose key has no record', async () => {
     await link({ now: at(MINUTE) });
     expect(await rows()).toEqual([]);

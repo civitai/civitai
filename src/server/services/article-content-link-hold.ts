@@ -112,9 +112,9 @@ export async function classifyUnlinkedContentUrls({
       const keys = keysIn(url);
       const anyUnrecorded = keys.some((key) => unrecorded.has(key));
       if (keys.some((key) => others.has(key))) refused.push(url);
+      else if (anyUnrecorded && refuseUnrecorded && wasRefused.has(url)) refused.push(url);
       else if (anyUnrecorded && lookupFailed) deferred.push(url);
-      else if (anyUnrecorded && refuseUnrecorded)
-        (wasRefused.has(url) ? refused : unrecordedUrls).push(url);
+      else if (anyUnrecorded && refuseUnrecorded) unrecordedUrls.push(url);
     }
   }
   return { refused, deferred, unrecorded: unrecordedUrls };
