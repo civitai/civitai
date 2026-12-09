@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
@@ -5,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as LiveRead from '~/server/services/feature-pages/live-read';
 import {
   connKey,
+  connSigning,
   sendStream,
   signedComment,
   startRelay,
@@ -257,6 +259,49 @@ describe('listLiveComments', () => {
       signedComment(key, a, { subject: FEATURE }),
     ];
     expect(ids(await list())).toEqual([a]);
+  });
+
+  // Built field by field from what the connector host emits for feature-comments@1.2.0
+  // (portable-data connector-host/serve.ts at 5d4c55f), not from signedComment: a null column is
+  // omitted, never null.
+  it('reads a comment entity in the shape the 1.2.0 connector host serves', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    const served = (id: number, body: Record<string, unknown>, after: string) => {
+      const e = {
+        urn: `urn:conn.data.civitai.com:comments/${id}`,
+        schemas: ['urn:schema:data.civitai.com:comment@v1'],
+        rev: createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 16),
+        body,
+      };
+      return { ...e, meta: { after, signing: connSigning(e, key) } };
+    };
+    const author = `h1:${createHmac('sha256', 'conn').update(String(AUTHOR)).digest('hex')}`;
+    answer = [
+      served(
+        b,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          text: '<p>placeholder text</p>',
+          at: '2026-12-09T17:27:03.512Z',
+        },
+        `c-${b}`
+      ),
+      served(
+        a,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          at: '2026-12-08T22:16:41.007Z',
+        },
+        `c-${a}`
+      ),
+    ];
+    const page = await list();
+    expect(ids(page)).toEqual([b, a]);
+    expect(page.next).toBe(`c-${a}`);
   });
 
   it('refuses the whole answer when one entity among valid ones is tampered', async () => {
