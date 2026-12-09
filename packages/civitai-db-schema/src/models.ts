@@ -306,6 +306,8 @@ export type CrucibleEngagementType = "Notify";
 
 export type PrizeSourceType = "Crucible" | "Challenge";
 
+export type LandingSpotlightSurface = "Models" | "Music";
+
 export interface Account {
   id: number;
   userId: number;
@@ -530,6 +532,7 @@ export interface CryptoTransaction {
 
 export interface User {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   name: string | null;
   username: string | null;
   email: string | null;
@@ -1158,6 +1161,7 @@ export interface ModelVersionMonetization {
 
 export interface ModelVersion {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   index: number | null;
   name: string;
   description: string | null;
@@ -1711,6 +1715,7 @@ export interface PostMetric {
 
 export interface Image {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -3949,6 +3954,7 @@ export interface BuzzClaim {
 
 export interface Article {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   createdAt: Date | null;
   updatedAt: Date | null;
   nsfw: boolean;
@@ -7939,6 +7945,28 @@ export interface RecipeRunSeq {
   urn: string;
   seq: Decimal;
   rev: string;
+  updatedAt: Date;
+}
+
+export interface LandingSpotlight {
+  id: number;
+  surface: LandingSpotlightSurface;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  coverImage?: Image | null;
+  entityType: EntityType;
+  entityId: number;
+  modelVersionId: number | null;
+  modelVersion?: ModelVersion | null;
+  articleId: number | null;
+  article?: Article | null;
+  isLaunch: boolean;
+  enabled: boolean;
+  createdById: number | null;
+  createdBy?: User | null;
+  createdAt: Date;
   updatedAt: Date;
 }
 

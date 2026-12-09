@@ -24,6 +24,7 @@ import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
   isFullScopeSession,
+  isSessionOrAcceptedBearer,
 } from '~/server/utils/require-full-scope-session';
 import type { Session, SessionUser } from '~/types/session';
 
@@ -509,6 +510,15 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
 
   return handle;
 }
+
+/**
+ * The caller is a person signed in to the site or the moderator app (whose session cookie it
+ * forwards): no bearer credential of any kind (header, `?token=`, or one the session resolved) and
+ * no API key. For an action an agent may prepare but only a person may take.
+ */
+export const isSessionCaller = ({ req, apiKeyId }: SessionCaller) =>
+  apiKeyId === null && isSessionOrAcceptedBearer(req, () => false);
+export type SessionCaller = Pick<ModeratorCtx, 'req' | 'apiKeyId'>;
 
 /**
  * Thrown by a handler whose write committed but whose follow-up step failed, so repeating the call is
