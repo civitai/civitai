@@ -1,4 +1,5 @@
 import type { ModelType } from '~/shared/utils/prisma/enums';
+import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import dayjs from '~/shared/utils/dayjs';
 
 import { modelFileIdsDueForScan } from '@civitai/db-queries/model-file-scan';
@@ -114,7 +115,8 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
   if (ids.length === 0) return { submitted: 0 };
 
   const files = await dbWrite.modelFile.findMany({
-    where: { id: { in: ids } },
+    // Re-checked: a result can land between the selection and this read.
+    where: { id: { in: ids }, virusScanResult: ScanResultCode.Pending },
     select: {
       id: true,
       url: true,
@@ -126,9 +128,10 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
         },
       },
     },
-    // The selection's order: unattempted files first, then the longest-waiting, then by id.
-    orderBy: [{ scanRequestedAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
   });
+  // Submit in the selection's order.
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  files.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
 
   if (files.length === 0) return { submitted: 0 };
 
@@ -185,8 +188,8 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
         const isNotFound = err instanceof ModelFileScanSubmissionError && err.code === 'not-found';
         if (isNotFound) {
           // Orchestrator says the AIR can't be resolved — file is genuinely
-          // gone. Tombstone via exists=false so this job's WHERE clause skips
-          // it on subsequent runs (`{ OR: [{ exists: null }, { exists: true }] }`).
+          // gone. Tombstone via exists=false so modelFileIdsDueForScan skips
+          // it on subsequent runs.
           await dbWrite.modelFile
             .update({ where: { id: file.id }, data: { exists: false } })
             .catch(() => null);

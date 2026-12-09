@@ -511,11 +511,11 @@ describe('scanFilesFallbackJob batch selection', () => {
         ]
       );
     }
-    // Shapes the rows asked for by id, in that order; with no id filter, every row.
+    // Shapes the rows asked for by id, reversed: the submission order must come from the selection.
     mockDbWrite.modelFile.findMany.mockImplementation((async (args: {
       where?: { id?: { in?: number[] } };
     }) =>
-      (args.where?.id?.in ?? rows.map((r) => r.id)).map((id) => ({
+      [...(args.where?.id?.in ?? rows.map((r) => r.id))].reverse().map((id) => ({
         id,
         url: `s3://bucket/${id}`,
         modelVersion: { id: id * 10, baseModel: 'SDXL', model: { id: id * 100, type: 'LORA' } },
@@ -533,7 +533,8 @@ describe('scanFilesFallbackJob batch selection', () => {
     const submitted = await submittedFrom(
       { id: 1, rawScanResult: steps(clam('limitsExceeded')) },
       { id: 2, rawScanResult: steps({ $type: 'modelHash', output: {} }, clam('encrypted')) },
-      { id: 3 }
+      { id: 3 },
+      { id: 4, rawScanResult: steps(clam('LimitsExceeded')) }
     );
 
     expect(submitted).toEqual([3]);
