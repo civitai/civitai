@@ -10,7 +10,7 @@ import type { OwnRetractedMedia } from '~/server/services/retracted-media.servic
 import { storedMediaQuerySchema } from '~/server/schema/stored-media.schema';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
-import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { counterRefusalMeta } from '~/server/utils/rate-limit-error';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { streamStoredMedia } from '~/server/utils/stream-stored-media';
@@ -79,11 +79,11 @@ export async function serveOwnRetractedMedia(
   const limit = await rateLimit(max);
   if (!limit.allowed) {
     const retryAfterSeconds = limit.retryAfterSeconds ?? 60;
-    // No count: the store failed closed, so the owner did not reach their own limit.
-    const rateLimit =
-      limit.count === undefined
-        ? rateLimitMetaFor(retryAfterSeconds)
-        : usageLimitMeta('media.own-retracted-reads', retryAfterSeconds);
+    const rateLimit = counterRefusalMeta(
+      'media.own-retracted-reads',
+      retryAfterSeconds,
+      limit.count
+    );
     res.setHeader('retry-after', String(rateLimit.retryAfterSeconds));
     return void res.status(429).json({ error: 'Too many requests', rateLimit });
   }

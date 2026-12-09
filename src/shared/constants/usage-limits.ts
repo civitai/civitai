@@ -103,6 +103,11 @@ export type UsageLimitDef = UsageLimitValues & {
 const HOUR = 60 * 60;
 const DAY = 24 * HOUR;
 export const NEW_ACCOUNT_DAYS = 7;
+
+/** An account under `NEW_ACCOUNT_DAYS` old. */
+export function isNewAccount(createdAt: Date | string) {
+  return Date.now() - new Date(createdAt).getTime() < NEW_ACCOUNT_DAYS * DAY * 1000;
+}
 const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', seconds });
 
 const multiplierWords: Record<number, string> = { 2: 'double', 3: 'triple' };
@@ -540,11 +545,7 @@ export function usageLimitApplies(
   if (values.disabled) return false;
   if (def.appliesTo === 'first-day')
     return !!subject.createdAt && isBetweenToday(subject.createdAt);
-  if (def.appliesTo === 'new-account')
-    return (
-      !!subject.createdAt &&
-      Date.now() - new Date(subject.createdAt).getTime() < NEW_ACCOUNT_DAYS * DAY * 1000
-    );
+  if (def.appliesTo === 'new-account') return !!subject.createdAt && isNewAccount(subject.createdAt);
   if (def.appliesTo === 'signed-out') return subject.id == null;
   return true;
 }

@@ -36,7 +36,7 @@ import { getOwnedStickerCosmetics } from '~/server/services/cosmetic.service';
 import { createLimiter } from '~/server/utils/rate-limiting';
 import { throwUsageLimited } from '~/server/utils/rate-limit-error';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
-import { NEW_ACCOUNT_DAYS } from '~/shared/constants/usage-limits';
+import { isNewAccount } from '~/shared/constants/usage-limits';
 import { resolveStickerTokens, stripStickerTokens } from '~/shared/utils/sticker-token';
 import { MAX_CHAT_MEMBERS } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType, UserEngagementType } from '~/shared/utils/prisma/enums';
@@ -93,7 +93,7 @@ const evaluateDmPolicies = async ({
   const followedBySender = new Set(
     follows.filter((f) => f.userId === userId).map((f) => f.targetUserId)
   );
-  const senderIsNew = !!sender && dayjs().diff(dayjs(sender.createdAt), 'day') < NEW_ACCOUNT_DAYS;
+  const senderIsNew = !!sender && isNewAccount(sender.createdAt);
 
   // @ai: delete this gate (and `getChatRedesignRecipients`) when chat-redesign ramps to
   // public. Until then the `following` default only applies to recipients who can see
