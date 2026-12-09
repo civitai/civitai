@@ -66,7 +66,8 @@ beforeAll(async () => {
     INSERT INTO "Image" (id, "userId", "postId", "nsfwLevel", ingestion, "blockedFor") VALUES
       (101, ${OWNER}, 1, 1, 'Scanned', NULL),
       (102, ${OWNER}, 1, ${NsfwLevel.Blocked}, 'Blocked', 'moderated'),
-      (103, ${OWNER}, 1, 1, 'Pending', NULL);`);
+      (103, ${OWNER}, 1, 1, 'Pending', NULL),
+      (104, ${OWNER}, 1, 1, 'Blocked', NULL);`);
   const raw = pgliteRaw(db);
   const query = ((s: TemplateStringsArray, ...v: unknown[]) => raw.queryRaw(s, ...v)) as never;
   dbMock.dbRead.$queryRaw.mockImplementation(query);
@@ -84,7 +85,7 @@ beforeEach(() => {
       id: 1,
       model3dId: 1,
       userId: OWNER,
-      post: { id: 1, images: [101, 102, 103].map((id) => ({ id })) },
+      post: { id: 1, images: [101, 102, 103, 104].map((id) => ({ id })) },
     },
   ] as never);
 });
@@ -107,13 +108,13 @@ it('leaves a Blocked and an unscanned review image out for a stranger and a sign
   expect(await reviewImageIds()).toEqual([101]);
 });
 
-it('shows its uploader the unscanned image but not the Blocked one, whose url it would carry', async () => {
+it('shows its uploader the unscanned image but neither Blocked one, whose url it would carry', async () => {
   expect(await reviewImageIds({ id: OWNER })).toEqual([101, 103]);
 });
 
-it('keeps both for a moderator', async () => {
+it('keeps all of them for a moderator', async () => {
   expect(await reviewImageIds({ id: 99, isModerator: true }, { asModerator: true })).toEqual([
-    101, 102, 103,
+    101, 102, 103, 104,
   ]);
 });
 

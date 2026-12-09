@@ -263,10 +263,7 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Whether reads keyed by a 3D model's id answer this viewer: moderators and the owner always; others
- * only for a published, undeleted, reachable model below the Blocked level that is not flagged POI.
- */
+/** Whether reads keyed by a 3D model's id answer this viewer. */
 export const canServeModel3DById = async (
   id: number,
   { userId, isModerator }: { userId?: number; isModerator?: boolean }
