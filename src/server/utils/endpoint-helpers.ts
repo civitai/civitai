@@ -363,7 +363,7 @@ export function TokenSecuredEndpoint(
     const bearerOk = timingSafeEqualStrings(token, bearer);
     const queryOk = timingSafeEqualStrings(token, queryToken);
     if (header !== undefined ? !headerOk : !bearerOk && !queryOk) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 401);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -413,7 +413,7 @@ export function HeaderTokenSecuredEndpoint(
 
     const presented = req.headers['x-admin-token'];
     if (typeof presented !== 'string' || !timingSafeEqualStrings(token, presented)) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 401);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -455,7 +455,7 @@ export function AdminTokenEndpoint(
         return;
       }
       if (typeof adminHeader !== 'string' || !timingSafeEqualStrings(token, adminHeader)) {
-        recordPrivilegedRouteRejection(req);
+        recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -536,7 +536,7 @@ function webhookTokenEndpoint(
             matchWebhookToken(queryToken) ??
             (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
       if (!slot) {
-        recordPrivilegedRouteRejection(req);
+        recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -905,11 +905,16 @@ export function PartnerEndpoint(
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
 
-    if (!req.query.token || Array.isArray(req.query.token))
+    if (!req.query.token || Array.isArray(req.query.token)) {
+      recordPrivilegedRouteRejection(req, 401);
       return res.status(401).json({ error: 'Unauthorized' });
+    }
     const token = generateSecretHash(req.query.token);
     const partner = await dbRead.partner.findUnique({ where: { token } });
-    if (!partner) return res.status(401).json({ error: 'Unauthorized', message: 'Bad token' });
+    if (!partner) {
+      recordPrivilegedRouteRejection(req, 401);
+      return res.status(401).json({ error: 'Unauthorized', message: 'Bad token' });
+    }
 
     await handler(req, res, partner);
   });
@@ -933,15 +938,15 @@ export function ModEndpoint(
     const session = await getServerAuthSession({ req, res, scope: 'defer' });
     // An impersonated session's user is the impersonated account: it acts as them, never as a moderator.
     if (session?.impersonatedBy != null) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 403);
       return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
     }
     if (!session || !session.user?.isModerator || !!session.user.bannedAt) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 401);
       return res.status(401).json({ error: 'Unauthorized' });
     }
     if (!requireFullScopeSession(req, res)) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 403);
       return;
     }
 

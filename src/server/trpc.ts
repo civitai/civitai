@@ -1,4 +1,6 @@
 import { initTRPC, TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
   clampRequestBrowsingLevels,
   requestDomainBrowsingLevelCap,
@@ -490,17 +492,28 @@ const isEmailVerified = middleware(({ ctx, next }) => {
 
 // An impersonated session acts as the user, never as a moderator: `user` is the impersonated
 // account, so a moderator impersonating another moderator would otherwise act in their name.
+//
+// Every refusal here (401/403) is counted against the client address for the privileged-route
+// refusal signal (src/server/auth/privileged-route-rejections.ts); a caller with no request has none.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
-  if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
-  if (!user.isModerator)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have permission to perform this action',
-    });
-  assertSessionOrFullUserKey(ctx);
+  let moderator: NonNullable<typeof user>;
+  try {
+    if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+    if (!user.isModerator)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to perform this action',
+      });
+    assertSessionOrFullUserKey(ctx);
+    moderator = user;
+  } catch (e) {
+    if (e instanceof TRPCError)
+      recordPrivilegedRouteRejection(ctx.req, getHTTPStatusCodeFromError(e));
+    throw e;
+  }
   return next({
-    ctx: { ...ctx, user, acceptableOrigin },
+    ctx: { ...ctx, user: moderator, acceptableOrigin },
   });
 });
 

@@ -726,3 +726,46 @@ describe('defineModeratorEndpoint with exchange', () => {
     expect(handlerSpy).not.toHaveBeenCalled();
   });
 });
+
+// The API-key client signals (src/server/auth/api-key-client-signals.ts) run where this endpoint
+// resolves a bearer key itself, not only inside getServerAuthSession (mocked here, so it adds none).
+describe('defineModeratorEndpoint runs the API-key client signals for the key it resolves', () => {
+  const REJECTIONS_KEY = /^caches:privileged-route-rejections:\d+:203\.0\.113\.5$/;
+  const callWith = async (session: Record<string, unknown>) => {
+    mockGetSession.mockResolvedValue({
+      user: { ...MOD, id: 9 },
+      tokenScope: TokenScope.Full,
+      ...session,
+    });
+    const { handler } = build();
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good', 'cf-connecting-ip': '203.0.113.5' },
+      body: { value: 1 },
+    });
+    await handler(req as never, res as never);
+    return res._getStatusCode();
+  };
+
+  beforeEach(() => {
+    redisMock.redis.get.mockReset().mockResolvedValue(null);
+  });
+
+  it('for a personal API key', async () => {
+    expect(
+      await callWith({ apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } })
+    ).toBe(200);
+    await vi.waitFor(() =>
+      expect(redisMock.redis.get).toHaveBeenCalledWith(expect.stringMatching(REJECTIONS_KEY))
+    );
+  });
+
+  it('and not for an OAuth token', async () => {
+    await callWith({
+      apiKeyId: 2,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'client-1' },
+    });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
+  });
+});

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { recordApiKeyClientAccount } from '~/server/auth/api-key-client-accounts';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-signals.metrics';
 
 /**
@@ -102,12 +103,15 @@ describe('recordApiKeyClientAccount', () => {
     expect((await counterValue()) - before).toBe(1);
     const logs = signalLogs();
     expect(logs).toHaveLength(1);
-    expect(logs[0]).toMatchObject({
+    expect(logs[0]).toEqual({
       type: 'warning',
-      clientIp: CLIENT,
-      threshold: DEFAULT_THRESHOLD,
-      windowSeconds: 3600,
-      accounts: [A, B, C],
+      name: LOG_NAME,
+      payload: {
+        clientIp: CLIENT,
+        threshold: DEFAULT_THRESHOLD,
+        windowSeconds: 3600,
+        accounts: [A, B, C],
+      },
     });
 
     // A known account again, then a fourth account, in the same window: neither counts nor logs.
@@ -174,5 +178,39 @@ describe('recordApiKeyClientAccount', () => {
     expect(redisMock.redis.multi).toHaveBeenCalledTimes(1);
     expect((await counterValue()) - before).toBe(0);
     expect(signalLogs()).toHaveLength(0);
+  });
+});
+
+describe('recordPersonalApiKeyAuthentication', () => {
+  const personal = {
+    user: { id: A.userId },
+    apiKeyId: A.apiKeyId,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey' },
+  };
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  it.each([
+    ['no session', null],
+    ['a session with no user', { ...personal, user: null }],
+    ['a system key', { ...personal, apiKeyType: 'System' }],
+    ['an OAuth access token', { ...personal, apiKeyType: 'Access', subject: { type: 'oauth' } }],
+    ['a key bound to an OAuth client', { ...personal, subject: { type: 'oauth' } }],
+    ['a session with no key id', { ...personal, apiKeyId: null }],
+  ])('ignores %s', async (_, session) => {
+    recordPersonalApiKeyAuthentication(fromAddress(CLIENT), session as never);
+    await flush();
+    expect(redisMock.redis.multi).not.toHaveBeenCalled();
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
+  });
+
+  it('runs both signals for a personal API key', async () => {
+    recordPersonalApiKeyAuthentication(fromAddress(CLIENT), personal as never);
+    await vi.waitFor(() => {
+      expect(hashes.size).toBe(1);
+      expect(redisMock.redis.get).toHaveBeenCalledTimes(1);
+    });
   });
 });

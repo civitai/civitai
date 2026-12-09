@@ -19,6 +19,7 @@ import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
@@ -187,6 +188,7 @@ async function resolveActor(
     }
     const session = await getSessionFromBearerToken(token);
     if (!session?.user) return { status: 401, error: 'Invalid API key' };
+    recordPersonalApiKeyAuthentication(req, session);
     return {
       actor: session.user as SessionUser,
       fullCredential: isFullScopeUserKey(session as BearerCredential),
@@ -434,13 +436,13 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       exchange ? { exchange: { path: exchange.path, clientId: exchange.clientId } } : undefined
     );
     if ('error' in authorized) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, authorized.status);
       return res.status(authorized.status).json({ error: authorized.error });
     }
 
     const { actor, apiKeyId, exchangeJti, exchangeImageId } = authorized;
     if (def.privileged && !actor.permissions?.includes(def.privileged)) {
-      recordPrivilegedRouteRejection(req);
+      recordPrivilegedRouteRejection(req, 403);
       return res
         .status(403)
         .json({ error: `Permission "${def.privileged}" required for this action` });
@@ -472,7 +474,7 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
     if (exchangeJti) {
       const claim = await claimExchangeJti(exchangeJti);
       if (claim === 'replay') {
-        recordPrivilegedRouteRejection(req);
+        recordPrivilegedRouteRejection(req, 401);
         return res.status(401).json({ error: 'Exchanged token already used' });
       }
       if (claim === 'unavailable') return res.status(503).json({ error: 'exchange-unavailable' });

@@ -4,6 +4,7 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * The privileged-route refusal signal: the guards record each 401/403 they issue against the client
@@ -21,9 +22,19 @@ vi.mock('~/server/prom/http-errors', async (importOriginal) => ({
   instrumentApiResponse: () => undefined,
 }));
 
-const { JobEndpoint, WebhookEndpoint } = await import('~/server/utils/endpoint-helpers');
+const {
+  AdminTokenEndpoint,
+  HeaderTokenSecuredEndpoint,
+  JobEndpoint,
+  ModEndpoint,
+  PartnerEndpoint,
+  WebhookEndpoint,
+} = await import('~/server/utils/endpoint-helpers');
 const { defineModeratorEndpoint } = await import('~/server/utils/moderator-endpoint');
-const { checkApiKeyFromRejectedClient } = await import('~/server/auth/privileged-route-rejections');
+const { checkApiKeyFromRejectedClient, recordPrivilegedRouteRejection } = await import(
+  '~/server/auth/privileged-route-rejections'
+);
+const { router, moderatorProcedure } = await import('~/server/trpc');
 const { apiKeyUsedByRejectedClientCounter } = await import(
   '~/server/prom/api-key-client-signals.metrics'
 );
@@ -33,6 +44,8 @@ const THRESHOLD = 5;
 const LOG_NAME = 'api-key-used-by-rejected-client';
 const JOB_TOKEN = 'j'.repeat(40);
 const WEBHOOK_TOKEN = 'w'.repeat(40);
+const ADMIN_TOKEN = 'a'.repeat(40);
+const HEADER_TOKEN = 'h'.repeat(40);
 
 // Documentation-range addresses; ids pairwise distinct.
 const CLIENT = '203.0.113.9';
@@ -50,6 +63,15 @@ const guards: Record<string, Endpoint> = {
     summary: 'test',
     handler: async () => ({ ok: true }),
   } as never) as unknown as Endpoint,
+  ModEndpoint: ModEndpoint(inner as never, ['POST']) as unknown as Endpoint,
+  HeaderTokenSecuredEndpoint: HeaderTokenSecuredEndpoint(
+    () => HEADER_TOKEN,
+    inner
+  ) as unknown as Endpoint,
+  AdminTokenEndpoint: AdminTokenEndpoint('SESSION_RESET_TOKEN', inner, {
+    audit: 'test.rejection-signal',
+  }) as unknown as Endpoint,
+  PartnerEndpoint: PartnerEndpoint(inner as never, ['POST']) as unknown as Endpoint,
 };
 
 /** One call with a wrong (or no) credential; answers the status and body the guard sent. */
@@ -109,7 +131,7 @@ let before: number;
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  setEnv({ JOB_TOKEN, WEBHOOK_TOKEN });
+  setEnv({ JOB_TOKEN, WEBHOOK_TOKEN, SESSION_RESET_TOKEN: ADMIN_TOKEN });
   store = installFakeCacheRedis();
   before = await counterValue();
 });
@@ -172,15 +194,18 @@ describe('checkApiKeyFromRejectedClient', () => {
     await checkApiKeyFromRejectedClient(fromAddress(CLIENT), KEY);
     expect((await counterValue()) - before).toBe(1);
     expect(signalLogs()).toEqual([
-      expect.objectContaining({
+      {
         type: 'warning',
-        clientIp: CLIENT,
-        userId: KEY.userId,
-        apiKeyId: KEY.apiKeyId,
-        rejections: THRESHOLD,
-        threshold: THRESHOLD,
-        windowSeconds: 3600,
-      }),
+        name: LOG_NAME,
+        payload: {
+          clientIp: CLIENT,
+          userId: KEY.userId,
+          apiKeyId: KEY.apiKeyId,
+          rejections: THRESHOLD,
+          threshold: THRESHOLD,
+          windowSeconds: 3600,
+        },
+      },
     ]);
 
     // The same key again: nothing more. Another key from the same address: once more.
@@ -199,5 +224,99 @@ describe('checkApiKeyFromRejectedClient', () => {
     await expect(checkApiKeyFromRejectedClient(fromAddress(CLIENT), KEY)).resolves.toBeUndefined();
     expect(redisMock.redis.get).toHaveBeenCalledTimes(1);
     expect((await counterValue()) - before).toBe(0);
+  });
+});
+
+describe('the tRPC moderator middleware records its refusals', () => {
+  const modRouter = router({ probe: moderatorProcedure.query(() => 'served') });
+  const ctx = (user: unknown, req: unknown) =>
+    ({
+      user,
+      req,
+      res: { setHeader: () => undefined },
+      acceptableOrigin: true,
+      apiKeyId: null,
+      tokenScope: TokenScope.Full,
+      cache: { edgeTTL: 0 },
+      features: {},
+    } as never);
+  const req = (address: string) => ({ headers: { 'cf-connecting-ip': address }, socket: {} });
+
+  const nonMod = { id: 601, isModerator: false, onboarding: 0x1f };
+
+  it.each([
+    ['not a moderator', nonMod, {}],
+    [
+      'an impersonated moderator',
+      { id: 603, isModerator: true, onboarding: 0x1f },
+      { impersonatedBy: 9 },
+    ],
+  ])('counts a 403 for %s', async (_, user, extra) => {
+    const caller = modRouter.createCaller({
+      ...(ctx(user, req(CLIENT)) as object),
+      ...extra,
+    } as never);
+    await expect(caller.probe()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await settle();
+    expect(rejectionCount()).toBe(1);
+  });
+
+  // A signed-out caller is refused by the sign-in middleware before this one runs; that refusal is
+  // not a moderator-route refusal and is not counted.
+  it('does not count the sign-in refusal that precedes it', async () => {
+    await expect(modRouter.createCaller(ctx(undefined, req(CLIENT))).probe()).rejects.toMatchObject(
+      {
+        code: 'UNAUTHORIZED',
+      }
+    );
+    await settle();
+    expect(rejectionCount()).toBe(0);
+  });
+
+  it('counts nothing for a moderator it serves, or for a caller with no request', async () => {
+    const mod = { id: 602, isModerator: true, onboarding: 0x1f };
+    await expect(modRouter.createCaller(ctx(mod, req(CLIENT))).probe()).resolves.toBe('served');
+    await expect(modRouter.createCaller(ctx(nonMod, undefined)).probe()).rejects.toThrow();
+    await settle();
+    expect(rejectionCount()).toBe(0);
+    expect(store.size).toBe(0);
+    // Skipped, not attempted and failed: no address is no error.
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([payload]: [Record<string, unknown>]) => payload?.name === 'privileged-route-rejections'
+      )
+    ).toHaveLength(0);
+  });
+
+  it('refuses exactly the same when the cache cluster fails', async () => {
+    const healthy = await modRouter
+      .createCaller(ctx(nonMod, req(CLIENT)))
+      .probe()
+      .catch((e: { code: string; message: string }) => [e.code, e.message]);
+    redisMock.redis.multi.mockImplementation(() => {
+      throw new Error('client closed');
+    });
+    const failing = await modRouter
+      .createCaller(ctx(nonMod, req(CLIENT)))
+      .probe()
+      .catch((e: { code: string; message: string }) => [e.code, e.message]);
+    await settle();
+    expect(failing).toEqual(healthy);
+    expect(healthy[0]).toBe('FORBIDDEN');
+    expect(redisMock.redis.multi).toHaveBeenCalled();
+  });
+});
+
+describe('which refusals count', () => {
+  it('counts a 401 and a 403, and no other status', async () => {
+    for (const status of [400, 404, 405, 429, 500, 503])
+      recordPrivilegedRouteRejection(fromAddress(CLIENT), status);
+    await settle();
+    expect(rejectionCount()).toBe(0);
+
+    recordPrivilegedRouteRejection(fromAddress(CLIENT), 401);
+    recordPrivilegedRouteRejection(fromAddress(CLIENT), 403);
+    await settle();
+    expect(rejectionCount()).toBe(2);
   });
 });

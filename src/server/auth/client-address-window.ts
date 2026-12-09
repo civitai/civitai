@@ -25,6 +25,8 @@ export type ClientWindow = { ip: string; window: number };
 
 /** The request's client address and current window, or null when the address does not resolve. */
 export function clientWindow(req: unknown, now = Date.now()): ClientWindow | null {
+  // A caller with no request (a server-side tRPC caller, say) has no client address.
+  if (!req || typeof req !== 'object') return null;
   const ip = resolveClientIp(req as NextApiRequest);
   if (ip === UNRESOLVED_CLIENT_IP) return null;
   return { ip, window: Math.floor(now / (CLIENT_WINDOW_SECONDS * 1000)) };

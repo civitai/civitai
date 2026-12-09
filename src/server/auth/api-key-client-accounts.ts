@@ -53,12 +53,15 @@ export async function recordApiKeyClientAccount(
     logToAxiom({
       type: 'warning',
       name: 'api-key-multi-account-client',
-      clientIp: client.ip,
-      threshold: API_KEY_CLIENT_ACCOUNTS_THRESHOLD,
-      windowSeconds: CLIENT_WINDOW_SECONDS,
-      accounts: Object.entries(seen ?? {})
-        .map(([account, key]) => ({ userId: Number(account), apiKeyId: Number(key) }))
-        .sort((a, b) => a.userId - b.userId),
+      // Under `payload`: the main dataset takes no new top-level fields (no-new-axiom-field.test.ts).
+      payload: {
+        clientIp: client.ip,
+        threshold: API_KEY_CLIENT_ACCOUNTS_THRESHOLD,
+        windowSeconds: CLIENT_WINDOW_SECONDS,
+        accounts: Object.entries(seen ?? {})
+          .map(([account, key]) => ({ userId: Number(account), apiKeyId: Number(key) }))
+          .sort((a, b) => a.userId - b.userId),
+      },
     });
   } catch (error) {
     reportClientSignalError('api-key-client-accounts', error);
