@@ -274,12 +274,17 @@ async function renderPage({
   await descriptionClampSettled();
 }
 
+function showMoreButton() {
+  const button = [...region().querySelectorAll('button')].find(
+    (b) => b.textContent === 'Show More'
+  );
+  if (!button) throw new Error('the description is not collapsed behind "Show More"');
+  return button;
+}
+
 /** The description's clamp follows the sidebar through a ResizeObserver, so it lands frames after the sidebar does. */
 async function descriptionClampSettled() {
-  const top = () =>
-    [...region().querySelectorAll('button')]
-      .find((b) => b.textContent === 'Show More')
-      ?.getBoundingClientRect().top;
+  const top = () => showMoreButton().getBoundingClientRect().top;
   let stable = 0;
   for (let last = top(), frames = 0; stable < 5 && frames < 120; frames++) {
     await nextLayout();
@@ -563,6 +568,24 @@ function bubbleLook(bubble: HTMLElement, target: HTMLElement) {
     radius: s.borderTopLeftRadius,
   };
 }
+
+describe('model page design-system markup: the collapsed description', () => {
+  test.each([true, false])('desktop, ds=%s: ends where the sidebar ends', async (ds) => {
+    await renderPage({ ds, scheme: 'light', viewport: DESKTOP });
+    const sidebar = region().querySelector('[class*="sidebarSection"], [class*="sidebarCol"]');
+    const sidebarEnd = sidebar?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+    // "Show More" sits one control height (28px) under the clamped text.
+    expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(40);
+  });
+
+  test('phone: keeps the fixed 460px collapse', async () => {
+    await renderPage({ ds: true, scheme: 'light', viewport: PHONE });
+    const content = showMoreButton()
+      .closest('.mantine-Spoiler-root')
+      ?.querySelector('.mantine-Spoiler-content');
+    expect(content?.getBoundingClientRect().height).toBe(460);
+  });
+});
 
 describe('model page design-system markup: tooltips', () => {
   test.each(['light', 'dark'] as const)(
