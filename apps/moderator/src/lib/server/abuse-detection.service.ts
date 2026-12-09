@@ -894,7 +894,7 @@ export async function recordAbuseVerdict(input: {
   findingId: number;
   verdict: AbuseVerdict;
   verdictBy: string;
-}): Promise<{ updated: number; groupKey: string | null }> {
+}): Promise<{ updated: number; groupKey: string | null; userIds: number[] }> {
   const db = abuseDb();
   try {
     // The clicked finding, read first — it is what supplies the group key, and reading it is also
@@ -905,7 +905,7 @@ export async function recordAbuseVerdict(input: {
       .where('id', '=', input.findingId)
       .where('run_id', '=', input.runId)
       .executeTakeFirst();
-    if (!target) return { updated: 0, groupKey: null };
+    if (!target) return { updated: 0, groupKey: null, userIds: [] };
 
     const groupKey = target.group_key ?? null;
     let q = db
@@ -921,8 +921,13 @@ export async function recordAbuseVerdict(input: {
     q =
       groupKey === null ? q.where('id', '=', input.findingId) : q.where('group_key', '=', groupKey);
 
-    const result = await q.executeTakeFirst();
-    return { updated: Number(result?.numUpdatedRows ?? 0), groupKey };
+    // The ruled accounts, so an `fp` can lift the exclusion on every one the ruling covers.
+    const rows = await q.returning('user_id').execute();
+    return {
+      updated: rows.length,
+      groupKey,
+      userIds: [...new Set(rows.map((r) => Number(r.user_id)))],
+    };
   } catch (e) {
     // 🔴 A WRITE MUST NOT DEGRADE. Accepting a ruling the database never stored, and rendering it as
     // recorded, is worse than refusing it — the moderator moves on believing the row is graded.

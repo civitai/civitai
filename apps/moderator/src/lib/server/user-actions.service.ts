@@ -2577,6 +2577,59 @@ export async function removePlacement(input: {
   return { ok: true };
 }
 
+/**
+ * Lift one account's reaction-abuse exclusion, attributed to the moderator who asked. The only caller
+ * of the main app's `unexclude`; `$lib/server/reaction-exclusion` decides when to call it.
+ *
+ * `actorUserId` is what puts the moderator's name on the main app's `reactionAbuseUnexclude` row;
+ * without it the reversal is filed under the system sentinel.
+ */
+export async function undoReactionAbuseExclusion(
+  userId: number,
+  actorModId: number
+): Promise<ActionResult> {
+  const result = await postJson({
+    path: '/api/admin/reaction-abuse',
+    body: { action: 'unexclude', userIds: [userId], actorUserId: actorModId },
+    label: 'Undo exclusion',
+    auth: 'webhook',
+    timeoutMs: 15_000,
+  });
+  if (!result.ok) return { ok: false, error: result.error };
+  if (result.body.unexcluded !== 1)
+    return { ok: false, error: 'Undo exclusion: the main app did not confirm the write.' };
+  if (result.body.auditRecorded !== true)
+    return { ok: true, warning: 'The moderation log entry for it was not confirmed.' };
+  return { ok: true };
+}
+
+/** The most `list` returns in one call (the endpoint's own cap). */
+export const REACTION_EXCLUSION_LIST_LIMIT = 5000;
+
+/**
+ * Every account excluded from reaction metrics now, newest first, from the main app's `list` action.
+ * Read through the main app rather than ClickHouse directly, so this app needs no ClickHouse grant on
+ * `metricExcludedUsers`. `truncated` means the cap was hit and an absent id is NOT proof of "not
+ * excluded".
+ */
+export async function listReactionAbuseExclusions(): Promise<
+  { ok: true; userIds: Set<number>; truncated: boolean } | { ok: false; error: string }
+> {
+  const result = await postJson({
+    path: '/api/admin/reaction-abuse',
+    body: { action: 'list', limit: REACTION_EXCLUSION_LIST_LIMIT },
+    label: 'Exclusion list',
+    auth: 'webhook',
+    timeoutMs: 15_000,
+  });
+  if (!result.ok) return { ok: false, error: result.error };
+  const rows = result.body.excluded;
+  if (!Array.isArray(rows))
+    return { ok: false, error: 'Exclusion list: the main app answered without a list.' };
+  const userIds = new Set(rows.map((r) => Number((r as { userId?: unknown }).userId)));
+  return { ok: true, userIds, truncated: rows.length >= REACTION_EXCLUSION_LIST_LIMIT };
+}
+
 const MEMORIAL_CONFIRM_TIMEOUT_MS = 60_000;
 const MEMORIAL_MAY_HAVE_COMPLETED =
   'Outcome unknown: the change may have gone through. Reload the page before trying again.';

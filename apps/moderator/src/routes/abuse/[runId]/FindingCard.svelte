@@ -5,6 +5,7 @@
   import type { Decision } from '$lib/abuse-decisions';
   import type { AbuseVerdict } from '$lib/abuse-verdicts';
   import VerdictControl from './VerdictControl.svelte';
+  import ExclusionControl from './ExclusionControl.svelte';
   import ProseDisclosure from './ProseDisclosure.svelte';
   import { findingBullets, type RenderableFinding } from './finding-presentation';
 
@@ -15,6 +16,7 @@
     viewerId,
     canRule,
     submit,
+    excluded,
   }: {
     decision: Decision<RenderableFinding>;
     shown: AbuseVerdict | 'mixed' | null;
@@ -22,6 +24,8 @@
     viewerId: number | null;
     canRule: boolean;
     submit: (verdict: AbuseVerdict) => SubmitFunction;
+    /** This decision's accounts excluded from reaction metrics now; `null` when unknown. */
+    excluded: number[] | null;
   } = $props();
 
   const lead = $derived(decision.lead);
@@ -122,4 +126,6 @@
     {canRule}
     {submit}
   />
+
+  <ExclusionControl {excluded} />
 </article>

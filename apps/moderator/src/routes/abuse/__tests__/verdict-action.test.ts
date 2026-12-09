@@ -30,6 +30,7 @@ vi.mock('$lib/server/abuse-detection.service', () => ({
 // Required for the same reason `load-status.test.ts` documents: the route's import graph reaches
 // `$lib/server/db`, which demands a connection string at module scope that the config withholds.
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
+vi.mock('$app/server', () => ({ getRequestEvent: () => ({ locals: {} }) }));
 
 const mod = await import('../[runId]/+page.server');
 const { load, actions } = mod;
@@ -269,7 +270,10 @@ describe('the page is wired to the rule it is tested on', () => {
     // the buttons render unconditionally — and asserting the gate WITHIN the file that holds the
     // buttons is what stops the two being matched across a directory that happens to contain both.
     expect(RUN_PAGE()).toMatch(/canRule=\{data\.verdicts !== null\}/);
-    const withButtons = sveltesIn(RUN_PAGE_DIR).filter((s) => s.src.includes('<button'));
+    // Sources that post a verdict — `ExclusionControl` renders a button too, for a different action.
+    const withButtons = sveltesIn(RUN_PAGE_DIR).filter(
+      (s) => s.src.includes('<button') && s.src.includes('?/verdict')
+    );
     expect(
       withButtons.map((s) => s.name),
       'exactly one source should render the verdict buttons'
@@ -319,6 +323,7 @@ describe('the board executes nothing', () => {
     // it is exactly the kind of module this ledger is for — added when it was created rather than
     // left outside the set because it "only formats".
     'routes/abuse/[runId]/finding-presentation.ts',
+    'lib/server/reaction-exclusion.ts',
   ];
 
   const importsOf = (src: string) =>
@@ -353,8 +358,17 @@ describe('the board executes nothing', () => {
       // The shared classifier for WHY a moderator-database read failed — a pure function over an
       // error, no imports.
       '$lib/moderator-db-status',
+      // The `ExclusionOutcome` type, from a module with no imports.
+      '$lib/reaction-exclusion',
       '$lib/server/abuse-detection.service',
+      // The page grant, re-checked by `undoExclusion`.
+      '$lib/server/access',
       '$lib/server/query',
+      // 🔴 THE BOARD'S ONE ACCOUNT WRITE, AND IT ONLY EVER LIFTS. Lifting a reaction-abuse
+      // exclusion restores an account's reactions to ranking; it is not a mute, ban or restriction.
+      // It runs only on a moderator's `fp` click or "Undo exclusion", on an account the main app
+      // says is excluded now, and never on anything a producer sends.
+      '$lib/server/reaction-exclusion',
       './$types',
       './abuse-detection-tables',
       './abuse-verdicts',
@@ -362,6 +376,9 @@ describe('the board executes nothing', () => {
       // — a pure module with no imports at all.
       './decisions',
       './moderator-db',
+      // `reaction-exclusion.ts`'s two calls: `listReactionAbuseExclusions` and
+      // `undoReactionAbuseExclusion`. Nothing else in this module is reachable from the board.
+      './user-actions.service',
       '@civitai/moderation',
       // A TYPE, and only a type: `BadgeVariant` is `VariantProps<typeof badgeVariants>['variant']`,
       // so `finding-presentation.ts` names the Badge variants the board may ask for instead of

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RUN_PAGE_DIR, pageSurface, read } from './page-sources';
 
+// The endpoint's import graph reaches `user-actions.service`, which imports these at module scope.
+vi.mock('$app/server', () => ({ getRequestEvent: () => ({ locals: {} }) }));
+vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
+
 /**
  * The /abuse → User Lookup ROUND TRIP.
  *
@@ -293,17 +297,27 @@ describe('the endpoint returns what the panel expects', () => {
       getAbuseFindingsForUser: vi.fn().mockResolvedValue({ findings, truncated: false }),
     }));
     vi.doMock('$lib/server/api-guard', () => ({ requireUserIdParam: () => 7 }));
+    vi.doMock('$env/dynamic/private', () => ({
+      env: { WEBHOOK_TOKEN: 't', CIVITAI_APP_URL: 'https://main.test' },
+    }));
+    // The main app's exclusion list, which names this account.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ count: 1, excluded: [{ userId: 7 }] }))
+    );
 
     const { GET } = await import('../../api/user-abuse-findings/[userId]/+server');
     const res = await (GET as (e: unknown) => Promise<Response>)({
       params: { userId: '7' },
       locals: {},
     });
+    vi.unstubAllGlobals();
     // The panel destructures BOTH keys; a service that dropped `truncated` would render a cap as a
     // total, so the endpoint must pass it through rather than re-wrapping just the array.
     await expect(res.json()).resolves.toEqual({
       findings: findings.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })),
       truncated: false,
+      excluded: true,
     });
   });
 });

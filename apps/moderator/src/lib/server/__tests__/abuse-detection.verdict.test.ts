@@ -126,7 +126,7 @@ describe('recordAbuseVerdict — which rows move', () => {
       verdictBy: 'mod-a',
     });
 
-    expect(out).toEqual({ updated: 1, groupKey: null });
+    expect(out).toEqual({ updated: 1, groupKey: null, userIds: [15] });
     // 🔴 The OTHER null-group finding in the same run is untouched. A NULL group key used as a match
     // value would rule both, and the count above would still read as a plausible number.
     expect(await ruledIds()).toEqual([ids.loneToday]);
@@ -141,7 +141,12 @@ describe('recordAbuseVerdict — which rows move', () => {
       verdictBy: 'mod-a',
     });
 
-    expect(out).toEqual({ updated: 3, groupKey: RING });
+    // The ruled accounts ride back so an `fp` can lift each one's exclusion — and only this run's.
+    expect({ ...out, userIds: [...out.userIds].sort() }).toEqual({
+      updated: 3,
+      groupKey: RING,
+      userIds: [11, 12, 13],
+    });
     expect(await ruledIds()).toEqual([...ids.ringToday].sort((a, b) => a - b));
   });
 
@@ -190,7 +195,7 @@ describe('recordAbuseVerdict — which rows move', () => {
       verdictBy: 'mod-a',
     });
 
-    expect(out).toEqual({ updated: 0, groupKey: null });
+    expect(out).toEqual({ updated: 0, groupKey: null, userIds: [] });
     expect(await ruledIds()).toEqual([]);
   });
 
@@ -203,7 +208,7 @@ describe('recordAbuseVerdict — which rows move', () => {
         verdict: 'tp',
         verdictBy: 'mod-a',
       })
-    ).resolves.toEqual({ updated: 0, groupKey: null });
+    ).resolves.toEqual({ updated: 0, groupKey: null, userIds: [] });
   });
 });
 
@@ -850,7 +855,7 @@ describe('a ruling refused for want of privilege', () => {
     try {
       await expect(
         service.recordAbuseVerdict({ runId, findingId, verdict: 'tp', verdictBy: '77' })
-      ).resolves.toEqual({ updated: 1, groupKey: null });
+      ).resolves.toEqual({ updated: 1, groupKey: null, userIds: [21] });
     } finally {
       await db.exec(`RESET ROLE;`);
     }

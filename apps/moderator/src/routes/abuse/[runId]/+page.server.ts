@@ -8,6 +8,13 @@ import {
   recordAbuseVerdict,
 } from '$lib/server/abuse-detection.service';
 import { isAbuseVerdict } from '$lib/abuse-verdicts';
+import { canAccess } from '$lib/server/access';
+import {
+  REACTION_ABUSE_DETECTOR,
+  getExcludedUserIds,
+  liftReactionExclusions,
+} from '$lib/server/reaction-exclusion';
+import type { ExclusionOutcome } from '$lib/reaction-exclusion';
 
 const ABUSE_STORE = {
   tables: 'The abuse-detection tables',
@@ -41,7 +48,21 @@ export const load: PageServerLoad = async ({ params }) => {
       getAbuseVerdictSummary(runId),
     ]);
     if (!run) throw error(404, 'No such run.');
-    return { run, findings: findings.findings, truncated: findings.truncated, verdicts };
+    // Which accounts on this run are excluded now, for the "Undo exclusion" control. Only a
+    // reaction-abuse run has exclusions to undo; `null` means the read failed and the page says so.
+    const excludedUserIds =
+      run.detector === REACTION_ABUSE_DETECTOR
+        ? await getExcludedUserIds(findings.findings.map((f) => f.userId)).then((set) =>
+            set === null ? null : [...set]
+          )
+        : [];
+    return {
+      run,
+      findings: findings.findings,
+      truncated: findings.truncated,
+      verdicts,
+      excludedUserIds,
+    };
   } catch (e) {
     // A SvelteKit `error()` carries a numeric status; rethrow it rather than reporting a missing run
     // as a database outage. Anything else genuinely is one.
@@ -98,7 +119,7 @@ export const actions: Actions = {
     const verdictBy = String(locals.user.id);
 
     try {
-      const { updated, groupKey } = await recordAbuseVerdict({
+      const { updated, groupKey, userIds } = await recordAbuseVerdict({
         runId,
         findingId,
         verdict,
@@ -109,7 +130,21 @@ export const actions: Actions = {
       // row was graded that was not.
       if (updated === 0)
         return fail(404, { error: 'That finding is not part of this run — reload the page.' });
-      return { success: true, findingId, verdict, verdictBy, updated, groupKey };
+
+      // The verdict is saved and stays saved whatever happens below: lifting the exclusion is a
+      // second write to another system, and its failure is reported, never rolled back into this.
+      let exclusion: ExclusionOutcome = { state: 'none' };
+      if (verdict === 'fp') {
+        try {
+          const run = await getAbuseRun(runId);
+          if (run?.detector === REACTION_ABUSE_DETECTOR)
+            exclusion = await liftReactionExclusions(userIds, locals.user.id);
+        } catch (e) {
+          console.error('[abuse-detection] exclusion lift after fp failed', e);
+          exclusion = { state: 'unknown' };
+        }
+      }
+      return { success: true, findingId, verdict, verdictBy, updated, groupKey, exclusion };
     } catch (e) {
       console.error('[abuse-detection] verdict failed', e);
       // Refused, never swallowed — see `recordAbuseVerdict`. The message names the file to run,
@@ -122,5 +157,26 @@ export const actions: Actions = {
             : 'The verdict was NOT recorded — the database refused the write.',
       });
     }
+  },
+
+  /**
+   * "Undo exclusion" on one account, from the finding card. `hooks.server.ts` already gates this
+   * path on `/abuse`; the check is repeated because this action writes to the main app, and that
+   * write must not come to depend on where the route happens to live.
+   */
+  undoExclusion: async ({ request, params, locals }) => {
+    if (!canAccess(locals.user, '/abuse')) return fail(403, { error: 'Not permitted.' });
+    const runId = parseRunId(params.runId);
+    if (runId === null) return fail(400, { error: 'No such run.' });
+
+    const form = await request.formData();
+    const userId = Number(form.get('userId'));
+    if (!Number.isSafeInteger(userId) || userId <= 0)
+      return fail(400, { error: 'Missing user id.' });
+
+    const exclusion = await liftReactionExclusions([userId], locals.user.id);
+    if (exclusion.state === 'none')
+      return fail(409, { error: 'That account is not excluded — reload the page.' });
+    return { success: true, exclusion };
   },
 };
