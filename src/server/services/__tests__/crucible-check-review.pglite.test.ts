@@ -410,6 +410,33 @@ describe('handBackUnreviewedFlags', () => {
     expect((await detailOf(11)).flag.review).toBeUndefined();
   });
 
+  it('finishes a Remove abandoned over 15 minutes ago, and leaves one still in progress', async () => {
+    readFliptBoolean.mockResolvedValue(null);
+    const removing = (at: Date) =>
+      JSON.stringify({
+        decision: 'remove',
+        state: 'removing',
+        by: OWNER,
+        role: 'owner',
+        reason: 'Off-topic',
+        at,
+      });
+    await h.prisma.$executeRaw`
+      UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
+        new Date(Date.now() - 60 * 60 * 1000)
+      )}::jsonb) WHERE id = 12`;
+    await h.prisma.$executeRaw`
+      UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
+        new Date()
+      )}::jsonb) WHERE id = 11`;
+    await handBackUnreviewedFlags('starting-image', report);
+    expect(await detailOf(12)).toBeUndefined();
+    expect(await getReviewQueueRemovals(7)).toEqual([
+      expect.objectContaining({ entryId: 12, removerId: OWNER, role: 'owner', checkFlagged: true }),
+    ]);
+    expect((await detailOf(11)).flag.review).toMatchObject({ state: 'removing' });
+  });
+
   it('reports the open flags of a crucible whose queue is off, once, and turning it back on does not list them', async () => {
     readFliptBoolean.mockImplementation(
       async (_flag: string, entityId: string) => entityId !== '7'

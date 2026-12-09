@@ -507,6 +507,44 @@ export type HandBackRow = {
   imageId: number;
 };
 
+/** A Remove claimed this long ago and still 'removing' was abandoned by a crashed process. */
+const STALE_REMOVAL_MS = 15 * 60 * 1000;
+
+/**
+ * Finishes each Remove of `check` abandoned mid-way, so the entry neither stays out of reach of a
+ * withdrawal nor stalls once the queue is off. It is finished, never released: its refund may already
+ * have been paid (the refund is idempotent), and a release would leave that fee in the pool.
+ */
+async function resumeStaleRemovals(check: CrucibleReviewCheck, crucibleIds: number[]) {
+  const key = FLAG_KEY[check];
+  const rows = await dbRead.$queryRaw<{ entryId: number; review: FlagReview }[]>`
+    SELECT id AS "entryId", "referenceDetail" -> ${key} -> 'review' AS review
+    FROM "CrucibleEntry"
+    WHERE "crucibleId" = ANY(${crucibleIds}::int[])
+      AND "referenceDetail" -> ${key} -> 'review' ->> 'state' = 'removing'
+      AND ("referenceDetail" -> ${key} -> 'review' ->> 'at')::timestamptz
+        < ${new Date(Date.now() - STALE_REMOVAL_MS)}
+  `;
+  for (const { entryId, review } of rows) {
+    if (!review.by || !review.reason) continue;
+    await removeCrucibleEntryFromReviewQueue({
+      entryId,
+      userId: review.by,
+      isOwner: review.role === 'owner',
+      check,
+      reasonText: review.reason,
+    }).catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'crucible-review-stale-removal-failed',
+        entryId,
+        payload: { check },
+        message: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
+}
+
 /**
  * The brake: in each running crucible whose queue reads off, every flag of `check` with no review yet
  * gets the moderator report it would have had (`report`), and is marked reported so turning the queue
@@ -523,6 +561,10 @@ export async function handBackUnreviewedFlags<F extends StartingImageFlag | Them
     select: { id: true },
   });
   if (!crucibles.length) return 0;
+  await resumeStaleRemovals(
+    check,
+    crucibles.map((c) => c.id)
+  );
   const rows = await dbRead.$queryRaw<(HandBackRow & { flag: F })[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", c.name AS "crucibleName", ce."imageId",
       ce."referenceDetail" -> ${key} AS flag
