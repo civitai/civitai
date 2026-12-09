@@ -188,19 +188,15 @@ export const createStableDiffusionInput = defineHandler<
 
   if (pass) {
     const size = { width: data.aspectRatio?.width, height: data.aspectRatio?.height };
+    // Shown: each base image is delivered beside its fixed image, as the Comfy templates did.
     const create: ComfySd1CreateImageGenInput | ComfySdxlCreateImageGenInput = {
       ...comfy,
       operation: 'createImage',
       ...size,
       seed,
       quantity,
-      outputFormat: hiddenFormat,
     };
-    const generateIndex = push({
-      $type: 'imageGen',
-      input: removeEmpty(create),
-      metadata: { suppressOutput: true },
-    });
+    const generateIndex = push({ $type: 'imageGen', input: removeEmpty(create) });
     for (let i = 0; i < quantity; i++) {
       const image = buildStepRef(generateIndex, `output.images[${i}].url`);
       if (pass === 'faceFix') faceFix(image, seed + i, 1);
