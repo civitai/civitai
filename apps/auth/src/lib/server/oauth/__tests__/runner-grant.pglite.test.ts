@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import { createRequire } from 'node:module';
 import {
   Kysely,
   PostgresAdapter,
@@ -86,11 +87,16 @@ vi.mock('$lib/server/axiom', () => ({
 }));
 vi.mock('$lib/server/auth/request', () => ({ getClientIp: () => '203.0.113.9' }));
 
+// How the hub's pg pool serializes a parameter (pg ships no types for it).
+const { prepareValue } = createRequire(import.meta.url)('pg/lib/utils.js') as {
+  prepareValue: (value: unknown) => unknown;
+};
 const { POST } = await import('../../../../routes/api/auth/oauth/token/+server');
 const { oauthServer } = await import('../server');
 const { toOAuthRequest, newOAuthResponse } = await import('../http');
 const { RUNNER_TOKEN_SCOPE } = await import('../runner-client');
 const { RUNNER_GRANT } = await import('../runner-grant');
+const { grantOfflineImplied } = await import('../offline-grant');
 const { generateSecretHash } = await import('@civitai/auth/secret-hash');
 
 const USER = 6200;
@@ -145,7 +151,9 @@ let pg: PGlite;
 function pgliteDialect(db: PGlite, poolSize?: number): Dialect {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
-      const result = await db.query(compiled.sql, compiled.parameters as unknown[]);
+      // A Date goes as the hub's pg pool sends it: process-local time with an offset.
+      const params = compiled.parameters.map((p) => (p instanceof Date ? prepareValue(p) : p));
+      const result = await db.query(compiled.sql, params);
       const hook = h.afterAuthorizationRead;
       if (
         hook &&
@@ -246,7 +254,7 @@ const rows = async () =>
       expiresAt: Date;
     }>(
       `SELECT "key", "type", "userId", "clientId", COALESCE("tokenScopeWide", "tokenScope"::text) AS s,
-              "mintOrigin", "expiresAt" AT TIME ZONE 'UTC' AS "expiresAt" FROM "ApiKey" ORDER BY "id"`
+              "mintOrigin", "expiresAt" FROM "ApiKey" ORDER BY "id"`
     )
   ).rows;
 
@@ -347,7 +355,8 @@ describe('the runner grant', () => {
       pg.query(
         `INSERT INTO "ApiKey" ("key", "tokenScope", "userId", "type", "expiresAt", "clientId", "mintOrigin")
          VALUES ($1, 1, $2, 'Access', $3, $4, $5)`,
-        [key, userId, past, clientId, mintOrigin]
+        // As the hub writes ApiKey.expiresAt.
+        [key, userId, prepareValue(past), clientId, mintOrigin]
       );
     await insert(USER, RUNNER, 'runner_authorization', 'expired-runner');
     await insert(USER + 1, RUNNER, 'runner_authorization', 'other-user');
@@ -465,12 +474,9 @@ describe('the runner grant', () => {
     });
   });
 
-  // The consent column has no zone and holds UTC; the authorization's has one. Away from UTC, a
-  // grant read as local time moves by the offset, one way or the other.
-  describe.each([
-    ['America/Denver', 'mints for an authorization made after the grant', 2 * HOUR, 200],
-    ['Asia/Tokyo', 'refuses an authorization made before the grant', HOUR / 2, 400],
-  ])('in %s, %s', (zone, _, grantedAgo, status) => {
+  // The consent column has no zone and holds UTC. The grant writes it and the runner grant reads it
+  // in a process that is not on UTC; a write or a read in local time moves the grant by the offset.
+  describe.each(['America/Denver', 'Asia/Tokyo'])('with the process in %s', (zone) => {
     const processZone = process.env.TZ;
     beforeAll(() => {
       process.env.TZ = zone;
@@ -480,11 +486,18 @@ describe('the runner grant', () => {
       else process.env.TZ = processZone;
     });
 
-    it('compares the two as instants', async () => {
+    it.each([
+      ['mints for an authorization made after the grant', 2 * HOUR, 200],
+      ['refuses an authorization made before the grant', HOUR / 2, 400],
+    ])('%s', async (_, grantedAgo, status) => {
       expect(new Date(2026, 0, 1).getTimezoneOffset()).not.toBe(0);
-      await pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = $1`, [
-        new Date(Date.now() - grantedAgo),
-      ]);
+      await pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = NULL`);
+      await grantOfflineImplied({
+        userId: USER,
+        clientId: RUNNER,
+        scope: RUNNER_TOKEN_SCOPE,
+        now: new Date(Date.now() - grantedAgo),
+      });
       expect((await post()).status).toBe(status);
     });
   });
