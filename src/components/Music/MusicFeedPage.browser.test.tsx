@@ -231,10 +231,12 @@ describe('the landing sections', () => {
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
     expect(headings()).toEqual(['Music', 'Recently played', 'Rising this week', 'All music']);
-    // The chips sit between the title and the first section.
+    // The chips sit just above All music, the only list they filter.
     const chips = chip('Pop').element();
-    const recent = page.getByRole('heading', { name: 'Recently played' }).element();
-    expect(chips.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rising = page.getByRole('heading', { name: 'Rising this week' }).element();
+    const allMusic = page.getByRole('heading', { name: 'All music' }).element();
+    expect(rising.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chips.compareDocumentPosition(allMusic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('a first-time visitor with no plays this week sees only the feed', async () => {
@@ -243,12 +245,13 @@ describe('the landing sections', () => {
     expect(headings()).toEqual(['Music', 'All music']);
   });
 
-  test('Rising lists the picked genre only', async () => {
+  test('a picked genre filters All music only, not Rising', async () => {
     Router.query = { tags: '29' };
     landing.rising = [7];
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
-    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toEqual([29]);
+    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toBeUndefined();
+    await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
   });
 });
 
