@@ -10,7 +10,7 @@ import { logAxiomError } from './axiom';
 //   export const POST = WebhookEndpoint(async (event) => ok(await doTheThing()));
 //
 // The token is read from `?token=` (what the main app sends) or `Authorization: Bearer` (what
-// @civitai/moderation sends); either works, except for MOD_CASES_READ_TOKEN, which is Bearer only.
+// @civitai/moderation sends); either works, except for the credentials in BEARER_ONLY.
 //
 // The token is VERIFIED in hooks.server.ts, not here: the hook can check it without knowing which
 // endpoint the request is for, and an invalid token is refused before any handler runs. This wrapper
@@ -20,9 +20,8 @@ import { logAxiomError } from './axiom';
 // There is NO USER behind the token. `locals.user` is deliberately never populated here, so anything
 // reached this way cannot attribute a write — which is what keeps `human_judgement` human-only.
 //
-// FOUR CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
-// only, below), KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only) and MOD_CASES_READ_TOKEN (the
-// case feed only). MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
+// ACCEPTED_CREDENTIALS lists what is accepted inbound, and CREDENTIAL_SCOPE where each is accepted.
+// MOD_INBOUND_TOKEN is inbound-only — this app never presents it outbound — which is
 // what lets a service that only calls IN hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
 // only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
 // path it is an unknown token and gets the 401.
@@ -49,8 +48,7 @@ import { logAxiomError } from './axiom';
 // the main app's own delegated moderation actions, which are human-driven and can be quiet for hours.
 //
 // A second, scoped class: MOD_CASES_TOKEN, accepted only for CASE_ACTIONS (see /api/mod/[action]).
-// A third, path-scoped class: KNIGHTS_TAG_REVIEW_TOKEN (`CREDENTIAL_SCOPE`).
-// A fourth, path-scoped class: MOD_CASES_READ_TOKEN (`CREDENTIAL_SCOPE`, `BEARER_ONLY`).
+// The rest are path-scoped: see CREDENTIAL_SCOPE and BEARER_ONLY.
 // The no-early-exit guard in `__tests__/webhook-endpoint-timing.test.ts` covers this loop.
 //
 // Operational rationale for the split lives in the private infra repo, not here.
@@ -84,7 +82,7 @@ function presentedToken(event: { url: URL; request: Request }): Buffer {
  * The ordering decides which name a request carries when a deployment sets two variables to the SAME
  * value: the match loop below is last-match-wins. The scoped classes are last, so a shared value resolves
  * to the NARROWER scope and the general endpoints refuse it: a misconfiguration fails closed rather than
- * widening a scoped credential. It is also the order the 503 body lists them in. A MOD_CASES_READ_TOKEN
+ * widening a scoped credential. It is also the order the 503 body lists them in. A Bearer-only credential's
  * value shared with any other class never reaches the loop: `acceptedTokens` drops it.
  *
  * A credential class is a variable NAME, never a value. Nothing derived from a token's bytes — not a
@@ -95,6 +93,7 @@ export const ACCEPTED_CREDENTIALS = [
   'MOD_CASES_TOKEN',
   'KNIGHTS_TAG_REVIEW_TOKEN',
   'MOD_CASES_READ_TOKEN',
+  'MOD_CASE_DETAIL_TOKEN',
 ] as const;
 
 export type AcceptedCredential = (typeof ACCEPTED_CREDENTIALS)[number];
@@ -107,11 +106,15 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, string | null> = {
   MOD_INBOUND_TOKEN: null,
   MOD_CASES_TOKEN: null,
   KNIGHTS_TAG_REVIEW_TOKEN: '/api/mod/image-tag-moderate',
-  // Bearer only; a request on this path carrying `?token=` as well is refused.
+  // These two are in BEARER_ONLY: a request carrying `?token=` as well is refused.
   MOD_CASES_READ_TOKEN: '/api/cases/feed',
+  MOD_CASE_DETAIL_TOKEN: '/api/cases/detail',
 };
 
-const BEARER_ONLY: ReadonlySet<AcceptedCredential> = new Set(['MOD_CASES_READ_TOKEN']);
+const BEARER_ONLY: ReadonlySet<AcceptedCredential> = new Set([
+  'MOD_CASES_READ_TOKEN',
+  'MOD_CASE_DETAIL_TOKEN',
+]);
 
 /** One accepted credential: the class that identifies it, and the bytes to compare against. */
 type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
@@ -139,6 +142,7 @@ function acceptedTokens(path: string): AcceptedToken[] {
     MOD_CASES_TOKEN: env.MOD_CASES_TOKEN,
     KNIGHTS_TAG_REVIEW_TOKEN: env.KNIGHTS_TAG_REVIEW_TOKEN,
     MOD_CASES_READ_TOKEN: env.MOD_CASES_READ_TOKEN,
+    MOD_CASE_DETAIL_TOKEN: env.MOD_CASE_DETAIL_TOKEN,
   };
   const valueOf = (credential: AcceptedCredential) => (values[credential] ?? '').trim();
   return inScope(path)

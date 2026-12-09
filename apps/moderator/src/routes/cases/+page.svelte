@@ -144,7 +144,9 @@
       {#each data.filed as c (c.publicRef)}
         <TableRow>
           <TableCell>
-            {c.publicRef}
+            <a class={LINK_CLASS} href="/cases/{c.publicRef}" data-sveltekit-preload-data="off"
+              >{c.publicRef}</a
+            >
             {#if c.minor}<Badge variant="destructive">Minor</Badge>{/if}
             {#if c.isTest}<Badge variant="outline">Test</Badge>{/if}
           </TableCell>
