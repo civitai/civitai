@@ -3205,6 +3205,21 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
+        'an image the scan read an import from before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'an image the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
+        'Failed',
+      ],
+      [
         'a file unpack accepted as neither video, image nor text',
         {},
         workflow('succeeded', [CLEAN, pickleParseError]),
