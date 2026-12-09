@@ -864,7 +864,9 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
         AND h."fileType" IN ('Model', 'Pruned Model')
         AND NOT EXISTS (
           SELECT 1 FROM "ModelVersion" lv
-          WHERE lv.id = h."modelVersionId" AND (lv.flags & ${Prisma.raw(String(ModelVersionFlag.WeightsLocked))}) <> 0
+          WHERE lv.id = h."modelVersionId" AND (lv.flags & ${Prisma.raw(
+            String(ModelVersionFlag.WeightsLocked)
+          )}) <> 0
         );
     `;
 

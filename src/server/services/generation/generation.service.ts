@@ -2149,6 +2149,8 @@ export async function resolveImageMeta({
       WHERE mfh.hash IN (${Prisma.join(uniqueHashes)})
         AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
         AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
+        -- A weights-locked version's hashes resolve to nothing.
+        AND (mv.flags & ${ModelVersionFlag.WeightsLocked}::int) = 0
     `;
 
     // Build a map of hash → best matching modelVersionId

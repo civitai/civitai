@@ -113,9 +113,7 @@ const versionFileUrlsForOwner = ownerOnlyFileUrls<
     };
   },
   lockedFiles: (data, viewer) =>
-    isWeightsLocked(data.flags)
-      ? { ...data, files: lockedVersionFiles(data.files, viewer) }
-      : data,
+    isWeightsLocked(data.flags) ? { ...data, files: lockedVersionFiles(data.files, viewer) } : data,
 });
 
 // Per-procedure because `modelId` does not mean the same thing in every input here. On `upsert` it

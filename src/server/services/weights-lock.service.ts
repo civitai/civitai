@@ -81,6 +81,17 @@ export async function lockedTrainingWorkflowIds(workflowIds: string[]): Promise<
   return workflowIds.filter((id) => locked.has(id));
 }
 
+async function readLockedVersionIds(): Promise<number[]> {
+  const db = await getDbWithoutLag('weightsLockedKeys', 'all');
+  const rows = await db.$queryRaw<{ id: number }[]>(
+    Prisma.sql`SELECT lv.id FROM "ModelVersion" lv WHERE ${lockedVersion('lv')}`
+  );
+  return rows.map(({ id }) => id);
+}
+
+/** Every weights-locked version's id, for a filter the database can't express on `flags`. */
+export const getLockedVersionIds = () => throughLockedCache('versions:', readLockedVersionIds);
+
 async function readLockedStorageKeys(): Promise<string[]> {
   // Right after a lock changes, read the primary: a lagging replica would cache the old set.
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');
