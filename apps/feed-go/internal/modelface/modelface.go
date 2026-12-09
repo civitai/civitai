@@ -91,10 +91,11 @@ func Truthy(v any) bool {
 var tableJSON []byte
 
 var table = func() (t struct {
-	DisplayNames   map[string]string `json:"displayNames"`
-	FileSizes      []string          `json:"fileSizes"`
-	FileFp         []string          `json:"fileFp"`
-	FileQuantTypes []string          `json:"fileQuantTypes"`
+	NeutralModelName string            `json:"neutralModelName"`
+	DisplayNames     map[string]string `json:"displayNames"`
+	FileSizes        []string          `json:"fileSizes"`
+	FileFp           []string          `json:"fileFp"`
+	FileQuantTypes   []string          `json:"fileQuantTypes"`
 }) {
 	if err := json.Unmarshal(tableJSON, &t); err != nil {
 		panic("modelface: modelface.json: " + err.Error())
@@ -117,8 +118,8 @@ func KnownSize(v string) bool      { return slices.Contains(table.FileSizes, v) 
 func KnownFp(v string) bool        { return slices.Contains(table.FileFp, v) }
 func KnownQuantType(v string) bool { return slices.Contains(table.FileQuantTypes, v) }
 
-// NeutralModelName is neutralModelName.
-func NeutralModelName(typeName string) string { return typeName + " on Civitai" }
+// NeutralModelName is NEUTRAL_MODEL_NAME.
+func NeutralModelName() string { return table.NeutralModelName }
 
 // Listed is publicModelVersionWhere for one version of a model with status modelStatus: Published,
 // on a Published model, published (publishedAt null or not after now).

@@ -123,6 +123,13 @@ import type {
   GetModelByIdSchema,
 } from '~/server/schema/model.schema';
 import { getAllModelsSchema } from '~/server/schema/model.schema';
+import type { ModelsLandingShelfInput, RecentModelsShelfInput } from '~/server/schema/model.schema';
+import { getLandingSpotlight } from '~/server/services/landing-spotlight.service';
+import {
+  getForYouShelf,
+  getLandingHot,
+  getRecentShelf,
+} from '~/server/services/model-landing.service';
 import { modelsSearchIndex } from '~/server/search-index';
 import {
   associatedResourceSelect,
@@ -314,7 +321,7 @@ function linkPreviewText(
   model: Parameters<typeof servedModelText>[0] & { type: string },
   face: ServedModelFace
 ) {
-  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  const { name, description } = servedModelText(model, face);
   return { face, name: removeTags(name), description: metaDescriptionText(description) };
 }
 
@@ -691,8 +698,11 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...servedModelText(model, servedFace, getDisplayName(model.type)),
+      ...servedModelText(model, servedFace),
       servedFace,
+      titleHidden: servedFace === 'neutral',
+      // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
+      titleHiddenCanReveal: site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
@@ -899,6 +909,54 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     else throw throwDbError(error);
   }
 }
+
+export const getModelsLandingHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ModelsLandingShelfInput;
+  ctx: Context;
+}) => {
+  if (!ctx.features.modelsLanding) return { spotlight: [], hot: [] };
+  const domain = getRequestBoardDomainColor(ctx.req);
+  const [spotlight, hot] = await Promise.all([
+    getLandingSpotlight({ domain }),
+    getLandingHot({ browsingLevel: input.browsingLevel, domain }),
+  ]);
+  return { spotlight, hot };
+};
+
+export const getForYouShelfHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ModelsLandingShelfInput;
+  ctx: Context;
+}) => {
+  if (ctx.cache) ctx.cache.canCache = false;
+  if (!ctx.features.modelsLanding) return [];
+  return getForYouShelf({
+    user: ctx.user,
+    fullCredential: isSessionOrFullUserKey(ctx),
+    browsingLevel: input.browsingLevel,
+    options: await modelFeedQueryOptions(ctx),
+  });
+};
+
+export const getRecentShelfHandler = async ({
+  input,
+  ctx,
+}: {
+  input: RecentModelsShelfInput;
+  ctx: Context;
+}) => {
+  if (!ctx.features.modelsLanding) return [];
+  return getRecentShelf({
+    ids: input.ids,
+    browsingLevel: input.browsingLevel,
+    options: await modelFeedQueryOptions(ctx),
+  });
+};
 
 export const getModelsPagedSimpleHandler = async ({
   input,

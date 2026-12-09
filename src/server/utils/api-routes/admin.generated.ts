@@ -55,6 +55,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/apply-models-index-filterable-attributes'),
   'temp/apply-models-index-ranking-rules': () =>
     import('~/server/api-routes/admin/temp/apply-models-index-ranking-rules'),
+  'temp/article-category-media-rescan': () =>
+    import('~/server/api-routes/admin/temp/article-category-media-rescan'),
   'temp/backfill-announcement-cover-blurhash': () =>
     import('~/server/api-routes/admin/temp/backfill-announcement-cover-blurhash'),
   'temp/backfill-base-model-hot-score': () =>
@@ -84,6 +86,7 @@ export const routes: ApiRoutes = {
   'temp/clamp-publishedat-bumps': () =>
     import('~/server/api-routes/admin/temp/clamp-publishedat-bumps'),
   'temp/convert-model-rules': () => import('~/server/api-routes/admin/temp/convert-model-rules'),
+  'temp/import-radio-songs': () => import('~/server/api-routes/admin/temp/import-radio-songs'),
   'temp/knights-v1-final-settle': () =>
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>

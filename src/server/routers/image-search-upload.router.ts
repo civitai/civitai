@@ -11,6 +11,7 @@ import {
 import {
   claimSearchUploadSearchSlot,
   claimSearchUploadUserDay,
+  getNoSourceRefusalAlerts,
   getSearchUploadStatus,
   withSearchUploadSearch,
   prepareSearchUpload,
@@ -18,20 +19,34 @@ import {
 } from '~/server/services/image-search-upload.service';
 import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
-import { isFlagProtected, protectedProcedure, router } from '~/server/trpc';
+import {
+  guardFlagEnabled,
+  isFlagProtected,
+  middleware,
+  moderatorProcedure,
+  protectedProcedure,
+  router,
+} from '~/server/trpc';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+
+const asModeratorOnly = middleware(({ ctx, next }) => {
+  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
 
 const imageSearchUploadProcedure = protectedProcedure
   .meta({ blockApiKeys: true })
   .use(isFlagProtected('imageSearchUpload'))
   .use(isFlagProtected('moreLikeThis'))
   // Moderator-only until further gates, whatever the flag says.
-  .use(({ ctx, next }) => {
-    if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
-    return next();
-  });
+  .use(asModeratorOnly);
 
 export const imageSearchUploadRouter = router({
+  noSourceRefusalAlerts: moderatorProcedure
+    .meta({ blockApiKeys: true })
+    .use(asModeratorOnly)
+    .query(() => getNoSourceRefusalAlerts()),
+
   prepare: imageSearchUploadProcedure
     .use(rateLimit(usageLimits('search.image-uploads-ten-minutes', 'search.image-uploads-daily')))
     .input(prepareImageSearchUploadSchema)
@@ -62,6 +77,12 @@ export const imageSearchUploadRouter = router({
     .query(async ({ input, ctx }) => {
       // A GET puts the upload URL in the query string, where access logs keep it.
       if (ctx.req.method === 'GET') throw new TRPCError({ code: 'METHOD_NOT_SUPPORTED' });
+      // As the feed search refuses it: the resource filter has its own flag.
+      if (input.modelVersionIds?.length && !guardFlagEnabled(ctx, 'imageSearchResources'))
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Searching by resource is not available yet',
+        });
       return withSearchUploadSearch(ctx.user.id, async () => {
         await claimSearchUploadUserDay({ userId: ctx.user.id, action: 'search', req: ctx.req });
         const views = credentialViews(ctx);
@@ -74,8 +95,9 @@ export const imageSearchUploadRouter = router({
         // After the anchor: an upload that is refused or gone costs no site-wide page.
         await claimSearchUploadSearchSlot(ctx.req);
         const started = Date.now();
+        const { uploadId: _uploadId, uploadUrl: _uploadUrl, ...filters } = input;
         const result = await searchSemanticImages({
-          input: { browsingLevel: input.browsingLevel, limit: input.limit, cursor: input.cursor },
+          input: filters,
           user: ctx.user,
           ...views,
           domain: getRequestBoardDomainColor(ctx.req),

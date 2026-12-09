@@ -483,6 +483,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'folded into id sets',
   },
+  'src/server/services/landing-spotlight.service.ts#songSelect': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'songSkipReason decides; the hero and the editor get the row title, hook and song id',
+  },
   'src/server/services/model-cover.service.ts#getComCoverState': {
     decision: 'gate-only',
     sites: 2,
@@ -527,6 +532,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     decision: 'gate-only',
     sites: 2,
     evidence: 'assertGalleryPromotable',
+  },
+  'src/server/services/radio-import.service.ts#publishScannedRadioSongs': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'holds the publish; the row is not returned',
   },
   'src/server/services/remix-app.service.ts#readSource': {
     decision: 'gate-only',

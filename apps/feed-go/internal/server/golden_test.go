@@ -51,7 +51,7 @@ const (
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
 	goldenMinInfinite = 177
-	goldenMinModels   = 90
+	goldenMinModels   = 91
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
 )

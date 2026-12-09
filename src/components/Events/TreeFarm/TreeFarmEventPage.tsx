@@ -3,7 +3,6 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Text } from '@mantine/core';
@@ -19,7 +18,8 @@ import { TreeFarmShopSection } from './TreeFarmShopSection';
 import {
   useSkyBlend,
   useTreeFarmGoal,
-  useTreeFarmLine,
+  useTreeFarmLineValue,
+  selectLineTopic,
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
@@ -29,14 +29,13 @@ import { TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
-  const { data: line } = useTreeFarmLine();
-  useTreeFarmLive({ topic: line.liveTopic });
+  // Not the whole line: a page subscribed to it re-renders every section on every hang.
+  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic, null) });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
-  const utils = trpc.useUtils();
 
   return (
     <>
@@ -99,22 +98,12 @@ export function TreeFarmEventPage() {
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />
-              <TreeFarmLineSection trees={line.trees} ornamentScale={line.ornamentScale} />
+              <TreeFarmLineSection />
             </div>
           )}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
           <GoalSurface>
-            <TreeFarmGoalSection
-              goal={goal}
-              mine={signedIn ? mine : []}
-              signedIn={signedIn}
-              onClaimed={() =>
-                Promise.all([
-                  utils.user.getById.invalidate(),
-                  utils.treeFarm.getMyMilestones.invalidate(),
-                ])
-              }
-            />
+            <TreeFarmGoalSection goal={goal} mine={signedIn ? mine : []} signedIn={signedIn} />
           </GoalSurface>
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />

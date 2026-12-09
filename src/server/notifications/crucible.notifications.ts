@@ -247,4 +247,26 @@ export const crucibleNotifications = createNotificationProcessor({
       url: `/crucibles/${details.crucibleId}`,
     }),
   },
+  // Sent to the crucible's owner when its checks flag entries for review, at most once a UTC day
+  'crucible-entries-flagged': {
+    displayName: 'Crucible entries to review',
+    category: NotificationCategory.Update,
+    toggleable: false,
+    prepareMessage: ({ details }) => ({
+      message:
+        "Your crucible's checks flagged entries for you to review. Keep or remove each one before the crucible ends.",
+      url: `/crucibles/${details.crucibleId}`,
+    }),
+  },
+  // Sent to the crucible's owner once when none of its starting images can be used any more
+  'crucible-no-usable-starting-images': {
+    displayName: 'Crucible starting images unusable',
+    category: NotificationCategory.Update,
+    toggleable: false,
+    prepareMessage: ({ details }) => ({
+      message:
+        "None of your crucible's starting images can be used any more, so its entries are passing unchecked. Replace them on the crucible's page.",
+      url: `/crucibles/${details.crucibleId}`,
+    }),
+  },
 });

@@ -67,6 +67,7 @@ const GLOBALS = [
   'globalClickhouseLongQueries',
   'globalClickhouseMetrics',
   'globalClickhouseDownloads',
+  'globalClickhouseMetricsWriter',
   'globalPgWrite',
   'globalPgRead',
   'globalPgReadLong',
@@ -203,6 +204,66 @@ describe('process-global server singletons (production)', () => {
     ).then(([a]) => a);
     expect(clickhouseMetrics).toBeUndefined();
     expect(factories.createClickhouseClient).not.toHaveBeenCalled();
+  });
+
+  const METRICS_WRITER_ENV = {
+    CLICKHOUSE_METRICS_WRITER_HOST: 'http://clickhouse-metrics-writer.test',
+    CLICKHOUSE_METRICS_WRITER_USERNAME: 'metrics-writer',
+    CLICKHOUSE_METRICS_WRITER_PASSWORD: 'metrics-writer-pass',
+    CLICKHOUSE_METRICS_WRITER_DATABASE: 'test_db_7',
+  };
+
+  it('secondary metrics writer client: one per process, its own login and every field passed', async () => {
+    setEnv(METRICS_WRITER_ENV);
+    const [a, b] = await evaluateTwice(() => import('~/server/clickhouse/metrics-writer-client'));
+    expect(factories.createClickhouseClient).toHaveBeenCalledTimes(1);
+    expect(a.clickhouseMetricsWriter).toBeDefined();
+    expect(b.clickhouseMetricsWriter).toBe(a.clickhouseMetricsWriter);
+    expect(a.clickhouseMetricsWriterDatabase).toBe('test_db_7');
+    expect(factories.createClickhouseClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: 'http://clickhouse-metrics-writer.test',
+        username: 'metrics-writer',
+        password: 'metrics-writer-pass',
+        requestTimeoutMs: 10_000,
+      })
+    );
+  });
+
+  // Any one unset leaves no writer, so every dual write is a no-op.
+  it.each([
+    'CLICKHOUSE_METRICS_WRITER_HOST',
+    'CLICKHOUSE_METRICS_WRITER_USERNAME',
+    'CLICKHOUSE_METRICS_WRITER_PASSWORD',
+    'CLICKHOUSE_METRICS_WRITER_DATABASE',
+  ] as const)('secondary metrics writer client: not built when %s is unset', async (missing) => {
+    setEnv({ ...METRICS_WRITER_ENV, [missing]: undefined });
+    const [a] = await evaluateTwice(() => import('~/server/clickhouse/metrics-writer-client'));
+    expect(a.clickhouseMetricsWriter).toBeUndefined();
+    expect(a.clickhouseMetricsWriterDatabase).toBeUndefined();
+    expect(factories.createClickhouseClient).not.toHaveBeenCalled();
+  });
+
+  // The REAL factory, which validates the URL synchronously. The module is imported by primary
+  // write paths, so a bad optional setting must leave no writer rather than fail their import.
+  it('secondary metrics writer client: a malformed host leaves no writer and the import succeeds', async () => {
+    const real = await vi.importActual<typeof ClickhouseClientPkg>('@civitai/clickhouse/client');
+    factories.createClickhouseClient.mockImplementation(real.createClickhouseClient as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      setEnv({ ...METRICS_WRITER_ENV, CLICKHOUSE_METRICS_WRITER_HOST: 'not a url' });
+      vi.resetModules();
+      const mod = await import('~/server/clickhouse/metrics-writer-client');
+      // Control: the factory really was reached, and really threw.
+      expect(factories.createClickhouseClient).toHaveBeenCalledTimes(1);
+      expect(factories.createClickhouseClient.mock.results[0].type).toBe('throw');
+      expect(mod.clickhouseMetricsWriter).toBeUndefined();
+      expect(mod.clickhouseMetricsWriterDatabase).toBeUndefined();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      factories.createClickhouseClient.mockImplementation(() => ({ ch: true }));
+      errorSpy.mockRestore();
+    }
   });
 
   it('dedicated downloads ClickHouse client: one per process, its own login, a 2s request timeout', async () => {

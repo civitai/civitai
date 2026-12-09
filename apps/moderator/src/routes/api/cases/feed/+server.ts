@@ -30,7 +30,7 @@ export const GET = defineCasesReadEndpoint({
     })
     .refine((q) => !q.after || q.since, { message: '`after` needs `since`.', path: ['after'] }),
   returns:
-    '{ items: [case], nextCursor?: { since, after } }, or with ref: { ...case, targets: [{ entity_type, entity_id, state, acted_at, url }] }',
+    '{ items: [case], nextCursor?: { since, after } }, or with ref: { ...case, targets: [{ entity_type, entity_id, state, acted_at }] }',
   notes: [
     'updated_at is microsecond UTC text; the cursor needs every digit.',
     'The last page carries no nextCursor: resume from its last item, since = updated_at and after = public_ref.',

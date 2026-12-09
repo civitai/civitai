@@ -136,7 +136,11 @@ property lookup.
 
 `resetSharedMocks()` calls `mockReset()` on every vivified node, then re-applies that
 node's registered default. It runs once per test file, from the setup file, before the
-test module is imported. Defaults exist so that an unmigrated code path reaching an
+test module is imported. It does **not** run between tests: call history accumulates
+across a file's tests. Any assertion on a shared node's calls, positive or negative, clears
+it first (`mockClear()` in `beforeEach` drops the calls and keeps the implementation):
+without it `toHaveBeenCalledWith` can pass on an earlier test's call and stay green after
+the code under test stops making it. Defaults exist so that an unmigrated code path reaching an
 undeclared method gets a plausible empty answer rather than `undefined.map is not a
 function`:
 
@@ -192,7 +196,8 @@ beforeEach(() => {
 The `vi.mock` call and the `vi.hoisted` wrappers both go away. The local `const`s stay,
 so the body of the test file needs no edits at all — which is what makes the migration
 mechanical. The `mockReset()` in `beforeEach` also goes away, because the setup file
-already reset everything before this file was imported.
+already reset everything before this file was imported — unless a test asserts on call
+history, which the setup file resets per file, not per test; keep a `mockClear()` for those.
 
 One real change of meaning: `dbRead` and `dbWrite` were often aliased to the *same* mock
 object, so a `dbWrite` call satisfied a `dbRead` assertion. They are now distinct. A file

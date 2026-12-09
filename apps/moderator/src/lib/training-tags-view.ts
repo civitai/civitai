@@ -15,6 +15,10 @@ export type TrainingTagsView = Omit<TrainingTagSummary, 'status'> & {
   otherKeysTruncated: boolean;
 };
 
+/** What `/api/training-tags` answers: the view, and whether it was read from the file's metadata or,
+ *  when that has no tags, from the version's dataset captions. */
+export type TrainingTagsResponse = TrainingTagsView & { source: 'metadata' | 'captions' };
+
 export const TRAINING_TAGS_VIEW = {
   /** The file types that carry a trained model's metadata; the endpoint serves no other. */
   fileTypes: ['Model', 'Pruned Model'],

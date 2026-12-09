@@ -38,7 +38,7 @@ import {
   recordTextScanSuccess,
 } from '~/server/services/text-scan/record';
 import { buildTextScanResponseFormat } from '~/server/services/text-scan/schema';
-import { submitTextCategoryScan } from '~/server/services/text-scan/category';
+import { submitTextCategoryScan, textCategoryChanged } from '~/server/services/text-scan/category';
 import type {
   PromptIds,
   TextScanEntityType,
@@ -509,9 +509,17 @@ export async function scanEntity({
       })
     );
   }
-  // Skipped when the scan was unchanged (not submitted) and on the web-search-only pass; a main-pass
-  // retry resends it because the first submit may have died before the call.
-  if (profile.category && result.status === 'submitted' && !first.variant)
+  // Never on the web-search-only pass. A main-pass retry resends it because the first submit may have
+  // died before the call. A scan skipped as unchanged or in flight re-asks only when the category
+  // text changed: media markers are outside the scan's hash, and the scan is not re-run for them.
+  const scanSkipped =
+    result.status === 'skipped' && (result.reason === 'unchanged' || result.reason === 'in-flight');
+  if (
+    profile.category &&
+    !first.variant &&
+    (result.status === 'submitted' ||
+      (scanSkipped && (await textCategoryChanged(entityType, entityId, subject))))
+  )
     await submitTextCategoryScan({
       entityType,
       entityId,
@@ -520,6 +528,7 @@ export async function scanEntity({
       model: config.model,
       maxInputChars: config.maxInputChars,
       scanCallbackUrl: textScanCallbackUrl(),
+      keepOnNoAnswer: scanSkipped,
     }).catch((e) =>
       logToAxiom({
         name: 'text-category',

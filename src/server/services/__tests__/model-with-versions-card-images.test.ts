@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -581,7 +582,7 @@ describe('a mature model with no complete .com face, on the REST model routes', 
 
   it('serves the neutral name at safe levels, with no version text', async () => {
     expect(await served(publicBrowsingLevelsFlag)).toEqual({
-      name: 'Checkpoint on Civitai',
+      name: NEUTRAL_MODEL_NAME,
       version: 'V1',
       description: '',
       trainedWords: [],
@@ -603,13 +604,13 @@ describe('a mature model with no complete .com face, on the REST model routes', 
       [VERSION]: { files: [{ ...file, overrideName: 'Owner Override.safetensors' }] },
     } as never);
     const { name, files } = await searched(publicBrowsingLevelsFlag);
-    expect(name).toBe('Checkpoint on Civitai');
+    expect(name).toBe(NEUTRAL_MODEL_NAME);
     expect(files.map((f) => [f.name, f.overrideName])).toEqual([['Checkpoint.safetensors', null]]);
   });
 
   it('names its files by the stored names when the download serves them', async () => {
     const { name, files } = await searched(publicBrowsingLevelsFlag, false);
-    expect(name).toBe('Checkpoint on Civitai');
+    expect(name).toBe(NEUTRAL_MODEL_NAME);
     expect(files[0].name).toMatch(/^storedTitle_v1/i);
   });
 

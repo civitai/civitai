@@ -626,7 +626,7 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
     await purchase('e5', 5, { userId: CREATOR, meta: stamped });
 
     // Sticker top-ups (no purchase row): a holding frozen for item 7 and not settled is owed; so is
-    // an unfrozen one under item 8's marker, unless another listing still sells the sticker (9).
+    // an unfrozen one under item 8's marker, unless another listing still sells the sticker and its buyer still holds it (9).
     await db.exec(`
       INSERT INTO "Cosmetic" VALUES (70, ${CREATOR}), (80, ${CREATOR}), (90, ${CREATOR});
       INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
@@ -640,12 +640,54 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
         (101, 70, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 7, "unspent": 2}}'),
         (101, 80, 'sticker-topup', 3, NULL),
         (101, 90, 'sticker-topup', 3, NULL),
+        (101, 90, 'pack-10', NULL, NULL),
         (${CREATOR}, 70, 'sticker-topup', 3, NULL);
     `);
 
     await sweepWithdrawnShopRefunds();
 
     expect(picked.sort((a, b) => a - b)).toEqual([1, 2, 4, 7, 8]);
+  });
+
+  it('picks up top-ups a pack takedown froze, and a buyer top-up a takedown left unfrozen', async () => {
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (110, ${CREATOR}), (120, ${CREATOR}), (130, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta) VALUES
+        (11, NULL, ${CREATOR}, '{"takedown": {"reason": "r"}}'),
+        (12, 120, ${CREATOR}, '{"takedown": {"reason": "r"}}'),
+        (13, 130, ${CREATOR}, '{"takedown": {"reason": "r"}}');
+      INSERT INTO "CosmeticShopItemCosmetic" VALUES (11, 110);
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 110, 'sticker-topup', 0, '{"topUpRefund": {"shopItemId": 11, "unspent": 2}}'),
+        (102, 120, 'sticker-topup', 3, NULL),
+        (${CREATOR}, 130, 'sticker-topup', 3, NULL);
+    `);
+
+    await sweepWithdrawnShopRefunds();
+
+    // 13 holds only the creator's own top-up, which is never a sale.
+    expect(picked.sort((a, b) => a - b)).toEqual([11, 12]);
+  });
+
+  it('picks up an orphan top-up a run left unfrozen while a pack still sells the sticker', async () => {
+    await db.exec(`
+      INSERT INTO "Cosmetic" VALUES (210, ${CREATOR}), (230, ${CREATOR});
+      INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "addedById", meta, status) VALUES
+        (21, 210, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}', 'Rejected'),
+        (22, NULL, ${CREATOR}, NULL, 'Published'),
+        (23, 230, ${CREATOR}, '{"withdrawnRefund": {"at": "2026-10-01T00:00:00.000Z"}}', 'Rejected'),
+        (24, NULL, ${CREATOR}, NULL, 'Published');
+      INSERT INTO "CosmeticShopItemCosmetic" VALUES (22, 210), (24, 230);
+      INSERT INTO "UserCosmetic" VALUES
+        (101, 210, 'sticker-topup', 3, NULL),
+        (102, 230, 'sticker-topup', 3, NULL),
+        (102, 230, 'gift', NULL, NULL);
+    `);
+
+    await sweepWithdrawnShopRefunds();
+
+    // 23's only buyer still holds the sticker as a gift, so their top-up is not owed.
+    expect(picked).toEqual([21]);
   });
 
   it('takes the newest withdrawn stickers first when more top-ups are owed than it takes', async () => {
@@ -666,8 +708,9 @@ describe('sweepWithdrawnShopRefunds, run against Postgres', () => {
   });
 });
 
-// Policy: refund the top-up uses still held, in the colours paid; spent uses stay paid; the creator
-// gives back only the payout on the refunded uses (civitai#11863).
+// Pins the top-up refund policy in docs/features/creator-shop.md (Takedown, step 4): refund the uses
+// still held, in the colours paid; spent uses stay paid; the creator gives back only the payout on
+// the refunded uses.
 describe('refundWithdrawnShopItem and sticker top-ups', () => {
   let db: PGlite;
   const TOPUP = 'sticker-topup';
@@ -954,6 +997,34 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
     expect(await holding(101)).toBeUndefined();
   });
 
+  it('refunds the buyer first once the item is taken down, even on a plan stamped under archive', async () => {
+    itemMeta = { purchases: 0, withdrawnRefund: { ...marker('archive'), clawback: true } };
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    await hold(101, 3);
+    const working = mocks.createBuzzTransaction.getMockImplementation()!;
+    // The archive run dies at its first clawback with the plan already stamped.
+    let planned: unknown;
+    mocks.createBuzzTransaction.mockImplementation(async (t: { externalTransactionId: string }) => {
+      if (t.externalTransactionId.includes(':sell:')) {
+        planned ??= (await holding(101))?.data;
+        throw new Error('insufficient funds');
+      }
+      return working(t);
+    });
+    await refundWithdrawnShopItem(ITEM);
+    expect(planned).toMatchObject({ topUpRefund: { trigger: 'archive', plan: expect.anything() } });
+    await db.query(
+      `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+      [JSON.stringify(planned)]
+    );
+
+    itemMeta = { ...itemMeta, takedown: { reason: 'tos', moderatorId: MOD, at: MARKED_AT } };
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(refundLegsOnLedger()).toContain(`sticker-topup-refund:${P}-yellow`);
+    expect((await holding(101))?.remaining ?? 0).toBe(0);
+  });
+
   it('on archive without clawback, refunds the buyer and leaves the creator paid', async () => {
     itemMeta = { purchases: 0, withdrawnRefund: marker('archive') };
     topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
@@ -1026,12 +1097,271 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
   it('leaves top-ups alone while another listing still sells the sticker', async () => {
     topUp(101, 1, { debits: [['yellow', 100]], quantity: 5 });
     await hold(101, 3);
+    // Still holds the sticker another way, so the top-up still tops something up.
+    await db.query(`INSERT INTO "UserCosmetic" VALUES (101, ${COSMETIC}, 'gift', NULL, NULL)`);
     dbMock.dbWrite.cosmeticShopItem.findFirst.mockResolvedValue({ id: 77 });
 
     await refundWithdrawnShopItem(ITEM);
 
     expect(sent()).toEqual([]);
     expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+  });
+
+  it('refunds a top-up the refund left with nothing to top up, while a pack still sells the sticker', async () => {
+    purchases = [sale(101, 'p-1'), sale(102, 'p-2')];
+    const P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+    topUp(102, 2, { debits: [['yellow', 100]], quantity: 5 });
+    await hold(101, 3);
+    await hold(102, 3);
+    // 102 also holds it as a gift: their top-up still has a sticker to top up.
+    await db.query(`INSERT INTO "UserCosmetic" VALUES (102, ${COSMETIC}, 'gift', NULL, NULL)`);
+    dbMock.dbWrite.cosmeticShopItem.findFirst.mockResolvedValue({ id: 77 });
+
+    await refundWithdrawnShopItem(ITEM);
+
+    expect(mocks.createBuzzTransaction.mock.calls.map(([t]) => t.externalTransactionId)).toEqual([
+      `sticker-topup-refund:${P}-yellow`,
+      `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
+    ]);
+    expect(sent()).toEqual([
+      { from: 0, to: 101, colour: 'yellow', amount: 60 },
+      { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+    ]);
+    expect(await holding(101)).toBeUndefined();
+    expect(await holding(102)).toMatchObject({ remaining: 3, data: null });
+  });
+
+  describe('a moderator refund with includeTopUps', () => {
+    const manual = (opts: { includeTopUps?: boolean; dryRun?: boolean } = {}) =>
+      refundShopPurchases({
+        buzzTransactionIds: ['p-1'],
+        clawback: true,
+        dryRun: false,
+        reason: 'chargeback',
+        moderatorId: MOD,
+        ...opts,
+      });
+    let P: string;
+    beforeEach(async () => {
+      itemMeta = { purchases: 0 };
+      // Still on sale: the option refunds the buyer's top-ups regardless.
+      dbMock.dbWrite.cosmeticShopItem.findFirst.mockResolvedValue({ id: ITEM });
+      purchases = [sale(101, 'p-1')];
+      P = topUp(101, 1, { debits: [['yellow', 100]], payouts: [['yellow', 70]], quantity: 5 });
+      await hold(101, 3);
+      topUp(102, 2, { debits: [['yellow', 100]], quantity: 5 });
+      await hold(102, 3);
+    });
+
+    it("refunds the named buyer's unspent uses with the purchase, once", async () => {
+      const result = await manual({ includeTopUps: true });
+
+      expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+      expect(sent()).toEqual([
+        { from: 0, to: 101, colour: 'yellow', amount: 60 },
+        { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+      ]);
+      expect(result.results[0].topUp).toEqual({ uses: 3, refunded: 60, clawedBack: 42 });
+      expect(result.totals).toMatchObject({ topUpRefundedValue: 60, topUpClawedBack: 42 });
+      expect(await holding(101)).toBeUndefined();
+      // Another buyer of the same sticker is not part of this refund.
+      expect(await holding(102)).toMatchObject({ remaining: 3, data: null });
+
+      await manual({ includeTopUps: true });
+      expect(mocks.createBuzzTransaction).toHaveBeenCalledTimes(2);
+    });
+
+    it('tells the buyer about a top-up refunded after its purchase was', async () => {
+      await manual();
+      mocks.createNotification.mockClear();
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { refunded: 60 },
+      });
+      expect(mocks.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'cosmetic-shop-purchase-refunded', userId: 101 })
+      );
+    });
+
+    it('leaves top-ups alone by default', async () => {
+      await manual();
+
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+    });
+
+    it('a dry run shows the top-up legs and moves nothing', async () => {
+      const result = await manual({ includeTopUps: true, dryRun: true });
+
+      expect(result.results[0].topUp).toEqual({
+        uses: 3,
+        legs: [
+          expect.objectContaining({ id: `sticker-topup-refund:${P}-yellow`, amount: 60 }),
+          expect.objectContaining({
+            id: `sticker-topup-refund:${P}:sell:${CREATOR}:yellow`,
+            amount: 42,
+          }),
+        ],
+      });
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+    });
+
+    it("leaves a top-up another listing froze to that listing's refund, and says so", async () => {
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+        [JSON.stringify({ topUpRefund: { shopItemId: ITEM + 1, unspent: 3 } })]
+      );
+
+      const frozenBy = { uses: 0, error: `frozen by listing ${ITEM + 1}; its refund settles it` };
+      expect((await manual({ includeTopUps: true, dryRun: true })).results[0].topUp).toEqual(
+        frozenBy
+      );
+      expect((await manual({ includeTopUps: true })).results[0].topUp).toEqual(frozenBy);
+      expect(sent()).toEqual([]);
+    });
+
+    it('refuses a top-up this listing already stamped on other clawback terms, in the dry run and the real run', async () => {
+      // The job froze it without clawback; this call asks for clawback.
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+        [
+          JSON.stringify({
+            topUpRefund: {
+              trigger: 'archive',
+              clawback: false,
+              userId: CREATOR,
+              at: '2026-11-01T00:00:00.000Z',
+              shopItemId: ITEM,
+              unspent: 3,
+            },
+          }),
+        ]
+      );
+
+      const refused = { uses: 0, error: 'a refund already began with clawback false' };
+      const planned = await manual({ includeTopUps: true, dryRun: true });
+      expect(planned.results[0].topUp).toEqual(refused);
+
+      const result = await manual({ includeTopUps: true });
+      expect(result.results[0].topUp).toEqual(refused);
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({
+        remaining: 0,
+        data: { topUpRefund: expect.objectContaining({ clawback: false, unspent: 3 }) },
+      });
+
+      // On the stamp's own terms it is paid as stamped: the buyer refund, no reversal.
+      await refundShopPurchases({
+        buzzTransactionIds: ['p-1'],
+        clawback: false,
+        dryRun: false,
+        reason: 'chargeback',
+        moderatorId: MOD,
+        includeTopUps: true,
+      });
+      expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+    });
+
+    it('refunds the top-up when a purchase refunded without it is named again', async () => {
+      await manual();
+      expect(sent()).toEqual([]);
+
+      const planned = await manual({ includeTopUps: true, dryRun: true });
+      expect(planned.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { uses: 3, legs: [expect.anything(), expect.anything()] },
+      });
+      expect(sent()).toEqual([]);
+
+      const result = await manual({ includeTopUps: true });
+      expect(result.results[0]).toMatchObject({
+        status: 'skipped-already-refunded',
+        topUp: { uses: 3, refunded: 60, clawedBack: 42 },
+      });
+      expect(sent()).toEqual([
+        { from: 0, to: 101, colour: 'yellow', amount: 60 },
+        { from: CREATOR, to: 0, colour: 'yellow', amount: 42 },
+      ]);
+      expect(await holding(101)).toBeUndefined();
+    });
+
+    it('leaves a top-up whose refund cannot be planned in use, unfrozen, and reports it', async () => {
+      // More unspent uses than the ledger sold: no plan can price them.
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 50 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`
+      );
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({ status: 'refunded', topUp: { uses: 0 } });
+      expect(result.results[0].topUp?.error).toBeTruthy();
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({ remaining: 50, data: null });
+    });
+
+    it("leaves the buyer's uses unchanged when planning their top-up refund throws", async () => {
+      const read = ledger.rows.get.bind(ledger.rows);
+      const down = vi.spyOn(ledger.rows, 'get').mockImplementation((prefix: string) => {
+        if (prefix.startsWith(TOPUP)) throw new Error('ledger unreachable');
+        return read(prefix);
+      });
+      try {
+        const result = await manual({ includeTopUps: true });
+
+        expect(result.results[0].topUp).toEqual({ uses: 0, error: 'ledger unreachable' });
+        expect(sent()).toEqual([]);
+        expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+      } finally {
+        down.mockRestore();
+      }
+    });
+
+    it("gives the buyer's uses back when planning throws after the holding was frozen", async () => {
+      const read = ledger.rows.get.bind(ledger.rows);
+      let topUpReads = 0;
+      // The pre-freeze check reads the ledger; the plan after the freeze finds it gone.
+      const down = vi.spyOn(ledger.rows, 'get').mockImplementation((prefix: string) => {
+        if (prefix.startsWith(TOPUP) && ++topUpReads > 1) throw new Error('ledger unreachable');
+        return read(prefix);
+      });
+      try {
+        const result = await manual({ includeTopUps: true });
+
+        expect(topUpReads).toBeGreaterThan(1);
+        expect(result.results[0].topUp).toMatchObject({ uses: 0, error: expect.any(String) });
+        expect(sent()).toEqual([]);
+        expect(await holding(101)).toMatchObject({ remaining: 3, data: {} });
+      } finally {
+        down.mockRestore();
+      }
+    });
+
+    it('reports a top-up it could not refund and leaves it frozen, with the purchase refunded', async () => {
+      const send = mocks.createBuzzTransaction.getMockImplementation()!;
+      mocks.createBuzzTransaction.mockImplementation(
+        async (t: { externalTransactionId?: string }) => {
+          if (t.externalTransactionId?.startsWith('sticker-topup-refund:'))
+            throw new Error('buzz down');
+          return send(t);
+        }
+      );
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({
+        status: 'refunded',
+        topUp: { error: expect.stringContaining('buzz down') },
+      });
+      expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+      expect(await holding(101)).toMatchObject({
+        remaining: 0,
+        data: { topUpRefund: expect.objectContaining({ shopItemId: ITEM, unspent: 3 }) },
+      });
+    });
   });
 });
 
@@ -1400,12 +1730,17 @@ describe('each leg is refunded once', () => {
 describe('refundShopPurchases', () => {
   const refund = (
     buzzTransactionIds: string[],
-    { clawback = true, dryRun = false }: { clawback?: boolean; dryRun?: boolean } = {}
+    {
+      clawback = true,
+      dryRun = false,
+      includeTopUps,
+    }: { clawback?: boolean; dryRun?: boolean; includeTopUps?: boolean } = {}
   ) =>
     refundShopPurchases({
       buzzTransactionIds,
       clawback,
       dryRun,
+      includeTopUps,
       reason: 'chargeback',
       moderatorId: MOD,
     });
@@ -1524,6 +1859,8 @@ describe('refundShopPurchases', () => {
       failed: 0,
       refundedValue: 1000,
       clawedBack: 700,
+      topUpRefundedValue: 0,
+      topUpClawedBack: 0,
     });
     expect(mocks.createNotification).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'cosmetic-shop-purchase-refunded', userId: 101 })

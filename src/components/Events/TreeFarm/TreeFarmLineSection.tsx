@@ -2,7 +2,7 @@ import { Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { SpotlightGlow, SpotlightSurface } from '~/components/SpotlightCard/SpotlightBorderCard';
@@ -11,24 +11,19 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
-import { useNow } from './tree-farm.data';
+import { useNow, useTreeFarmLine } from './tree-farm.data';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
-import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 
-export function TreeFarmLineSection({
-  trees,
-  ornamentScale,
-}: {
-  trees: TreeFarmTree[];
-  ornamentScale: TreeOrnamentScale | undefined;
-}) {
+export function TreeFarmLineSection() {
+  const {
+    data: { trees, ornamentScale },
+  } = useTreeFarmLine();
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
-  const now = useNow(trees.some((t) => t.status === 'full'));
   useRefreshAfterHang(trees);
   const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
@@ -50,7 +45,7 @@ export function TreeFarmLineSection({
       <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
           {trees.map((tree) => (
-            <TreeCard key={tree.treeId} tree={tree} now={now} />
+            <TreeCard key={tree.treeId} tree={tree} />
           ))}
         </div>
       </StickerPlacementBatchProvider>
@@ -58,8 +53,9 @@ export function TreeFarmLineSection({
   );
 }
 
-function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
-  const seconds = secondsUntil(tree.shipsAt, now);
+// Memoized so a page re-render skips the trees. A push still redraws every tree's ornament overlay,
+// because it rewrites the placement batch they all read.
+const TreeCard = memo(function TreeCard({ tree }: { tree: TreeFarmTree }) {
   const full = tree.status === 'full';
   return (
     <SpotlightSurface
@@ -77,7 +73,7 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
         {full && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-[inherit] bg-black/60">
             <IconTruckDelivery size={32} />
-            <Text fw={800}>Shipping {seconds != null ? formatCountdown(seconds) : ''}</Text>
+            <ShipCountdown shipsAt={tree.shipsAt} />
           </div>
         )}
       </div>
@@ -102,4 +98,10 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
       />
     </SpotlightSurface>
   );
+});
+
+// The 1 Hz clock lives here, so a tick redraws one line of text rather than every tree and its ornaments.
+function ShipCountdown({ shipsAt }: { shipsAt: TreeFarmTree['shipsAt'] }) {
+  const seconds = secondsUntil(shipsAt, useNow(true));
+  return <Text fw={800}>Shipping {seconds != null ? formatCountdown(seconds) : ''}</Text>;
 }

@@ -677,7 +677,7 @@ type XGuardModerationArgs = {
   labels?: string[];
   /** Per-label policy/threshold/action overrides for this single request.
    * Merges with the orchestrator's default registry. Lets a debug path
-   * (`/api/testing/xguard-test`) or a single surface run a candidate policy
+   * or a single surface run a candidate policy
    * without editing the registry every text consumer shares. */
   labelOverrides?: XGuardLabelOverride[];
   /** Override the default audit-result callback URL. Omit to use the standard

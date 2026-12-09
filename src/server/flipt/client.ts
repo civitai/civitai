@@ -12,6 +12,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
   // missing or unreadable: `qwen`, the self-hosted judge alone.
   CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
+  // Crucible check review queue. EVALUATED PER CRUCIBLE: entityId = the crucible id, NO context, so
+  // turn it on for one crucible with an ENTITY_ID segment. Read with `readFliptBoolean` where an
+  // unreadable flag must not report a whole queue.
+  CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -634,6 +638,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
+  // On, with the CLICKHOUSE_METRICS_WRITER_* env all set: dual-write to the secondary metrics
+  // ClickHouse (~/server/services/metrics-secondary-dual-write). Off, unknown or unreachable:
+  // primary only. Kill: disable.
+  METRICS_SECONDARY_DUAL_WRITE = 'metrics-secondary-dual-write',
   // Arms the nightly Hot rank snapshot into ClickHouse. A missing key reads as off; add the key ON
   // only after the snapshot tables exist.
   MODEL_HOT_RANK_SNAPSHOT = 'model-hot-rank-snapshot',
@@ -669,9 +677,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `log` | `enforce`; any other answer, a missing flag or an error included, is off.
   // Read by bearer-scope-tighten.ts.
   BEARER_SCOPE_TIGHTEN = 'bearer-scope-tighten',
-  // Variant: `off` | `enforce`; any other answer (`log`, a disabled or missing flag, an
-  // uninitialized client, an error) is log-only: counted and logged, never refused. Read by
-  // src/server/trpc/caller-rate-limit.ts. Turning it off takes the `off` variant, not disabling.
+  // Variant: `off`/`off-…` | `enforce`/`enforce-…`; any other answer (`log`, a disabled or missing
+  // flag, an uninitialized client, an error) is log-only: counted and logged, never refused. The
+  // matched variant's attachment may set the limits (`callerRateLimitsFromAttachment`); none, or a
+  // malformed one, is the CALLER_RATE_LIMITS defaults. EVALUATED PER CALL with entityId = the
+  // caller's user id and context = `buildFliptContext(user, host)`, so a rule may pick a site
+  // (`domain-red`, `domain-green`), a group (any context segment) or a percentage of users. Read
+  // by src/server/trpc/caller-rate-limit.ts. Turning it off takes an `off` variant, not disabling.
+  // A site rule changes the ceiling, not the counters (they are per caller and account across
+  // sites), and the caller picks the site by host: see the module comment there.
   TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
@@ -681,6 +695,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `shadow` | `enforce`; any other answer, a missing flag or an error included, is off.
   // The App Block review boot check; read by review-boot-check.service.ts.
   APP_BLOCKS_REVIEW_BOOT_CHECK = 'app-blocks-review-boot-check',
+  // App release notes (`app-release-notes.service.ts`). On: a submit generates "What's new" notes from the version's diff in the background, the agent
+  // review checks the notes against the diff, and the store page shows approved versions' notes.
+  // Global boolean, no entity. DEFAULT-OFF: off, absent or Flipt unreachable, nothing generates,
+  // nothing is checked and the store shows no notes; typed notes are still accepted and stored.
+  // Needs migration `20280110120000_app_release_notes` applied first.
+  APP_RELEASE_NOTES = 'app-release-notes',
   // Serves the public `placement.getSpace` read with its per-level space rows from a Redis cache,
   // filled from the primary on a miss. The target (owner, post, media type) is not cached: it is
   // read from the primary, uncached, as on the flag-off path. DEFAULT-OFF:
@@ -767,6 +787,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // apply the nsfwAxes migration first. Shadow only: never changes the verdict. Evaluated with the
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
+
+  // The image scan's minor decision reads the age classifier's verdict. DEFAULT-OFF: created
+  // disabled; turning it on is a product decision. Evaluated with the imageId; read as off when
+  // unreadable.
+  SCAN_AGE_VERDICT = 'scan-age-verdict',
 
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.

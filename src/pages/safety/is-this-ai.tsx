@@ -6,6 +6,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ContentCredentialsResult } from '~/server/services/content-credentials.service';
 import type { WatermarkCheckStatus } from '~/server/services/is-this-ai-watermark.service';
+import { isThisAiFootnote, WATERMARK_COVERAGE_NOTE, WATERMARK_LEAD } from '~/utils/is-this-ai-copy';
 import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
 import { trpc } from '~/utils/trpc';
 
@@ -163,18 +164,23 @@ export default function IsThisAiPage() {
   return (
     <>
       <Meta
-        title="Is this AI? Check an image | Civitai"
-        description="Check an image's Content Credentials (C2PA) to see how it was made."
+        title="Is this AI? Check a file for AI labels | Civitai"
+        description="See whether a file carries the Civitai watermark or Content Credentials (C2PA) that say how it was made."
         canonical="/safety/is-this-ai"
       />
       <Container size="sm" className="py-8">
         <Stack gap="md">
-          <Title order={1}>Is this AI? Check an image</Title>
+          <Title order={1}>Is this AI? Check a file for AI labels</Title>
+          <Text>
+            This checks for two labels: the invisible watermark we add to files made with the Civitai
+            generator, and Content Credentials that many AI tools attach. It can&apos;t tell whether a file
+            with no label is AI.
+          </Text>
           <Text>
             Drop an image to read its Content Credentials (the C2PA standard): a signed label that
             records how a file was made.
             {markEnabled
-              ? ' We also look for the invisible watermark we put on what is made on Civitai, in JPEG, PNG and WebP images, MP4 video and MP3 audio.'
+              ? ` ${WATERMARK_LEAD}`
               : " We check the image and discard it; we don't keep it."}
           </Text>
           <Dropzone
@@ -219,10 +225,17 @@ export default function IsThisAiPage() {
             />
           )}
           <Text size="sm" c="dimmed">
-            {markEnabled
-              ? 'To check for our watermark, we upload your file to our generation storage, where it is kept for at least 30 days.'
-              : "No credentials doesn't mean an image isn't AI: most sites remove them when they resize or re-save a file. We're adding an invisible watermark to everything made on Civitai that survives this, and this page will check for it once it's live."}
+            {isThisAiFootnote({
+              signedIn: !!currentUser,
+              watermarkFlag: !!features.isThisAiWatermark,
+            })}
           </Text>
+          {features.isThisAiWatermark &&
+            WATERMARK_COVERAGE_NOTE.map((paragraph) => (
+              <Text key={paragraph} size="sm" c="dimmed">
+                {paragraph}
+              </Text>
+            ))}
         </Stack>
       </Container>
     </>

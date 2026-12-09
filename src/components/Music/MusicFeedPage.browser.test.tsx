@@ -4,17 +4,25 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type * as Trpc from '~/utils/trpc';
 
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
+  spotlight: [] as SongSpotlightItem[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
   searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
   searchIds: [] as number[],
   searchMore: false,
   searchError: null as unknown,
   hydrationFails: false,
+  user: null as { id: number; username: string } | null,
+  hidden: [] as string[],
+  /** Leave the viewer's settings unanswered, as before they load. */
+  settingsPending: false,
+  risingQueried: false,
+  spotlightQueried: false,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -28,7 +36,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const image = {
     ...stubbed.image,
     getSongGenreTags: { useQuery: () => ({ data: genreTags, isLoading: false }) },
-    getRisingSongs: { useQuery: () => ({ data: landing.rising }) },
+    getRisingSongs: {
+      useQuery: () => {
+        landing.risingQueried = true;
+        return { data: landing.rising };
+      },
+    },
+    getSpotlightSongs: {
+      useQuery: () => {
+        landing.spotlightQueried = true;
+        return { data: landing.spotlight };
+      },
+    },
     searchSongs: {
       useInfiniteQuery: (
         input: { query: string; sort: string; tagIds?: number[] },
@@ -44,8 +63,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       },
     },
   };
+  const user = {
+    ...stubbed.user,
+    getSettings: {
+      useQuery: (_input: unknown, options?: { enabled?: boolean }) =>
+        options?.enabled === false || landing.settingsPending
+          ? { data: undefined, isSuccess: false }
+          : { data: { musicLanding: { hidden: landing.hidden } }, isSuccess: true },
+    },
+  };
   const trpc = new Proxy(stubbed, {
-    get: (target, key) => (key === 'image' ? image : Reflect.get(target, key)),
+    get: (target, key) =>
+      key === 'image' ? image : key === 'user' ? user : Reflect.get(target, key),
   });
   return { ...actual, trpc };
 });
@@ -106,7 +135,7 @@ vi.mock('~/components/Filters/SortFilter', () => ({ SortFilter: () => null }));
 vi.mock('~/components/Image/Filters/MediaFiltersDropdown', () => ({
   MediaFiltersDropdown: () => null,
 }));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
+vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => landing.user }));
 vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
 vi.mock('~/components/MasonryColumns/MasonryContainer', () => ({
   MasonryContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -116,6 +145,7 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 }));
 
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
+import { RecentlyPlayedTracking } from '~/components/Music/RecentlyPlayedTracking';
 import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
 import { useMusicPlayerStore } from '~/store/music-player.store';
 import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
@@ -132,13 +162,19 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 
 beforeEach(() => {
   landing.rising = [];
+  landing.spotlight = [];
   landing.imageReads = [];
   landing.searchInputs = [];
   landing.searchIds = [];
   landing.searchMore = false;
   landing.searchError = null;
   landing.hydrationFails = false;
-  useMusicPlayerStore.setState({ recentlyPlayed: [] });
+  landing.user = null;
+  landing.hidden = [];
+  landing.settingsPending = false;
+  landing.risingQueried = false;
+  landing.spotlightQueried = false;
+  useMusicPlayerStore.setState({ recentlyPlayed: [], recordsRecentlyPlayed: true });
   localStorage.clear();
   Router.query = {};
   Router.pathname = '/music';
@@ -195,10 +231,12 @@ describe('the landing sections', () => {
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
     expect(headings()).toEqual(['Music', 'Recently played', 'Rising this week', 'All music']);
-    // The chips sit between the title and the first section.
+    // The chips sit just above All music, the only list they filter.
     const chips = chip('Pop').element();
-    const recent = page.getByRole('heading', { name: 'Recently played' }).element();
-    expect(chips.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rising = page.getByRole('heading', { name: 'Rising this week' }).element();
+    const allMusic = page.getByRole('heading', { name: 'All music' }).element();
+    expect(rising.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chips.compareDocumentPosition(allMusic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('a first-time visitor with no plays this week sees only the feed', async () => {
@@ -207,12 +245,77 @@ describe('the landing sections', () => {
     expect(headings()).toEqual(['Music', 'All music']);
   });
 
-  test('Rising lists the picked genre only', async () => {
+  test('a picked genre filters All music only, not Rising', async () => {
     Router.query = { tags: '29' };
     landing.rising = [7];
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
-    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toEqual([29]);
+    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toBeUndefined();
+    await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
+  });
+});
+
+// The /music gear (docs/features/music.md, Customize this page).
+describe('sections hidden from the gear', () => {
+  const recentHeading = () => page.getByRole('heading', { name: 'Recently played' });
+  const risingHeading = () => page.getByRole('heading', { name: 'Rising this week' });
+
+  beforeEach(() => {
+    landing.user = { id: 1, username: 'me' };
+    useMusicPlayerStore.setState({ recentlyPlayed: [4] });
+    landing.rising = [7];
+  });
+
+  test('a hidden section is neither shown nor fetched; the others are', async () => {
+    landing.hidden = ['rising'];
+    await render();
+    await expect.element(recentHeading()).toBeVisible();
+    expect(risingHeading().elements()).toHaveLength(0);
+    expect(landing.risingQueried).toBe(false);
+    expect(landing.spotlightQueried).toBe(true);
+  });
+
+  test('a hidden Recently played does not read its songs', async () => {
+    landing.hidden = ['recent'];
+    await render();
+    await expect.element(risingHeading()).toBeVisible();
+    expect(recentHeading().elements()).toHaveLength(0);
+    expect(landing.imageReads.some((read) => read.ids?.includes(4))).toBe(false);
+  });
+
+  test('no section shows or is fetched before the settings arrive', async () => {
+    landing.settingsPending = true;
+    await render();
+    await expect.element(page.getByTestId('feed')).toBeInTheDocument();
+    expect(recentHeading().elements()).toHaveLength(0);
+    expect(landing.risingQueried).toBe(false);
+    expect(landing.spotlightQueried).toBe(false);
+    expect(landing.imageReads).toEqual([]);
+  });
+
+  const track = {
+    id: 5,
+    url: 'song-5.mp3',
+    title: 'Song 5',
+    durationSec: 120,
+    creator: { id: 105, username: 'artist5' },
+  };
+
+  test('a hidden Recently played stops recording plays', async () => {
+    landing.hidden = ['recent'];
+    useMusicPlayerStore.setState({ recentlyPlayed: [] });
+    await renderWithProviders(<RecentlyPlayedTracking />);
+    await expect.poll(() => useMusicPlayerStore.getState().recordsRecentlyPlayed).toBe(false);
+    useMusicPlayerStore.getState().playTrack(track);
+    expect(useMusicPlayerStore.getState().recentlyPlayed).toEqual([]);
+  });
+
+  test('a shown Recently played records plays', async () => {
+    useMusicPlayerStore.setState({ recentlyPlayed: [], recordsRecentlyPlayed: false });
+    await renderWithProviders(<RecentlyPlayedTracking />);
+    await expect.poll(() => useMusicPlayerStore.getState().recordsRecentlyPlayed).toBe(true);
+    useMusicPlayerStore.getState().playTrack(track);
+    expect(useMusicPlayerStore.getState().recentlyPlayed).toEqual([5]);
   });
 });
 
@@ -265,6 +368,19 @@ describe('the /music page searched', () => {
     expect(landing.searchInputs.at(-1)).toMatchObject({ query: 'night drive', sort: 'relevance' });
     expect(page.getByText('Rising this week').elements()).toHaveLength(0);
     expect(page.getByTestId('feed').elements()).toHaveLength(0);
+  });
+
+  test('the genre chips sit just above the results and filter them', async () => {
+    landing.searchIds = [3];
+    Router.query = { query: 'night drive', tags: '29' };
+    await render();
+    const results = page.getByRole('heading', { name: 'Results for “night drive”' });
+    await expect.element(results).toBeVisible();
+    const chips = chip('Synthwave').element();
+    expect(
+      chips.compareDocumentPosition(results.element()) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(landing.searchInputs.at(-1)).toMatchObject({ tagIds: [29] });
   });
 
   test('without a query the landing sections and the feed show, and nothing is searched', async () => {

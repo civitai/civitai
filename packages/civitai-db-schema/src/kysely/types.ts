@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -422,6 +423,11 @@ export type AppBlockPublishRequest = {
   reviewed_at: Timestamp | null;
   rejection_reason: string | null;
   approval_notes: string | null;
+  /**
+   * Moderator-only: why the version was approved while its newest agentic review had not
+   * completed. Never shown to the developer (`approvalNotes` is).
+   */
+  agent_review_override_reason: string | null;
   forgejo_commit_sha: string | null;
   source_commit: string | null;
   source_dirty: boolean | null;
@@ -784,6 +790,19 @@ export type AppPublishRequestTrace = {
   signals_version: number;
   snapshot_error: string | null;
   created_at: Generated<Timestamp>;
+};
+export type AppReleaseNote = {
+  publish_request_id: string;
+  request_kind: string;
+  slug: string;
+  submitted_by_user_id: number | null;
+  developer_notes: string | null;
+  generated_notes: string | null;
+  generated_at: Timestamp | null;
+  edited_by_user_id: number | null;
+  edited_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
 };
 export type AppReviewAgentReport = {
   id: string;
@@ -2274,6 +2293,15 @@ export type ChallengeEntryComparison = {
   buzzCost: Generated<number>;
   createdAt: Generated<Timestamp>;
 };
+export type ChallengeEntryFee = {
+  challengeId: number;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Generated<Timestamp>;
+  entryRemovedAt: Timestamp | null;
+  backfilled: Generated<boolean>;
+};
 export type ChallengeEntryStanding = {
   challengeId: number;
   imageId: number;
@@ -3041,6 +3069,19 @@ export type CrucibleEntry = {
   referenceAttempts: Generated<number>;
   referenceCheckedAt: Timestamp | null;
   referenceDetail: unknown | null;
+};
+export type CrucibleEntryRemoval = {
+  id: Generated<number>;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: Generated<boolean>;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: Generated<number>;
+  createdAt: Generated<Timestamp>;
 };
 export type CrucibleReport = {
   crucibleId: number;
@@ -4312,6 +4353,30 @@ export type KnightsYesNoReference = {
   prompt: string | null;
   active: Generated<boolean>;
   createdBy: number;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
@@ -6020,6 +6085,13 @@ export type ScannerLabelReview = {
   verdict: ReviewVerdict;
   note: string | null;
 };
+export type SearchUploadAlert = {
+  id: Generated<number>;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Generated<Timestamp>;
+};
 export type ServiceDeal = {
   id: Generated<number>;
   offeringId: number;
@@ -7398,6 +7470,7 @@ export type DB = {
   app_ownership_transfers: AppOwnershipTransfer;
   app_post_intents: AppPostIntent;
   app_publish_request_traces: AppPublishRequestTrace;
+  app_release_notes: AppReleaseNote;
   app_review_agent_report_checks: AppReviewAgentReportCheck;
   app_review_agent_reports: AppReviewAgentReport;
   app_review_messages: AppReviewMessage;
@@ -7467,6 +7540,7 @@ export type DB = {
   ChallengeCategory: ChallengeCategory;
   ChallengeEngagement: ChallengeEngagement;
   ChallengeEntryComparison: ChallengeEntryComparison;
+  ChallengeEntryFee: ChallengeEntryFee;
   ChallengeEntryStanding: ChallengeEntryStanding;
   ChallengeEvent: ChallengeEvent;
   ChallengeJudge: ChallengeJudge;
@@ -7532,6 +7606,7 @@ export type DB = {
   Crucible: Crucible;
   CrucibleEngagement: CrucibleEngagement;
   CrucibleEntry: CrucibleEntry;
+  CrucibleEntryRemoval: CrucibleEntryRemoval;
   CrucibleReport: CrucibleReport;
   CryptoDeposit: CryptoDeposit;
   CryptoTransaction: CryptoTransaction;
@@ -7628,6 +7703,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;
@@ -7750,6 +7826,7 @@ export type DB = {
   ScanLabelVote: ScanLabelVote;
   ScannerContentSnapshot: ScannerContentSnapshot;
   ScannerLabelReview: ScannerLabelReview;
+  SearchUploadAlert: SearchUploadAlert;
   ServiceDeal: ServiceDeal;
   ServiceDealEvent: ServiceDealEvent;
   ServiceDealFile: ServiceDealFile;

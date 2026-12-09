@@ -3,10 +3,14 @@ import dayjs from '~/shared/utils/dayjs';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
 import type { ImagesQueryParamSchema } from '~/components/Image/image-query-params';
 import { ImageSort } from '~/server/common/enums';
-import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
+import type {
+  ImageSearchUploadSearchInput,
+  SemanticImageSearchInput,
+} from '~/server/schema/semantic-image-search.schema';
 import {
   MAX_SEARCH_MODEL_VERSIONS,
   SEMANTIC_QUERY_MAX_LENGTH,
+  SEMANTIC_STEER_MAX_LENGTH,
 } from '~/server/schema/semantic-image-search.schema';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { QS } from '~/utils/qs';
@@ -204,6 +208,12 @@ export function parseSimilarTo(value: unknown) {
 /** The `?prefer=` tag id ("more like this" steering), when it is one. */
 export const parsePrefer = parseSimilarTo;
 
+/** A `?steer=` / `?steerNot=` text, when it is one the search takes. */
+export function parseSteerText(value: unknown) {
+  const text = first(value as string | string[] | undefined)?.trim();
+  return text && text.length <= SEMANTIC_STEER_MAX_LENGTH ? text : undefined;
+}
+
 /**
  * The feed's filters as a semantic image search: only what the index can apply. A query searches by
  * text; without one, `imageId` searches for images like that one ("more like this").
@@ -216,6 +226,8 @@ export function toSemanticImageSearchInput({
   sort,
   excludeOwn,
   preferTagId,
+  steer,
+  steerNot,
   modelVersionIds,
   now,
 }: {
@@ -223,6 +235,9 @@ export function toSemanticImageSearchInput({
   imageId?: number;
   /** "More like this" steering (behind `moreLikeThisSteer`, decided by the caller). */
   preferTagId?: number;
+  /** "More like this" steered by text (behind `moreLikeThisText`, decided by the caller). */
+  steer?: string;
+  steerNot?: string;
   /** Images made with any of these versions (behind `imageSearchResources`, decided by the caller). */
   modelVersionIds?: number[];
   /** "More like this" without the viewer's own images. */
@@ -237,6 +252,8 @@ export function toSemanticImageSearchInput({
     imageId: query ? undefined : imageId,
     excludeOwn: !query && imageId && excludeOwn ? true : undefined,
     preferTagIds: !query && imageId && preferTagId ? [preferTagId] : undefined,
+    steerText: !query && imageId && steer ? steer : undefined,
+    steerNotText: !query && imageId && steerNot ? steerNot : undefined,
     browsingLevel,
     tagIds: filters.tags?.length ? filters.tags : undefined,
     excludedTagIds: filters.excludedTagIds?.length ? filters.excludedTagIds : undefined,
@@ -252,6 +269,32 @@ export function toSemanticImageSearchInput({
     withMeta: filters.withMeta || undefined,
     limit: 50,
   };
+}
+
+/**
+ * The upload search's input: the feed's filters as `toSemanticImageSearchInput` gives them, around
+ * the dropped image. The upload is the whole query and stays in similarity order, so no text, anchor
+ * image, sort or steering goes with it.
+ */
+export function toSearchUploadSearchInput(
+  upload: { uploadId: string; url: string },
+  args: Pick<
+    Parameters<typeof toSemanticImageSearchInput>[0],
+    'filters' | 'browsingLevel' | 'modelVersionIds' | 'now'
+  >
+): ImageSearchUploadSearchInput {
+  const {
+    query: _query,
+    imageId: _imageId,
+    sort: _sort,
+    excludeOwn: _excludeOwn,
+    preferTagIds: _preferTagIds,
+    steerText: _steerText,
+    steerNotText: _steerNotText,
+    spellcheck: _spellcheck,
+    ...filters
+  } = toSemanticImageSearchInput(args);
+  return { ...filters, uploadId: upload.uploadId, uploadUrl: upload.url };
 }
 
 // The `sortBy` values the retired image search page wrote, by the metric each one ranked on.

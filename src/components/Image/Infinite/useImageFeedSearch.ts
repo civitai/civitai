@@ -9,7 +9,10 @@ import { withPlaceholderData } from '~/hooks/trpcHelpers';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
-import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
+import type {
+  ImageSearchUploadSearchInput,
+  SemanticImageSearchInput,
+} from '~/server/schema/semantic-image-search.schema';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import { useSearchSort } from '~/components/Search/useSearchSort';
@@ -131,4 +134,29 @@ export function useSemanticImageFeed(
     correctedQuery: data?.pages[0]?.correctedQuery,
     serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
   };
+}
+
+// Never sent: the query is off without an input. The upload's id and URL go only to its own procedure.
+const idleUploadInput: ImageSearchUploadSearchInput = {
+  uploadId: '',
+  uploadUrl: '',
+  browsingLevel: 0,
+  limit: 50,
+};
+
+/** The images feed answered by the image dropped to search with (`imageSearchUpload.search`). */
+export function useSearchUploadFeed(input: ImageSearchUploadSearchInput | undefined) {
+  const { data, ...rest } = trpc.imageSearchUpload.search.useInfiniteQuery(
+    input ?? idleUploadInput,
+    {
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+      enabled: !!input,
+      retry: 0,
+      // Each upload is searched once: its results are not kept for a later drop to show.
+      gcTime: 0,
+      trpc: { abortOnUnmount: true },
+    }
+  );
+  const { items } = useFeedImageItems(data?.pages, { isRefetching: rest.isRefetching });
+  return { ...rest, images: items, serverRefusal: pageRefusal(data?.pages[0]) };
 }

@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import React, { useMemo } from 'react';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
+import { songPromptOf } from '~/components/Music/song-prompt';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
@@ -189,13 +190,7 @@ export function SongMeta({
   onSite?: boolean;
 }) {
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
-  // A style comes with written lyrics; a song made from a single prompt has the prompt instead.
-  const [promptLabel, promptText] =
-    typeof meta.musicDescription === 'string'
-      ? ['Style', meta.musicDescription]
-      : typeof meta.prompt === 'string'
-      ? ['Prompt', meta.prompt]
-      : ['Style', undefined];
+  const { label: promptLabel, text: promptText } = songPromptOf(meta);
   const details = [
     {
       label: 'Model',

@@ -56,6 +56,7 @@ const packageJson = JSON.parse(readFileSync(resolve(PACKAGE_DIR, 'package.json')
 // here, and again in the reachability test at the bottom, which reads the map off disk.
 const PACKAGE_EXPORTS = {
   '.': './src/index.ts',
+  './challenge-entry-fee': './src/challenge-entry-fee.db.ts',
   './hot-reads': './src/hot-reads.db.ts',
   './hot-reads-3': './src/hot-reads-3.db.ts',
   './hot-reads-5': './src/hot-reads-5.db.ts',
@@ -77,6 +78,7 @@ const PACKAGE_EXPORTS = {
   './evidence-archive-queue': './src/evidence-archive-queue.db.ts',
   './content-deletion': './src/content-deletion.db.ts',
   './pending-deletes': './src/pending-deletes.db.ts',
+  './model-file-scan': './src/model-file-scan.db.ts',
   './child-safety-case': './src/child-safety-case.db.ts',
   './profile-picture-clear': './src/profile-picture-clear.db.ts',
   './v3-shadow': './src/v3-shadow.db.ts',

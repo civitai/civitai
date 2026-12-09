@@ -68,5 +68,5 @@ export default ModEndpoint(
 
     if (wait) res.status(200).json({ images: imageIds.length });
   },
-  ['GET']
+  ['POST']
 );

@@ -30,7 +30,7 @@ import {
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { removeTags } from '~/utils/string-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { hasPurgeZone } from '~/server/cloudflare/client';
 import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
@@ -385,7 +385,7 @@ async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityDa
       : served === 'own'
       ? publishedVersion.description || model.description || ''
       : '';
-  const { name: title } = servedModelText(model, served, getDisplayName(model.type));
+  const { name: title } = servedModelText(model, served);
 
   return {
     title,

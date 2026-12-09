@@ -9,7 +9,7 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
-import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { ROSTER_SETTING, rosterOptedInSql } from '~/server/events/points/roster-sync';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getUserSettings, patchUserSettings } from '~/server/services/user.service';
@@ -704,7 +704,40 @@ const treeFarmGates = {
   launched: isTreeFarmLaunched,
 };
 
-/** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
+async function openRungs(
+  treesShipped: number,
+  now: Date,
+  launched: () => Promise<boolean>,
+  send: typeof sendLineChanged
+) {
+  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  // Launched means treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment.
+  if (isTreeFarmPreview(now) || !(await launched())) return [];
+  let paced = false;
+  const opened = await openReachedRungs(treesShipped, now, () => (paced = true));
+  // Refresh before the push so the re-read sees the change.
+  if (opened.length || paced) {
+    await refreshRungCache();
+    send(treesShipped, true, []);
+  }
+  return opened;
+}
+
+/**
+ * Opens the rung a ship's count has reached. Reads the cached rungs, so a count short of the next
+ * target costs no query.
+ */
+export async function openRungsIfReached(
+  treesShipped: number,
+  now = new Date(),
+  { launched = isTreeFarmLaunched, send = sendLineChanged } = {}
+) {
+  const rungs = await getRungCosmetics();
+  const next = rungs[nextRungIndex(rungs)];
+  if (!next || next.at === null || treesShipped < next.at) return [];
+  return openRungs(treesShipped, now, launched, send);
+}
+
 export async function refreshTreeFarmBoards(
   now = new Date(),
   gates = treeFarmGates,
@@ -724,17 +757,7 @@ export async function refreshTreeFarmBoards(
   });
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
-  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
-  let paced = false;
-  const opened =
-    !preview && (await gates.launched())
-      ? await openReachedRungs(treesShipped, now, () => (paced = true))
-      : [];
-  // Refresh before the push so the re-read sees the change.
-  if (opened.length || paced) {
-    await refreshRungCache();
-    send(treesShipped, true, []);
-  }
+  const opened = await openRungs(treesShipped, now, gates.launched, send);
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
@@ -802,12 +825,12 @@ export async function getTreeFarmLeaderboard({
       { onDegraded }
     ),
   ]);
-  // Competition rank: equal counts share a rank, the next distinct count skips past them.
+  // Dense rank: equal counts share a rank and the next distinct count takes the next one (1, 2, 2, 3).
   let rank = 0;
   return {
     updatedAt,
     rows: shown.map((entry, index) => {
-      if (index === 0 || entry.score !== shown[index - 1].score) rank = index + 1;
+      if (index === 0 || entry.score !== shown[index - 1].score) rank += 1;
       const userId = Number(entry.value);
       return {
         rank,
@@ -836,7 +859,7 @@ export async function getTreeFarmRoster({
     {
       entries: [] as { score: number; value: string }[],
       total: 0,
-      above: 0,
+      distinctAbove: 0,
       stats: ROSTER_STATS.map(() => [] as (number | null)[]),
       updatedAt: null as Date | null,
     },
@@ -850,13 +873,19 @@ export async function getTreeFarmRoster({
         return {
           entries: [],
           total: 0,
-          above: 0,
+          distinctAbove: 0,
           stats: ROSTER_STATS.map(() => [] as (number | null)[]),
           updatedAt: null,
         };
       const members = entries.map((entry) => entry.value);
       const [above, ...stats] = await Promise.all([
-        entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
+        // Only a later page has players above it; at most ROSTER_CURSOR_MAX of them.
+        cursor > 0 && entries.length
+          ? redis.zRangeWithScores(keys[sort], '+inf', `(${entries[0].score}`, {
+              BY: 'SCORE',
+              REV: true,
+            })
+          : [],
         ...ROSTER_STATS.map((stat) =>
           members.length ? redis.zmScore(keys[stat], members) : Promise.resolve([])
         ),
@@ -864,7 +893,7 @@ export async function getTreeFarmRoster({
       return {
         entries,
         total,
-        above,
+        distinctAbove: new Set(above.map((entry) => entry.score)).size,
         stats,
         updatedAt: goal ? (new Date(goal.updatedAt) as Date | null) : null,
       };
@@ -904,8 +933,8 @@ export async function getTreeFarmRoster({
     ),
   ]);
   const [owned, ornaments, trees] = page.stats;
-  // Competition rank: the first row from the players above it, later ones from their position.
-  let rank = page.above;
+  // Dense rank: the first row from the distinct counts above it, then one more per new count.
+  let rank = page.distinctAbove;
   const next = cursor + page.entries.length;
   return {
     updatedAt: page.updatedAt,
@@ -913,8 +942,7 @@ export async function getTreeFarmRoster({
     nextCursor: next > cursor && next < page.total && next <= ROSTER_CURSOR_MAX ? next : null,
     items: page.entries
       .map((entry, index) => {
-        if (index === 0) rank = page.above + 1;
-        else if (entry.score !== page.entries[index - 1].score) rank = cursor + index + 1;
+        if (index === 0 || entry.score !== page.entries[index - 1].score) rank += 1;
         const userId = Number(entry.value);
         return {
           rank,

@@ -18,6 +18,7 @@ import { reverseSearchIndexMap } from '~/components/Search/search.types';
 import type { ToolSearchIndexRecord } from '~/server/search-index/tools.search-index';
 import type { ComicSearchIndexRecord } from '~/server/search-index/comics.search-index';
 import type { SongSearchHit } from '~/server/services/song-search.service';
+import type { Model3DSearchRecord } from '~/components/Search/semanticModel3DSearchClient';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 
@@ -123,6 +124,11 @@ function songsTransform(items: Hit<SongSearchHit>[]) {
   return items;
 }
 
+type Model3DTransformed = ReturnType<typeof model3dTransform>;
+function model3dTransform(items: Hit<Model3DSearchRecord>[]) {
+  return items;
+}
+
 type IndexName = keyof SearchIndexDataMap;
 export type SearchIndexDataMap = {
   models: ModelsTransformed;
@@ -134,6 +140,7 @@ export type SearchIndexDataMap = {
   tools: ToolsTransformed;
   comics: ComicsTransformed;
   songs: SongsTransformed;
+  model3d: Model3DTransformed;
 };
 // type IndexName = keyof typeof searchIndexTransformMap;
 // export type SearchIndexDataTransformType<T extends IndexName> = ReturnType<
@@ -149,6 +156,7 @@ const searchIndexTransformMap = {
   tools: toolsTransform,
   comics: comicsTransform,
   songs: songsTransform,
+  model3d: model3dTransform,
 };
 // #endregion
 

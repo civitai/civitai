@@ -30,9 +30,6 @@ export function owedScoreTierSql(user: string, milestone: string) {
     )`;
 }
 
-/** `timestamp(3)` columns hold UTC wall time, so compare against a zoneless UTC literal. */
-export const toUtcTimestamp = (date: Date) => date.toISOString().replace('T', ' ').replace('Z', '');
-
 /**
  * SQL predicate on a "User" row (aliased `alias`) whose milestones may be celebrated in public. That
  * is stricter than the grant filter: muted, leaderboard-excluded, metric-suppressed and accounts with

@@ -24,6 +24,8 @@ import type * as NotificationsModule from '~/utils/notifications';
  */
 
 const mocks = vi.hoisted(() => ({
+  /** `appListings.getReleaseNotesForReview` (the "What's new" card); none by default. */
+  releaseNotes: undefined as unknown,
   // Client feature flags returned by the mocked provider (gate tests vary this).
   flags: { appBlocks: true, appBlocksAgenticReview: true } as Record<string, boolean>,
   // Report row returned by getAgentReview (null = no report yet → Run button).
@@ -144,6 +146,11 @@ vi.mock('~/utils/trpc', () => {
   };
   return {
     trpc: {
+      // The "What's new" card on the first view.
+      appListings: {
+        getReleaseNotesForReview: { useQuery: () => ({ data: mocks.releaseNotes }) },
+        updateReleaseNotes: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
+      },
       useUtils: () => utils,
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
@@ -384,7 +391,7 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
     expect(page.getByText('Agentic code review').elements()).toHaveLength(0);
   });
 
-  test('does NOT render for a non-pending (approved) selection even with the flag on', async () => {
+  test('🔴 DOES render for an approved selection, so a moderator can re-run the review', async () => {
     renderWithProviders(
       <OnsiteReviewModal
         selection={{ request: ONSITE_APPROVED, mode: 'approved' }}
@@ -392,6 +399,23 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
       />
     );
     await expect.element(page.getByText('looks good')).toBeInTheDocument();
+    await expect.element(page.getByText('Agentic code review')).toBeInTheDocument();
+    await expect
+      .element(page.getByRole('button', { name: 'Run agentic review' }))
+      .toBeInTheDocument();
+  });
+
+  test('does NOT render for a rejected selection', async () => {
+    renderWithProviders(
+      <OnsiteReviewModal
+        selection={{
+          request: { ...ONSITE_APPROVED, rejectionReason: 'missing privacy policy' },
+          mode: 'rejected',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByText('missing privacy policy')).toBeInTheDocument();
     expect(page.getByText('Agentic code review').elements()).toHaveLength(0);
   });
 
@@ -508,6 +532,47 @@ describe('AgentReviewPanel — lifecycle states', () => {
     );
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
     await expect.element(page.getByText('Hardcoded secret')).toBeInTheDocument();
+  });
+
+  // The release-notes section: Civitai's own check of the version's notes against its diff,
+  // stored with the report (`runReleaseNotesCheck`) and rendered in its own block.
+  test("🔴 complete: renders the RELEASE NOTES section's findings, labelled, apart from the runner's tabs", async () => {
+    mocks.agentReport = {
+      ...FULL_REPORT,
+      releaseNotesCheck: {
+        status: 'complete',
+        checked: { developer: 'Adds offline mode.', generated: null },
+        findings: [
+          {
+            notes: 'developer',
+            problem: 'unsupported',
+            claim: 'Adds offline mode',
+            detail: 'No caching code changed.',
+          },
+        ],
+        summary: 'One claim is not in the diff.',
+      },
+    };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    const block = page.getByTestId('apps-agent-release-notes-check');
+    await expect.element(block).toBeInTheDocument();
+    await expect.element(block.getByText('Release notes', { exact: true })).toBeInTheDocument();
+    await expect.element(block.getByText('1 to check')).toBeInTheDocument();
+    const finding = page.getByTestId('apps-agent-release-notes-finding');
+    expect(finding.element().textContent).toBe(
+      "Not in the diff (developer's notes): Adds offline mode — No caching code changed."
+    );
+  });
+
+  test('complete without a release-notes check: no release-notes section', async () => {
+    mocks.agentReport = FULL_REPORT;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
+    expect(page.getByTestId('apps-agent-release-notes-check').elements()).toHaveLength(0);
   });
 
   test('cost-capped: renders the report with the cost-capped marker', async () => {

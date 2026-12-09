@@ -5,10 +5,8 @@ import { pgDbRead } from '~/server/db/pgDb';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
 import { isCreatorJourneyOnFor } from '~/server/services/creator-journey-flag.service';
-import {
-  milestoneShowableUserSql,
-  toUtcTimestamp,
-} from '~/server/services/creator-milestone-exclusions';
+import { toUtcTimestamp } from '@civitai/db/kysely';
+import { milestoneShowableUserSql } from '~/server/services/creator-milestone-exclusions';
 import { achievedAtIsObserved } from '~/server/services/creator-milestone-grant.service';
 import type { ActivityMeasure } from '~/server/services/creator-milestone-registry';
 import {

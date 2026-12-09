@@ -44,7 +44,7 @@ import {
   setPartnerDisclosure,
 } from '~/server/services/generation/generation.service';
 import { generatorMessageSchema } from '~/shared/generation/messages';
-import { clearOrchestratorForGateChange } from '~/server/services/orchestrator/models';
+import { updateOrchestratorForGateChange } from '~/server/services/orchestrator/models';
 import { moderatorProcedure, protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { edgeCacheIt, purgeOnSuccess, rateLimit } from '~/server/middleware.trpc';
 import { resolveWildcardPackForUser } from '~/server/services/wildcard-pack.service';
@@ -146,11 +146,13 @@ export const generationRouter = router({
       })
     ),
   getGateRules: moderatorProcedure.query(() => getGateRules()),
-  // Each change clears the orchestrator's cached answers for what the rule covered before and after.
   saveGateRule: moderatorProcedure.input(gateRuleSchema).mutation(async ({ input }) => {
     const before = await storedGateRule(input.id);
     const saved = await saveGateRule(input);
-    const orchestrator = await clearOrchestratorForGateChange([before, saved]);
+    const orchestrator = await updateOrchestratorForGateChange(
+      [before, saved],
+      await getGateRuleState()
+    );
     return { ...saved, orchestrator };
   }),
   deleteGateRule: moderatorProcedure
@@ -158,7 +160,9 @@ export const generationRouter = router({
     .mutation(async ({ input }) => {
       const before = await storedGateRule(input.id);
       await deleteGateRule(input.id);
-      return { orchestrator: await clearOrchestratorForGateChange([before]) };
+      return {
+        orchestrator: await updateOrchestratorForGateChange([before], await getGateRuleState()),
+      };
     }),
   getGeneratorMessages: moderatorProcedure.query(() => getGeneratorMessages()),
   saveGeneratorMessage: moderatorProcedure

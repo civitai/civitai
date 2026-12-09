@@ -42,6 +42,7 @@ vi.mock('~/server/utils/browsing-level', async (importOriginal) => {
     modelFaceReader: (request: Parameters<typeof actual.modelFaceReader>[0]) => ({
       ...actual.modelFaceReader(request),
       showSfwFace: showsSfwFace(getRequestBrowsingLevel(request)),
+      browsingLevel: getRequestBrowsingLevel(request),
     }),
   };
 });
@@ -112,6 +113,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
       site: 'com',
       showSfwFace: true,
+      browsingLevel: sfwBrowsingLevelsFlag,
     });
   });
 
@@ -121,6 +123,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
       site: 'red',
       showSfwFace: true,
+      browsingLevel: sfwBrowsingLevelsFlag,
     });
   });
 
@@ -132,6 +135,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
     expect(populateNotificationDetails).toHaveBeenCalledWith(expect.any(Array), {
       site: 'com',
       showSfwFace: false,
+      browsingLevel: allBrowsingLevelsFlag,
     });
   });
 });

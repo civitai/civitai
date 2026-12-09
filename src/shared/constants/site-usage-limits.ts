@@ -221,6 +221,18 @@ export const siteUsageLimitDefs = [
     ...listed('image:requestMinorReview'),
   },
   {
+    // Past the free ones, each request costs the appeal fee and still puts an image in front of a
+    // moderator: this bounds the queue the price alone does not. Counted by the request service
+    // from the paid request rows, under the owner's lock.
+    id: 'images.minor-review-paid-requests',
+    area: 'images',
+    kind: 'abuse',
+    countedBy: 'owner',
+    label: 'Paid minor flag review requests per day',
+    window: rolling(DAY),
+    base: 20,
+  },
+  {
     // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
     id: 'models.gallery-hidden-users',
     area: 'models',
@@ -682,6 +694,16 @@ export const siteUsageLimitDefs = [
     window: rolling(60),
     base: 30,
     ...listed('featurePages:comments'),
+  },
+  {
+    id: 'feedback.feature-comment-list-reads',
+    area: 'feedback',
+    kind: 'abuse',
+    label: 'Feature page comment list reads per minute',
+    window: rolling(60),
+    // A feature page reads its feature and every request it draws at once.
+    base: 120,
+    ...listed('featurePages:comments:list'),
   },
   {
     id: 'reports.feature-requests',

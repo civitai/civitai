@@ -15,6 +15,7 @@ import {
 } from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import { REPLACE_DURING_APPROVE_CODE } from '~/shared/utils/publish-request-replaced';
+import { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 import {
   unjustifiedSensitiveScopes,
   type SensitiveScopeManifestInput,
@@ -47,6 +48,8 @@ export interface SubmitManifest {
 export interface PreparedSubmit {
   bundle: Blob;
   manifest: SubmitManifest;
+  /** What the user typed in the card's optional "What's new" box; kept across a retry. */
+  changelog?: string;
 }
 
 export interface SubmitReceipt {
@@ -272,6 +275,28 @@ function refusalMessage(status: number, message: string | null): string {
   return SUBMIT_UNREACHABLE;
 }
 
+/**
+ * The optional "What's new" box: shown on the app's store page once the version is approved. It
+ * writes into `prepared`, so the text survives the card re-rendering after a refused press.
+ */
+function changelogBox(prepared: PreparedSubmit): HTMLLabelElement {
+  const label = document.createElement('label');
+  label.style.cssText = 'display:block;margin-top:8px';
+  label.append(line("What's new in this version (optional, shown on your app's page)"));
+  const box = document.createElement('textarea');
+  box.rows = 3;
+  box.maxLength = OFFSITE_CHANGELOG_MAX;
+  box.value = prepared.changelog ?? '';
+  box.style.cssText =
+    'display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:6px;border-radius:6px;border:1px solid var(--civitai-color-border, #8884);font:inherit;background:transparent;color:inherit';
+  box.setAttribute('data-testid', 'app-assistant-submit-changelog');
+  box.addEventListener('input', () => {
+    prepared.changelog = box.value;
+  });
+  label.append(box);
+  return label;
+}
+
 /** Sends `prepared` to the review queue as the signed-in user. */
 export async function sendForReview(
   prepared: PreparedSubmit,
@@ -283,7 +308,10 @@ export async function sendForReview(
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ bundleBase64: await base64Of(prepared.bundle) }),
+      body: JSON.stringify({
+        bundleBase64: await base64Of(prepared.bundle),
+        ...(prepared.changelog?.trim() ? { changelog: prepared.changelog.trim() } : {}),
+      }),
     });
   } catch {
     throw new SubmitError(SUBMIT_UNREACHABLE, 0);
@@ -524,7 +552,15 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
     const note = line('A moderator reviews it before it goes live.');
     const replaces = card.replaces ? [line(replacesLine(card.replaces))] : [];
     replaces[0]?.setAttribute('data-testid', 'app-assistant-submit-replaces');
-    show(card, what, ...replaces, note, ...(error ? [line(error, 'alert')] : []), button);
+    show(
+      card,
+      what,
+      ...replaces,
+      note,
+      changelogBox(prepared),
+      ...(error ? [line(error, 'alert')] : []),
+      button
+    );
   };
 
   const press = async (card: Card, prepared: PreparedSubmit, button: HTMLButtonElement) => {
