@@ -315,6 +315,33 @@ describe('a stale index cannot surface a hidden image', () => {
   });
 });
 
+describe("the Similar tab's cache metric", () => {
+  it("counts the request's candidate blocks under the source it names", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const count = async (source: string) => {
+      const { values } = await semanticSearchCandidateCache().get();
+      return values
+        .filter((v) => v.labels.index === 'images' && v.labels.source === source)
+        .reduce((sum, v) => sum + v.value, 0);
+    };
+    const before = { similar: await count('similar-tab'), other: await count('other') };
+    h.fakeGetAllImages = visibleOnly(new Set([101, 102]));
+    const { source } = rankedSource([101, 102]);
+
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ source: 'similar-tab' }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(await count('similar-tab')).toBe(before.similar + 1);
+    expect(await count('other')).toBe(before.other);
+  });
+});
+
 describe('the CSAM-flag rule', () => {
   const FLAGGED_IMAGE = 202;
   const FLAGGED_IMAGE_2 = 204;
