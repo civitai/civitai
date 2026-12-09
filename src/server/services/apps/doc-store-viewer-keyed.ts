@@ -9,6 +9,10 @@
 // as 26 characters of lowercase RFC 4648 base32 without padding. The key is `d` (`viewer`) or
 // `<parent>:<d>` (`parent+viewer`): at most 96 + 1 + 26 = 123 characters, inside the store's key
 // grammar. The parent grammar has no `:`, so `keyPrefix=<parent>:` lists exactly one parent's.
+// Under `author` the tuple leaves the collection out (and the parent is ""), so `d` is the
+// viewer's namespace across all of the app's `author` collections, and the key is `<d>:<key>` for a
+// key the client names: `keyPrefix=<d>:` lists one author's documents, and a reader who holds a key
+// knows its author's namespace. Only that author's `@me` writes ever land under it.
 // Keyed, not a plain hash: user ids are small integers, so an unkeyed hash of one is reversed by
 // hashing every id. What the secret protects is unlinkability only: authorization never depends
 // on it (the viewer comes from the verified token, and raw-key writes here are refused).
@@ -34,7 +38,18 @@ export type ViewerKeyedRefusal =
   | 'parent_required'
   | 'parent_not_allowed'
   | 'invalid_parent'
-  | 'not_viewer_keyed';
+  | 'not_viewer_keyed'
+  | 'key_required'
+  | 'invalid_key';
+
+/** The longest key a client may name under `author`: the store's 128 less `<26-char ns>:`. */
+export const AUTHOR_KEY_MAX = 101;
+const AUTHOR_KEY_RE = new RegExp(`^[A-Za-z0-9._:-]{1,${AUTHOR_KEY_MAX}}$`);
+
+/** Whether `key` may follow an author's namespace: the store's key grammar, within its length. */
+function isAuthorKeySuffix(key: string): boolean {
+  return AUTHOR_KEY_RE.test(key) && !/^\.+$/.test(key);
+}
 
 const refuse = (reason: ViewerKeyedRefusal, message: string, collection: string) =>
   new DocStoreError('invalid_request', message, { reason, collection });
@@ -44,7 +59,7 @@ export type ViewerKeyTuple = {
   ns: string;
   collection: string;
   mode: AppStorageKeyedBy;
-  /** The parent key under `parent+viewer`; null under `viewer`. */
+  /** The parent key under `parent+viewer`, the client's key under `author`; null under `viewer`. */
   parent: string | null;
   viewerUid: number;
 };
@@ -65,10 +80,15 @@ function lengthPrefixed(fields: readonly string[]): Buffer {
 export function deriveViewerKey(secret: string, t: ViewerKeyTuple): string {
   const mac = createHmac('sha256', secret)
     .update(
-      lengthPrefixed([t.appId, t.ns, t.collection, t.mode, t.parent ?? '', String(t.viewerUid)])
+      lengthPrefixed(
+        t.mode === 'author'
+          ? [t.appId, t.ns, '', t.mode, '', String(t.viewerUid)]
+          : [t.appId, t.ns, t.collection, t.mode, t.parent ?? '', String(t.viewerUid)]
+      )
     )
     .digest();
   const d = base32Encode(mac.subarray(0, 16));
+  if (t.mode === 'author') return `${d}:${t.parent}`;
   return t.mode === 'parent+viewer' ? `${t.parent}:${d}` : d;
 }
 
@@ -143,6 +163,22 @@ export async function viewerKeyedDocKey(args: {
       `collection ${coll.name} is keyed by viewer only: use /${coll.name}/${VIEWER_KEYED_SEGMENT}`,
       coll.name
     );
+  }
+  if (mode === 'author') {
+    if (parent === null) {
+      throw refuse(
+        'key_required',
+        `collection ${coll.name} is keyed by author: use /${coll.name}/${VIEWER_KEYED_SEGMENT}/:key`,
+        coll.name
+      );
+    }
+    if (!isAuthorKeySuffix(parent)) {
+      throw refuse(
+        'invalid_key',
+        `key must be 1–${AUTHOR_KEY_MAX} characters of [A-Za-z0-9._:-], not only dots`,
+        coll.name
+      );
+    }
   }
   if (mode === 'parent+viewer') {
     if (parent === null) {

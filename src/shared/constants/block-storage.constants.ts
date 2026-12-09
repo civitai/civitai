@@ -129,11 +129,13 @@ export type AppStorageWritePolicy = (typeof APP_STORAGE_WRITE_POLICIES)[number];
 /**
  * `keyedBy` on a shared `write: "own"` collection: the server derives each document's key from
  * the verified viewer (`viewer`: at most one document per viewer), or from a parent key the
- * client names plus the viewer (`parent+viewer`: at most one per viewer per parent). The key is
- * never taken from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
+ * client names plus the viewer (`parent+viewer`: at most one per viewer per parent), or from the
+ * viewer's app-wide namespace plus a key the client names (`author`: any number per viewer, at
+ * `<ns>:<key>`, so no viewer can write under another's namespace). The key is never taken whole
+ * from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
  * "Viewer-keyed documents"). Immutable once approved (`checkStorageMigrations`).
  */
-export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer'] as const;
+export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer', 'author'] as const;
 export type AppStorageKeyedBy = (typeof APP_STORAGE_KEYED_BY)[number];
 
 /** `ttlSeconds` bounds: one minute to 365 days. */
@@ -1366,6 +1368,12 @@ function parseCollection(
     } else if (raw.counters !== undefined || raw.marks !== undefined) {
       errors.push(
         `${at}.keyedBy cannot be combined with counters or marks — each viewer's document is itself their vote or entry`
+      );
+    } else if (raw.keyedBy === 'author' && !showAuthor) {
+      // The namespace in every key groups one author's documents, so it may only be served where
+      // the author is shown anyway.
+      errors.push(
+        `${at}.keyedBy "author" needs showAuthor: true — every key names its author's namespace`
       );
     } else if (!features.viewerKeyedDocs) {
       errors.push(notYet(`${at}.keyedBy`, 'viewer-keyed documents', 'remove keyedBy for now'));

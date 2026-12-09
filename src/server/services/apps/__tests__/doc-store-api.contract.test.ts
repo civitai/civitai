@@ -5502,6 +5502,8 @@ const VK_MANIFEST = {
     collections: {
       votes: { visibility: 'shared', write: 'own', keyedBy: 'parent+viewer' },
       likes: { visibility: 'shared', write: 'own', keyedBy: 'viewer' },
+      clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+      takes: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
       records: { visibility: 'shared', write: 'own' },
       drafts: { visibility: 'private' },
       plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
@@ -5573,6 +5575,8 @@ describe('viewer-keyed documents', () => {
     h.vkOpen = new Map([
       ['votes', true],
       ['likes', true],
+      ['clips', true],
+      ['takes', true],
     ]);
     h.isFlipt.mockClear();
     const m = await import('~/server/services/apps/shared-data-moderation');
@@ -5701,6 +5705,82 @@ describe('viewer-keyed documents', () => {
       await vkRefused(vkGetMine(t1, 'votes'), 400, 'invalid_request', 'parent_required');
       await vkRefused(vkGetMine(t1, 'likes', VK_P1), 400, 'invalid_request', 'parent_not_allowed');
       await vkRefused(vkGetMine(t1, 'records'), 400, 'invalid_request', 'not_viewer_keyed');
+    });
+  });
+
+  describe('author: any number of documents under the viewer’s own namespace', () => {
+    const ns = (key: string) => key.slice(0, 26);
+
+    it('🔴 a viewer writes only under their own namespace; anyone reads by the full key', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'slot:1', { v: 'a' }))).body as VkDoc;
+      expect(ns(a.key)).toMatch(VK_DIGEST);
+      expect(a.key).toBe(`${ns(a.key)}:slot:1`);
+
+      // Viewer 2 naming the same key lands under viewer 2's namespace, never viewer 1's.
+      const b = (await vkOk(vkPutMine(t2, 'clips', 'slot:1', { v: 'b' }))).body as VkDoc;
+      expect(b.key).toBe(`${ns(b.key)}:slot:1`);
+      expect(ns(b.key)).not.toBe(ns(a.key));
+
+      // A write at viewer 1's full key is refused outright, create too: no squatting.
+      await vkRefused(
+        vkCall(t2, 'PUT', ['clips', `${ns(a.key)}:slot:2`], { body: { data: { v: 'squat' } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(
+        vkCall(t2, 'POST', ['clips'], { body: { data: { v: 'squat' } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+
+      // Viewer 2 (and anyone) reads viewer 1's document by its full key, and lists by namespace.
+      expect(((await vkOk(vkCall(t2, 'GET', ['clips', a.key]))).body as VkDoc).data).toEqual({
+        v: 'a',
+      });
+      const listed = (
+        await vkOk(vkCall(t2, 'GET', ['clips'], { query: { keyPrefix: `${ns(a.key)}:` } }))
+      ).body as { items: VkDoc[] };
+      expect(listed.items.map((d) => d.key)).toEqual([a.key]);
+
+      expect(await vkRows(A, 'clips')).toEqual(
+        [
+          { key: a.key, data: { v: 'a' }, version: 1, author_uid: VK_V1 },
+          { key: b.key, data: { v: 'b' }, version: 1, author_uid: VK_V2 },
+        ].sort((x, y) => (x.key < y.key ? -1 : 1))
+      );
+    });
+
+    it('one namespace per viewer across the app’s author collections; many keys each', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      const c1 = (await vkOk(vkPutMine(t1, 'clips', 'one', { v: 1 }))).body as VkDoc;
+      const c2 = (await vkOk(vkPutMine(t1, 'clips', 'two', { v: 2 }))).body as VkDoc;
+      const t = (await vkOk(vkPutMine(t1, 'takes', 'one', { v: 3 }))).body as VkDoc;
+      expect(new Set([ns(c1.key), ns(c2.key), ns(t.key)]).size).toBe(1);
+      expect(c1.key).not.toBe(c2.key);
+      expect(JSON.stringify([c1, c2, t])).not.toContain(String(VK_V1));
+    });
+
+    it('an author collection needs a key in the grammar', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkRefused(
+        vkPutMine(t1, 'clips', undefined, { v: 1 }),
+        400,
+        'invalid_request',
+        'key_required'
+      );
+      await vkRefused(
+        vkPutMine(t1, 'clips', 'k'.repeat(102), { v: 1 }),
+        400,
+        'invalid_request',
+        'invalid_key'
+      );
+      await vkOk(vkPutMine(t1, 'clips', 'k'.repeat(101), { v: 1 }));
     });
   });
 
