@@ -199,6 +199,16 @@ export const treesShippedSql = (preview: boolean) => Prisma.sql`
   WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
 `;
 
+/** The goal's ETA reads the pace over this many trailing hours. */
+export const GOAL_ETA_PACE_HOURS = 3;
+const HOUR_MS = 60 * 60 * 1000;
+
+export const recentShipsSql = (preview: boolean, since: Date) => Prisma.sql`
+  SELECT count(*)::int AS recent FROM "EventTree" t
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
+    AND t."shippedAt" >= ${since}
+`;
+
 /**
  * Per player since the start (in the preview, all of it): approved ornaments on this event's trees
  * (failed trees and kept-off placements excluded), and distinct counted shipped trees carrying at
@@ -267,15 +277,22 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   GROUP BY uc."userId"
 `;
 
-async function readCounts(preview: boolean) {
+async function readCounts(preview: boolean, now: Date) {
   // Replica lag is fine for a rebuilt board.
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
       const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql(preview));
+      // Outside the preview only ships since the start count, so the window is no longer than that.
+      const hours = preview
+        ? GOAL_ETA_PACE_HOURS
+        : Math.min(GOAL_ETA_PACE_HOURS, (now.getTime() - START.getTime()) / HOUR_MS);
+      const since = new Date(now.getTime() - hours * HOUR_MS);
+      const [recent] = await tx.$queryRaw<{ recent: number }[]>(recentShipsSql(preview, since));
       const keptOff = await keptOffOrnamentIds(tx);
       const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(keptOff, preview));
-      return { treesShipped: goal?.shipped ?? 0, rows };
+      const pace = { trees: recent?.recent ?? 0, hours };
+      return { treesShipped: goal?.shipped ?? 0, pace, rows };
     },
     { timeout: 60_000 }
   );
@@ -308,7 +325,13 @@ async function writeBoard(key: string, members: { score: number; value: string }
 }
 
 /** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
-async function writeBoards(rows: BoardRow[], treesShipped: number, preview: boolean) {
+async function writeBoards(
+  rows: BoardRow[],
+  treesShipped: number,
+  pace: GoalPace,
+  preview: boolean,
+  now: Date
+) {
   const keys = boardKeys();
   const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
@@ -321,9 +344,13 @@ async function writeBoards(rows: BoardRow[], treesShipped: number, preview: bool
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
-  await redis.set(keys.goal, JSON.stringify({ treesShipped, updatedAt: new Date(), preview }), {
-    EX: BOARD_TTL_S,
-  });
+  const record: GoalRecord = {
+    treesShipped,
+    pace,
+    updatedAt: now.toISOString(),
+    preview,
+  };
+  await redis.set(keys.goal, JSON.stringify(record), { EX: BOARD_TTL_S });
 }
 
 /**
@@ -331,10 +358,20 @@ async function writeBoards(rows: BoardRow[], treesShipped: number, preview: bool
  * a run the preview wrote: until the job's first run after the start, every board still holds
  * tester play, so the boards, roster, ranks and goal read as not yet written.
  */
+type GoalPace = { trees: number; hours: number };
+
+type GoalRecord = {
+  treesShipped: number;
+  /** Ships in the `hours` before the run; absent on a record from before it existed. */
+  pace?: GoalPace;
+  updatedAt: string;
+  preview?: boolean;
+};
+
 async function readGoalRecord(now = new Date()) {
   const raw = await redis.get(boardKeys().goal);
   if (!raw) return null;
-  const goal = JSON.parse(raw) as { treesShipped: number; updatedAt: string; preview?: boolean };
+  const goal = JSON.parse(raw) as GoalRecord;
   return { ...goal, stale: !!goal.preview && !isTreeFarmPreview(now) };
 }
 
@@ -750,8 +787,8 @@ export async function refreshTreeFarmBoards(
 
   const started = Date.now();
   const preview = isTreeFarmPreview(now);
-  const { treesShipped, rows } = await readCounts(preview);
-  await writeBoards(rows, treesShipped, preview);
+  const { treesShipped, pace, rows } = await readCounts(preview, now);
+  await writeBoards(rows, treesShipped, pace, preview, now);
   const owned = await readOwnedRows().catch((e) => {
     logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
     return null;
@@ -1127,15 +1164,16 @@ export async function getMyTreeFarmRanks(userId: number) {
 }
 
 export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
-  const treesShipped = await readOrEmpty<number | null>(
+  const record = await readOrEmpty<GoalRecord | null>(
     'tree-farm-goal-read',
     null,
     async () => {
       const goal = await readGoalRecord();
-      return goal && !goal.stale ? goal.treesShipped : null;
+      return goal && !goal.stale ? goal : null;
     },
     { onDegraded }
   );
+  const treesShipped = record?.treesShipped ?? null;
   if (treesShipped == null) onDegraded?.();
 
   const all = await getRungCosmetics();
@@ -1144,6 +1182,11 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
+    /** Ships over the trailing window, as of the board run that counted them. */
+    pace:
+      record?.pace && record.pace.hours > 0
+        ? { ...record.pace, asOf: new Date(record.updatedAt) }
+        : null,
     /** Later rungs: no target or art, so the cosmetic id (in claimUrl) stays hidden too. */
     lockedMilestones: all.slice(rungs.length).map(({ rung, cosmetic }) => ({
       id: rung.id,
