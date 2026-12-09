@@ -6,6 +6,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ContentCredentialsResult } from '~/server/services/content-credentials.service';
 import type { WatermarkCheckStatus } from '~/server/services/is-this-ai-watermark.service';
+import { isThisAiFootnote } from '~/utils/is-this-ai-copy';
 import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
 import { trpc } from '~/utils/trpc';
 
@@ -219,9 +220,10 @@ export default function IsThisAiPage() {
             />
           )}
           <Text size="sm" c="dimmed">
-            {markEnabled
-              ? 'To check for our watermark, we upload your file to our generation storage, where it is kept for at least 30 days.'
-              : "No credentials doesn't mean an image isn't AI: most sites remove them when they resize or re-save a file. We're adding an invisible watermark to everything made on Civitai that survives this, and this page will check for it once it's live."}
+            {isThisAiFootnote({
+              signedIn: !!currentUser,
+              watermarkFlag: !!features.isThisAiWatermark,
+            })}
           </Text>
         </Stack>
       </Container>

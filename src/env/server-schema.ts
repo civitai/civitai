@@ -441,6 +441,15 @@ export const serverSchema = z
     // per-id populate locks within seconds. Keep it above CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS and
     // the server-side lookup cap. .int().positive() for the same reason as that timeout.
     CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+    // A WRITE login on the same server as CLICKHOUSE_METRICS_* (whose login is read-only), for the
+    // best-effort dual writes behind the `metrics-secondary-dual-write` flag
+    // (`~/server/clickhouse/metrics-writer-client`). Same shape as CLICKHOUSE_METRICS_*, plus the
+    // database every insert is qualified with (the login has no default database). Optional
+    // everywhere: unless all four are set no writer is built and the flag has no effect.
+    CLICKHOUSE_METRICS_WRITER_HOST: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_USERNAME: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_PASSWORD: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_DATABASE: z.string().optional(),
     // Dedicated downloads replica (`~/server/clickhouse/downloads-client`); unset HOST or USERNAME: no client.
     CLICKHOUSE_DOWNLOADS_HOST: z.string().optional(),
     CLICKHOUSE_DOWNLOADS_USERNAME: z.string().optional(),

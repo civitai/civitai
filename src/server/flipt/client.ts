@@ -634,6 +634,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
+  // On, with the CLICKHOUSE_METRICS_WRITER_* env all set: dual-write to the secondary metrics
+  // ClickHouse (~/server/services/metrics-secondary-dual-write). Off, unknown or unreachable:
+  // primary only. Kill: disable.
+  METRICS_SECONDARY_DUAL_WRITE = 'metrics-secondary-dual-write',
   // Arms the nightly Hot rank snapshot into ClickHouse. A missing key reads as off; add the key ON
   // only after the snapshot tables exist.
   MODEL_HOT_RANK_SNAPSHOT = 'model-hot-rank-snapshot',
@@ -681,6 +685,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `shadow` | `enforce`; any other answer, a missing flag or an error included, is off.
   // The App Block review boot check; read by review-boot-check.service.ts.
   APP_BLOCKS_REVIEW_BOOT_CHECK = 'app-blocks-review-boot-check',
+  // App release notes (`app-release-notes.service.ts`). On: a submit generates "What's new" notes from the version's diff in the background, the agent
+  // review checks the notes against the diff, and the store page shows approved versions' notes.
+  // Global boolean, no entity. DEFAULT-OFF: off, absent or Flipt unreachable, nothing generates,
+  // nothing is checked and the store shows no notes; typed notes are still accepted and stored.
+  // Needs migration `20280110120000_app_release_notes` applied first.
+  APP_RELEASE_NOTES = 'app-release-notes',
   // Serves the public `placement.getSpace` read with its per-level space rows from a Redis cache,
   // filled from the primary on a miss. The target (owner, post, media type) is not cached: it is
   // read from the primary, uncached, as on the flag-off path. DEFAULT-OFF:

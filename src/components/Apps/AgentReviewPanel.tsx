@@ -10,6 +10,7 @@ import {
 import { ReportTabs } from '~/components/Apps/ReportTabs';
 import { AgentReviewChat } from '~/components/Apps/AgentReviewChat';
 import { CivitaiChecksBlock } from '~/components/Apps/CivitaiChecksBlock';
+import { ReleaseNotesCheckBlock } from '~/components/Apps/ReleaseNotesCheckBlock';
 import {
   AgentReviewModelInput,
   AgentReviewReportPicker,
@@ -369,6 +370,7 @@ export function AgentReviewPanel({
         decision-support only.
       </Text>
       {report?.civitaiChecks && <CivitaiChecksBlock view={report.civitaiChecks} />}
+      {report?.releaseNotesCheck && <ReleaseNotesCheckBlock view={report.releaseNotesCheck} />}
       {runs.length > 1 && (
         <AgentReviewReportPicker
           runs={runs}

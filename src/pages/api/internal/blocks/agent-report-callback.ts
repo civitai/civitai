@@ -250,46 +250,91 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   res.status(200).json({ ok: true, applied: true });
 
-  // On-site only: the impersonation check reads an AppBlockPublishRequest, which a connect
-  // listing request is not.
-  if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
+  const publishRequestId = body.publishRequestId;
+  const onsite = agentReviewLaneFor(publishRequestId) !== 'connect';
 
-  // A request already decided (a moderator re-run after approval) has no later decision to tear
-  // its agent down, so the report landing is the last chance to. Skipped while a newer run is
-  // `running`: the teardown is request-scoped. A failure here must not skip the check below.
-  try {
-    const { dbRead, dbWrite } = await import('~/server/db/client');
-    const request = await dbRead.appBlockPublishRequest.findUnique({
-      where: { id: body.publishRequestId },
-      select: { status: true },
-    });
-    if (request && request.status !== 'pending') {
-      // primary: a run started moments ago must be seen, or the teardown takes it down too.
-      const newerRun = await dbWrite.appReviewAgentReport.findFirst({
-        where: { publishRequestId: body.publishRequestId, status: 'running' },
-        select: { id: true },
+  // On-site only, like the impersonation check below (a connect listing request is not an
+  // AppBlockPublishRequest).
+  if (onsite) {
+    // A request already decided (a moderator re-run after approval) has no later decision to tear
+    // its agent down, so the report landing is the last chance to. Skipped while a newer run is
+    // `running`: the teardown is request-scoped. A failure here must not skip the checks below.
+    try {
+      const { dbRead, dbWrite } = await import('~/server/db/client');
+      const request = await dbRead.appBlockPublishRequest.findUnique({
+        where: { id: publishRequestId },
+        select: { status: true },
       });
-      if (!newerRun) {
-        const { teardownAgentReviewForRequest } = await import(
-          '~/server/services/blocks/publish-request.service'
-        );
-        await teardownAgentReviewForRequest(body.publishRequestId);
+      if (request && request.status !== 'pending') {
+        // primary: a run started moments ago must be seen, or the teardown takes it down too.
+        const newerRun = await dbWrite.appReviewAgentReport.findFirst({
+          where: { publishRequestId, status: 'running' },
+          select: { id: true },
+        });
+        if (!newerRun) {
+          const { teardownAgentReviewForRequest } = await import(
+            '~/server/services/blocks/publish-request.service'
+          );
+          await teardownAgentReviewForRequest(publishRequestId);
+        }
       }
+    } catch (err) {
+      logToAxiom({
+        name: 'agent-report-teardown-failed',
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+        payload: { publishRequestId },
+      });
     }
-  } catch (err) {
-    logToAxiom({
-      name: 'agent-report-teardown-failed',
-      type: 'error',
-      message: err instanceof Error ? err.message : String(err),
-      payload: { publishRequestId: body.publishRequestId },
-    });
   }
 
-  // The IMPERSONATION check (name, branding, listing art) runs here, once the agent's report
-  // has landed, and writes into that report's security audit. After the response, so the agent
-  // pod is not held open by a second model call; it never throws.
-  const { runImpersonationCheckForRequest } = await import(
-    '~/server/services/blocks/app-impersonation-check.service'
-  );
-  await runImpersonationCheckForRequest(body.publishRequestId);
+  // Two checks after the response, so the agent pod is not held open by more model calls. They
+  // run side by side and neither can delay, fail or skip the other (each also never throws):
+  //   - the release-notes check, both lanes (see the function);
+  //   - the IMPERSONATION check (name, branding, listing art), on-site only: it reads an
+  //     AppBlockPublishRequest, which a connect listing request is not. It writes into the
+  //     report's security audit.
+  await Promise.allSettled([
+    checkReleaseNotesAfterReport(publishRequestId),
+    onsite
+      ? import('~/server/services/blocks/app-impersonation-check.service').then((m) =>
+          m.runImpersonationCheckForRequest(publishRequestId)
+        )
+      : Promise.resolve(),
+  ]);
 });
+
+/**
+ * The agent review's release-notes section: compare the version's notes with what its diff
+ * changed and store the result against the report that just landed (`runReleaseNotesCheck`, gated
+ * on `app-release-notes`). After the response, like the impersonation check; never throws.
+ */
+async function checkReleaseNotesAfterReport(publishRequestId: string): Promise<void> {
+  try {
+    const [{ dbWrite }, notes] = await Promise.all([
+      import('~/server/db/client'),
+      import('~/server/services/blocks/app-release-notes.service'),
+    ]);
+    // primary: the report row was written just above.
+    const report = await dbWrite.appReviewAgentReport.findFirst({
+      where: { publishRequestId },
+      orderBy: { startedAt: 'desc' },
+      select: { id: true },
+    });
+    if (!report) return;
+    await notes.runReleaseNotesCheck({
+      db: dbWrite,
+      publishRequestId,
+      reportId: report.id,
+      loadDiff:
+        notes.releaseNotesKindFor(publishRequestId) === 'listing'
+          ? () => notes.loadListingReleaseNotesDiff(dbWrite, publishRequestId)
+          : async () =>
+              (
+                await import('~/server/services/blocks/publish-request.service')
+              ).loadBlockReleaseNotesDiff(publishRequestId),
+    });
+  } catch {
+    // Best-effort: the report has landed; the panel shows no release-notes section.
+  }
+}

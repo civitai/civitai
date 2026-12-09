@@ -2629,6 +2629,20 @@ export interface AppListingMetric {
   updatedAt: Date;
 }
 
+export interface AppReleaseNote {
+  publishRequestId: string;
+  requestKind: string;
+  slug: string;
+  submittedByUserId: number | null;
+  developerNotes: string | null;
+  generatedNotes: string | null;
+  generatedAt: Date | null;
+  editedByUserId: number | null;
+  editedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface AppListingPublishRequest {
   id: string;
   appListingId: string | null;
