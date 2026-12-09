@@ -11,6 +11,7 @@ import {
   withheldSortReason,
 } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
+import { useRefusedHotStore } from '~/components/Filters/refused-hot.store';
 import { SelectMenuV2 } from '~/components/SelectMenu/SelectMenu';
 import type { FilterSubTypes } from '~/providers/FiltersProvider';
 import { useFiltersContext, useSetFilters } from '~/providers/FiltersProvider';
@@ -113,7 +114,9 @@ function DumbSortFilter({
   const withoutHot = useFiltersContext((state) =>
     isFeedWithoutHot((state as Record<string, object | undefined>)[type] ?? {})
   );
-  const availability = { ...useSortAvailability(), withoutHot };
+  // The menu's own rule can miss a feed the server has no Hot order for; the feed's answer says so.
+  const refusedHot = useRefusedHotStore((state) => state.refused) && value === ImageSort.Hot;
+  const availability = { ...useSortAvailability(), withoutHot, refusedHot };
   // The menu below drops what this viewer may not sort by, so a value outside it
   // would label the control with a sort its own menu will not offer.
   const resolved = resolveFeedSort({ type, value }, { ...availability, ignoreNsfwLevel });

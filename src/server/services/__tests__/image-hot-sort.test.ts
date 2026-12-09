@@ -129,6 +129,20 @@ describe('a Hot request the feed refuses', () => {
     expect(new URLSearchParams(fetchFeed.mock.calls[1][0]).get('cursor')).toBe('1500|2');
   });
 
+  // The Hot order lists ids only. What a viewer may see is decided by the same hydrate as every
+  // other sort, so an id it does not return (held for review, unrated, blocked) is not served.
+  it('serves only the ids the hydrate returns, in the Hot order', async () => {
+    const answersHot = vi.fn(async (): Promise<FeedAnswer> => ok([3, 1, 2], '201234567|2'));
+    const withoutHeld = vi.fn(async (ids: number[]) => rows(ids.filter((id) => id !== 1)));
+    const hot = await serveFromFeed(
+      { ...base, sort: ImageSort.Hot },
+      { fetchFeed: answersHot, hydrate: withoutHeld }
+    );
+    expect(withoutHeld).toHaveBeenCalledWith([3, 1, 2]);
+    if (!hot.ok) throw new Error(hot.reason);
+    expect(hot.page.data.map((row) => row.id)).toEqual([3, 2]);
+  });
+
   it('is not re-asked when the feed answers Hot, or when another sort is refused', async () => {
     const answersHot = vi.fn(async (): Promise<FeedAnswer> => ok([7], '201234567|7'));
     const hot = await serveFromFeed(

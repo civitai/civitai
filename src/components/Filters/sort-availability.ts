@@ -11,6 +11,8 @@ export type SortAvailability = {
   hotSort?: boolean;
   /** A feed Hot has no order for: a hub, the followed and new-creator feeds, picked images, a post. */
   withoutHot?: boolean;
+  /** The feed on screen asked for Hot and was answered in another sort. */
+  refusedHot?: boolean;
 };
 
 /** Whether the feed these filters describe is one Hot has no order for. */
@@ -35,11 +37,19 @@ export const isFeedWithoutHot = (filters: {
 
 export function isSortAvailable(
   { type, value }: { type: FilterSubTypes; value: string },
-  { isModerator, canViewNsfw, showNsfw, ignoreNsfwLevel, hotSort, withoutHot }: SortAvailability
+  {
+    isModerator,
+    canViewNsfw,
+    showNsfw,
+    ignoreNsfwLevel,
+    hotSort,
+    withoutHot,
+    refusedHot,
+  }: SortAvailability
 ) {
   // Before the moderator pass below: the flag and the feed decide this for everyone.
   if (value === ImageSort.Hot && resolvedSortTypes.includes(type))
-    return !!hotSort && !withoutHot && type !== 'music';
+    return !!hotSort && !withoutHot && !refusedHot && type !== 'music';
   if (ignoreNsfwLevel || isModerator) return true;
   if (!canViewNsfw && (value === 'Newest' || value === 'Oldest')) return false;
   if (type === 'images' && !showNsfw && value === 'Newest') return false;

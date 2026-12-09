@@ -103,6 +103,20 @@ describe('the image Hot sort', () => {
   });
 });
 
+describe('a Hot request the feed answered in another sort', () => {
+  it('drops Hot from the menu and says why, without touching another sort', () => {
+    const refused = { ...moderator, hotSort: true, refusedHot: true };
+    expect(isSortAvailable({ type: 'images', value: ImageSort.Hot }, refused)).toBe(false);
+    expect(resolveFeedSort({ type: 'images', value: ImageSort.Hot }, refused)).toBe(
+      ImageSort.MostReactions
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Hot }, refused)).toBe(
+      "Hot isn't available on this feed yet."
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Newest }, refused)).toBeNull();
+  });
+});
+
 describe('withheldSortReason', () => {
   it.each([
     [sfwByChoice, ImageSort.Newest, 'Newest needs mature content turned on.'],

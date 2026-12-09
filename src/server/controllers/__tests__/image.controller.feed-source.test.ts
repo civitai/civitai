@@ -55,6 +55,36 @@ const pickerInput = {
   publishedOnly: true,
 } as never;
 
+describe('getInfiniteImagesHandler and the Hot sort', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const hotInput = { ...(indexBoundInput as object), sort: 'Hot' } as never;
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+
+  // `sort` is a plain input: an open tab or a shared link sends Hot whatever the menu offers.
+  it('asks for Most Reactions while imageHotSort is off', async () => {
+    await getInfiniteImagesHandler({ input: hotInput, ctx });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('asks for Hot with imageHotSort on, and passes on the sort a refusal was served in', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesIndexMock.mockResolvedValue({
+      items: [],
+      source: 'feed',
+      servedSort: 'Most Reactions',
+    });
+    const result = await getInfiniteImagesHandler({ input: hotInput, ctx: hotCtx });
+    expect(sentSort()).toBe('Hot');
+    expect(result).toMatchObject({ servedSort: 'Most Reactions' });
+  });
+});
+
 describe('getInfiniteImagesHandler names the backend that served the page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
