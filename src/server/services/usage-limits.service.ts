@@ -157,7 +157,8 @@ async function countedLimits(
   wanted: Set<string> | undefined
 ): Promise<UsageLimitRow[]> {
   const now = Date.now();
-  const rows = await Promise.all(
+  // Each counter settles on its own, as each bucket does: one failed read drops its row only.
+  const rows = await Promise.allSettled(
     usageLimitDefs.map(async (def): Promise<UsageLimitRow | null> => {
       const counter = usageLimitCounters[def.id];
       const window = def.window;
@@ -192,7 +193,18 @@ async function countedLimits(
       };
     })
   );
-  return rows.filter((row): row is UsageLimitRow => row !== null);
+  rows.forEach((result, i) => {
+    if (result.status === 'rejected')
+      logToAxiom({
+        type: 'error',
+        name: 'usage-limits-row-read-failed',
+        payload: { counter: usageLimitDefs[i].id },
+        message: (result.reason as Error)?.message,
+      });
+  });
+  return rows.flatMap((result) =>
+    result.status === 'fulfilled' && result.value ? [result.value] : []
+  );
 }
 
 function unlimited(id: string): UsageLimitRow {

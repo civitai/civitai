@@ -122,4 +122,11 @@ describe('challenges.active row', () => {
     } as never);
     expect(await challengesRow(member)).toBeUndefined();
   });
+
+  it("drops only this row when its counts can't be read", async () => {
+    dbMock.dbRead.crucible.count.mockRejectedValue(new Error('timeout') as never);
+    const { limits } = await getUsageLimits({ user: member, req, tokenScope: TokenScope.Full });
+    expect(limits.find((row) => row.id === 'challenges.active')).toBeUndefined();
+    expect(limits.length).toBeGreaterThan(0);
+  });
 });
