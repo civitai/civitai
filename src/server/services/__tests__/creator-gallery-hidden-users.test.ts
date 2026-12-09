@@ -175,6 +175,7 @@ function installDb() {
       userId: CREATOR,
       gallerySettings: { users: [MODEL_HIDDEN], tags: [], images: [] },
     }));
+    root.model3D.findFirst.mockImplementation(async () => ({ id: MODEL3D_ID }));
     root.model.findMany.mockImplementation(async ({ where }: { where: { userId: number } }) =>
       where.userId === CREATOR ? creatorModelIds.map((id) => ({ id })) : []
     );

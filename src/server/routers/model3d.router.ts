@@ -78,11 +78,19 @@ const reviewsRouter = router({
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewsSchema)
     .query(({ input, ctx }) =>
-      getModel3DReviews({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+      getModel3DReviews({
+        input,
+        user: ctx.user,
+        browsingLevel: relatedPostsBrowsingLevel(ctx, undefined),
+        asModerator: actsAsModerator(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+      })
     ),
   getSummary: publicProcedure
     .input(getModel3DReviewSummarySchema)
-    .query(({ input }) => getModel3DReviewSummary({ input })),
+    .query(({ input, ctx }) =>
+      getModel3DReviewSummary({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   delete: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(deleteModel3DReviewSchema)
@@ -248,7 +256,9 @@ export const model3dRouter = router({
   getGallerySettings: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByIdSchema)
-    .query(({ input }) => getModel3DGallerySettings({ id: input.id })),
+    .query(({ input, ctx }) =>
+      getModel3DGallerySettings({ id: input.id, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   updateGallerySettings: guardedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(updateModel3DGallerySettingsSchema)

@@ -5,7 +5,12 @@ import {
   getModel3DById,
   getModel3DByPostId,
   getModel3DFiles,
+  getModel3DGallerySettings,
+  getModel3DRelatedPosts,
+  getModel3DReviewSummary,
 } from '~/server/services/model3d.service';
+import { getModel3DReviews } from '~/server/services/model3d-review.service';
+import { NsfwLevel } from '~/server/common/enums';
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
 /**
@@ -16,12 +21,15 @@ import { Model3DStatus } from '~/shared/utils/prisma/enums';
  */
 const SCHEMA = `
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
+  CREATE TYPE "Model3DStatus" AS ENUM ('Draft', 'Published', 'Unpublished', 'Deleted');
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
   INSERT INTO "User" VALUES (1, NULL, NULL), (2, now(), NULL), (3, NULL, now());
   CREATE TABLE "Model3D" (
     id int PRIMARY KEY, "userId" int NOT NULL REFERENCES "User"(id),
     "tosViolation" boolean NOT NULL DEFAULT false, unlisted boolean NOT NULL DEFAULT false,
-    availability "Availability" NOT NULL DEFAULT 'Public'
+    availability "Availability" NOT NULL DEFAULT 'Public',
+    status "Model3DStatus" NOT NULL DEFAULT 'Published', "deletedAt" timestamp(3),
+    "nsfwLevel" int NOT NULL DEFAULT 1, poi boolean NOT NULL DEFAULT false
   );
   INSERT INTO "Model3D" (id, "userId", unlisted, availability, "tosViolation") VALUES
     (1, 1, false, 'Public', false),
@@ -30,9 +38,33 @@ const SCHEMA = `
     (4, 1, false, 'Public', true),
     (5, 2, false, 'Public', false),
     (6, 3, false, 'Public', false);
+  INSERT INTO "Model3D" (id, "userId", status, "deletedAt") VALUES
+    (7, 1, 'Draft', NULL), (8, 1, 'Unpublished', NULL), (9, 1, 'Published', now()),
+    (11, 1, 'Deleted', NULL);
+  INSERT INTO "Model3D" (id, "userId", "nsfwLevel") VALUES (10, 1, ${NsfwLevel.Blocked});
+  INSERT INTO "Model3D" (id, "userId", poi) VALUES (12, 1, true);
 `;
-const OWNERS: Record<number, number> = { 1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 6: 3 };
+const OWNERS: Record<number, number> = {
+  1: 1,
+  2: 1,
+  3: 1,
+  4: 1,
+  5: 2,
+  6: 3,
+  7: 1,
+  8: 1,
+  9: 1,
+  10: 1,
+  11: 1,
+  12: 1,
+};
 const DENIED = [
+  ['a draft', 7],
+  ['an unpublished model', 8],
+  ['a deleted model', 9],
+  ['the Deleted status', 11],
+  ['the Blocked level', 10],
+  ['a POI flag', 12],
   ['Private availability', 3],
   ['a ToS violation', 4],
   ['a banned owner', 5],
@@ -43,6 +75,8 @@ const SERVED = [
   ['an unlisted model', 2],
 ] as const;
 
+// Every read's own not-found answer, so an unrelated throw does not pass as a refusal.
+const NOT_FOUND = /^(No 3D model with id \d+|not found)$/;
 const stranger = { id: 50, isModerator: false } as never;
 const moderator = { id: 99, isModerator: true } as never;
 const ownerOf = (id: number) => ({ id: OWNERS[id], isModerator: false } as never);
@@ -72,6 +106,11 @@ beforeEach(() => {
   dbMock.dbRead.model3D.findFirst.mockImplementation(((args: never) =>
     h.prisma.model3D.findFirst(args)) as never);
   dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+  dbMock.dbRead.model3DReview.findMany.mockResolvedValue([] as never);
+  dbMock.dbRead.model3DReview.count.mockResolvedValue(0 as never);
+  dbMock.dbRead.model3DReview.aggregate.mockResolvedValue({ _count: { _all: 0 } } as never);
+  dbMock.dbRead.post.findMany.mockResolvedValue([] as never);
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
 const READS = {
@@ -94,12 +133,34 @@ const READS = {
     if (!m) throw new Error('not found');
     return m.id;
   },
+  getRelatedPosts: async (id: number, user?: never, asModerator = false) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({ id, userId: OWNERS[id] } as never);
+    return getModel3DRelatedPosts({ input: { model3dId: id, limit: 10 }, user, asModerator }).then(
+      () => id
+    );
+  },
+  getReviews: async (id: number, user?: never, asModerator = false) =>
+    getModel3DReviews({ input: { model3dId: id, limit: 10, page: 1 }, user, asModerator }).then(
+      () => id
+    ),
+  getReviewSummary: async (id: number, user?: never, asModerator = false) =>
+    getModel3DReviewSummary({ input: { model3dId: id }, user, asModerator }).then(() => id),
+  getGallerySettings: async (id: number, user?: never, asModerator = false) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id,
+      userId: OWNERS[id],
+      gallerySettings: null,
+    } as never);
+    const settings = await getModel3DGallerySettings({ id, user, asModerator });
+    if (!settings) throw new Error('not found');
+    return id;
+  },
 };
 
 describe.each(Object.entries(READS))('3D model %s for others', (_, read) => {
   it.each(DENIED)('is not served for %s, signed out or as a stranger', async (_, id) => {
-    await expect(read(id)).rejects.toThrow();
-    await expect(read(id, stranger)).rejects.toThrow();
+    await expect(read(id)).rejects.toThrow(NOT_FOUND);
+    await expect(read(id, stranger)).rejects.toThrow(NOT_FOUND);
   });
 
   it.each(SERVED)('serves %s to a signed-out viewer', async (_, id) => {
