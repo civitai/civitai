@@ -1449,6 +1449,10 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType({ duration: null, width: 704 })).toBe(null);
   });
 
+  it('orchestratorBlobType: a blob typed video is a video with no duration or size', () => {
+    expect(orchestratorBlobType({ type: 'video', duration: null, width: null })).toBe('video');
+  });
+
   it('🔴 orchestratorBlobType: a typeless AudioBlob shape (duration, no size) is not a video', () => {
     // Audio in an MP4 container passes the container-only video sniff, so typing it 'video' would
     // publish it as a video row. Untyped, publish reads it as an image and refuses the bytes.
@@ -1550,6 +1554,33 @@ describe('output positions carry the media type publish routes on', () => {
     const { positions } = projectAppWorkflowWithPositions(
       wf([], {
         steps: [{ $type, name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output }],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it('a videoGen blob typed video with a null duration is a video position', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              video: {
+                type: 'video',
+                id: 'v',
+                available: true,
+                url: 'https://cdn/v.mp4',
+                nsfwLevel: 'pg',
+                duration: null,
+              },
+            },
+          },
+        ],
       }),
       MATURE
     );
