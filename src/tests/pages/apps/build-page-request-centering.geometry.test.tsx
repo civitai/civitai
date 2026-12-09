@@ -7,17 +7,18 @@
  * the rest of the row empty. The page now passes the layout's own `measure` + `align="center"`,
  * so the title and the pitch centre together.
  *
- * Unlike `build-page-views.browser.test.tsx`, the layout is NOT stubbed here: the real
- * `AppsPageLayout` and the real pitch render, with Mantine's stylesheet loaded, because the
- * claim is about pixels. Only the Request access panel (its own tRPC queries) is a stand-in.
+ * In the `geometry` tier because the claim is about pixels: the real app cascade and an
+ * explicit viewport come from `test/geometry-setup.tsx`. Unlike
+ * `build-page-views.browser.test.tsx`, the layout is NOT stubbed: the real `AppsPageLayout`
+ * and the real pitch render. Only the Request access panel (its own tRPC queries) is a
+ * stand-in.
  */
-import '@mantine/core/styles.css';
 import type { ReactNode } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { box, cascadeEvidence, renderAtViewport } from '../../../../test/geometry-setup';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
 
@@ -54,30 +55,28 @@ const PITCH_MAX = 960;
 
 /**
  * Two points, so "centred" is not a claim about one width: the operator's ~2256px screen
- * (no rail, ~1290px of surplus) and a common 1440 desktop (~450px of surplus).
+ * (no rail, ~1260px of surplus) and a common 1440 desktop (~450px of surplus).
  */
 const VIEWPORTS = [
   { width: 2256, height: 1200 },
   { width: 1440, height: 900 },
 ] as const;
 
-async function renderAndMeasure(width: number, height: number) {
-  await page.viewport(width, height);
-  renderWithProviders(<AppsBuildPage mode="request" />);
+async function renderAndMeasure(viewport: (typeof VIEWPORTS)[number]) {
+  const { observed } = await renderAtViewport(<AppsBuildPage mode="request" />, viewport);
   await expect.element(page.getByTestId('apps-build-pitch')).toBeInTheDocument();
-  await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
 
-  const container = document.querySelector('.mantine-Container-root') as HTMLElement;
   const column = document.querySelector('[data-apps-chrome="body-column"]') as HTMLElement;
   const pitch = document.querySelector('[data-testid="apps-build-pitch"]') as HTMLElement;
-  const title = page.getByRole('heading', { level: 2, name: 'Build' }).element() as HTMLElement;
-  const c = column.getBoundingClientRect();
-  const p = pitch.getBoundingClientRect();
-  const t = title.getBoundingClientRect();
-  return {
-    // Guard-the-guard: without Mantine's stylesheet the Container has no padding and nothing
-    // here is laid out the way production lays it out.
-    styleSheetLoaded: parseFloat(getComputedStyle(container).paddingLeft) > 0,
+  const title = page.getByRole('heading', { level: 2, name: 'Build' }).element();
+  const c = box(column);
+  const p = box(pitch);
+  const t = box(title);
+  const g = {
+    observed,
+    // Positive control on the cascade: Tailwind's utilities resolve only when the real
+    // stylesheet loaded, so a pass here cannot be a measurement of an unstyled tree.
+    cascadeLoaded: cascadeEvidence().tailwindFlexUtilityResolves,
     hasRail: document.querySelector('[data-apps-chrome="rail"]') !== null,
     columnWidth: c.width,
     leftGap: p.left - c.left,
@@ -86,13 +85,16 @@ async function renderAndMeasure(width: number, height: number) {
     pitchLeft: p.left,
     titleLeft: t.left,
   };
+  return g;
 }
 
-describe.each(VIEWPORTS)('/apps/build request mode @$width', ({ width, height }) => {
+afterEach(cleanup);
+
+describe.each(VIEWPORTS)('/apps/build request mode @$width', (viewport) => {
   test('🔴 the pitch is centred in the body column and capped at the pitch measure', async () => {
-    const g = await renderAndMeasure(width, height);
-    await cleanup();
-    expect(g.styleSheetLoaded, 'Mantine stylesheet did not load').toBe(true);
+    const g = await renderAndMeasure(viewport);
+    expect(g.observed).toEqual({ width: viewport.width, height: viewport.height });
+    expect(g.cascadeLoaded, 'the app cascade did not load').toBe(true);
     // The case the operator reported: no rail beside the content.
     expect(g.hasRail).toBe(false);
     // Positive control: the column really has room to spare, so "centred" is a real claim
@@ -108,9 +110,8 @@ describe.each(VIEWPORTS)('/apps/build request mode @$width', ({ width, height })
   });
 
   test('the title starts at the pitch’s left edge (they centre together)', async () => {
-    const g = await renderAndMeasure(width, height);
-    await cleanup();
-    expect(g.styleSheetLoaded).toBe(true);
+    const g = await renderAndMeasure(viewport);
+    expect(g.cascadeLoaded).toBe(true);
     expect(Math.abs(g.titleLeft - g.pitchLeft)).toBeLessThanOrEqual(1);
     // …and that edge is not the column's own left edge (which is where it sat before).
     expect(g.leftGap).toBeGreaterThan(100);
