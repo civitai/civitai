@@ -2720,8 +2720,8 @@ export async function linkArticleContentImages({
 }): Promise<void> {
   const contentImages = getContentMedia(content);
 
-  // A url whose key's issuer is unknown or someone else gets no row and holds the article; one with
-  // no record at all gets no row and no hold.
+  // A url whose key's issuer is unknown or someone else gets no row and holds the article; once
+  // unrecorded keys are refused on save, one with no record at all gets no row and no hold.
   let hold: ContentLinkHold | null = null;
   let previousHold: ContentLinkHold | null = null;
   let unrecordedUrls: string[] = [];
@@ -2731,7 +2731,7 @@ export async function linkArticleContentImages({
     if (unlinked.length) {
       // A deferral for a missing upload never ends in a refusal. A deferred bare key is probed
       // whatever its issue record says and stays deferred until it is proved present, or, past the
-      // backstop, proved absent: then it is classified as never held unless its key is recorded.
+      // backstop, proved absent: then it is classified afresh.
       // A deferred url with no answer this run (store unreadable, past the cap) stays deferred.
       const wasRefused = new Set(previousHold?.refused ?? []);
       const wasDeferred = new Set(previousHold?.deferred ?? []);
@@ -2740,7 +2740,7 @@ export async function linkArticleContentImages({
       );
       const deferredCandidates = candidates.filter((url) => wasDeferred.has(url));
       // A new key is probed only when the current upload path issued it to the owner or editor;
-      // any other key links as before. Past one lookup's worth, the rest link as before too.
+      // any other key, and any past one lookup's worth, is not probed but classified as usual.
       const { recorded } = await recordedKeys(
         [...deferredCandidates, ...candidates.filter((url) => !wasDeferred.has(url))].slice(
           0,
@@ -2753,7 +2753,7 @@ export async function linkArticleContentImages({
         ...candidates.filter((url) => !wasDeferred.has(url) && recorded.has(url)),
       ];
       const { absent, present } = await probeContentUploads(probeable);
-      // Past the backstop a still-absent url is classified and linked as on main.
+      // Past the backstop a still-absent url is classified afresh, not held.
       const pastBackstop =
         !!previousHold?.deferredSince &&
         now.getTime() - previousHold.deferredSince.getTime() >= CONTENT_LINK_DEFERRAL_BACKSTOP_MS;

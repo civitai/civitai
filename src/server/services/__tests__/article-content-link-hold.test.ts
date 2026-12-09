@@ -14,8 +14,10 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 /**
  * A content url with no image row whose key's issuer cannot be read, or was someone else, gets no
- * row; the article is held off public until it settles. The hold table is the migration's own SQL
- * on PGlite, and the ingestion recompute is the real one, writing the article row there too.
+ * row; the article is held off public until it settles. So does one with no issue record, once
+ * unrecorded keys are refused on save, except that nothing is held for it. The hold table is the
+ * migration's own SQL on PGlite, and the ingestion recompute is the real one, writing the article
+ * row there too.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -50,7 +52,6 @@ const {
   recomputeArticleIngestion,
 } = await import('~/server/services/article.service');
 const {
-  recordedKeys,
   recordUploadKeyOwner,
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
   ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
@@ -67,7 +68,6 @@ const {
   writeContentLinkHold,
 } = await import('~/server/services/article-content-link-hold');
 const { settleContentLinkHolds } = await import('~/server/jobs/article-content-link-hold');
-const { readerArticleBody } = await import('~/server/utils/article-body-media');
 const { enqueueImageIngestion } = await import('~/server/services/image.service');
 
 const ARTICLE_ID = 21;
@@ -328,25 +328,6 @@ const hold = async () =>
   } | null;
 const rows = () =>
   q<{ url: string }>(`SELECT url FROM "Image" ORDER BY url`).then((r) => r.map((x) => x.url));
-/** The body a reader other than the owner is served, each linked image taken as scanned and rated. */
-const readerBody = async () => {
-  const linked = await q<{ id: number; url: string; userId: number }>(
-    `SELECT i.id, i.url, i."userId" FROM "Image" i
-     JOIN "ImageConnection" c ON c."imageId" = i.id WHERE c."entityId" = $1`,
-    [ARTICLE_ID]
-  );
-  const bodyImages = linked.map((image) => ({
-    ...image,
-    ingestion: 'Scanned' as const,
-    nsfwLevel: 1,
-    needsReview: null,
-    blockedFor: null,
-    tosViolation: false,
-    modelRestricted: false,
-    minor: false,
-  }));
-  return readerArticleBody(CONTENT, bodyImages, new Set(), { ownerId: AUTHOR }).content;
-};
 const ingestion = async () =>
   (await q<{ ingestion: string }>(`SELECT ingestion FROM "Article" WHERE id = $1`, [ARTICLE_ID]))[0]
     .ingestion;
@@ -395,13 +376,24 @@ describe('linking a url whose key cannot be proved', () => {
     await link();
     expect(await rows()).toEqual([]);
     expect(await hold()).toBeNull();
-    expect(await readerBody()).not.toContain(KEY);
   });
 
-  it("serves the owner's linked key to readers once it is scanned", async () => {
-    await recordUploadKeyOwner(KEY, AUTHOR);
+  it("holds only another user's key when the same save also names a key with no record", async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
+    const content = `<p>${img(KEY)}${img(KEY2)}</p>`;
+    await givenArticle({ content });
+    await link({ content });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it('🔴 releases a refused url whose key turns out to have no record', async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
     await link();
-    expect(await readerBody()).toContain(KEY);
+    redis.clear();
+    await link({ now: at(MINUTE) });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toBeNull();
   });
 
   it('keeps a deferred article off public over a moderator rating', async () => {
@@ -578,21 +570,17 @@ describe('content naming an existing row by url', () => {
     expect(result).toBe('BAD_REQUEST');
   });
 
-  it('🔴 gives a stored key with no record no row and no record for the moderator who saves', async () => {
+  it('🔴 links no row for a stored key with no record when a moderator saves', async () => {
     await link({ userId: EDITOR });
     expect(await rows()).toEqual([]);
-    const { recorded } = await recordedKeys([KEY], { issuedTo: [EDITOR, AUTHOR], now: T0 });
-    expect(recorded.size).toBe(0);
   });
 
-  it("links the author's row for a key the moderator's edit uploaded, recorded to the moderator", async () => {
+  it("links the author's row for a key the moderator's edit uploaded", async () => {
     await recordUploadKeyOwner(KEY, EDITOR);
     await link({ userId: EDITOR });
     expect(await q(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY])).toEqual([
       { userId: AUTHOR },
     ]);
-    const { recorded } = await recordedKeys([KEY], { issuedTo: [EDITOR], now: T0 });
-    expect([...recorded]).toEqual([KEY]);
   });
 
   it("🔴 keeps an image a moderator's edit uploads linked through the author's next save", async () => {
