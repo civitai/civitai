@@ -381,7 +381,9 @@ type SlotTypeByPosition = (path: string[]) => string | null;
  * optional upstream. Used only when the blob itself gives no type.
  */
 function slotTypeByPosition(stepType: string): SlotTypeByPosition | undefined {
-  if (stepType.toLowerCase() !== 'videogen') return undefined;
+  // Case-exact, as `isBlockNeverRatedVideoStep` is: a step this types as video must also be the
+  // one that check can flag never-rated.
+  if (stepType !== 'videoGen') return undefined;
   return (path) =>
     (path.length === 1 && path[0] === 'video') ||
     (path.length === 2 && path[0] === 'additionalVideos')
