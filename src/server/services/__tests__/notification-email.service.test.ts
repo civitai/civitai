@@ -97,8 +97,6 @@ describe('sendNotificationEmails', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  // Its title depends on the reader's level (article.detail-fetcher); email renders per recipient
-  // level, and this pins that the type is not emailed at all today.
   it('never emails a new article from a followed creator', async () => {
     const outcome = await sendNotificationEmails({
       type: 'new-article-from-following',

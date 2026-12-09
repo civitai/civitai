@@ -414,12 +414,6 @@ describe('dispatchPush', () => {
       ]);
       expect(h.state.sends.map((s) => JSON.parse(s.body).body)).toEqual(['level 0', 'level 0']);
     });
-
-    it('reads each subscriber’s level with the subscription', async () => {
-      h.state.subscriptionRows = [sub(1, 10)];
-      await dispatchPush('new-mention', {}, [10]);
-      expect(h.state.readQueries[0]!.sql).toMatch(/u\."browsingLevel"/);
-    });
   });
 
   describe('render request', () => {

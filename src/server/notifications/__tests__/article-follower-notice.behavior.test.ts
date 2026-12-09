@@ -249,7 +249,7 @@ describe('new-article-from-following — who gets what, executed', () => {
     });
   });
 
-  it("an article outside a follower's browsing level still reaches them, carrying its rating (decision 2026-12-09)", async () => {
+  it("an article outside a follower's browsing level still reaches them, carrying its rating (civitai/civitai#12081)", async () => {
     // F2 browses PG only; the article is rated R. Whether its title is shown is decided when the
     // notification is read, at the reader's level then.
     await db.exec(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = ${F2}`);

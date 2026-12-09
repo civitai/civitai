@@ -44,6 +44,7 @@ async function render(n: BareNotification, r: Parameters<typeof populateNotifica
   return getNotificationMessage(n);
 }
 
+// Policy: civitai/civitai#12081.
 describe('new-article-from-following, read at the reader’s browsing level', () => {
   beforeEach(() => {
     dbMock.dbRead.article.findMany.mockImplementation((async ({

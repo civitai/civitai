@@ -28,12 +28,16 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues });
 
-  const bare: BareNotification[] = [];
-  for (const [i, n] of parsed.data.notifications.entries()) {
-    const notification = { id: i, type: n.type, details: n.details };
-    await populateNotificationDetails([notification], offSiteReader(n.browsingLevel));
-    bare.push(notification);
-  }
+  const bare: BareNotification[] = parsed.data.notifications.map((n, i) => ({
+    id: i,
+    type: n.type,
+    details: n.details,
+  }));
+  await Promise.all(
+    bare.map((n, i) =>
+      populateNotificationDetails([n], offSiteReader(parsed.data.notifications[i].browsingLevel))
+    )
+  );
 
   const results = bare.map((n) => {
     const prepared = getNotificationMessage(n);

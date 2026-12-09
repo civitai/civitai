@@ -40,6 +40,7 @@ async function renderPush(notifications: unknown[]) {
   return json as { results: ({ body: string } | null)[] };
 }
 
+// Policy: civitai/civitai#12081.
 describe('render-push: one payload per recipient browsing level', () => {
   beforeEach(() => {
     resetEnv();
