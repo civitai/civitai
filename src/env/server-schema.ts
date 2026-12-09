@@ -1646,6 +1646,11 @@ export const serverSchema = z
     // the callback falls back to NEXTAUTH_URL (the public origin) so the feature
     // keeps working before infra sets the in-cluster value ahead of un-dark.
     AGENT_REVIEW_CALLBACK_BASE_URL: z.string().optional(),
+    // App Blocks: this app's internal base URL for the Forgejo push webhook and the build
+    // callbacks (src/server/services/blocks/internal-callback-url.ts). Unset or '' keeps
+    // NEXTAUTH_URL; a PR preview ignores it. '' is accepted for the reason given at
+    // MODERATOR_APP_INTERNAL_URL.
+    APP_BLOCKS_CALLBACK_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     // Base URL of the screenshot-runner service (warm Playwright Chromium)
     // used to autogenerate a marketplace screenshot for an approved App Block that
     // shipped no publisher screenshots. In-cluster service, e.g.
