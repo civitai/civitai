@@ -306,8 +306,6 @@ const prebundledDeps = [
 // with "No QueryClient set").
 const clientPrebundledDeps = ['lodash-es', ...mantineFamily];
 
-// Shared by `unit` and `unit-native`, which differ ONLY in pool and in which files they claim.
-// Every other setting has to stay identical or the split changes behaviour as well as scheduling.
 // Left out of the clock-shift run (VITEST_CLOCK_SHIFT_DAYS, src/__tests__/clock-shift.ts) only:
 // each compares the shifted Date with a clock the shift cannot reach, so it fails there whatever the
 // date. They still run in every other unit run.
@@ -325,6 +323,8 @@ const clockShiftExempt = process.env.VITEST_CLOCK_SHIFT_DAYS
     ]
   : [];
 
+// Shared by `unit` and `unit-native`, which differ ONLY in pool and in which files they claim.
+// Every other setting has to stay identical or the split changes behaviour as well as scheduling.
 const unitTestConfig = {
   globals: true,
   environment: 'node' as const,
