@@ -20,9 +20,12 @@ beforeEach(() => {
 describe('refreshLineCache', () => {
   it('writes the fresh line to the shared read and pushes its count', async () => {
     const send = vi.fn();
-    await refreshLineCache({ shipped: [7], read: async () => LINE as never, send });
+    const openRungs = vi.fn(async () => []);
+    await refreshLineCache({ shipped: [7], read: async () => LINE as never, send, openRungs });
     expect(written()).toEqual([LINE]);
     expect(send.mock.calls).toEqual([[42, false, [7]]]);
+    // A rung the ship reached opens now, not on the next boards run.
+    expect(openRungs.mock.calls).toEqual([[42]]);
   });
 
   // Viewers still re-read the trees; they only miss the pushed count. The old line is marked stale,
@@ -30,7 +33,12 @@ describe('refreshLineCache', () => {
   it('marks the shared read stale and still pushes, with no count, when the line cannot be read', async () => {
     redisMock.redis.packed.get.mockResolvedValueOnce({ data: LINE, cachedAt: 1 } as never);
     const send = vi.fn();
-    await refreshLineCache({ read: async () => Promise.reject(new Error('db down')), send });
+    const openRungs = vi.fn(async () => []);
+    await refreshLineCache({
+      read: async () => Promise.reject(new Error('db down')),
+      send,
+      openRungs,
+    });
     expect(
       redisMock.redis.packed.set.mock.calls
         .filter(([key]) => String(key).endsWith(':line:view'))
@@ -38,5 +46,6 @@ describe('refreshLineCache', () => {
     ).toEqual([0]);
     // No shipped trees named (a preview reset): viewers re-read the shipped list.
     expect(send.mock.calls).toEqual([[null, false, null]]);
+    expect(openRungs).not.toHaveBeenCalled();
   });
 });
