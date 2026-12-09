@@ -63,6 +63,23 @@ describe('StepData.suppressOutput', () => {
     ).toBe(true);
   });
 
+  // A hires run counted its hidden upscales: quantity 4 read "12 images" (hq:generator_queue_count_7d9d).
+  it('leaves hidden steps out of the queue counts and blocks', () => {
+    const pending = () => ({ ...image(), available: false });
+    const blocked = { ...image(), available: false, blockedReason: 'NSFWLevel' };
+    const wf = workflow([
+      step('imageGen', 'succeeded', { output: [image(), image()] }),
+      step('imageUpscaler', 'succeeded', { suppressOutput: true, output: [blocked] }),
+      step('imageGen', 'succeeded'),
+      step('imageUpscaler', 'processing', { suppressOutput: true, output: [pending()] }),
+      step('imageGen', 'processing', { output: [pending()] }),
+    ]);
+    expect(wf.outputCount).toBe(4);
+    expect(wf.completedCount).toBe(3);
+    expect(wf.processingCount).toBe(1);
+    expect(wf.blockedReasons).toEqual([]);
+  });
+
   it('only looks at LATER steps', () => {
     const wf = workflow([
       step('imageGen', 'failed', { output: [] }),
