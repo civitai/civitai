@@ -29,4 +29,9 @@ describe('resolveHotRankPicks', () => {
   it('falls back to the defaults when no saved pick still has a line', () => {
     expect(resolveHotRankPicks([99], ranks, history)).toEqual([1, 2, 3]);
   });
+
+  it('opens on the defaults for a stored value that is not a list of ids', () => {
+    expect(resolveHotRankPicks({ 1: true }, ranks, history)).toEqual([1, 2, 3]);
+    expect(resolveHotRankPicks(['1', '2'], ranks, history)).toEqual([1, 2, 3]);
+  });
 });

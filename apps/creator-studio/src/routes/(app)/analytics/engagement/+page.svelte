@@ -63,16 +63,7 @@
         : ''
   );
 
-  const SERIES_COLORS = [
-    '#4dabf7',
-    '#f783ac',
-    '#ffa94d',
-    '#69db7c',
-    '#a78bfa',
-    '#63e6be',
-    '#ff8787',
-    '#ffd43b',
-  ];
+  const SERIES_COLORS = ['#4dabf7', '#f783ac', '#ffa94d', '#69db7c', '#a78bfa', '#63e6be', '#ff8787', '#ffd43b'];
   const history = $derived(data.hotRanks?.history ?? {});
   const historyDays = $derived(data.hotRanks?.days ?? []);
   const nameById = $derived(new Map(rows.map((m) => [m.modelId, m.name ?? `Model ${m.modelId}`])));
@@ -105,11 +96,7 @@
     maintainAspectRatio: false,
     interaction: { mode: 'index' as const, intersect: false },
     plugins: {
-      legend: {
-        display: true,
-        position: 'bottom' as const,
-        labels: { boxWidth: 12, font: { size: 11 } },
-      },
+      legend: { display: true, position: 'bottom' as const, labels: { boxWidth: 12, font: { size: 11 } } },
       tooltip: {
         callbacks: {
           label: (ctx: { dataset: { label?: string }; parsed: { y: number | null } }) =>
@@ -120,10 +107,7 @@
     scales: {
       x: { ticks: { maxTicksLimit: 10, autoSkip: true } },
       // Rank 1 is the best, so it sits at the top.
-      y: {
-        reverse: true,
-        ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` },
-      },
+      y: { reverse: true, ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` } },
     },
   };
 </script>

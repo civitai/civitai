@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import EngagementPage from '../../routes/(app)/analytics/engagement/+page.svelte';
 import { hotRankPicks } from '$lib/stores/hot-rank-picks';
+import { LocalState } from '$lib/state/local-state.svelte';
 
 vi.mock('svelte', async () => {
   const { createRequire } = await import('node:module');
@@ -71,6 +72,9 @@ const toggle = async (label: string) => {
   flushSync();
 };
 
+// What a freshly loaded page would read: a new store over the same localStorage, not the in-memory singleton.
+const storedPicks = () => new LocalState<number[] | null>('hot-rank-picks', null).value;
+
 beforeEach(() => {
   localStorage.clear();
   hotRankPicks.set(null);
@@ -88,6 +92,7 @@ describe('Hot rank chart picks', () => {
     await toggle('Model 1');
     await toggle('Model 6');
     expect(charted()).toEqual(['Model 2', 'Model 3', 'Model 4', 'Model 5', 'Model 6']);
+    expect(storedPicks()).toEqual([2, 3, 4, 5, 6]);
 
     close();
     await open();
@@ -98,6 +103,7 @@ describe('Hot rank chart picks', () => {
   it('stays cleared after a reload when the creator removed every pick', async () => {
     await open();
     for (const id of [1, 2, 3, 4, 5]) await toggle(`Model ${id}`);
+    expect(storedPicks()).toEqual([]);
 
     close();
     await open();

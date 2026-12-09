@@ -13,15 +13,15 @@ export function defaultHotRankPicks(
 
 /**
  * The models the chart shows: the creator's saved picks that still have a line, else the defaults.
- * `null` means nothing is saved; an empty array is a creator who cleared the chart, and stays cleared.
+ * Anything that is not an array (nothing saved, or a value storage handed back malformed) opens on the defaults; an empty array is a creator who cleared the chart, and stays cleared.
  */
 export function resolveHotRankPicks(
-  saved: number[] | null,
+  saved: unknown,
   ranks: Record<number, number>,
   history: Record<number, unknown>
 ): number[] {
-  if (saved === null) return defaultHotRankPicks(ranks, history);
+  if (!Array.isArray(saved)) return defaultHotRankPicks(ranks, history);
   if (saved.length === 0) return [];
-  const live = saved.filter((id) => id in history);
+  const live = saved.filter((id): id is number => Number.isInteger(id) && id in history);
   return live.length > 0 ? live : defaultHotRankPicks(ranks, history);
 }
