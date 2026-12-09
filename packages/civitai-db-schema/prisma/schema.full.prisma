@@ -2932,6 +2932,18 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
+/// A no-source search-by-image upload the scan refused or never finished, kept for the moderator
+/// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
+model SearchUploadAlert {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  reason     String
+  workflowId String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([createdAt])
+}
+
 /// Free-text feedback captured from in-product prompts. `area` is a plain
 /// string, not an enum, so adding a feedback surface needs no migration.
 model Feedback {

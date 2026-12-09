@@ -39,7 +39,9 @@ export type SemanticSearchPath =
   | 'refused_query'
   | 'refused_correction'
   | 'refused_own_images'
-  | 'refused_upload_level';
+  | 'refused_upload_level'
+  | 'steered'
+  | 'refused_steer';
 export type RefusedSearchPath = Extract<SemanticSearchPath, `refused_${string}`>;
 
 // The only verdicts whose refused searches are run anyway, for the ids they would have served.
@@ -63,6 +65,7 @@ export type SemanticAuditEntry = {
   index: SearchCollection;
   viewer: { id: number; isModerator?: boolean } | undefined;
   query: string;
+  negativeQuery?: string;
   /** After any narrowing. */
   browsingLevel: number;
   /** The first word refusal, of the query or its correction. */
@@ -94,6 +97,8 @@ export type SemanticAuditRow = {
   cacheHit: boolean;
   resultIds: number[];
   query: string;
+  /** Sent only when set, so the writer works before the column exists. */
+  negativeQuery?: string;
   searchPath: SemanticSearchPath;
   /** Sent only when false, so the writer works before the column (DEFAULT true) exists. */
   resultsServed?: false;
@@ -141,6 +146,7 @@ export function buildSemanticAuditRow(
     cacheHit: entry.cacheHit,
     resultIds: withhold ? [] : entry.resultIds.slice(0, AUDIT_RESULT_IDS),
     query: entry.query.slice(0, MAX_QUERY_LENGTH),
+    ...(entry.negativeQuery && { negativeQuery: entry.negativeQuery.slice(0, MAX_QUERY_LENGTH) }),
     searchPath: entry.searchPath,
     ...(!entry.resultsServed && { resultsServed: false as const }),
   };

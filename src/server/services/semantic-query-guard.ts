@@ -264,7 +264,7 @@ export async function dryRunSemanticQuery(query: string) {
   return { nonModerator: await outcome(false), moderator: await outcome(true) };
 }
 
-export type QueryStage = 'query' | 'correction';
+export type QueryStage = 'query' | 'correction' | 'steer' | 'steer_not';
 
 export function recordRefusal(
   track: QueryTracker | undefined,
@@ -372,11 +372,14 @@ export function beginSemanticAudit({
   index,
   viewer,
   query,
+  negativeQuery,
   firstPage,
 }: {
   index: SearchCollection;
   viewer: SemanticAuditEntry['viewer'];
   query: string | undefined;
+  /** "More like this" steered away from this text. */
+  negativeQuery?: string;
   firstPage: boolean;
 }) {
   let wordVerdict: QueryRefusal = false;
@@ -391,6 +394,7 @@ export function beginSemanticAudit({
     index,
     viewer,
     query: query ?? '',
+    ...(negativeQuery && { negativeQuery }),
     browsingLevel,
     wordVerdict,
     withholdIds,

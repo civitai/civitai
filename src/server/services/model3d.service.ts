@@ -36,7 +36,10 @@ import {
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
 import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
-import { model3dListedToOthersWhere } from '~/server/services/semantic-model3d-eligibility';
+import {
+  model3dListedToOthersWhere,
+  model3dReachableByIdWhere,
+} from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -259,6 +262,13 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
+/** Whether a 3D model may be served by id to someone other than its owner or a moderator. */
+const isModel3DReachableById = async (id: number) =>
+  !!(await dbRead.model3D.findFirst({
+    where: { id, ...model3dReachableByIdWhere },
+    select: { id: true },
+  }));
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
@@ -290,6 +300,8 @@ export const getModel3DById = async ({
         throw throwNotFoundError(`No 3D model with id ${id}`);
       }
       if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${id}`);
+      if (!(await isModel3DReachableById(id)))
+        throw throwNotFoundError(`No 3D model with id ${id}`);
     }
 
     // The signed-in user's own recommend (thumbs-up), so the detail page can
@@ -1398,6 +1410,8 @@ export const getModel3DFiles = async ({
       throw throwNotFoundError(`No 3D model with id ${input.id}`);
     }
     if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${input.id}`);
+    if (!(await isModel3DReachableById(input.id)))
+      throw throwNotFoundError(`No 3D model with id ${input.id}`);
   }
 
   // Sign each file URL. Two URL shapes can land in Model3DFile.url:
@@ -1495,6 +1509,8 @@ export const getModel3DByPostId = async ({
     })
   )
     return null;
+  const isOwner = !!userId && model3d.userId === userId;
+  if (!isModerator && !isOwner && !(await isModel3DReachableById(model3d.id))) return null;
 
   const { thumbnailImage: thumbnail } = withServableImage(
     model3d,

@@ -90,6 +90,21 @@ const refuseUnflaggedFilters = (
     });
 };
 
+// Dropped, not refused: a shared ?prefer= / ?steer= link or a stale tab gets plain "more like this".
+const withoutUnflaggedSteering = (
+  ctx: Parameters<typeof guardFlagEnabled>[0],
+  input: SemanticImageSearchInput
+): SemanticImageSearchInput => {
+  const moreLikeThis = guardFlagEnabled(ctx, 'moreLikeThis');
+  const prefer = moreLikeThis && guardFlagEnabled(ctx, 'moreLikeThisSteer');
+  const text = moreLikeThis && guardFlagEnabled(ctx, 'moreLikeThisText');
+  return {
+    ...input,
+    ...(!prefer && { preferTagIds: undefined }),
+    ...(!text && { steerText: undefined, steerNotText: undefined }),
+  };
+};
+
 // Timed first, so flag and rate-limit refusals land on the dashboard too.
 const semanticSearchProcedure = publicProcedure.use(timeSemanticSearch('images'));
 const semanticVideoSearchProcedure = publicProcedure.use(timeSemanticSearch('videos'));
@@ -106,10 +121,7 @@ export const semanticImageSearchRouter = router({
       const started = Date.now();
       const { ownImagesOf } = ctx;
       const asked = ownImagesOf ? ownImagesInput(input, ownImagesOf) : input;
-      // Dropped, not refused: a shared ?prefer= link or a stale tab gets plain "more like this".
-      const steer =
-        guardFlagEnabled(ctx, 'moreLikeThis') && guardFlagEnabled(ctx, 'moreLikeThisSteer');
-      const searched = steer ? asked : { ...asked, preferTagIds: undefined };
+      const searched = withoutUnflaggedSteering(ctx, asked);
       refuseUnflaggedFilters(ctx, searched);
       const result = await searchSemanticImages({
         input: searched,
@@ -168,9 +180,10 @@ export const semanticImageSearchRouter = router({
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
       const started = Date.now();
-      refuseUnflaggedFilters(ctx, input);
+      const searched = withoutUnflaggedSteering(ctx, input);
+      refuseUnflaggedFilters(ctx, searched);
       const result = await searchSemanticImages({
-        input,
+        input: searched,
         user: ctx.user,
         ...credentialViews(ctx),
         domain: getRequestBoardDomainColor(ctx.req),
@@ -179,7 +192,7 @@ export const semanticImageSearchRouter = router({
       });
       const latencyMs = Date.now() - started;
       if (!input.cursor) {
-        const { query, imageId, cursor, limit, ...filters } = input;
+        const { query, imageId, cursor, limit, ...filters } = searched;
         void ctx.track
           .search({
             query: query ?? '',

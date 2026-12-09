@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   claimDay: vi.fn(),
   searchSlot: vi.fn(),
   search: vi.fn(),
+  alerts: vi.fn(),
 }));
 
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
@@ -26,6 +27,7 @@ vi.mock('~/server/services/image-search-upload.service', async (importOriginal) 
   resolveSearchUploadAnchor: h.anchor,
   claimSearchUploadUserDay: h.claimDay,
   claimSearchUploadSearchSlot: h.searchSlot,
+  getNoSourceRefusalAlerts: h.alerts,
 }));
 vi.mock('~/server/services/semantic-image-search.service', async (importOriginal) => ({
   ...(await importOriginal<typeof SemanticSearch>()),
@@ -75,6 +77,20 @@ describe('imageSearchUpload', () => {
     expect(h.status).not.toHaveBeenCalled();
     expect(h.anchor).not.toHaveBeenCalled();
     expect(h.prepare).not.toHaveBeenCalled();
+  });
+
+  it('reads the kept no-source alerts for a moderator only', async () => {
+    const alert = { reason: 'minor', userId: 5, workflowId: 'wf-1', at: new Date().toISOString() };
+    h.alerts.mockResolvedValue([alert]);
+    await expect(caller(USER).noSourceRefusalAlerts()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller(MOD, { subject: 'app-1', tokenScope: BigInt(1) }).noSourceRefusalAlerts()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller(MOD, { apiKeyId: 1, apiKeyType: 'User' }).noSourceRefusalAlerts()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.alerts).not.toHaveBeenCalled();
+    await expect(caller(MOD).noSourceRefusalAlerts()).resolves.toEqual([alert]);
   });
 
   it("refuses a moderator's scoped app credential, which carries no moderator view", async () => {

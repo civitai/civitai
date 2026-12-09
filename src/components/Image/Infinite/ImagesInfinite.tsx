@@ -36,6 +36,7 @@ import {
   parseExcludeOwn,
   searchModelVersionIds,
   parsePrefer,
+  parseSteerText,
   toSemanticImageSearchInput,
 } from '~/components/Image/Infinite/image-feed-search';
 import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
@@ -43,6 +44,7 @@ import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
 import { shownRefusalOf, type SearchRefusal } from '~/components/Search/search-refusal';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MoreLikeThisPrefer } from '~/components/Image/Infinite/MoreLikeThisPrefer';
+import { MoreLikeThisText } from '~/components/Image/Infinite/MoreLikeThisText';
 import {
   useImageFeedSearchQuery,
   useImageFeedSearchSort,
@@ -204,8 +206,14 @@ function ImagesFeed({
   const browsingLevel = useFeedBrowsingLevel(filters.includePG13);
   const routeQuery = useRouter().query;
   const excludeOwn = parseExcludeOwn(routeQuery.excludeOwn);
+  const steerText = features.moreLikeThisText && similarTo;
+  const steer = steerText ? parseSteerText(routeQuery.steer) : undefined;
+  const steerNot = steerText ? parseSteerText(routeQuery.steerNot) : undefined;
+  // Prefer is not applied to a steered search, so it is not sent or shown as on.
   const preferTagId =
-    features.moreLikeThisSteer && similarTo ? parsePrefer(routeQuery.prefer) : undefined;
+    features.moreLikeThisSteer && similarTo && !steer && !steerNot
+      ? parsePrefer(routeQuery.prefer)
+      : undefined;
   const rawModelVersionIds = features.imageSearchResources ? routeQuery.modelVersionIds : undefined;
   const feedVersionId = features.imageSearchResources ? filters.modelVersionId : undefined;
   const modelVersionIds = useMemo(
@@ -227,6 +235,8 @@ function ImagesFeed({
               sort: feedSearch?.sort,
               excludeOwn,
               preferTagId,
+              steer,
+              steerNot,
               modelVersionIds,
             }),
             ...spellcheckFor(asTyped && !!searchQuery),
@@ -240,6 +250,8 @@ function ImagesFeed({
       feedSearch?.sort,
       excludeOwn,
       preferTagId,
+      steer,
+      steerNot,
       modelVersionIds,
       asTyped,
     ]
@@ -417,12 +429,23 @@ function ImagesFeed({
           query={searchInput.query ?? ''}
           similarTo={searchInput.imageId}
           preferRow={
-            features.moreLikeThisSteer &&
-            searchInput.imageId && (
-              <MoreLikeThisPrefer
-                imageId={searchInput.imageId}
-                preferTagId={searchInput.preferTagIds?.[0]}
-              />
+            searchInput.imageId &&
+            (features.moreLikeThisSteer || features.moreLikeThisText) && (
+              <div className="flex flex-col gap-2">
+                {features.moreLikeThisText && (
+                  <MoreLikeThisText
+                    steer={searchInput.steerText}
+                    steerNot={searchInput.steerNotText}
+                  />
+                )}
+                {features.moreLikeThisSteer && (
+                  <MoreLikeThisPrefer
+                    imageId={searchInput.imageId}
+                    preferTagId={searchInput.preferTagIds?.[0]}
+                    disabled={!!(searchInput.steerText || searchInput.steerNotText)}
+                  />
+                )}
+              </div>
             )
           }
           correctedQuery={searching ? search.correctedQuery : undefined}
