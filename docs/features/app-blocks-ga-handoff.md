@@ -124,8 +124,9 @@ migrations to hand-apply.**
   Tekton completed-pod bloat on a build node; the `pipelinerun-pruner` was recently un-broken —
   confirm it's draining the backlog.
 - ~~`build-callback` durable cross-window replay protection needs a Tekton-side signed
-  timestamp/nonce~~ — **done**: the callback signs a `ts` inside the HMAC'd body and
-  `build-callback.ts` rejects one outside ±300s (`checkCallbackTimestamp`).
+  timestamp/nonce~~ — **done**: the callback signs a `ts` inside the HMAC'd body, and
+  `build-callback.ts` and `review-build-callback.ts` reject a body with no `ts` or one outside a
+  fixed window (`checkCallbackTimestamp`).
 
 ---
 
