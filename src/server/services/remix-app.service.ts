@@ -139,11 +139,10 @@ export function buildRemixAppRun({
 }
 
 /** A loaded reference as an app's step names it: its url, at a size the runner's log accepts. */
-export const remixReferenceImage = (row: RemixSourceImage): RemixImage => ({
-  url: getRemixSourceUrl(row),
-  width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-  height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
-});
+export const remixReferenceImage = (row: RemixSourceImage): RemixImage => {
+  const { url, width, height } = runtimeSourceOf(row);
+  return { url, width, height };
+};
 
 /** An image an `image` ask was answered with, as the run loaded it. */
 export type RemixReferenceRow = RemixSourceImage & {

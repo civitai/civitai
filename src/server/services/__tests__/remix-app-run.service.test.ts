@@ -519,6 +519,8 @@ async function runToPick(nonce: string, viewer = caller()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations: a test's override would leak into every later test.
+  vi.mocked(resolveSourceImageIds).mockResolvedValue([]);
   h.images.clear();
   h.workflows = [];
   h.price = 30;
