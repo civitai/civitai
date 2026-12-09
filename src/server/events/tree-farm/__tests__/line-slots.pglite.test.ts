@@ -4,7 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { shipDueTrees } from '~/server/events/tree-farm/line.service';
-import { __clearTuningMemosForTests, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import {
+  __clearTuningMemosForTests,
+  getLoadInMs,
+  setTreeFarmTuning,
+} from '~/server/events/tree-farm/tuning';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_LINE_SLOTS_MAX,
@@ -112,5 +116,22 @@ describe('the line size', () => {
     await setTreeFarmTuning({ lineSlots: 5, moderatorId: 9 });
     await expect(shipDueTrees()).resolves.toMatchObject({ staged: 3 });
     expect(await onLine()).toEqual([0, 1, 2]);
+  });
+});
+
+// Justin (2026-12-09): ship after 30 s, and keep it a config value.
+describe('the load-in', () => {
+  it('is 30 s with no row, the stored value once set, and 30 s again for a row that is not a whole number in range', async () => {
+    expect(await getLoadInMs()).toBe(30_000);
+    expect(await setTreeFarmTuning({ loadInSeconds: 45, moderatorId: 9 })).toMatchObject({
+      loadInSeconds: 45,
+    });
+    expect(await getLoadInMs()).toBe(45_000);
+
+    await h.pg.query(`UPDATE "KeyValue" SET value = $1 WHERE key = 'tree-farm:load-in-seconds'`, [
+      JSON.stringify(0),
+    ]);
+    __clearTuningMemosForTests();
+    expect(await getLoadInMs()).toBe(30_000);
   });
 });

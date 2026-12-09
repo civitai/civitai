@@ -36,8 +36,14 @@ export const TREE_LINE_SLOTS_MAX = 12;
 export const TREE_ORNAMENT_SCALE_KEY = 'tree-farm:ornament-scale';
 export type TreeOrnamentScale = { default: number; max: number };
 export const TREE_ORNAMENT_SCALE: TreeOrnamentScale = { default: 0.09, max: 0.15 };
-/** How long a full tree waits before it ships. */
-export const TREE_LOAD_IN_MS = 60_000;
+/**
+ * How long a full tree waits before it ships, in seconds. Tunable without a deploy through the
+ * KeyValue row `TREE_LOAD_IN_SECONDS_KEY` (a whole number, 1..TREE_LOAD_IN_SECONDS_MAX); this is the
+ * fallback.
+ */
+export const TREE_LOAD_IN_SECONDS = 30;
+export const TREE_LOAD_IN_SECONDS_KEY = 'tree-farm:load-in-seconds';
+export const TREE_LOAD_IN_SECONDS_MAX = 3600;
 
 /**
  * Whether accounts newer than the event start (below the score tier) may play. false gates on
