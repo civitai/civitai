@@ -66,7 +66,7 @@ function faceRow(over: Record<string, unknown>) {
     nsfwLevel: 28,
     sfwName: 'Com Name',
     sfwCoverImageId: null,
-    meta: null,
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
     ...over,
   };
 }

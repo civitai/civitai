@@ -114,7 +114,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
   });
   const text = face.servedModelText(model, served, getDisplayName(model.type));
   const listed =
-    served === 'neutral'
+    face.isBodyHiddenFace(served)
       ? versions
           .filter(
             (v) =>
@@ -138,7 +138,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
         : vs.map((v) => ({
             ...v,
             description: '',
-            ...(served === 'neutral' && {
+            ...(face.isBodyHiddenFace(served) && {
               name: face.neutralVersionName(listed, v.id),
               trainedWords: [],
             }),

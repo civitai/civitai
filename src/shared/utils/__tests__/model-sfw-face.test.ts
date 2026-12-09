@@ -16,6 +16,9 @@ import {
   neutralVersionName,
   withServedModelNames,
   NEUTRAL_MODEL_NAME,
+  servedModelFace,
+  servedModelText,
+  isComTitleHeld,
 } from '~/shared/utils/model-sfw-face';
 
 const model = {
@@ -256,5 +259,71 @@ describe('comFaceRemovedMessage', () => {
   it('does not tell a non-mature model it left civitai.com', () => {
     expect(comFaceRemovedMessage('detected', false)).toMatch(/still on civitai\.com/);
     expect(comFaceRemovedMessage('recheck-unverified', false)).toBeNull();
+  });
+});
+
+describe('a mature model on .com', () => {
+  const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null };
+  const viewer = { kind: 'viewer', showSfwFace: true } as const;
+  const text = (meta: unknown, extra: object = {}) => {
+    const row = { ...mature, ...extra, meta };
+    return servedModelText(
+      { name: 'Real title', description: '<p>Body</p>' },
+      servedModelFace(row, 'com', viewer)
+    );
+  };
+
+  it('shows its real title, never its description, when nothing holds it', () => {
+    expect(text(null)).toEqual({ name: 'Real title', description: null });
+    expect(text({ unrelated: 1, profanityMatches: [] })).toEqual({
+      name: 'Real title',
+      description: null,
+    });
+  });
+
+  it.each([
+    [
+      'the listing intent check locked it',
+      { systemNsfwLock: { source: 'com-face-intent', at: 'x' } },
+    ],
+    [
+      'the profanity filter marked the title',
+      { systemNsfwLock: { source: 'profanity-filter', fields: ['name'] } },
+    ],
+    [
+      'a legacy row recorded profanity matches with no per-field marker',
+      { profanityMatches: ['x'] },
+    ],
+    ['the .com face was removed', { comFaceRemoved: { at: 'x' } }],
+  ])('keeps the neutral name when %s', (_why, meta) => {
+    expect(text(meta)).toEqual({ name: NEUTRAL_MODEL_NAME, description: null });
+  });
+
+  it('shows a title the profanity filter only matched in the description', () => {
+    expect(
+      text({ systemNsfwLock: { source: 'profanity-filter', fields: ['description'] } }).name
+    ).toBe('Real title');
+  });
+
+  it("serves the creator's own .com title ahead of the real one, even for a held model", () => {
+    const meta = { systemNsfwLock: { source: 'com-face-intent', at: 'x' } };
+    const complete = { sfwName: 'Com title', sfwCoverImageId: 5, nsfwLevel: 1 | 28 };
+    const face = servedModelFace({ ...mature, ...complete, meta }, 'com', viewer);
+    expect(face).toBe('face');
+  });
+
+  it('leaves .red as it was', () => {
+    const meta = { systemNsfwLock: { source: 'com-face-intent', at: 'x' } };
+    expect(
+      servedModelFace({ ...mature, meta: null }, 'red', { kind: 'viewer', showSfwFace: false })
+    ).toBe('own');
+    expect(servedModelFace({ ...mature, meta }, 'red', viewer)).toBe('neutral');
+    expect(servedModelFace({ ...mature, meta: null }, 'red', viewer)).toBe('neutral');
+  });
+
+  it('reads an absent or malformed meta as holding nothing', () => {
+    expect(isComTitleHeld(undefined)).toBe(false);
+    expect(isComTitleHeld('x')).toBe(false);
+    expect(isComTitleHeld({ systemNsfwLock: null })).toBe(false);
   });
 });

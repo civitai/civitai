@@ -591,7 +591,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		}
 		face := modelface.Model{
 			Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]),
+			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]), TitleHeld: modelface.TitleHeld(r.Meta),
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
 		served := modelface.Served(face, !showSfwFace, showSfwFace)
@@ -604,7 +604,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			id, _ := intOf(getVal(v, "id"))
 			files.stored[id] = versionNaming(v)
 			status, _ := getVal(v, "status").(string)
-			if served == modelface.Neutral && modelface.Listed(r.Status, status, getVal(v, "publishedAt"), in.Now) {
+			if served.HidesBody() && modelface.Listed(r.Status, status, getVal(v, "publishedAt"), in.Now) {
 				listed = append(listed, id)
 			}
 		}
@@ -617,7 +617,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 				// Neither the .com face nor the neutral name has a per-version description, and the
 				// neutral name hides version names and trigger words too.
 				nv.Set("description", "")
-				if served == modelface.Neutral {
+				if served.HidesBody() {
 					id, _ := intOf(getVal(v, "id"))
 					nv.Set("name", modelface.NeutralVersionName(listed, id))
 					nv.Set("trainedWords", []any{})
@@ -773,8 +773,10 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 	case modelface.Com:
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
-	case modelface.Neutral:
-		name = modelface.NeutralModelName()
+	case modelface.Neutral, modelface.Title:
+		if r.face == modelface.Neutral {
+			name = modelface.NeutralModelName()
+		}
 		desc = nil
 	}
 	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)

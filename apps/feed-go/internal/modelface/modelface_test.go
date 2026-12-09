@@ -1,0 +1,51 @@
+package modelface
+
+import "testing"
+
+func TestServedMatureOnCom(t *testing.T) {
+	mature := Model{Nsfw: true, NsfwLevel: 28}
+	intent := map[string]any{"systemNsfwLock": map[string]any{"source": "com-face-intent"}}
+	cases := []struct {
+		name string
+		meta map[string]any
+		want Face
+	}{
+		{"nothing holds it", nil, Title},
+		{"empty profanityMatches", map[string]any{"profanityMatches": []any{}}, Title},
+		{"intent lock", intent, Neutral},
+		{"filter marker for the title", map[string]any{"systemNsfwLock": map[string]any{"source": "profanity-filter", "fields": []any{"name"}}}, Neutral},
+		{"filter marker for the description only", map[string]any{"systemNsfwLock": map[string]any{"source": "profanity-filter", "fields": []any{"description"}}}, Title},
+		{"legacy profanityMatches", map[string]any{"profanityMatches": []any{"x"}}, Neutral},
+		{"removed face", map[string]any{"comFaceRemoved": map[string]any{"at": "x"}}, Neutral},
+	}
+	for _, c := range cases {
+		m := mature
+		m.TitleHeld = TitleHeld(c.meta)
+		if got := Served(m, false, true); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestServedKeepsRedAndCompleteFace(t *testing.T) {
+	name, cover := "Com title", 5
+	held := Model{Nsfw: true, NsfwLevel: 29, SfwName: &name, SfwCoverImageID: &cover, TitleHeld: true}
+	if got := Served(held, false, true); got != Com {
+		t.Errorf("a complete .com face wins over a held title: got %v", got)
+	}
+	if got := Served(Model{Nsfw: true, NsfwLevel: 28}, true, true); got != Neutral {
+		t.Errorf(".red keeps its neutral name: got %v", got)
+	}
+	if !Title.HidesBody() || !Neutral.HidesBody() || Com.HidesBody() || Own.HidesBody() {
+		t.Error("HidesBody must be true for Title and Neutral only")
+	}
+}
+
+func TestTitleHeldJSON(t *testing.T) {
+	if TitleHeldJSON(nil) || TitleHeldJSON([]byte("null")) || TitleHeldJSON([]byte("{")) {
+		t.Error("an absent, null or unreadable meta holds nothing")
+	}
+	if !TitleHeldJSON([]byte(`{"profanityMatches":["x"]}`)) {
+		t.Error("recorded matches hold the title")
+	}
+}

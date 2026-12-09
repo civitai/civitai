@@ -400,6 +400,7 @@ import {
   pickCoverImageId,
   servedFaceOf,
   servedModelFace,
+  isBodyHiddenFace,
   servedModelText,
   servedVersionName,
   showsSfwFace,
@@ -1680,7 +1681,7 @@ export const getModelsRaw = async ({
               : publicVersions.map((version) => ({
                   ...version,
                   description: '',
-                  ...(face === 'neutral' && {
+                  ...(isBodyHiddenFace(face) && {
                     name: servedVersionName(served, model.id, version.id, version.name),
                     trainedWords: [],
                   }),

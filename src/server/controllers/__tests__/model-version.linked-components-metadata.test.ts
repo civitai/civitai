@@ -173,7 +173,7 @@ describe('getModelVersionHandler linked component names', () => {
         nsfwLevel: 28,
         sfwName: null,
         sfwCoverImageId: null,
-        meta: null,
+        meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
       },
     ] as never);
     dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([{ id: 20, modelId: 900 }] as never);

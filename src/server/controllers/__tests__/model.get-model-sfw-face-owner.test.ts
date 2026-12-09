@@ -223,7 +223,15 @@ const base = {
   user: { id: OWNER, image: null, username: 'owner', deletedAt: null },
 };
 // Mature, its .com pair set but no .com cover: not listed on .com.
-const matureNoCover = { ...base, nsfw: true, nsfwLevel: 28 };
+// Mature and held by the listing intent check's lock, so it keeps the neutral name.
+const matureNoCover = {
+  ...base,
+  nsfw: true,
+  nsfwLevel: 28,
+  meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } } as unknown,
+};
+// Mature with nothing holding its title back.
+const matureClean = { ...base, nsfw: true, nsfwLevel: 28 };
 // Mature and listed on .com: a .com cover, and the safe bit it puts in the level.
 const matureListed = { ...matureNoCover, nsfwLevel: 29, sfwCoverImageId: 5 };
 const matureRemoved = {
@@ -407,6 +415,14 @@ describe('model.getById face by host, signed out', () => {
     expect(shown.name).toBe(NEUTRAL);
     expect(shown.description).toBeNull();
     expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
+    expect(JSON.stringify(shown)).not.toContain('Red description');
+  });
+
+  it('civitai.com shows the stored title, and no description, of a mature model nothing holds back', async () => {
+    const shown = await getByHost(matureClean, 'civitai.com', COM);
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.description).toBeNull();
+    expect(shown.titleHidden).toBe(false);
     expect(JSON.stringify(shown)).not.toContain('Red description');
   });
 
@@ -619,7 +635,7 @@ describe('model.getById face by host, signed out', () => {
           nsfwLevel: 28,
           sfwName: null,
           sfwCoverImageId: null,
-          meta: null,
+          meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
         },
       ] as never);
       dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([

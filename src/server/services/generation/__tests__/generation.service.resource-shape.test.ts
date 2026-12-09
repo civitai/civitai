@@ -193,7 +193,7 @@ describe('getResourceData: the names the model page serves', () => {
     nsfwLevel: 28,
     sfwName: null,
     sfwCoverImageId: null,
-    meta: null,
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   };
   const row = () =>
     dbRow({
@@ -263,7 +263,7 @@ describe('getGenerationData: a linked VAE is named as the model page serves it',
     nsfwLevel: 28,
     sfwName: null,
     sfwCoverImageId: null,
-    meta: null,
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   };
   const read = async (model: typeof mature) => {
     vi.mocked(getLinkedVaeIds).mockResolvedValue(new Map([[CKPT_ID, VERSION_ID]]));

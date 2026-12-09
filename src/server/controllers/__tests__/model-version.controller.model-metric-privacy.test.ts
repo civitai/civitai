@@ -286,7 +286,7 @@ describe('modelVersion.getById: the model face the model page shows', () => {
     nsfw: true,
     nsfwLevel: 29,
     sfwCoverImageId: 5,
-    meta: null,
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   };
   const loadOn = (host: string, user: object | null, model: object = matureModel) => {
     mockGetVersionById.mockImplementation(async ({ select }) =>

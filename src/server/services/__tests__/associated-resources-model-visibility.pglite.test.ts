@@ -30,6 +30,7 @@ type Seed = {
   minor?: boolean;
   sfwName?: string | null;
   nsfw?: boolean;
+  meta?: object;
 };
 
 const MODELS = {
@@ -51,7 +52,10 @@ const MODELS = {
     nsfw: true,
     nsfwLevel: NsfwLevel.PG | NsfwLevel.R,
     sfwName: 'Clean title',
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   },
+  // Mature, nothing holds its title back.
+  matureClean: { id: 41, nsfw: true, nsfwLevel: NsfwLevel.PG | NsfwLevel.R },
 } satisfies Record<string, Seed>;
 
 const PG = publicBrowsingLevelsFlag;
@@ -109,8 +113,8 @@ beforeAll(async () => {
   }
   for (const [key, m] of Object.entries(MODELS) as [string, Seed][]) {
     await h.pg.query(
-      `INSERT INTO "Model" (id, name, "nsfwLevel", "userId", status, availability, mode, poi, minor, "sfwName", nsfw)
-       VALUES ($1, $2, $3, $4, $5::"ModelStatus", $6::"Availability", $7::"ModelModifier", $8, $9, $10, $11)`,
+      `INSERT INTO "Model" (id, name, "nsfwLevel", "userId", status, availability, mode, poi, minor, "sfwName", nsfw, meta)
+       VALUES ($1, $2, $3, $4, $5::"ModelStatus", $6::"Availability", $7::"ModelModifier", $8, $9, $10, $11, $12::jsonb)`,
       [
         m.id,
         key,
@@ -123,6 +127,7 @@ beforeAll(async () => {
         m.minor ?? false,
         m.sfwName ?? null,
         m.nsfw ?? false,
+        JSON.stringify(m.meta ?? {}),
       ]
     );
   }
@@ -237,6 +242,12 @@ describe('getAssociatedResourcesSimple model side', () => {
     expect(await nameOn('com', ALL, id)).toBe(NEUTRAL_MODEL_NAME);
     expect(await nameOn('red', PG, id)).toBe('Clean title');
     expect(await nameOn('red', ALL, id)).toBe('matureFaceless');
+  });
+
+  it('shows the stored title of a mature model that nothing holds back, on .com', async () => {
+    const id = MODELS.matureClean.id;
+    expect(await nameOn('com', PG, id)).toBe('matureClean');
+    expect(await nameOn('com', ALL, id)).toBe('matureClean');
   });
 
   it('names a model by its .com face at a safe level and by its own name at a mature one', async () => {

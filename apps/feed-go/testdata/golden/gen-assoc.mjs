@@ -85,7 +85,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
   });
   const text = face.servedModelText(model, served, getDisplayName(model.type));
   const listed =
-    served === 'neutral'
+    face.isBodyHiddenFace(served)
       ? versions
           .filter(
             (v) =>
@@ -109,7 +109,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
         : vs.map((v) => ({
             ...v,
             description: '',
-            ...(served === 'neutral' && {
+            ...(face.isBodyHiddenFace(served) && {
               name: face.neutralVersionName(listed, v.id),
               trainedWords: [],
             }),
@@ -215,7 +215,10 @@ const MODELS = [
   model(5009, 1001, {
     nsfw: true,
     nsfwLevel: 28,
-    meta: { metricVisibility: { downloads: 'hide' } },
+    meta: {
+      metricVisibility: { downloads: 'hide' },
+      systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00.000Z' },
+    },
     versions: [ver(6009, 'Pony', { nsfwLevel: 28, covered: false, coveredNext: false })],
   }),
   model(5010, 1001, {
@@ -230,6 +233,12 @@ const MODELS = [
     nsfwLevel: 5,
     nsfw: true,
     versions: [ver(6012, 'SDXL 1.0', { nsfwLevel: 5, description: 'red' })],
+  }),
+  // Mature with nothing holding its title back: served by its stored title (5009 is held).
+  model(5015, 1001, {
+    nsfw: true,
+    nsfwLevel: 28,
+    versions: [ver(6015, 'Pony', { nsfwLevel: 28, covered: false, coveredNext: false })],
   }),
 ];
 // Image rows (the columns getImagesForModelVersion selects, plus what its WHERE reads).
@@ -693,6 +702,7 @@ const baseWorld = () => ({
     [5004, null],
     [5005, null],
     [5009, null],
+    [5015, null],
     [5003, null],
     [5001, null],
   ],

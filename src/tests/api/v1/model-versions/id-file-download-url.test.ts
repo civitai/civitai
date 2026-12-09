@@ -457,7 +457,13 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
     });
 
     it.each([
-      ['with no complete civitai.com face', { nsfwLevel: 28, meta: null }],
+      [
+        'with no complete civitai.com face',
+        {
+          nsfwLevel: 28,
+          meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
+        },
+      ],
       ['whose civitai.com face was removed', { nsfwLevel: 29, meta: { comFaceRemoved: true } }],
     ])('names a mature model %s neutrally in a restricted region', async (_, face) => {
       mockModelFindMany.mockResolvedValue([

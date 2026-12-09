@@ -528,6 +528,7 @@ describe('a mature model with no complete .com face, on the REST model routes', 
       sfwName: 'Clean title',
       nsfw: true,
       sfwCoverImageId: null,
+      meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
     };
     // Answers both the face read and the stored-name read.
     dbMock.dbRead.model.findMany.mockResolvedValue([
@@ -539,7 +540,7 @@ describe('a mature model with no complete .com face, on the REST model routes', 
         nsfwLevel: 31,
         sfwName: 'Clean title',
         sfwCoverImageId: null,
-        meta: null,
+        meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
         modelVersions: [{ id: VERSION, name: 'v1' }],
       },
     ] as never);

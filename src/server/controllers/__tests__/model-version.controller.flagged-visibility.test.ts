@@ -328,7 +328,7 @@ describe('the public sibling reads of a version', () => {
         nsfwLevel: 28,
         sfwName: null,
         sfwCoverImageId: null,
-        meta: null,
+        meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
       },
     ] as never);
     const versions = await getVersionsByIdsHandler({

@@ -24,7 +24,12 @@ const (
 	Com
 	// Neutral is neither: neutralModelName.
 	Neutral
+	// Title is the stored title alone, with the rest served as for Neutral.
+	Title
 )
+
+// HidesBody is isBodyHiddenFace: the description, files, trigger words and version names are withheld.
+func (f Face) HidesBody() bool { return f == Neutral || f == Title }
 
 // Model is what servedModelFace reads from a model row.
 type Model struct {
@@ -34,6 +39,8 @@ type Model struct {
 	SfwCoverImageID *int
 	// ComFaceRemoved is `!!meta.comFaceRemoved`.
 	ComFaceRemoved bool
+	// TitleHeld is isComTitleHeld(meta): a mature model's title stays neutral on .com.
+	TitleHeld bool
 }
 
 // HasComplete is hasCompleteSfwFace.
@@ -62,7 +69,47 @@ func Served(m Model, red, showSfwFace bool) Face {
 	if showSfwFace && !m.ComFaceRemoved && HasComplete(m.SfwName, m.SfwCoverImageID, m.NsfwLevel) {
 		return Com
 	}
-	return Neutral
+	if m.TitleHeld {
+		return Neutral
+	}
+	return Title
+}
+
+// intentLockSource is `meta.systemNsfwLock.source` of the listing intent check's lock.
+const intentLockSource = "com-face-intent"
+
+// TitleHeld is isComTitleHeld: the intent lock's marker, the profanity filter's marker for the
+// title or any recorded profanityMatches (a conservative read of legacy rows with no per-field
+// marker), or a removed .com face.
+func TitleHeld(meta map[string]any) bool {
+	if marker, ok := meta["systemNsfwLock"].(map[string]any); ok {
+		if marker["source"] == intentLockSource {
+			return true
+		}
+		if fields, ok := marker["fields"].([]any); ok && slices.Contains(fields, any("name")) {
+			return true
+		}
+	}
+	switch p := meta["profanityMatches"].(type) {
+	case []any:
+		if len(p) > 0 {
+			return true
+		}
+	default:
+		if Truthy(p) {
+			return true
+		}
+	}
+	return Truthy(meta["comFaceRemoved"])
+}
+
+// TitleHeldJSON is TitleHeld for a raw meta column; an unreadable or null one holds nothing.
+func TitleHeldJSON(raw []byte) bool {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return TitleHeld(m)
 }
 
 // Truthy is JavaScript truthiness of a decoded JSON value.

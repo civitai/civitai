@@ -230,6 +230,7 @@ import {
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
+  isBodyHiddenFace,
   servedModelText,
   servedVersionName,
   type ServedModelFace,
@@ -651,7 +652,7 @@ export const getModelHandler = async ({
 
     // A neutral name renames every linked component; the editor keeps what the owner linked.
     const linkedNames =
-      editorRead || servedFace === 'neutral'
+      editorRead || isBodyHiddenFace(servedFace)
         ? null
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
@@ -757,10 +758,9 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions:
-        servedFace === 'neutral'
-          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : servedVersions,
+      modelVersions: isBodyHiddenFace(servedFace)
+        ? neutralVersionText(mappedVersions, getDisplayName(model.type))
+        : servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

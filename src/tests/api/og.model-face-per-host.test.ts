@@ -59,7 +59,15 @@ const base = {
   user: { username: 'owner', settings: null },
   modelVersions: [{ id: 2, description: '<p>Red version notes</p>' }],
 };
-const matureNoCover = { ...base, nsfw: true, nsfwLevel: 28 };
+// Mature and held by the listing intent check's lock, so it keeps the neutral name.
+const matureNoCover = {
+  ...base,
+  nsfw: true,
+  nsfwLevel: 28,
+  meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } } as unknown,
+};
+// Mature with nothing holding its title back.
+const matureClean = { ...base, nsfw: true, nsfwLevel: 28 };
 const matureListed = { ...matureNoCover, nsfwLevel: 29, sfwCoverImageId: 5 };
 const matureRemoved = {
   ...matureNoCover,
@@ -121,6 +129,12 @@ describe('/api/og?type=model face by host', () => {
   ])('the civitai.com card names a mature model %s neutrally', async (_, model) => {
     const drawnCard = await card(model, 'civitai.com');
     expect(drawnCard.title).toBe(NEUTRAL_MODEL_NAME);
+    expect(drawnCard.description).toBe('');
+  });
+
+  it('the civitai.com card shows the stored title of a mature model nothing holds back, with no description', async () => {
+    const drawnCard = await card(matureClean, 'civitai.com');
+    expect(drawnCard.title).toBe(RED_TITLE);
     expect(drawnCard.description).toBe('');
   });
 

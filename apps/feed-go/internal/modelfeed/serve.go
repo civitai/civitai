@@ -854,14 +854,16 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
 	served := modelface.Served(modelface.Model{
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-		ComFaceRemoved: metaComFaceRemoved(r.Meta),
+		ComFaceRemoved: metaComFaceRemoved(r.Meta), TitleHeld: modelface.TitleHeldJSON(r.Meta),
 	}, face.red, showSfwFace)
 	var listed []int
 	switch served {
 	case modelface.Com:
 		it.name = *r.SfwName
-	case modelface.Neutral:
-		it.name = modelface.NeutralModelName()
+	case modelface.Neutral, modelface.Title:
+		if served == modelface.Neutral {
+			it.name = modelface.NeutralModelName()
+		}
 		for _, v := range data.Versions {
 			id, _ := hydrate.Int(recField(v, "id"))
 			status, _ := recField(v, "status").(string)
@@ -937,7 +939,7 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		// Neither the .com face nor the neutral name has a per-version description, and the neutral
 		// name hides version names and trigger words too.
 		it.version = withField(it.version, "description", "")
-		if served == modelface.Neutral {
+		if served.HidesBody() {
 			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
 			it.version = withField(it.version, "trainedWords", []any{})
 		}

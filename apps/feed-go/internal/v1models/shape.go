@@ -356,7 +356,7 @@ func shapeVersion(v superjson.Object, model nameModel, ff fileFace, mode string,
 			isPrimary := f.id == primary.id
 			var fileName string
 			var err error
-			if ff.face == modelface.Neutral {
+			if ff.face.HidesBody() {
 				fileName = headerSafeName(neutralVersionFileName(model.typ, nameFileOf(f), nameFiles))
 			} else if fileName, err = resolveFileName(model, ver, nameFileOf(f), nameFiles); err != nil {
 				return nil, err

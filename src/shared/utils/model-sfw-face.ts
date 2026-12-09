@@ -142,14 +142,17 @@ export function resolveModelFace<T extends ModelSfwFaceSource>(
 export type ServedModelNames = {
   models: ReadonlyMap<number, string>;
   versions: ReadonlyMap<number, string>;
+  /** Models served without their body (`neutral` and `title`). */
   neutral: ReadonlySet<number>;
+  /** The models in `neutral` whose stored title is shown (`title`). */
+  titleShown?: ReadonlySet<number>;
   /** The display type of each model in `neutral`, where the reader supplied it. */
   neutralTypes?: ReadonlyMap<number, string>;
 };
 
 /** The face `served` names this model by. */
 export function servedFaceOf(served: ServedModelNames, modelId: number): ServedModelFace {
-  if (served.neutral.has(modelId)) return 'neutral';
+  if (served.neutral.has(modelId)) return served.titleShown?.has(modelId) ? 'title' : 'neutral';
   return served.models.has(modelId) ? 'face' : 'own';
 }
 
@@ -283,8 +286,43 @@ export function hasCompleteSfwFace(model: {
 }
 
 export type ModelFaceSite = 'com' | 'red';
-/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`NEUTRAL_MODEL_NAME`). */
-export type ServedModelFace = 'face' | 'own' | 'neutral';
+/**
+ * `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`NEUTRAL_MODEL_NAME`).
+ * `title`: the stored title alone, which a mature model gets on .com when nothing holds it back;
+ * everything else (description, files, trigger words, version names) is served as for `neutral`.
+ */
+export type ServedModelFace = 'face' | 'own' | 'neutral' | 'title';
+
+/** True for a face that serves neither pair: the body of the model is withheld. */
+export const isBodyHiddenFace = (face: ServedModelFace) => face === 'neutral' || face === 'title';
+
+/** `meta.systemNsfwLock.source` of the listing intent check's lock; the server constant repeats it. */
+const INTENT_LOCK_SOURCE = 'com-face-intent';
+
+/**
+ * Whether a mature model's stored title is held back on .com. Each read fails closed:
+ * - the listing intent check's lock marker, even if a moderator has since lifted the lock;
+ * - the save-time profanity filter's marker for the title, or any recorded `profanityMatches`.
+ *   That is a conservative read of legacy rows, which have no per-field marker, and of matches
+ *   recorded over title and description together;
+ * - a .com face the re-check removed.
+ */
+export function isComTitleHeld(meta: unknown): boolean {
+  const m = meta as {
+    systemNsfwLock?: { source?: unknown; fields?: unknown } | null;
+    profanityMatches?: unknown;
+    comFaceRemoved?: unknown;
+  } | null;
+  if (!m || typeof m !== 'object') return false;
+  const marker = m.systemNsfwLock;
+  if (marker && typeof marker === 'object') {
+    if (marker.source === INTENT_LOCK_SOURCE) return true;
+    if (Array.isArray(marker.fields) && marker.fields.includes('name')) return true;
+  }
+  if (Array.isArray(m.profanityMatches) ? m.profanityMatches.length > 0 : !!m.profanityMatches)
+    return true;
+  return !!m.comFaceRemoved;
+}
 
 /**
  * The public API serves by its caller's levels, not by host: .com's rules for a caller held to
@@ -335,7 +373,8 @@ export function servedModelFace(
     if (!viewer || !showSfwFace) return 'own';
     return model.sfwName != null && !removed ? 'face' : 'neutral';
   }
-  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+  if (showSfwFace && !removed && hasCompleteSfwFace(model)) return 'face';
+  return isComTitleHeld(model.meta) ? 'neutral' : 'title';
 }
 
 /** The title and description a served face shows, for a model read with its stored pairs. */
@@ -349,6 +388,7 @@ export function servedModelText(
   face: ServedModelFace
 ) {
   if (face === 'neutral') return { name: NEUTRAL_MODEL_NAME, description: null };
+  if (face === 'title') return { name: model.name, description: null };
   if (face === 'face' && model.sfwName != null)
     return { name: model.sfwName, description: model.sfwDescription ?? null };
   return { name: model.name, description: model.description ?? null };

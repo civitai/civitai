@@ -185,7 +185,7 @@ describe('post.getResources: the names the model page serves', () => {
     nsfwLevel: 28,
     sfwName: null,
     sfwCoverImageId: null,
-    meta: null,
+    meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   };
   const read = async (model: typeof mature) => {
     postIs({});

@@ -128,6 +128,7 @@ import {
   neutralVersionText,
   resolveModelFace,
   servedModelFace,
+  isBodyHiddenFace,
   servedModelText,
   showsSfwFace,
   withServedLinkedComponentNames,
@@ -476,7 +477,7 @@ const loadModelVersion = async ({
 
     // A neutral name renames every linked component; the editor keeps what the owner linked.
     const servedLinkedComponents =
-      isOwnerOrMod || servedFace === 'neutral'
+      isOwnerOrMod || isBodyHiddenFace(servedFace)
         ? linkedComponents
         : withServedLinkedComponentNames(
             linkedComponents,
@@ -535,7 +536,7 @@ const loadModelVersion = async ({
     // The owner's download name would show the stored name to a viewer served another one.
     if (servedFace === 'face')
       return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
-    if (servedFace !== 'neutral') return served;
+    if (!isBodyHiddenFace(servedFace)) return served;
 
     // Numbered among the versions the model page lists, so both give it the same name.
     const listedIds = siblings
