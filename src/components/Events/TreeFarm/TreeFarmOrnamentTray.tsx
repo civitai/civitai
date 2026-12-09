@@ -17,6 +17,16 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
+const LIST_SPACE = '--tree-farm-tray-space';
+/** Hands the popover's free space on screen to its list, which scrolls inside it. */
+const fitListToScreen = ({
+  availableHeight,
+  elements,
+}: {
+  availableHeight: number;
+  elements: { floating: HTMLElement };
+}) => elements.floating.style.setProperty(LIST_SPACE, `${Math.max(120, availableHeight)}px`);
+
 export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();
@@ -107,7 +117,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="grid grid-cols-6 gap-2">
         {available.slice(0, VISIBLE_TILES).map((o) => tile(o.cosmeticId, false))}
         {hidden > 0 && (
-          <Popover position="top" withArrow shadow="md">
+          <Popover
+            position="top"
+            withArrow
+            shadow="md"
+            middlewares={{ flip: true, shift: true, size: { padding: 8, apply: fitListToScreen } }}
+          >
             <Popover.Target>
               <UnstyledButton
                 aria-label={`${hidden} more ornaments`}
@@ -120,8 +135,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
               </UnstyledButton>
             </Popover.Target>
             <Popover.Dropdown>
-              {/* Capped and scrolling: uncapped, a long collection opened off the top of the screen. */}
-              <ScrollArea.Autosize mah="min(50vh, 22rem)" type="auto" offsetScrollbars>
+              {/* Uncapped, a long collection opened off the top of the screen. */}
+              <ScrollArea.Autosize
+                mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}
+                type="auto"
+                offsetScrollbars
+              >
                 <div className="grid grid-cols-4 gap-2" role="list">
                   {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
                 </div>
