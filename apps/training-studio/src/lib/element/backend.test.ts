@@ -176,9 +176,9 @@ describe('elementBackend keep training', () => {
   });
 });
 
-// Mature-content gating of the user's own dataset (Foreman task fxc18t3srpq8; Blue-paid restriction
-// from #9439): a run whose mature content is restricted serves a mature dataset item as the blocked
-// placeholder, so only civitai.red (`buzzMode: 'yellow'`) reads outside the run.
+// Mature-content gating of the user's own dataset (Blue-paid restriction from #9439): a run whose
+// mature content is restricted serves a mature dataset item as the blocked placeholder, so only
+// civitai.red (`buzzMode: 'yellow'`) reads outside the run.
 describe('elementBackend datasetBlob: unblurred dataset only on the yellow domain', () => {
   const runUrl = 'https://orchestrator.example/v2/consumer/blobs/ABC123.png?workflowId=wf-1';
   const signedUrl = 'https://orchestrator.example/v2/consumer/blobs/ABC123.png?sig=s';

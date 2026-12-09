@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -36,7 +37,12 @@ afterAll(async () => {
 
 function replayBody(
   source: string,
-  input: { base?: unknown[]; branches?: unknown[][]; autoAnswer?: 'first' } = {}
+  input: {
+    base?: unknown[];
+    branches?: unknown[][];
+    autoAnswer?: 'first';
+    references?: unknown[];
+  } = {}
 ) {
   return {
     ts: Math.floor(Date.now() / 1000),
@@ -653,10 +659,13 @@ describe('remix mode', () => {
     expect((await replay(PICK_OF_FOUR)).statusCode).toBe(200);
   });
 
-  it('/readyz self-tests a remix app that finishes and one the interrupt stops', async () => {
+  it('/readyz self-tests a remix app that finishes, one handed an image answer, and one the interrupt stops', async () => {
     const res = await app.inject({ method: 'GET', url: '/readyz' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, checks: { finish: true, interrupt: true } });
+    expect(res.json()).toEqual({
+      ok: true,
+      checks: { finish: true, 'image-answer': true, interrupt: true },
+    });
   });
 });
 
@@ -690,6 +699,146 @@ describe('POST /v1/remix/replay: refusals', () => {
     // POSITIVE CONTROL: one entry fewer fits.
     expect(
       (await replay(PICK_OF_FOUR, { base, branches: [asks(MAX_REMIX_EFFECTS - 10)] })).statusCode
+    ).toBe(200);
+  });
+});
+
+/**
+ * The host's own table (`remixImageAnswer` in civitai's `replay.ts` runs it too): the runner's copy
+ * of the rule must hand the app what the host's checks expect, or one of the two suites goes red.
+ */
+const IMAGE_ANSWERS = JSON.parse(
+  readFileSync(
+    new URL(
+      '../../../../src/shared/remix-apps/__tests__/__goldens__/image-answers.json',
+      import.meta.url
+    ),
+    'utf8'
+  )
+) as {
+  source: typeof IMAGE;
+  references: { imageId: number; url: string; width: number; height: number }[];
+  cases: { name: string; answer: string | number; expect: unknown }[];
+};
+
+/** Asks for an image and returns what it was given, unchanged. */
+const ECHO_IMAGE = `
+export default defineRemixApp({
+  async run(ctx) {
+    const image = await ctx.ask({ kind: 'image', prompt: 'Which?', optional: true });
+    return [image];
+  },
+});`;
+
+describe('POST /v1/remix/replay: image answers', () => {
+  const bodyFor = (answer: string | number, references = IMAGE_ANSWERS.references) => ({
+    base: [{ type: 'ask', answer }],
+    references,
+  });
+  // The table's source is the one every call here sends.
+  const replayWith = (source: string, input: Parameters<typeof replayBody>[1]) => {
+    expect(IMAGE_ANSWERS.source).toEqual(IMAGE);
+    return results(source, input);
+  };
+
+  it.each(IMAGE_ANSWERS.cases)('hands the app $name as the shared table says', async (c) => {
+    const [result] = await replayWith(ECHO_IMAGE, bodyFor(c.answer));
+    if (c.expect === 'missing') {
+      // Stopped at the ask, unanswered: the host loads the image and calls again.
+      expect(result).toEqual({
+        effects: [{ type: 'ask', spec: expect.objectContaining({ kind: 'image' }) }],
+      });
+      return;
+    }
+    expect(result).toEqual({
+      effects: [{ type: 'ask', spec: expect.objectContaining({ kind: 'image' }) }],
+      done: { outputs: [c.expect] },
+    });
+  });
+
+  it('hands a text ask its answer as is, whatever references the call carries', async () => {
+    const [result] = await replayWith(reporting('"x"'), bodyFor('42'));
+    expect(result).toMatchObject({ done: { outputs: [] } });
+    // POSITIVE CONTROL: the same answer to an image ask is mapped (the table's loaded id).
+    const [image] = await replayWith(ECHO_IMAGE, bodyFor(42));
+    expect(image).toMatchObject({ done: { outputs: [{ url: 'remix-image:1' }] } });
+  });
+
+  it('judges the ask by one copy of its spec, so a getter cannot show the host another kind', async () => {
+    // Reads 'image' once, then 'text': the copy taken when the ask is recorded is what the host sees.
+    const flipping = `
+export default defineRemixApp({
+  async run(ctx) {
+    let reads = 0;
+    const spec = { prompt: 'Which?', maxLength: 10, get kind() { return reads++ ? 'text' : 'image'; } };
+    const answer = await ctx.ask(spec);
+    return [{ url: typeof answer === 'object' ? 'got-image' : 'got-text' }];
+  },
+});`;
+    const [result] = await replayWith(flipping, bodyFor(42));
+    expect(result).toEqual({
+      effects: [{ type: 'ask', spec: expect.objectContaining({ kind: 'image' }) }],
+      done: { outputs: [{ url: 'got-image' }] },
+    });
+  });
+
+  it('stops, unanswered, at an ask whose spec takes a step while it is copied', async () => {
+    const sneaky = `
+export default defineRemixApp({
+  async run(ctx) {
+    const spec = { kind: 'image', get prompt() { ctx.workflow({ kind: 'upscale', image: ctx.source, scale: 2 }); return 'p'; } };
+    await ctx.ask(spec);
+    return [];
+  },
+});`;
+    const [result] = await replayWith(sneaky, bodyFor(42));
+    expect(result.done).toBeUndefined();
+    expect(result.effects).toHaveLength(1);
+    expect((result.effects as { type: string }[])[0].type).toBe('ask');
+  });
+
+  it('auto-answers an image ask with the stand-in for the source', async () => {
+    const [result] = await results(ECHO_IMAGE, { autoAnswer: 'first' });
+    expect(result).toEqual({
+      effects: [expect.objectContaining({ type: 'ask', answer: 0 })],
+      // Handed the source, as a logged stand-in is.
+      done: { outputs: [{ url: IMAGE.url, width: IMAGE.width, height: IMAGE.height }] },
+    });
+  });
+
+  it('takes only handles, and at most four', async () => {
+    const ref = (imageId: number, url = `remix-image:${imageId}`) => ({
+      imageId,
+      url,
+      width: 1,
+      height: 1,
+    });
+    // An image's own address is refused at the door.
+    expect(
+      (await replay(ECHO_IMAGE, bodyFor(1, [ref(1, 'https://image.example/1.png')]))).statusCode
+    ).toBe(400);
+    expect(
+      (
+        await replay(
+          ECHO_IMAGE,
+          bodyFor(
+            1,
+            [1, 2, 3, 4, 5].map((n) => ref(n))
+          )
+        )
+      ).statusCode
+    ).toBe(400);
+    // POSITIVE CONTROL: four handles fit.
+    expect(
+      (
+        await replay(
+          ECHO_IMAGE,
+          bodyFor(
+            1,
+            [1, 2, 3, 4].map((n) => ref(n))
+          )
+        )
+      ).statusCode
     ).toBe(200);
   });
 });
