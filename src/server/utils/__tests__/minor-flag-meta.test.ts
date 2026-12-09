@@ -389,6 +389,21 @@ describe('server-only keys', () => {
   });
 });
 
+describe('title check stamp', () => {
+  const stamped = {
+    comTitleChecked: { name: 'Real Title', at: '2026-12-09T00:00:00.000Z' },
+    commentsLocked: true,
+  } as ModelMeta;
+
+  // An owner who could send the stamp would show a title on civitai.com that no check ever read.
+  it('is stripped from client meta and carried across a wholesale meta write', () => {
+    expect(stripServerOwnedMeta(stamped)).toEqual({ commentsLocked: true });
+    expect(pickServerOwnedMeta(stamped)).toEqual({
+      comTitleChecked: { name: 'Real Title', at: '2026-12-09T00:00:00.000Z' },
+    });
+  });
+});
+
 describe('resolvePoiFlagged', () => {
   const meta = {
     textScanFlags: { poi: { at: 'x', workflowId: 'wf-1', reason: 'r' } },

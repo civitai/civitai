@@ -78,6 +78,7 @@ const HIDDEN_SERVER_OWNED_META_KEYS = [
   'comFaceIntentRelockSuppressed',
   'sfwFaceCheckedAt',
   'comFaceHeldVerdict',
+  'comTitleChecked',
   'nsfwLockBackfill',
 ] as const satisfies readonly (typeof SERVER_OWNED_META_KEYS)[number][];
 
@@ -201,6 +202,7 @@ export const SERVER_OWNED_META_KEYS = [
   'comFaceIntentRelockSuppressed',
   'sfwFaceCheckedAt',
   'comFaceHeldVerdict',
+  'comTitleChecked',
   'nsfwLockBackfill',
 ] as const satisfies readonly (keyof ModelMeta)[];
 
