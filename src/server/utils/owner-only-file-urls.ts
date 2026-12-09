@@ -23,8 +23,8 @@ type OwnerOnlyFileUrlsConfig<TData, TInput> = {
   strip: (data: TData, viewer: { redCapable: boolean }) => TData | Promise<TData>;
   /** The owner's view, when it differs from the stored data. Moderators always get the data. */
   forOwner?: (data: TData) => TData | Promise<TData>;
-  /** Drops the epoch urls of weights-locked versions, from every viewer's view, moderators' too. */
-  withoutLockedEpochUrls?: (data: TData) => TData | Promise<TData>;
+  /** Weights-locked versions' files, for every viewer, moderators and the owner too (`lockedVersionFiles`). */
+  lockedFiles?: (data: TData, viewer: { isModerator: boolean }) => TData | Promise<TData>;
 };
 
 /**
@@ -51,7 +51,9 @@ export async function resolveOwnerOnlyFileUrls<TData, TInput>(
 ): Promise<TData> {
   if (data == null) return data;
   const viewed = await viewFor(config, { data, input, user, ownerView, redCapable });
-  return config.withoutLockedEpochUrls ? config.withoutLockedEpochUrls(viewed) : viewed;
+  return config.lockedFiles
+    ? config.lockedFiles(viewed, { isModerator: !!user?.isModerator })
+    : viewed;
 }
 
 async function viewFor<TData, TInput>(

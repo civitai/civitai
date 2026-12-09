@@ -141,6 +141,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersionFiles,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -290,11 +291,11 @@ const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getMod
       }),
     };
   },
-  withoutLockedEpochUrls: (data) => ({
+  lockedFiles: (data, viewer) => ({
     ...data,
     modelVersions: data.modelVersions.map((version) =>
       isWeightsLocked(version.flags)
-        ? { ...version, files: withoutEpochUrls(version.files) }
+        ? { ...version, files: lockedVersionFiles(version.files, viewer) }
         : version
     ),
   }),

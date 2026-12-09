@@ -237,6 +237,20 @@ export function trainingDataOwnerView<
 }
 
 /**
+ * A weights-locked version's files as a viewer sees them: none, or for a moderator the rows without
+ * hashes or epoch urls. Owners included; only the generation service reads a locked version's files.
+ */
+export function lockedVersionFiles<
+  T extends { url?: unknown; metadata?: unknown; hashes?: unknown }[] | null | undefined
+>(files: T, { isModerator }: { isModerator: boolean }): T {
+  if (!files) return files;
+  if (!isModerator) return [] as unknown as T;
+  return withoutEpochUrls(files)!.map((file) =>
+    'hashes' in file ? { ...file, hashes: [] } : file
+  ) as T;
+}
+
+/**
  * Files without their training epochs' urls, which are the orchestrator's links to the run's
  * weights; everything else about each epoch is kept. A file whose own `url` is one of those links
  * (a Training Studio dataset placeholder holds its selected epoch until it is archived) loses it

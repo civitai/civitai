@@ -344,3 +344,59 @@ describe('isPrivateModelVersion', () => {
     expect(isPrivateModelVersion(row(own, model))).toBe(expected);
   });
 });
+
+describe('a weights-locked version', () => {
+  const LOCKED = { ...version(400, 40, { model: 'Public', own: 'Public' }), flags: 128 };
+  it.each(Object.keys(VIEWERS) as ViewerKey[])(
+    'GET by-hash: %s gets the response of an unknown hash',
+    async (viewer) => {
+      session.user = VIEWERS[viewer] as never;
+      const lookup = (row: unknown) => {
+        dbMock.dbRead.modelFile.findFirst.mockResolvedValueOnce(
+          row ? { modelVersion: structuredClone(row) } : null
+        );
+        return invoke(byHashHandler, { method: 'GET', query: { hash: 'aaaa' } });
+      };
+      expect(await lookup(CONTROL)).toMatchObject({ status: 200 });
+
+      expect(await lookup(LOCKED)).toEqual(await lookup(null));
+    }
+  );
+
+  it('POST by-hash leaves it out, as if its hash had not matched', async () => {
+    session.user = VIEWERS.moderator as never;
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce(
+      [LOCKED, CONTROL].map((v) => ({ modelVersion: structuredClone(v) }))
+    );
+    const result = await invoke(byHashBatchHandler, { method: 'POST', body: ['A'.repeat(64)] });
+
+    expect((result.body as { id: number }[]).map((v) => v.id)).toEqual([CONTROL.id]);
+  });
+
+  it('POST by-hash/ids leaves it out, as if its hash had not matched', async () => {
+    session.user = VIEWERS.moderator as never;
+    const entry = (v: any, hash: string) => ({
+      modelVersionId: v.id,
+      modelVersion: {
+        id: v.id,
+        modelId: v.modelId,
+        flags: v.flags ?? 0,
+        availability: v.availability,
+        model: { poi: false, availability: v.model.availability, userId: OWNER },
+      },
+      hashes: [{ hash }],
+    });
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce([
+      entry(LOCKED, 'A'.repeat(64)),
+      entry(CONTROL, 'D'.repeat(64)),
+    ]);
+    const result = await invoke(byHashIdsHandler, {
+      method: 'POST',
+      body: ['A', 'D'].map((c) => c.repeat(64)),
+    });
+
+    expect(result.body).toEqual([
+      { modelVersionId: CONTROL.id, modelId: CONTROL.modelId, hash: 'D'.repeat(64) },
+    ]);
+  });
+});

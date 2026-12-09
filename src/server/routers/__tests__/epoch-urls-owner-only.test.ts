@@ -8,7 +8,7 @@ import type * as ModelVersionController from '~/server/controllers/model-version
 /**
  * A file's training epoch URLs (`selectedEpochUrl`, `trainingResults`) on the procedures that use
  * `ownerOnlyFileUrls`: the version's owner and moderators get them, nobody else does, whatever the
- * request asks for.
+ * request asks for. A weights-locked version's file rows reach moderators only, without hashes.
  */
 
 const { getFilesByVersionIdHandler, getModelVersionHandler, getModelHandler } = vi.hoisted(() => ({
@@ -46,7 +46,15 @@ const OTHER = 8;
 const VERSION = 10;
 const EPOCH_URL = 'https://orchestration.example.test/blobs/epoch-3.safetensors';
 
-type File = { id: number; type: string; visibility: string; metadata: Record<string, unknown> };
+const SHA256 = 'A'.repeat(64);
+
+type File = {
+  id: number;
+  type: string;
+  visibility: string;
+  metadata: Record<string, unknown>;
+  hashes: { type: string; hash: string }[];
+};
 // A trained model's weights file, as stored.
 const weights = (): File => ({
   id: 1,
@@ -58,6 +66,7 @@ const weights = (): File => ({
     selectedEpochUrl: EPOCH_URL,
     trainingResults: { version: 2, epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
   },
+  hashes: [{ type: 'SHA256', hash: SHA256 }],
 });
 
 type Viewer = { id: number; isModerator: boolean } | undefined;
@@ -149,12 +158,23 @@ describe.each(SURFACES)('%s', (_, read) => {
   });
 
   it.each([
+    ['an anonymous caller', undefined],
+    ['a signed-in non-owner', { id: OTHER, isModerator: false }],
     ['the owner', { id: OWNER, isModerator: false }],
-    ['a moderator', { id: 1, isModerator: true }],
-  ])('gives %s no epoch URLs of a weights-locked version', async (__, user) => {
-    const [file] = await read(user, ModelVersionFlag.WeightsLocked);
+  ])('gives %s no file rows of a weights-locked version', async (__, user) => {
+    expect(await read(user)).toHaveLength(1);
+
+    expect(await read(user, ModelVersionFlag.WeightsLocked)).toEqual([]);
+  });
+
+  it('gives a moderator the rows of a weights-locked version without hashes or epoch URLs', async () => {
+    const moderator = { id: 1, isModerator: true };
+    expect((await read(moderator))[0].hashes).toEqual(weights().hashes);
+
+    const [file] = await read(moderator, ModelVersionFlag.WeightsLocked);
 
     expect(JSON.stringify(file)).not.toContain(EPOCH_URL);
+    expect(JSON.stringify(file)).not.toContain(SHA256);
     expect(file.metadata).toMatchObject({ format: 'SafeTensor', fp: 'fp16' });
   });
 });
