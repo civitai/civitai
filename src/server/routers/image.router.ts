@@ -96,6 +96,7 @@ import {
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
+import { withoutHotSort } from '~/server/utils/image-hot-sort';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import {
   cacheIt,
@@ -236,7 +237,10 @@ export const imageRouter = router({
     // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
     // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
     // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
-    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions.
+    .use(async ({ next, getRawInput }) =>
+      next({ ctx: { forwardInput: withoutHotSort(await getRawInput()) } })
+    )
     .query(
       ({ ctx }) =>
         callFeedGoForwardTrpc({

@@ -33,6 +33,8 @@ import type { GetInfiniteImagesOutput } from '~/server/schema/image.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { ImageSort } from '~/server/common/enums';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
+import { isFeedWithoutHot, isSortAvailable } from '~/components/Filters/sort-availability';
+import { useRefusedHotStore } from '~/components/Filters/refused-hot.store';
 import { removeEmpty } from '~/utils/object-helpers';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
@@ -318,9 +320,21 @@ export function MediaFiltersDropdown({
   // no rank, so a Hat Turf sort (and its team chips) does not apply to them.
   const turfHydrated = hatSorted || myHats;
   // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
-  const { hotSort } = useSortAvailability();
+  // Only where Hot is what the feed is served in: the same answer the sort menu and the query get.
+  const sortAvailability = useSortAvailability();
+  const refusedHot = useRefusedHotStore((state) => state.refused);
   const hotSorted =
-    !!hotSort && !hatSorted && 'sort' in mergedFilters && mergedFilters.sort === ImageSort.Hot;
+    !hatSorted &&
+    'sort' in mergedFilters &&
+    mergedFilters.sort === ImageSort.Hot &&
+    isSortAvailable(
+      { type: filterType, value: ImageSort.Hot },
+      {
+        ...sortAvailability,
+        withoutHot: isFeedWithoutHot(mergedFilters as Parameters<typeof isFeedWithoutHot>[0]),
+        refusedHot,
+      }
+    );
 
   // maybe have individual filter length with labels next to them
 

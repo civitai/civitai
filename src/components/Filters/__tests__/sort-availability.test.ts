@@ -79,8 +79,8 @@ describe('resolveFeedSort', () => {
 describe('the image Hot sort', () => {
   const on = { ...moderator, hotSort: true };
 
-  it('is offered on images, videos and model galleries only with the flag on', () => {
-    for (const type of ['images', 'videos', 'modelImages'] as const) {
+  it('is offered on images and videos only with the flag on', () => {
+    for (const type of ['images', 'videos'] as const) {
       expect(isSortAvailable({ type, value: ImageSort.Hot }, on)).toBe(true);
       // A moderator too: the flag is not a viewer rule.
       expect(isSortAvailable({ type, value: ImageSort.Hot }, moderator)).toBe(false);
@@ -89,6 +89,27 @@ describe('the image Hot sort', () => {
       );
     }
     expect(isSortAvailable({ type: 'music', value: ImageSort.Hot }, on)).toBe(false);
+  });
+
+  it('is withheld on the model gallery, which nothing serves in Hot', () => {
+    expect(isSortAvailable({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(false);
+    expect(resolveFeedSort({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(
+      ImageSort.MostReactions
+    );
+    expect(withheldSortReason({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(
+      "Hot isn't available on this feed yet."
+    );
+  });
+
+  it('does not blame mature content for a stored Hot while the flag is off', () => {
+    // canViewNsfw: the availability that gives every other withheld sort the mature-content reason.
+    const off = { isModerator: false, canViewNsfw: true, showNsfw: false };
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Newest }, off)).toBe(
+      'Newest needs mature content turned on.'
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Hot }, off)).toBe(
+      "Hot isn't available here."
+    );
   });
 
   it('is withheld on a feed it has no order for, and the menu says why', () => {

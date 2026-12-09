@@ -247,8 +247,8 @@ function hotRequestShape(input: CapturableSearchInput) {
 }
 
 /**
- * A Hot request the feed answers with a 4xx is asked once more as Most Reactions, and the page
- * says so in `servedSort`. The re-ask keeps a sortless feed cursor: that is the scroll an
+ * A Hot request the feed answers with any 4xx is asked once more as Most Reactions, with the
+ * period the caller sent, and the page says so in `servedSort`. The re-ask keeps a sortless feed cursor: that is the scroll an
  * earlier re-ask started, and restarting it would serve its first page on every load.
  */
 export async function serveFromFeed<T extends { id: number }>(

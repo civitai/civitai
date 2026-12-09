@@ -20,6 +20,7 @@ import {
   NsfwLevelDeprecated,
 } from '~/shared/constants/browsingLevel.constants';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { withoutHotSort } from '~/server/utils/image-hot-sort';
 import { isDefined } from '~/utils/type-guards';
 
 /**
@@ -251,7 +252,8 @@ export async function runImageSearch(
   // runtime, so this is byte-equivalent to the original inline call.
   const include = ['tagIds', 'profilePictures', ...(withTags ? ['tags' as const] : [])];
   const dbQuery = {
-    ...data,
+    // The Postgres query has no Hot order: these shapes are answered as Most Reactions.
+    ...(useLegacyMethod ? withoutHotSort(data) : data),
     throwOnStatementTimeout,
     types: type ? [type] : undefined,
     limit,

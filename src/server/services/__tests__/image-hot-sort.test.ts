@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageSort, ImageSortHidden } from '~/server/common/enums';
 import { encodeFeedCursor, isFeedCursor, parseFeedCursor } from '~/server/common/feed-cursor';
-import { withHotSortGate } from '~/server/utils/image-hot-sort';
+import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
 import { serveFromFeed } from '../feed-primary.service';
 import type { FeedAnswer } from '../feed-shadow.service';
 import { mapSearchInputToFeedQuery } from '../feed-shadow.service';
@@ -37,6 +37,19 @@ describe('the Hot sort gate', () => {
     expect(withHotSortGate(hot, { imageHotSort: true })).toBe(hot);
     const newest = { ...base, sort: ImageSort.Newest };
     expect(withHotSortGate(newest, {})).toBe(newest);
+  });
+});
+
+describe('an input no reader orders by Hot', () => {
+  it('becomes Most Reactions whatever the flag, and anything else passes as it is', () => {
+    expect(withoutHotSort({ ...base, sort: ImageSort.Hot })).toEqual({
+      ...base,
+      sort: ImageSort.MostReactions,
+    });
+    const newest = { ...base, sort: ImageSort.Newest };
+    expect(withoutHotSort(newest)).toBe(newest);
+    // A raw tRPC input is not always an object.
+    for (const raw of [undefined, null, 'Hot', 7]) expect(withoutHotSort(raw)).toBe(raw);
   });
 });
 
