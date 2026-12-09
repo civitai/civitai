@@ -89,10 +89,9 @@ describe('withdrawCrucibleEntry', () => {
     expect(lockSql()).toBe(
       'SELECT id FROM "Crucible" WHERE id = ? AND status = ?::"CrucibleStatus" AND ("endAt" IS NULL OR "endAt" > statement_timestamp()) FOR UPDATE'
     );
-    expect(detachSql()).toEqual({
-      sql: `UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = ? AND "userId" = ? AND "imageId" IS NOT NULL AND "referenceDetail" -> 'flag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing' AND "referenceDetail" -> 'themeFlag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'`,
-      values: [5, ENTRANT],
-    });
+    // What the detach refuses (a queue Remove in progress) is a pglite test in crucible-check-review.
+    expect(updateEntries).toHaveBeenCalledTimes(1);
+    expect(detachSql().values).toEqual([5, ENTRANT]);
     expect(lockCrucible.mock.invocationCallOrder[0]).toBeLessThan(
       updateEntries.mock.invocationCallOrder[0]
     );
