@@ -304,7 +304,7 @@ export async function batchCounts(
     .select('expected')
     .where('batch_id', '=', batchId)
     .executeTakeFirst();
-  // Until the backfill moves them, older batches keep their counts on a disabled definition.
+  // A batch imported before case_import_batch existed has its counts on a disabled definition.
   const legacy = batch
     ? undefined
     : await db

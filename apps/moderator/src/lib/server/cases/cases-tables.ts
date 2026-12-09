@@ -68,7 +68,7 @@ export type CasesTables = {
   };
   case_import_batch: {
     batch_id: string;
-    /** Expected messages per notice id, `T1`, `T2`, ... */
+    /** Expected messages per notice id: `T1`, `T2`, ... or `C1`, `C2`, ... */
     expected: Json;
     created_by_id: number;
     created_at: Generated<Timestamp>;
