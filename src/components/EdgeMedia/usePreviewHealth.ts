@@ -20,8 +20,8 @@ export function usePreviewHealth(
     const video = videoRef.current;
     if (!video || !active) return;
 
-    // A missing, unsupported or corrupt file fails before its first frame; an overloaded decoder
-    // fails mid-play. Only the second is the device's problem.
+    // A missing, unsupported or corrupt file usually fails before its first frame; an overloaded
+    // decoder fails mid-play. Playback progress is the proxy for telling them apart.
     const onError = () => {
       if (video.error?.code === MEDIA_ERR_DECODE && video.currentTime > 0) {
         previewBudget.reportTrouble();

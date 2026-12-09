@@ -1,7 +1,7 @@
 // How many silent feed previews may play at once. Each playing preview holds a file fetch and a
 // decoder; zoomed far out every card is in view and enough of them crash the tab. A flat cap would
 // tax every device for the few that struggle, so the ceiling starts high and drops only for a
-// device that shows trouble. A tab that crashes cannot report it, so a probe left in sessionStorage
+// device that shows trouble (or reports low-end hardware). A tab that crashes cannot report it, so a probe left in sessionStorage
 // (cleared on a clean unload) tells the next load that the last one died.
 
 export const DEFAULT_PREVIEW_CEILING = 24;

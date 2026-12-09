@@ -527,6 +527,7 @@ describe('EdgeVideo — scrolled past in a feed', () => {
 
     const video = document.querySelector('video')!;
     Object.defineProperty(video, 'error', { value: { code: 4 }, configurable: true });
+    Object.defineProperty(video, 'currentTime', { value: 2, configurable: true });
     video.dispatchEvent(new Event('error'));
     await nextFrames();
 
