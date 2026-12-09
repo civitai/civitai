@@ -300,6 +300,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           }),
         },
         'blocks.startAgentReview': { useMutation: mutation('blocks.startAgentReview') },
+        // A complete newest review, so the approve gate (lane on above) lets Approve through.
+        'blocks.listAgentReviews': {
+          useQuery: () => ({ data: [{ status: 'complete' }], isSuccess: true, isError: false }),
+        },
         'blocks.getMarketplaceMeta': {
           useQuery: () => ({ data: undefined, isLoading: false, isError: false, error: null }),
         },

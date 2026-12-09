@@ -122,6 +122,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
         listPublishRequestHolds: { useQuery: () => ({ data: [] }) },
+        // The approve gate's run list; idle while the agentic lane flag is off.
+        listAgentReviews: {
+          useQuery: () => ({ data: undefined, isSuccess: false, isError: false }),
+        },
         // The approve bar's version re-rate notice (renders nothing without data).
         getVersionListingRatingPreview: { useQuery: () => ({ data: undefined }) },
         rejectRequest: { useMutation: mutation('reject') },

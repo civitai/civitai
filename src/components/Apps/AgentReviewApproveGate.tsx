@@ -79,15 +79,19 @@ function overrideMessage(newestStatus: string | null): string {
   return `The agentic review did not finish (${newestStatus}).`;
 }
 
-export function AgentReviewApproveNotice({
-  publishRequestId,
-  state,
-  disabled,
-}: {
+type NoticeProps = {
   publishRequestId: string;
   state: ReturnType<typeof useAgentReviewApproveGate>;
   disabled?: boolean;
-}) {
+};
+
+/** Nothing, and no re-run mutation, unless the gate is holding Approve. */
+export function AgentReviewApproveNotice(props: NoticeProps) {
+  if (props.state.gate !== 'running' && props.state.gate !== 'override') return null;
+  return <AgentReviewApproveNoticeBody {...props} />;
+}
+
+function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: NoticeProps) {
   const utils = trpc.useUtils();
   const startMut = trpc.blocks.startAgentReview.useMutation({
     onSuccess: async () => {
