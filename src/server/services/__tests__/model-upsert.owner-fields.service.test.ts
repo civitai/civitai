@@ -2358,6 +2358,26 @@ describe('gallery level when the owner lifts SFW-only', () => {
     expect(galleryLevel()).toBeUndefined();
   });
 
+  // The cap rule is savedGalleryLevel's, shared with setModelSfwOnly: a locked (moderator) flag keeps it.
+  it('keeps the cap when a moderator lifts a SFW-only a moderator locked', async () => {
+    mockStored({
+      sfwOnly: true,
+      lockedProperties: ['nsfw', 'sfwOnly'],
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('drops the cap when a moderator lifts the owner’s unlocked SFW-only', async () => {
+    mockStored({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
   it('keeps the cap when a moderator lifts SFW-only on a model still marked a real person', async () => {
     mockStored({
       sfwOnly: true,

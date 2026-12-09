@@ -270,6 +270,12 @@ describe('/api/v1/blocks/images — authoritative clamp wiring', () => {
     expect(input.data.username).toBe('someone');
   });
 
+  it('serves sort=Hot as Most Reactions while imageHotSort is off', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag });
+    await invoke({ sort: 'Hot' });
+    expect(mockRunImageSearch.mock.calls[0][0].data.sort).toBe('Most Reactions');
+  });
+
   it('429s when paging past the offset cap (guard mirrors public endpoint)', async () => {
     claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag });
     const res = await invoke({ page: '11', limit: '100' });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isFeedWithoutHot,
   isSortAvailable,
   resolveFeedSort,
   withheldSortReason,
@@ -64,7 +65,7 @@ describe('resolveFeedSort', () => {
     // can offer and all three availabilities.
     const hidden = Object.values(ImageSortHidden);
     const sorts = Object.values(ImageSort).filter((s) => !hidden.includes(s));
-    expect(sorts).toHaveLength(5);
+    expect(sorts).toHaveLength(6);
 
     for (const availability of [green, sfwByChoice, moderator]) {
       for (const value of sorts) {
@@ -72,6 +73,68 @@ describe('resolveFeedSort', () => {
         expect(isSortAvailable({ type: 'images', value: resolved }, availability)).toBe(true);
       }
     }
+  });
+});
+
+describe('the image Hot sort', () => {
+  const on = { ...moderator, hotSort: true };
+
+  it('is offered on images and videos only with the flag on', () => {
+    for (const type of ['images', 'videos'] as const) {
+      expect(isSortAvailable({ type, value: ImageSort.Hot }, on)).toBe(true);
+      // A moderator too: the flag is not a viewer rule.
+      expect(isSortAvailable({ type, value: ImageSort.Hot }, moderator)).toBe(false);
+      expect(resolveFeedSort({ type, value: ImageSort.Hot }, moderator)).toBe(
+        ImageSort.MostReactions
+      );
+    }
+    expect(isSortAvailable({ type: 'music', value: ImageSort.Hot }, on)).toBe(false);
+  });
+
+  it('is withheld on the model gallery, which nothing serves in Hot', () => {
+    expect(isSortAvailable({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(false);
+    expect(resolveFeedSort({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(
+      ImageSort.MostReactions
+    );
+    expect(withheldSortReason({ type: 'modelImages', value: ImageSort.Hot }, on)).toBe(
+      "Hot isn't available on this feed yet."
+    );
+  });
+
+  it('does not blame mature content for a stored Hot while the flag is off', () => {
+    // canViewNsfw: the availability that gives every other withheld sort the mature-content reason.
+    const off = { isModerator: false, canViewNsfw: true, showNsfw: false };
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Newest }, off)).toBe(
+      'Newest needs mature content turned on.'
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Hot }, off)).toBe(
+      "Hot isn't available here."
+    );
+  });
+
+  it('is withheld on a feed it has no order for, and the menu says why', () => {
+    const followed = { ...on, withoutHot: isFeedWithoutHot({ followed: true }) };
+    expect(isSortAvailable({ type: 'images', value: ImageSort.Hot }, followed)).toBe(false);
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Hot }, followed)).toBe(
+      "Hot isn't available on this feed yet."
+    );
+    expect(isFeedWithoutHot({ tags: [1] } as object)).toBe(false);
+    for (const filters of [{ hubId: 1 }, { newCreators: true }, { postId: 2 }, { ids: [3] }])
+      expect(isFeedWithoutHot(filters), JSON.stringify(filters)).toBe(true);
+  });
+});
+
+describe('a Hot request the feed answered in another sort', () => {
+  it('drops Hot from the menu and says why, without touching another sort', () => {
+    const refused = { ...moderator, hotSort: true, refusedHot: true };
+    expect(isSortAvailable({ type: 'images', value: ImageSort.Hot }, refused)).toBe(false);
+    expect(resolveFeedSort({ type: 'images', value: ImageSort.Hot }, refused)).toBe(
+      ImageSort.MostReactions
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Hot }, refused)).toBe(
+      "Hot isn't available on this feed yet."
+    );
+    expect(withheldSortReason({ type: 'images', value: ImageSort.Newest }, refused)).toBeNull();
   });
 });
 

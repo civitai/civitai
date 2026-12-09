@@ -16,7 +16,8 @@
 //   ['_get', c]                      POST   get many  { keys }
 //   [c, key]                         GET    get     PUT put     DELETE delete
 //   [c, '@me']                       GET    getMine PUT putMine DELETE deleteMine  (keyedBy viewer)
-//   [c, '@me', parent]               the same, for keyedBy parent+viewer (`viewerKeyedRoute`)
+//   [c, '@me', parent]               the same, for keyedBy parent+viewer, and for keyedBy author
+//                                    with the client's key as `parent` (`viewerKeyedRoute`)
 //   [c, key, 'marks', 'report']      PUT    reportMark DELETE unreportMark  (compatibility alias)
 // `@me` sits at the KEY position and is outside the key grammar (`@`), so it is never a key.
 // `_get` is a POST with a body (not a GET query) because 100 keys of 128 characters do not

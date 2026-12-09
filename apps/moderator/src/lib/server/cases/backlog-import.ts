@@ -40,6 +40,9 @@ const noticeSchema = z.object({
   body: z.string().min(1),
 });
 
+// The target id columns are int4. Not `MAX_INT4` from users.service: that module opens the main DB.
+const MAX_INT4 = 2_147_483_647;
+
 const caseSchema = z.object({
   receivedAt: z.iso.datetime(),
   state: z.string().min(1).max(80),
@@ -63,8 +66,8 @@ const caseSchema = z.object({
               return z.NEVER;
             })
             .optional(),
-          entityId: z.number().int().positive().optional(),
-          uploaderUserId: z.number().int().optional(),
+          entityId: z.number().int().positive().max(MAX_INT4).optional(),
+          uploaderUserId: z.number().int().positive().max(MAX_INT4).optional(),
           state: z.enum(CASE_TARGET_STATES),
         })
         .refine((t) => (t.entityType === undefined) === (t.entityId === undefined), {
@@ -87,6 +90,23 @@ export const importInputSchema = z.object({
   cases: z.array(caseSchema).min(1),
 });
 export type ImportInput = z.infer<typeof importInputSchema>;
+
+/**
+ * The import file's own field names, the only path parts a refusal may name besides row numbers. A
+ * record key is the file's text (an `expected` key can be a name), so anything not listed shows as `…`.
+ */
+const IMPORT_FIELDS = new Set([
+  ...Object.keys(importInputSchema.shape),
+  ...Object.keys(caseSchema.shape),
+  ...Object.keys(noticeSchema.shape),
+  ...['name', 'email', 'key', 'url', 'entityType', 'entityId', 'uploaderUserId'],
+]);
+
+/** Where in the file an issue is, e.g. `cases.3.targets.0.uploaderUserId`. */
+export const importIssuePath = (path: readonly PropertyKey[]) =>
+  path
+    .map((p) => (typeof p === 'number' || IMPORT_FIELDS.has(String(p)) ? String(p) : '…'))
+    .join('.');
 
 export class ImportRefusedError extends Error {
   readonly status = 409;

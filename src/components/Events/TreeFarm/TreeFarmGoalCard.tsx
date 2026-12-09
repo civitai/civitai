@@ -1,8 +1,8 @@
 import { Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
+import { TreeFarmRewardThumb } from './TreeFarmRewardThumb';
 import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
@@ -28,13 +28,14 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
       )}
     >
       <div className="flex items-center gap-4">
-        <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/55 px-2 ring-1 ring-inset ring-white/10 [&>div]:!w-auto [&_img]:max-h-14 [&_img]:w-auto [&_img]:object-contain">
-          {reward ? (
-            <CosmeticSample cosmetic={reward as never} size="md" sampleText={sampleName} />
-          ) : (
-            <IconGift size={40} aria-hidden />
-          )}
-        </div>
+        <TreeFarmRewardThumb
+          reward={reward as never}
+          slot="row"
+          sampleText={sampleName}
+          className="h-16 min-w-16 max-w-[200px] rounded-lg bg-black/55 px-2 ring-1 ring-inset ring-white/10"
+          imgMax="[&_img]:max-h-14"
+          fallback={<IconGift size={40} aria-hidden />}
+        />
         <div className="flex min-w-0 flex-col items-start gap-1">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400 px-3 py-0.5 text-xs font-bold leading-4 text-yellow-950">
             <IconGift size={14} aria-hidden />

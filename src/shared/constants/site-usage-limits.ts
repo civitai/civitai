@@ -696,6 +696,16 @@ export const siteUsageLimitDefs = [
     ...listed('featurePages:comments'),
   },
   {
+    id: 'feedback.feature-comment-list-reads',
+    area: 'feedback',
+    kind: 'abuse',
+    label: 'Feature page comment list reads per minute',
+    window: rolling(60),
+    // A feature page reads its feature and every request it draws at once.
+    base: 120,
+    ...listed('featurePages:comments:list'),
+  },
+  {
     id: 'reports.feature-requests',
     area: 'reports',
     kind: 'abuse',

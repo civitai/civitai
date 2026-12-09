@@ -43,6 +43,9 @@ export const FeaturePageFrameMessage = {
   CommentRetract: 'fp-comment-retract',
   CommentReport: 'fp-comment-report',
   CommentResult: 'fp-comment-result',
+  /** Frame to host: one subject's live comments, signed in or out. */
+  Comments: 'fp-comments',
+  CommentsResult: 'fp-comments-result',
   Navigate: 'NAVIGATE',
 } as const;
 
