@@ -298,7 +298,13 @@ export async function searchSemanticImages({
   // The candidate cache holds nothing per user, and an upload is one user's.
   const cachedSource = uploadAnchor
     ? candidateSource
-    : withCandidateCache(collection, candidateSource, user?.isModerator ? 'mod' : 'user');
+    : withCandidateCache(
+        collection,
+        candidateSource,
+        user?.isModerator ? 'mod' : 'user',
+        undefined,
+        input.source
+      );
 
   // Hidden tags, users and images are left to hydration and `excluded` below: as Qdrant must_nots
   // they cost over a second per search on the on-disk payload, and hydration enforces them anyway.
