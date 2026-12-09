@@ -131,7 +131,8 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             ownerShare={space?.ownerShare}
             ownerUsername={space?.ownerUsername}
             onGesture={onGesture}
-            onDuplicate={onDuplicate}
+            // An ornament hangs once a day, so a copy could only be refused.
+            onDuplicate={'ornament' in art && art.ornament ? undefined : onDuplicate}
             // The sticker-not-owned-yet gate belongs to the draft; the
             // is-there-a-use-left gate belongs to the set and is decided above.
             purchase={

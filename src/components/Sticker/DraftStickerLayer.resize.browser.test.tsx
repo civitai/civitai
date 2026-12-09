@@ -20,6 +20,7 @@ const IMAGE_ID = 74;
 const COSMETIC_ID = 85;
 const CAP = 0.22;
 const art = { id: COSMETIC_ID, name: 'Star', slug: 'star', url: 'star.png' };
+let ornamentArt = false;
 
 vi.mock('~/components/Sticker/treatments/useStickerTreatment', () => ({
   useStickerTreatment: () => 'none',
@@ -40,7 +41,7 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
 }));
 vi.mock('~/components/Sticker/sticker.util', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerUtil>()),
-  useOwnedSticker: () => ({ sticker: [art] }),
+  useOwnedSticker: () => ({ sticker: [{ ...art, ornament: ornamentArt }] }),
   useStickerCosmetics: () => ({ sticker: [] }),
   useStickerRefill: () => () => undefined,
   useBuyStickerUses: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -101,6 +102,7 @@ const dragHandle = async (width: number, toward: 'far' | 'anchor') => {
 };
 
 beforeEach(() => {
+  ornamentArt = false;
   useStickerPlacementDraftStore.setState({
     drafts: [],
     selectedDraftId: null,
@@ -169,5 +171,35 @@ describe('the movement path and ghosts', () => {
     const { selectedDraftId, setMotion } = useStickerPlacementDraftStore.getState();
     setMotion(selectedDraftId!, false);
     await expect.poll(guides).toBeNull();
+  });
+});
+
+describe('duplicating a draft', () => {
+  const duplicate = () => document.querySelector('[aria-label="Duplicate this sticker"]');
+
+  beforeEach(() => {
+    renderWithProviders(
+      <div style={{ position: 'relative', width: 400, height: 300 }}>
+        <DraftStickerLayer />
+      </div>,
+      { user: { id: 7 } }
+    );
+    useStickerPlacementDraftStore.setState({ targetImageId: IMAGE_ID });
+  });
+
+  test('is offered for a sticker', async () => {
+    useStickerPlacementDraftStore.getState().begin(COSMETIC_ID, { x: 0.5, y: 0.5 }, CAP);
+    await expect.poll(duplicate).not.toBeNull();
+  });
+
+  // An ornament hangs once a day, so its copy could only be refused, and a copy stacked on the
+  // original is how a note got typed into one draft while the other was placed.
+  test('is not offered for an ornament', async () => {
+    ornamentArt = true;
+    useStickerPlacementDraftStore.getState().begin(COSMETIC_ID, { x: 0.5, y: 0.5 }, CAP);
+    await expect
+      .poll(() => document.querySelector('[aria-label="Remove this sticker"]'))
+      .not.toBeNull();
+    expect(duplicate()).toBeNull();
   });
 });
