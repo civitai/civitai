@@ -2,8 +2,8 @@
  * Re-submits to the orchestrator scan every loadable model file whose stored pickle verdict is
  * Success although the scan read nothing: the legacy scanner's summary says it read no files, or the
  * orchestrator's step skipped an unrecognised format or could not parse it. The scans are marked
- * scan-only: a result (applyScanOnlyOutcome) writes the verdicts and rawScanResult, and scannedAt
- * unless the virus verdict stays Pending. It refreshes the version's caches and search entry when a
+ * scan-only: a result (applyScanOnlyOutcome) writes the verdicts (rawScanResult with a pickle
+ * verdict), and scannedAt unless the virus verdict stays Pending. It refreshes the version's caches and search entry when a
  * verdict changes, unpublishes nothing and runs no hash checks.
  * A written result replaces `rawScanResult`, so the file leaves the selection; one that came back
  * Pending, failed, or is still in flight stays in it for the next run.
