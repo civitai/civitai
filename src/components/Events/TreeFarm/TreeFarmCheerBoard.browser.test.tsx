@@ -42,6 +42,7 @@ let wire: ReturnType<typeof installTrpcWire> | undefined;
 let mounted: { unmount: () => void } | undefined;
 afterEach(() => {
   mounted?.unmount();
+  localStorage.clear();
   wire?.restore();
   mounted = wire = undefined;
 });
@@ -185,7 +186,7 @@ describe('the event page celebration board', () => {
     await expect.element(page.getByRole('link', { name: 'See everyone' })).toBeVisible();
     expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
     await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
-    await expect.element(page.getByText("You're in.", { exact: true })).toBeVisible();
+    expect(page.getByText("You're in.", { exact: true }).all()).toHaveLength(0);
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
@@ -325,9 +326,30 @@ describe('the event page celebration list', () => {
     for (const row of rows)
       expect(row.element().querySelector('[data-testid="cheer-showcase"] img')).not.toBeNull();
 
-    await page.getByText('Trees helped ship').click();
+    expect(wire?.callsTo('treeFarm.getRoster')[0]?.input).toEqual(
+      expect.objectContaining({ sort: 'trees', limit: 10 })
+    );
+    await page.getByText('Ornaments owned').click();
     await expect
       .poll(() => wire?.callsTo('treeFarm.getRoster').map((c) => c.input))
-      .toContainEqual(expect.objectContaining({ sort: 'trees', limit: 10 }));
+      .toContainEqual(expect.objectContaining({ sort: 'owned', limit: 10 }));
+    await expect
+      .poll(() => localStorage.getItem('tree-farm-2026-celebration-sort'))
+      .toBe(JSON.stringify('owned'));
+  });
+
+  test('a player with no ornament to show gets tree art, not a blank', async () => {
+    const items = [
+      { ...player(VIEWER.id, VIEWER.username, 1), showcase: null },
+    ] as unknown as Roster['items'];
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => ({ ...roster, total: 1, items }),
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByTestId('cheer-showcase-placeholder')).toBeVisible();
   });
 });
