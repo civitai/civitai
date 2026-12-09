@@ -196,6 +196,7 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     modelLive: (modelId, modelVersionId) =>
       host.modelLive ? host.modelLive(modelId, modelVersionId) : Promise.resolve(true),
 
+    customModelProblem: (air) => call((client) => train.customModelProblem(client, air)),
     getRunDataset: (workflowId) => call((client) => orch.getRunDataset(client, workflowId)),
 
     datasetBlob: (air, workflowId) =>
