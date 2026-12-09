@@ -1,9 +1,11 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
+import { TreeCardBatchProvider } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
 import { RemixGalleryBatchProvider } from '~/components/RemixGallery/RemixGalleryBatchProvider';
 import { TurfSummaryProvider } from '~/components/HatTurf/TurfSummaryProvider';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { StorylineBatchProvider } from '~/components/Storyline/StorylineBatchProvider';
 import { uniquePostIds } from '~/components/Storyline/storyline-mode.utils';
+import { constants } from '~/server/common/constants';
 import type { ImageGetInfinite } from '~/types/router';
 import type { ProfileImage } from '~/server/selectors/image.selector';
 import type { JudgingCategory } from '~/server/games/daily-challenge/daily-challenge-scoring';
@@ -105,13 +107,23 @@ export function ImagesProvider({
   // first render happened to see.
   const imageIds = useMemo(() => (images ?? []).map((image) => image.id), [images]);
   const postIds = useMemo(() => uniquePostIds(images), [images]);
+  // A shipped tree's card draws its ornaments for everyone, so a page that may hold one fetches them.
+  const mayHoldTree = useMemo(
+    () => !!images?.some((image) => image.user.id === constants.system.officialUserId),
+    [images]
+  );
 
   return (
     <ImagesContext.Provider value={state}>
-      <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch={revealStickers}>
+      <StickerPlacementBatchProvider
+        imageIds={imageIds}
+        alwaysFetch={revealStickers || mayHoldTree}
+      >
         <TurfSummaryProvider imageIds={imageIds} gate={hideHatTurf ? null : undefined}>
           <RemixGalleryBatchProvider imageIds={imageIds}>
-            <StorylineBatchProvider postIds={postIds}>{children}</StorylineBatchProvider>
+            <TreeCardBatchProvider images={images}>
+              <StorylineBatchProvider postIds={postIds}>{children}</StorylineBatchProvider>
+            </TreeCardBatchProvider>
           </RemixGalleryBatchProvider>
         </TurfSummaryProvider>
       </StickerPlacementBatchProvider>

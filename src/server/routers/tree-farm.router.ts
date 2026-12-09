@@ -7,6 +7,7 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { getTreeCards } from '~/server/events/tree-farm/tree-card';
 import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
@@ -18,7 +19,10 @@ import {
 } from '~/server/routers/tree-farm-board.procedures';
 import { toQueueImage } from '~/server/utils/queue-image';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { TREE_FARM_SHIPPED_NUMBERS_MAX } from '~/shared/constants/treefarm2026.constants';
+import {
+  TREE_FARM_SHIPPED_NUMBERS_MAX,
+  TREE_FARM_TREE_CARDS_MAX,
+} from '~/shared/constants/treefarm2026.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
@@ -81,6 +85,15 @@ export const treeFarmRouter = router({
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
       return getShippedTreeNumbers(input.imageIds);
+    }),
+  // The dressed feed card of each shipped tree among the official account's images in a feed.
+  getTreeCards: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(z.object({ imageIds: z.number().int().array().max(TREE_FARM_TREE_CARDS_MAX) }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      return getTreeCards(input.imageIds);
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure
