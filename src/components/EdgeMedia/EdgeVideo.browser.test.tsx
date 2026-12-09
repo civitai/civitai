@@ -6,7 +6,7 @@ import { EdgeVideo, PREVIEW_PLAY_DWELL_MS } from '~/components/EdgeMedia/EdgeVid
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
-import { StrictMode, useRef } from 'react';
+import { act, StrictMode, useRef } from 'react';
 
 const SRC = '00000001-0000-4000-8000-000000000000';
 
@@ -440,5 +440,43 @@ describe('EdgeVideo — scrolled out of a feed', () => {
     await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
 
     expect(document.querySelector('video')!.querySelectorAll('source').length).toBeGreaterThan(0);
+  });
+});
+
+describe('EdgeVideo — one thing sounds at a time', () => {
+  // A song player that is playing, as `claimPlayback` sees one.
+  const playingSong = async () => {
+    const { claimPlayback } = await import('~/components/Audio/exclusive-playback');
+    const song = document.createElement('audio');
+    document.body.append(song);
+    Object.defineProperty(song, 'paused', { configurable: true, value: false });
+    const pause = vi.fn();
+    claimPlayback(song, pause);
+    return pause;
+  };
+
+  test('an audible video pauses the song that was playing', async () => {
+    // A volume of 0 left by an earlier test would mute it.
+    localStorage.clear();
+    const pauseSong = await playingSong();
+    renderWithProviders(<EdgeVideo src={SRC} muted={false} html5Controls />);
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+
+    document.querySelector('video')!.dispatchEvent(new Event('play'));
+
+    await vi.waitFor(() => expect(pauseSong).toHaveBeenCalledTimes(1));
+  });
+
+  test('a muted preview leaves the song playing', async () => {
+    const pauseSong = await playingSong();
+    renderWithProviders(<EdgeVideo src={SRC} />);
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+
+    // `act` flushes the state update and the effect that would claim playback.
+    await act(async () => {
+      document.querySelector('video')!.dispatchEvent(new Event('play'));
+    });
+
+    expect(pauseSong).not.toHaveBeenCalled();
   });
 });
