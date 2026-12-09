@@ -63,6 +63,8 @@ describe('stampOrigin: the host sets the origin field on every write', () => {
   it('a write with no token origin is stamped "com" unless the client narrows it', async () => {
     await store.put(as(undefined), CLIPS, 'k4', { url: 'u', origin: 'com' });
     expect(await stored('k4')).toEqual({ url: 'u', origin: 'com' });
+    await store.put(as(undefined), CLIPS, 'k4r', { url: 'u', origin: 'red' });
+    expect(await stored('k4r')).toEqual({ url: 'u', origin: 'red' });
   });
 
   it('🔴 re-stamps an overwrite: the same author writing the same body from .red stores "red"', async () => {
