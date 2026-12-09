@@ -16,6 +16,7 @@ import {
 import { imageIngestCronCounter, imageIngestCronQueueDepth } from '~/server/prom/client';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
+import { ImageConnectionType } from '~/server/common/enums';
 import {
   effectiveScanFailureClass,
   getImageScanRetryDelayMinutes,
@@ -39,6 +40,7 @@ const SUBMIT_IN_FLIGHT_GRACE = 2;
 
 // Hours a Pending upload that keeps getting 429s is spared the age-out to Error.
 const RATE_LIMIT_AGE_OUT_GRACE_HOURS = 6;
+const MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS = 24;
 
 // Hard per-image backstop. The orchestrator submit is bounded per attempt (~15s), but the
 // Flipt flag read before it and the scanJobs UPDATE after it are not, so this keeps one hung
@@ -135,6 +137,8 @@ type IngestImageRow = IngestImageInput & {
    * orchestrator lane so they don't starve live user uploads.
    */
   isBackfill: boolean;
+  /** Connected to a model description: on the backfill lane, aged out after a day Pending. */
+  isModelDescription: boolean;
   /**
    * First-upload timestamp. Used ONLY as the age-out clock for never-returning
    * Pending scans: unlike `scanRequestedAt` (reset to `now` on every re-send by
@@ -202,12 +206,20 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
              WHERE ic."imageId" = i.id
                AND ic."entityType" = 'Article'
                AND a.status = 'Published'::"ArticleStatus"
-           ) AS "isBackfill"
+           ) AS "isBackfill",
+           EXISTS (
+             SELECT 1 FROM "ImageConnection" ic
+             WHERE ic."imageId" = i.id
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
+           ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
-  const images = loadedImages;
+  // Model description images scan on the backfill lane too (their backfill is ~60k legacy images).
+  const images = loadedImages.map((img) =>
+    img.isModelDescription ? { ...img, isBackfill: true } : img
+  );
   // A row stamped Unknown before its reason was recognised retries as what it is now.
   // A song's rating dispute reads the class the same way (`songNeverReviewable`).
   for (const img of images)
@@ -286,17 +298,34 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const rateLimitGraceDate = decreaseDate(now, RATE_LIMIT_AGE_OUT_GRACE_HOURS, 'hours');
   const isRateLimitExempt = (img: IngestImageRow) =>
     !!img.rateLimitedSince && img.rateLimitedSince > rateLimitGraceDate;
+  // Backfill lane rows are exempt, except a model description image, which ages out a day after it
+  // was created so a lost scan cannot leave it Pending (hidden from readers) forever.
+  const descriptionTimeoutDate = decreaseDate(
+    now,
+    MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS,
+    'hours'
+  );
   const agedOutPendingIds = images
     .filter(
       (img) =>
         img.ingestion === 'Pending' &&
-        !img.isBackfill &&
-        !isRateLimitExempt(img) &&
-        // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
-        !(img.type === 'audio' && !img.scanRequestedAt) &&
-        img.createdAt <= pendingTimeoutDate
+        img.isModelDescription &&
+        img.createdAt <= descriptionTimeoutDate
     )
-    .map((img) => img.id);
+    .map((img) => img.id)
+    .concat(
+      images
+        .filter(
+          (img) =>
+            img.ingestion === 'Pending' &&
+            !img.isBackfill &&
+            !isRateLimitExempt(img) &&
+            // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
+            !(img.type === 'audio' && !img.scanRequestedAt) &&
+            img.createdAt <= pendingTimeoutDate
+        )
+        .map((img) => img.id)
+    );
   const agedOutPendingSet = new Set(agedOutPendingIds);
 
   // Split pending into backfill (article-connected, low-priority) and user
@@ -307,7 +336,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // them as Pending would be wasted work (and re-stamp scanRequestedAt). They
   // still stay in the JobQueue via `processedIds` below (they remain in
   // `pendingImages`), so next run they are picked up through the Error path.
-  const pendingBackfill = pendingImages.filter((img) => img.isBackfill);
+  const pendingBackfill = pendingImages.filter(
+    (img) => img.isBackfill && !agedOutPendingSet.has(img.id)
+  );
   const pendingUserUploads = pendingImages.filter(
     (img) => !img.isBackfill && !agedOutPendingSet.has(img.id)
   );

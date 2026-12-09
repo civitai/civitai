@@ -562,6 +562,10 @@ export type ModelMeta = Partial<{
     priorLockedProperties: string[] | null;
     revertedAt?: string;
   };
+  /** The one-off description image backfill linked this model's description images: its level before
+   *  (`priorNsfwLevel`) and after (`backfillNsfwLevel`), so a rollback restores only an unchanged
+   *  level. Written once. Server-owned and hidden from clients. */
+  descriptionImagesBackfill: { at: string; priorNsfwLevel: number; backfillNsfwLevel: number };
   /** The listing re-check took the model off civitai.com: its .com cover was cleared, kept here so a
    *  moderator can restore it. `reason` says whether the check flagged the listing or never got a
    *  verdict; `detail` is the check's own reason, for moderators only. A save that sets a .com

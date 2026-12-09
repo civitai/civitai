@@ -246,6 +246,8 @@ import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { servedModelFileName } from '~/utils/model-file-naming';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
+import { servedModelDescriptions } from '~/server/services/model-description-images.service';
+import { reportListedViewerOf } from '~/server/utils/report-listed-viewer';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -696,9 +698,34 @@ export const getModelHandler = async ({
       isOwner ? getComCoverState({ ...model, userId: model.user.id }) : Promise.resolve(null),
     ]);
 
+    const servedText = servedModelText(model, servedFace);
+    const [description, sfwDescription] = await servedModelDescriptions(
+      [
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: servedFace === 'face' && model.sfwName != null ? 'sfwDescription' : 'description',
+          text: servedText.description,
+        },
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: 'sfwDescription',
+          text: isOwner ? model.sfwDescription : null,
+        },
+      ],
+      {
+        userId: ctx.user?.id,
+        isModerator: ctx.user?.isModerator,
+        reportListed: { userId: ctx.user?.id, ...reportListedViewerOf(ctx) },
+      },
+      { edit: editorRead }
+    );
+
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...servedModelText(model, servedFace),
+      ...servedText,
+      description,
       servedFace,
       titleHidden: servedFace === 'neutral',
       // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
@@ -708,7 +735,7 @@ export const getModelHandler = async ({
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
-      sfwDescription: isOwner ? model.sfwDescription : null,
+      sfwDescription,
       // The listing re-check took the model off .com; the editor tells the owner. Only the kind of
       // removal: the check's own reason (`detail`) stays with moderators.
       comFaceRemoved: isOwner
@@ -2629,9 +2656,18 @@ export async function getModelTemplateFieldsHandler({
     const { modelVersions, ...restModel } = model;
     const [version] = modelVersions;
 
+    // The copy starts a new model: media withheld from its owner here stays out of it.
+    const [description] = omit.has('description')
+      ? [null]
+      : await servedModelDescriptions(
+          [{ id: input.id, ownerId: userId, field: 'description', text: restModel.description }],
+          { userId, reportListed: { userId, ...reportListedViewerOf(ctx) } },
+          { ignoreRawFlag: true }
+        );
+
     return {
       ...restModel,
-      description: omit.has('description') ? null : restModel.description,
+      description,
       status: ModelStatus.Draft,
       uploadType: ModelUploadType.Created,
       tagsOnModels: omit.has('tags')

@@ -412,6 +412,12 @@ import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
+import {
+  linkModelDescriptionImages,
+  prepareModelDescriptionSave,
+  servedModelDescriptions,
+  type ModelDescriptionField,
+} from '~/server/services/model-description-images.service';
 import { assertCoverImagesValid, getCoverImages } from '~/server/services/model-cover.service';
 import {
   showcaseSiteForBrowsingLevel,
@@ -1652,114 +1658,138 @@ export const getModelsRaw = async ({
     site ?? (domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace)),
     showSfwFace
   );
-  return {
-    items: withSpan('model:getAll:transform', () =>
-      models
-        .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
-          const face = servedFaceOf(served, rawModel.id);
-          const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
-          const model = {
-            ...rawModel,
-            name: text.name,
-            ...('description' in rawModel ? { description: text.description } : {}),
-            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
-          };
-          const data = modelData[model.id.toString()];
-          if (!data) return null;
+  const descriptionFields = new Map<number, ModelDescriptionField>();
+  const items = withSpan('model:getAll:transform', () =>
+    models
+      .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
+        const face = servedFaceOf(served, rawModel.id);
+        const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
+        if (face === 'face' && sfwName != null)
+          descriptionFields.set(rawModel.id, 'sfwDescription');
+        const model = {
+          ...rawModel,
+          name: text.name,
+          ...('description' in rawModel ? { description: text.description } : {}),
+          hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
+        };
+        const data = modelData[model.id.toString()];
+        if (!data) return null;
 
-          // Every public model read (browse feed, associated resources, /api/v1/models) starts here.
-          const publicVersions = data.versions.map((version) => ({
-            ...version,
-            flags: toPublicApiVersionFlags(version.flags),
-          }));
-          // Neither the .com face nor the neutral name has a per-version description, and the
-          // neutral name hides version names and trigger words too.
-          let modelVersions =
-            face === 'own'
-              ? publicVersions
-              : publicVersions.map((version) => ({
-                  ...version,
-                  description: '',
-                  ...(face === 'neutral' && {
-                    name: servedVersionName(served, model.id, version.id, version.name),
-                    trainedWords: [],
-                  }),
-                }));
+        // Every public model read (browse feed, associated resources, /api/v1/models) starts here.
+        const publicVersions = data.versions.map((version) => ({
+          ...version,
+          flags: toPublicApiVersionFlags(version.flags),
+        }));
+        // Neither the .com face nor the neutral name has a per-version description, and the
+        // neutral name hides version names and trigger words too.
+        let modelVersions =
+          face === 'own'
+            ? publicVersions
+            : publicVersions.map((version) => ({
+                ...version,
+                description: '',
+                ...(face === 'neutral' && {
+                  name: servedVersionName(served, model.id, version.id, version.name),
+                  trainedWords: [],
+                }),
+              }));
 
-          // Visibility filters first, so the badge's base-model list reflects only
-          // versions the viewer can actually see (no Private/license-restricted leaks).
-          modelVersions = modelVersions.filter((mv) =>
-            isCardVisibleVersion(mv, {
-              anyStatus: !!sessionUser?.isModerator && !!status?.length,
-              publicOnly: !!(hidePrivateModels || publicVersionsOnly),
-            })
+        // Visibility filters first, so the badge's base-model list reflects only
+        // versions the viewer can actually see (no Private/license-restricted leaks).
+        modelVersions = modelVersions.filter((mv) =>
+          isCardVisibleVersion(mv, {
+            anyStatus: !!sessionUser?.isModerator && !!status?.length,
+            publicOnly: !!(hidePrivateModels || publicVersionsOnly),
+          })
+        );
+
+        if (hidePaid) {
+          const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
+          modelVersions = modelVersions.filter((mv) => !gatedVersionIds.includes(mv.id));
+        }
+
+        // Distinct base models across the visible versions — surfaced to the card
+        // badge for multi-base support and matched-first ordering. Computed before
+        // the selection filters below so it covers all of the model's visible bases,
+        // not just the one matched by an active base-model filter.
+        const allBaseModels = [...new Set(modelVersions.map((mv) => mv.baseModel))];
+
+        // Selection filters — narrow to the versions matching the active query.
+        if (baseModels) {
+          modelVersions = modelVersions.filter((mv) => baseModels.includes(mv.baseModel));
+        }
+
+        if (!!modelVersionIds?.length) {
+          modelVersions = modelVersions.filter((mv) => modelVersionIds.includes(mv.id));
+        }
+
+        // eject if no versions
+        if (modelVersions.length === 0) return null;
+
+        // If not getting full details, only return the latest version
+        if (!includeDetails) modelVersions = modelVersions.slice(0, 1);
+
+        if (!!input.excludedTagIds && input.excludedTagIds.length) {
+          // Support for excluded tags
+          const hasExcludedTag = data.tags.some((tag) =>
+            (input.excludedTagIds ?? []).includes(tag.tagId)
           );
+          if (hasExcludedTag) return null;
+        }
 
-          if (hidePaid) {
-            const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
-            modelVersions = modelVersions.filter((mv) => !gatedVersionIds.includes(mv.id));
-          }
-
-          // Distinct base models across the visible versions — surfaced to the card
-          // badge for multi-base support and matched-first ordering. Computed before
-          // the selection filters below so it covers all of the model's visible bases,
-          // not just the one matched by an active base-model filter.
-          const allBaseModels = [...new Set(modelVersions.map((mv) => mv.baseModel))];
-
-          // Selection filters — narrow to the versions matching the active query.
-          if (baseModels) {
-            modelVersions = modelVersions.filter((mv) => baseModels.includes(mv.baseModel));
-          }
-
-          if (!!modelVersionIds?.length) {
-            modelVersions = modelVersions.filter((mv) => modelVersionIds.includes(mv.id));
-          }
-
-          // eject if no versions
-          if (modelVersions.length === 0) return null;
-
-          // If not getting full details, only return the latest version
-          if (!includeDetails) modelVersions = modelVersions.slice(0, 1);
-
-          if (!!input.excludedTagIds && input.excludedTagIds.length) {
-            // Support for excluded tags
-            const hasExcludedTag = data.tags.some((tag) =>
-              (input.excludedTagIds ?? []).includes(tag.tagId)
-            );
-            if (hasExcludedTag) return null;
-          }
-
-          return {
-            ...model,
-            rank: {
-              [`downloadCount${input.period}`]: rank.downloadCount,
-              [`thumbsUpCount${input.period}`]: rank.thumbsUpCount,
-              [`thumbsDownCount${input.period}`]: rank.thumbsDownCount,
-              [`commentCount${input.period}`]: rank.commentCount,
-              [`collectedCount${input.period}`]: rank.collectedCount,
-              [`tippedAmountCount${input.period}`]: rank.tippedAmountCount,
-            },
-            modelVersions,
-            baseModels: allBaseModels,
-            hashes: data.hashes,
-            tagsOnModels: data.tags,
-            user: {
-              id: model.userId,
-              username: userBasicData[model.userId]?.username ?? null,
-              deletedAt: userBasicData[model.userId]?.deletedAt ?? null,
-              image: userBasicData[model.userId]?.image ?? null,
-              profilePicture:
-                (profilePictures?.[model.userId] as (typeof profilePictures)[number] | undefined) ??
-                null,
-              cosmetics: userCosmetics[model.userId] ?? [],
-            },
-            cosmetic: cosmetics[model.id] ?? null,
-            eventDecoration: eventDecorations?.[model.id] ?? null,
-            metricPrivacy: pickMetaMetricPrivacy(meta),
-          };
-        })
-        .filter(isDefined)
-    ),
+        return {
+          ...model,
+          rank: {
+            [`downloadCount${input.period}`]: rank.downloadCount,
+            [`thumbsUpCount${input.period}`]: rank.thumbsUpCount,
+            [`thumbsDownCount${input.period}`]: rank.thumbsDownCount,
+            [`commentCount${input.period}`]: rank.commentCount,
+            [`collectedCount${input.period}`]: rank.collectedCount,
+            [`tippedAmountCount${input.period}`]: rank.tippedAmountCount,
+          },
+          modelVersions,
+          baseModels: allBaseModels,
+          hashes: data.hashes,
+          tagsOnModels: data.tags,
+          user: {
+            id: model.userId,
+            username: userBasicData[model.userId]?.username ?? null,
+            deletedAt: userBasicData[model.userId]?.deletedAt ?? null,
+            image: userBasicData[model.userId]?.image ?? null,
+            profilePicture:
+              (profilePictures?.[model.userId] as (typeof profilePictures)[number] | undefined) ??
+              null,
+            cosmetics: userCosmetics[model.userId] ?? [],
+          },
+          cosmetic: cosmetics[model.id] ?? null,
+          eventDecoration: eventDecorations?.[model.id] ?? null,
+          metricPrivacy: pickMetaMetricPrivacy(meta),
+        };
+      })
+      .filter(isDefined)
+  );
+  // Each page's descriptions in one pass, after the map: the filter may query.
+  const described = items.filter(
+    (item): item is typeof item & { description: string | null } => 'description' in item
+  );
+  if (described.length) {
+    const descriptions = await servedModelDescriptions(
+      described.map((item) => ({
+        id: item.id,
+        ownerId: item.user.id,
+        field: descriptionFields.get(item.id) ?? 'description',
+        text: item.description,
+      })),
+      {
+        userId: sessionUser?.id,
+        isModerator: sessionUser?.isModerator,
+        reportListed: { userId: sessionUser?.id, seesReportListed: false },
+      }
+    );
+    described.forEach((item, index) => (item.description = descriptions[index]));
+  }
+  return {
+    items,
     nextCursor,
     isPrivate,
   };
@@ -4678,6 +4708,22 @@ export const upsertModel = async (
     await throwOnBlockedUserContent(data.description, { isModerator, surface: 'model' });
   }
 
+  // Media the saver was not shown goes back in, and the images each field adds are checked.
+  const storedDescriptions = {
+    description: beforeUpdate?.description,
+    sfwDescription: beforeUpdate?.sfwDescription,
+  };
+  const descriptions = await prepareModelDescriptionSave({
+    modelId: beforeUpdate ? id : undefined,
+    ownerId,
+    userId,
+    isModerator,
+    sent: { description: data.description, sfwDescription: data.sfwDescription },
+    stored: storedDescriptions,
+  });
+  if (data.description != null) data.description = descriptions.description;
+  if (data.sfwDescription != null) data.sfwDescription = descriptions.sfwDescription;
+
   let profanityAutoNsfw = false;
   // The transaction decides again, against the locked row.
   let profanityDetected = false;
@@ -4860,6 +4906,13 @@ export const upsertModel = async (
       description: data.description,
       isModerator,
     }).catch(() => null);
+
+    await linkModelDescriptionImages({
+      modelId: result.id,
+      ownerId,
+      editorId: userId,
+      written: { description: data.description, sfwDescription: data.sfwDescription },
+    });
 
     return { ...result, meta: modelMeta && filterModelMetaForClient(modelMeta, false) };
   } else {
@@ -5062,6 +5115,7 @@ export const upsertModel = async (
             id: true,
             name: true,
             description: true,
+            sfwDescription: true,
             nsfwLevel: true,
             poi: true,
             minor: true,
@@ -5445,6 +5499,20 @@ export const upsertModel = async (
     // Skipped when neither field moved. contentHash dedup would drop the moderation submit
     // anyway, but only after a round trip and an EntityModeration upsert on every unrelated
     // model edit. `result` carries the post-update values, not `beforeUpdate`'s.
+    const descriptionWritten = {
+      ...(result.description !== beforeUpdate.description && { description: result.description }),
+      ...(result.sfwDescription !== beforeUpdate.sfwDescription && {
+        sfwDescription: result.sfwDescription,
+      }),
+    };
+    if (Object.keys(descriptionWritten).length)
+      await linkModelDescriptionImages({
+        modelId: result.id,
+        ownerId: beforeUpdate.userId,
+        editorId: userId,
+        written: descriptionWritten,
+        stored: storedDescriptions,
+      });
     if (result.name !== beforeUpdate.name || result.description !== beforeUpdate.description) {
       await applyModelContentChange({
         id: result.id,
@@ -5500,7 +5568,14 @@ export async function applyModelContentChange({
   if (!resolved) {
     const stored = await dbWrite.model.findUnique({
       where: { id },
-      select: { name: true, nsfw: true, lockedProperties: true, meta: true },
+      select: {
+        name: true,
+        nsfw: true,
+        lockedProperties: true,
+        meta: true,
+        userId: true,
+        description: true,
+      },
     });
     if (!stored) throw throwNotFoundError(`No model with id ${id}`);
     resolved = { name: stored.name };
@@ -5520,6 +5595,13 @@ export async function applyModelContentChange({
     if (affected) {
       await queueComFaceRecheck(id);
       await queueComFaceRestore(id);
+      await linkModelDescriptionImages({
+        modelId: id,
+        ownerId: stored.userId,
+        editorId: stored.userId,
+        written: { description },
+        stored: { description: stored.description },
+      });
     }
 
     // A caller passing `context` has already written the body AND already run this gate on it.
@@ -8715,6 +8797,7 @@ export const privateModelFromTraining = async ({
       minor: true,
       poi: true,
       nsfw: true,
+      description: true,
     },
   });
 
@@ -8722,6 +8805,18 @@ export const privateModelFromTraining = async ({
 
   const isOwner = model.userId === user.id || user.isModerator;
   if (!isOwner) return null;
+
+  if (data.description != null)
+    data.description = (
+      await prepareModelDescriptionSave({
+        modelId: id,
+        ownerId: model.userId,
+        userId: user.id,
+        isModerator: user.isModerator,
+        sent: { description: data.description },
+        stored: { description: model.description },
+      })
+    ).description;
 
   if (data.name !== undefined && isModelNameTooLong(data.name, model.name))
     throw throwBadRequestError(MODEL_NAME_TOO_LONG_MESSAGE);
@@ -8962,6 +9057,15 @@ export const privateModelFromTraining = async ({
         })
       );
     await applyHeldVerdictAfterOwnerSave(model, result, { isModerator: user.isModerator });
+
+    if (textBefore && data.description != null && data.description !== textBefore.description)
+      await linkModelDescriptionImages({
+        modelId: id,
+        ownerId: textBefore.userId,
+        editorId: user.id,
+        written: { description: data.description },
+        stored: { description: textBefore.description },
+      });
 
     if (tracker && textBefore)
       tracker

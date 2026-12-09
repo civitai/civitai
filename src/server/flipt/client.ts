@@ -178,6 +178,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call.
   MODEL_GETBYID_SKIP_OWNER_POSTS = 'model-getbyid-skip-owner-posts',
+  // On: model descriptions are served as stored. Off: images not linked to the model and cleared
+  // by a scan, and off-site images, are removed for readers (`servedModelDescriptions`; feed-go
+  // `v1models` reads the same key). Fails closed: an unknown key or an unreachable Flipt reads off.
+  // Create it ON before the code deploys; turn it off only once the description backfill is read back.
+  MODEL_DESCRIPTION_MEDIA_RAW = 'model-description-media-raw',
   // ON caches "this entity wears no frame" in the per-entity frame caches (`cosmeticEntityCaches`
   // in ~/server/redis/caches) for an hour, instead of re-querying the primary for every frameless
   // id on every page. OFF reads them uncached, as before, and ignores any marker
