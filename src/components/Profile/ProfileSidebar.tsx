@@ -120,8 +120,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
   const { isMobile, redesign: redesignFlag, wideRedesign: redesign } = useProfileRedesignLayout();
-  // Phones get the redesign's centred layout scaled to the block's width (Ellie's design, HQ page
-  // `profile-mobile-mockup`); the legacy profile keeps its compact phone layout.
+  // Phones get the redesign's centred layout scaled to the block's width; the legacy profile keeps
+  // its compact phone layout.
   const phoneRedesign = redesignFlag && isMobile;
   const centered = redesign || phoneRedesign;
   const legacyMobile = isMobile && !phoneRedesign;
@@ -142,7 +142,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const phoneWidth =
     (phoneRedesign && contentWidth && sizeRef.current?.offsetWidth) ||
     constants.profile.sidebarWidth;
-  // At the desktop sidebar's proportions: a 170px picture on a 320px sidebar.
+  // At the desktop sidebar's proportions.
   const avatarSize = phoneRedesign
     ? Math.round(
         (phoneWidth * constants.profile.sidebarAvatarSize) / constants.profile.sidebarWidth
@@ -362,7 +362,13 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
       // On a phone the name sits where the art is still showing.
-      className={clsx(phoneRedesign && '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)]')}
+      className={clsx(
+        phoneRedesign &&
+          sidebarBackground &&
+          (colorScheme === 'dark'
+            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)]'
+            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)]')
+      )}
     >
       <ProfileSidebarName user={avatarUser} />
       {memorial && (
@@ -544,7 +550,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
         </Stack>
       )}
       {phoneRedesign && !user?.bannedAt && (
-        // Phones put Shop beside the owner's Customize, or beside a visitor's Tip and Chat.
         <Stack gap="xs">
           {isCurrentUser ? (
             muted ? (

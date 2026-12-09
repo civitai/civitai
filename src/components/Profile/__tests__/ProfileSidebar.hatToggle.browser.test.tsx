@@ -86,10 +86,14 @@ function Setter() {
   return null;
 }
 
-async function renderSidebar(profileRedesign = true, width = 1000) {
+async function renderSidebar(
+  profileRedesign = true,
+  width = 1000,
+  flags: Partial<FeatureAccess> = {}
+) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer}>
-      <FeatureFlagsProvider flags={{ profileRedesign } as FeatureAccess}>
+      <FeatureFlagsProvider flags={{ profileRedesign, ...flags } as FeatureAccess}>
         <AccountProvider>
           <BrowserSettingsProvider>
             <Setter />
@@ -228,8 +232,8 @@ describe('ProfileSidebar background art', () => {
   });
 });
 
-// Ellie's shared origin (HQ task profile_redesign_g9th, part 2): the art moves down by exactly what a
-// hat or large frame adds to the padding above the picture, so the picture stays on the same point.
+// The art moves down by exactly what a hat or large frame adds to the padding above the picture, so
+// the picture stays on the same point of the art.
 describe('ProfileSidebar art follows the picture', () => {
   // The harness loads no Mantine stylesheet: Mantine writes a px padding as `rem()` over
   // `--mantine-scale`, which is unset here unless the test sets it.
@@ -275,8 +279,12 @@ describe('ProfileSidebar art follows the picture', () => {
     const baseTop = Math.round(
       (PHONE * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
     );
-    const top = parseFloat(art.style.top);
+    const avatarSize = Math.round(
+      (PHONE * constants.profile.sidebarAvatarSize) / constants.profile.sidebarWidth
+    );
+    const top = Math.max(0, avatarHatOverhang(user.showcaseHat, avatarSize) + 4 - baseTop);
     expect(top).toBeGreaterThan(0);
+    expect(parseFloat(art.style.top)).toBe(top);
     expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop + top);
   });
 
@@ -293,5 +301,22 @@ describe('ProfileSidebar art follows the picture', () => {
     expect(parseFloat(art.style.top)).toBe(
       Math.max(0, room + 4 - constants.profile.sidebarAvatarTop)
     );
+  });
+});
+
+describe('ProfileSidebar phone actions', () => {
+  afterEach(() => {
+    profile = user;
+  });
+
+  test("a visitor on a phone gets Follow, with the member's shop as a Shop button", async () => {
+    profile = { ...user, showcaseHat: null, creatorShopEnabled: true } as typeof profile;
+    const view = await renderSidebar(true, 390, { creatorShop: true });
+    const shop = () =>
+      view.container.querySelector<HTMLAnchorElement>('a[href="/user/maker/shop"]');
+    await vi.waitFor(() => expect(shop()).toBeTruthy());
+    expect(view.container.querySelector('[data-profile-phone-redesign]')).toBeTruthy();
+    expect(shop()?.textContent).toBe('Shop');
+    expect(view.container.textContent).toContain('Follow');
   });
 });

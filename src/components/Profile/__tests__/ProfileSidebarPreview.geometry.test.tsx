@@ -133,7 +133,6 @@ describe('ProfileSidebarPreview', () => {
       expect(shown.left).toBeCloseTo(actual.left * scale, 0);
       expect(shown.width).toBeCloseTo(actual.width * scale, 0);
     }
-    // The frame pushes the picture down, and the art moves down with it (the shared origin).
     const artSelector = '[aria-hidden].pointer-events-none.overflow-hidden.absolute';
     const artBox = within(preview, artSelector);
     const realArt = within(real, artSelector);
