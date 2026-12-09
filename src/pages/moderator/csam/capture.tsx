@@ -138,4 +138,4 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-export default Page(ReportCsamCapturePage, { footer: null });
+export default Page(ReportCsamCapturePage);

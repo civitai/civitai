@@ -136,6 +136,7 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
 vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({
   ...(await o<object>()),
   AdhesiveAd: stub,
+  ImageDetailFooterAd: stub,
 }));
 vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
