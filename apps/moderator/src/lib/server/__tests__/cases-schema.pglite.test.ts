@@ -7,7 +7,7 @@ import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.harness';
 import { readPiiLockdown } from '../cases/pii-lockdown';
-import { shownEntity } from '../cases/cases-tables';
+import { IMPORTED_TEXT, shownEntity, showsStoredText } from '../cases/cases-tables';
 import {
   CASE_NOTICE_STATUSES,
   CASE_PARTY_ROLES,
@@ -389,9 +389,13 @@ describe('cases/schema.sql', () => {
       const targets = (await db.query<Record<string, unknown>>(`SELECT * FROM case_target_feed_v`))
         .rows;
       expect(JSON.stringify([cases, targets])).not.toContain('CANARY');
+      const shown = (source: string, process: string, state: string) =>
+        showsStoredText(source, false)
+          ? [process, state]
+          : [IMPORTED_TEXT.process, IMPORTED_TEXT.state];
       expect(cases.map((c) => [c.public_ref, c.process_key, c.state])).toEqual([
-        ['TD-26-FORMAA', 'dmca-notice', 'Open'],
-        ['TD-26-IMPAAA', 'import', 'Imported'],
+        ['TD-26-FORMAA', ...shown('form', 'dmca-notice', 'Open')],
+        ['TD-26-IMPAAA', ...shown('import', canary, canary)],
       ]);
       expect(targets.map((t) => [t.entity_type, t.entity_id])).toEqual([[null, null]]);
     });
