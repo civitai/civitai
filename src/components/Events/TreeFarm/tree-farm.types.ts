@@ -75,6 +75,8 @@ export type TreeFarmLockedMilestone = { id: string; name: string; type: string |
 
 export type TreeFarmGoal = {
   treesShipped: number;
+  /** Trees shipped over the trailing `hours`, as of `asOf`; null until a board run has counted it. */
+  pace?: { trees: number; hours: number; asOf: Date } | null;
   claimsCloseAt: Date;
   milestones: TreeFarmMilestone[];
   lockedMilestones: TreeFarmLockedMilestone[];

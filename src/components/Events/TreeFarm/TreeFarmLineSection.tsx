@@ -11,22 +11,19 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
-import { useNow } from './tree-farm.data';
+import { TreeFarmTreesPerHour } from './TreeFarmTreesPerHour';
+import { useNow, useTreeFarmLine } from './tree-farm.data';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
-import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 
-export function TreeFarmLineSection({
-  trees,
-  ornamentScale,
-}: {
-  trees: TreeFarmTree[];
-  ornamentScale: TreeOrnamentScale | undefined;
-}) {
+export function TreeFarmLineSection() {
+  const {
+    data: { trees, ornamentScale },
+  } = useTreeFarmLine();
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   useRefreshAfterHang(trees);
   const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
@@ -53,6 +50,7 @@ export function TreeFarmLineSection({
           ))}
         </div>
       </StickerPlacementBatchProvider>
+      <TreeFarmTreesPerHour />
     </section>
   );
 }
