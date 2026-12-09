@@ -59,6 +59,13 @@ const definition = processDefinitionSchema.parse({
     { id: 'name', label: 'Name', kind: 'text', required: true },
     // Contact under a name intake does not treat as contact: it lands in details.
     { id: 'claimant-phone', label: 'Phone', kind: 'text', required: false },
+    {
+      id: 'relationship',
+      label: 'Your relationship to the work',
+      kind: 'select',
+      required: true,
+      options: [{ value: 'owner', label: 'I own it' }],
+    },
     { id: 'good-faith', label: 'I believe in good faith', kind: 'checkbox', required: true },
     { id: 'signature', label: 'Signature', kind: 'signature', required: true },
   ],
@@ -107,6 +114,7 @@ beforeEach(async () => {
         email: CANARY,
         name: CANARY_NAME,
         'claimant-phone': `call ${CANARY}`,
+        relationship: 'owner',
         'good-faith': true,
         signature: CANARY_NAME,
       },
@@ -189,6 +197,9 @@ describe('case detail', () => {
         sentAt: null,
       },
     ]);
+    expect(answer.detail.details).toEqual({
+      relationship: { label: 'Your relationship to the work', value: 'I own it' },
+    });
     expect(answer.detail.targets).toMatchObject([{ url: null, entityType: 'Image', entityId: 7 }]);
   });
 

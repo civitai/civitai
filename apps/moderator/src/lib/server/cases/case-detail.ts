@@ -7,6 +7,15 @@ import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 
+/**
+ * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
+ * the form defines as a select is shown, and only as its option label. Anything unlisted is hidden.
+ */
+const SHOWN_WITHOUT_PII: Record<string, readonly string[]> = {
+  'dmca-notice': ['relationship'],
+  'likeness-claim': ['relationship', 'claim-action'],
+};
+
 /** Newest-first rows kept per list. */
 export const CASE_DETAIL_CAP = 500;
 
@@ -112,6 +121,17 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     ? (c.statements as { id: string; label: string; value: unknown }[])
     : [];
   const details = (c.details ?? {}) as Record<string, unknown>;
+  const shownDetails = () => {
+    const out: Record<string, { label: string; value: string }> = {};
+    if (c.source === 'import' || !definition) return out;
+    for (const fieldId of SHOWN_WITHOUT_PII[c.process_key] ?? []) {
+      const field = definition.fields.find((f) => f.id === fieldId);
+      const option =
+        field?.kind === 'select' && field.options?.find((o) => o.value === details[fieldId]);
+      if (field && option) out[fieldId] = { label: field.label, value: option.label };
+    }
+    return out;
+  };
   const timeline = capped(events);
   const noticeRows = capped(notices);
 
@@ -150,7 +170,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
             given: s.value !== false && s.value != null && s.value !== '',
           }
     ),
-    details: pii ? details : {},
+    details: pii ? details : shownDetails(),
     targets: targets.map((t) => ({
       id: Number(t.id),
       url: pii ? t.url : null,

@@ -48,9 +48,7 @@ import { logAxiomError } from './axiom';
 // the main app's own delegated moderation actions, which are human-driven and can be quiet for hours.
 //
 // A second, scoped class: MOD_CASES_TOKEN, accepted only for CASE_ACTIONS (see /api/mod/[action]).
-// A third, path-scoped class: KNIGHTS_TAG_REVIEW_TOKEN (`CREDENTIAL_SCOPE`).
-// A fourth, path-scoped class: MOD_CASES_READ_TOKEN (`CREDENTIAL_SCOPE`, `BEARER_ONLY`).
-// A fifth, path-scoped class: MOD_CASE_DETAIL_TOKEN (`CREDENTIAL_SCOPE`, `BEARER_ONLY`).
+// The rest are path-scoped: see CREDENTIAL_SCOPE and BEARER_ONLY.
 // The no-early-exit guard in `__tests__/webhook-endpoint-timing.test.ts` covers this loop.
 //
 // Operational rationale for the split lives in the private infra repo, not here.

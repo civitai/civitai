@@ -62,7 +62,15 @@
     <section class="{PANEL} space-y-2 text-sm">
       <h2 class="font-semibold text-white">Submitted</h2>
       {#if !c.pii}
-        <p class="text-dark-2">Contact and form details need the cases.pii grant.</p>
+        {@const shown = Object.entries(c.details as Record<string, { label: string; value: string }>)}
+        {#if shown.length}
+          <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
+            {#each shown as [k, f] (k)}
+              <dt class="text-dark-2">{f.label}</dt><dd>{f.value}</dd>
+            {/each}
+          </dl>
+        {/if}
+        <p class="text-dark-2">Contact and other form details need the cases.pii grant.</p>
       {:else}
         <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
           {#each Object.entries((c.submitter ?? {}) as Record<string, unknown>) as [k, v] (k)}
