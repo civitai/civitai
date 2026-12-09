@@ -334,19 +334,13 @@ export const APPS_TWO_COLUMN_DETAIL_MEASURE: AppsMeasureBand = {
  * 🔴 NOT A ROUTE MEASURE, so it is deliberately absent from {@link APPS_PAGE_MEASURES}
  * and its two-class rule. `/apps/build` stays in {@link APPS_FULL_MEASURE_PAGES}: its
  * workbench and assistant states need the full container. This is the per-STATE measure
- * that route's note says the registry cannot express. The layout applies it, with
- * `align="center"`, in the page's `request` mode ONLY. State A of the `build` mode
- * (`AppsBuildBody`) renders the same pitch on its own too, but stays left-aligned at the
- * column's edge: that mode requires store access (`canAccessAppsBuild` ANDs
- * `hasAppsStoreAccess`), so its viewer always qualifies for the Marketplace and Build rail
- * rows and the pitch lines up with a rail rather than hugging an empty left edge.
+ * that route's note says the registry cannot express. Applied with `align="center"` in
+ * request mode only; build-mode state A stays left-aligned beside its rail.
  *
- * Why not {@link APPS_READABLE_MEASURE}: its floor is 1068, wider than the pitch's own
- * 960 cap, so the measured box would be centred while the pitch inside it sat at the box's
- * left edge — off-centre by at least `(1068 − 960) / 2 = 54px`, and by ~130px on a wide
- * screen where the band ramps up. Capping the box at the pitch's own width is what makes
- * the title and the pitch centre TOGETHER. `AppsBuildPitch` reads this same constant for
- * its own `maw`, so the two cannot drift apart.
+ * Not {@link APPS_READABLE_MEASURE}: its floor is wider than the pitch's 960 cap, so a
+ * centred box would leave the pitch off-centre inside it. Capping the box at the pitch's
+ * width centres the title and the pitch together. `AppsBuildPitch` reads this constant for
+ * its `maw`.
  */
 export const APPS_PITCH_MEASURE = 960;
 

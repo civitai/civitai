@@ -2,12 +2,6 @@
  * `/apps/build` in `request` mode (a signed-in viewer the build gate refuses) — the pitch is
  * CENTRED in the body column and capped at the pitch measure, measured on real geometry.
  *
- * The defect: on a wide screen, a viewer with no store flag (so no rail beside the content)
- * saw the "Build" title and the 960px pitch flush against the left edge of the column, with
- * the rest of the row empty. `AppsBuildRequestLayout` (what the page's request branch renders)
- * passes the layout's own `measure` + `align="center"`, so the title and the pitch centre
- * together.
- *
  * In the `geometry` tier because the claim is about pixels: the real app cascade comes from
  * `test/geometry-setup.tsx`. No module is mocked: the component renders under the app's real
  * providers and tRPC client (`renderWithTrpcWire`); only the network is scripted.
@@ -27,10 +21,7 @@ import { AppsBuildRequestLayout } from '~/components/Apps/AppsBuildRequestLayout
 /** The pitch's cap, as a literal: the contract, not a value read back from the code. */
 const PITCH_MAX = 960;
 
-/**
- * Two points, so "centred" is not a claim about one width: the operator's ~2256px screen
- * (no rail, ~1260px of surplus) and a common 1440 desktop (~450px of surplus).
- */
+/** Two widths, so "centred" is not a claim about one: a very wide screen and a 1440 desktop. */
 const VIEWPORTS = [
   { width: 2256, height: 1200 },
   { width: 1440, height: 900 },

@@ -305,8 +305,7 @@ export function AppsBuildBody() {
  * State A's content — the recruiting copy with the Request access panel as the hero's call to
  * action, above the fold. Capped at `APPS_PITCH_MEASURE`: in the `build` mode the page takes the
  * full container (see the note in `pages/apps/build.tsx`), and a full-width hero line is
- * unreadable on a wide screen. The `request` mode passes the same measure to the layout and
- * centres it there; no centring here (the layout forbids a second mechanism).
+ * unreadable on a wide screen.
  */
 function AppsBuildPitch({ onRequest }: { onRequest: () => void }) {
   return (
