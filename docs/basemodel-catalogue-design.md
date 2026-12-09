@@ -143,6 +143,26 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    Krea 2 API versions) are version overrides of `sampling`, not base models. A few-step checkpoint offers no accelerator
    because no accelerator row starts from it, so no "distilled" flag is needed. The base's
    add-ons work on the few-step build partially, and nothing is offered back.
+
+   **What "turbo" means** (decided 2026-12-09). The word had covered three things: distilled
+   checkpoints, LoRAs that make a normal checkpoint fast, and ordinary LoRAs made for the fast
+   weights. The rules:
+
+   - A base model is the weights a file was made for, turbo or not. A turbo base model takes
+     checkpoints and LoRAs alike: people train style and character LoRAs on turbo weights with
+     de-distillation adapters, whether or not our trainer offers it, and most of what is filed
+     under a turbo label is such a LoRA (ZImage Turbo and Krea 2 Turbo each gained hundreds in
+     the 30 days to 2026-12-09). Whether our trainer offers a turbo base model is a product choice the catalogue
+     does not depend on.
+   - An accelerator LoRA, one that makes a normal checkpoint sample in fewer steps, is filed
+     under the normal base model and names its kind (`settings.accelerator`, decision 5). Filing
+     a LoRA under a turbo base model never makes it an accelerator.
+   - An accelerator is offered only on a checkpoint that is not accelerated already: two
+     distillations fight. No accelerator row starts from a turbo base model, so none offers the
+     option; one that is an accelerator's target (Anima Turbo) also hides accelerator LoRAs from
+     its picker (`isAccelerated`).
+   - How add-ons cross between a turbo base model and its base is fit's, as for any pair.
+
 7. **Surfaces are navigation only.** A surface is a picker entry (key, name, default base
    model). It starts on its default base model's default checkpoint, so the default version
    lives in one place. Its key is the generator's per-user settings bucket, so day one is today's

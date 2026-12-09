@@ -13,8 +13,9 @@
 > - The generator offers one accelerator option on the graphs that mount it (Anima base and
 >   MOSS Image today), wherever the checkpoint's base model has an accelerator row: named by the kind, with a kind choice
 >   where there are several. **No default LoRA**: switching it on opens the picker, and it is on
->   once a LoRA is chosen. The checkpoint's `settings.generation.turboLora` and the MOSS graph's
->   default LoRA are removed.
+>   once a LoRA is chosen. On a checkpoint whose base model is itself an accelerator target (Anima
+>   Turbo), the option is absent and the picker hides accelerator LoRAs. The checkpoint's
+>   `settings.generation.turboLora` and the MOSS graph's default LoRA are removed.
 > - With an accelerator LoRA on, the sliders keep their range, widened where the target base
 >   model's band (Anima Turbo's, MOSS Image Turbo's) reaches past it, and recommend the LoRA's own
 >   band or else the target's. The ecosystem turbo presets no longer apply.

@@ -152,3 +152,15 @@ export function getAccelerators(
       sampling: a.sampling ?? catalogue.sampling(a.toBaseModelId),
     }));
 }
+
+/**
+ * Whether this base model is another base model's accelerator target (Anima Turbo for Anima), so a
+ * second accelerator would fight the first. A distilled base model no accelerator row targets
+ * (ZImage Turbo, SDXL Lightning) answers false.
+ */
+export function isAccelerated(checkpointKey: string): boolean {
+  const c = getBaseModel(checkpointKey);
+  return (
+    !!c && data.accelerator.some((a) => a.toBaseModelId === c.id && a.fromBaseModelId !== c.id)
+  );
+}

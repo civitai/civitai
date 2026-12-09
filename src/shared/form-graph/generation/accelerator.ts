@@ -1,5 +1,11 @@
 import { defineGraph } from 'form-graph';
-import { getAccelerators, getAddonOptions, type AcceleratorKind } from '@civitai/shared/basemodel2';
+import {
+  acceleratorKinds,
+  getAccelerators,
+  getAddonOptions,
+  isAccelerated,
+  type AcceleratorKind,
+} from '@civitai/shared/basemodel2';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/shared/constants/generation.constants';
 import {
   resourcesDef,
@@ -140,11 +146,24 @@ type ResourceBlockNeeds = {
   model?: unknown;
 };
 
+function acceleratedResourcesDef(opts: { baseModel: string; limit: number }) {
+  const def = resourcesDef(opts);
+  return {
+    ...def,
+    meta: (value: ResourceData[] | undefined) => {
+      const base = def.meta(value ?? []);
+      return { ...base, options: { ...base.options, excludeAccelerators: [...acceleratorKinds] } };
+    },
+  };
+}
+
 export const acceleratorResources = ({ _ext }: { _ext: ResourceBlockNeeds }) => {
   const base = { baseModel: _ext.baseModel, limit: _ext.limits.maxResources };
   const accelerators = acceleratorsFor(_ext.baseModel, _ext.model);
-  return accelerators.length
-    ? acceleratorResourcesDef({ ...base, model: _ext.model, accelerators })
+  if (accelerators.length)
+    return acceleratorResourcesDef({ ...base, model: _ext.model, accelerators });
+  return isAccelerated(checkpointBaseModel(_ext.baseModel, _ext.model))
+    ? acceleratedResourcesDef(base)
     : resourcesDef(base);
 };
 

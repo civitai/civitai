@@ -84,12 +84,20 @@ describe('the accelerator row', () => {
     expect(meta.active).toBeUndefined();
   });
 
-  // Anima Turbo is itself the target; nothing accelerates it further.
   it('offers nothing on a checkpoint whose base model has no accelerator row', () => {
-    expect(acceleratorMetaOf(animaStore('turbo').getField('resources')?.meta)).toBeUndefined();
     const sdxl = generationHub.createStore({ ext: EXT });
     sdxl.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
-    expect(acceleratorMetaOf(sdxl.getField('resources')?.meta)).toBeUndefined();
+    const meta = sdxl.getField('resources')?.meta as { options: { excludeAccelerators?: unknown } };
+    expect(acceleratorMetaOf(meta)).toBeUndefined();
+    expect(meta.options.excludeAccelerators).toBeUndefined();
+  });
+
+  it('hides accelerator LoRAs from an accelerated checkpoint', () => {
+    const meta = animaStore('turbo').getField('resources')?.meta as {
+      options: { excludeAccelerators?: string[] };
+    };
+    expect(acceleratorMetaOf(meta)).toBeUndefined();
+    expect(meta.options.excludeAccelerators).toEqual(['turbo', 'lightning', 'hyper', 'lcm']);
   });
 
   it('an accelerator LoRA is the row on', () => {
@@ -241,7 +249,7 @@ describe('the sliders with an accelerator LoRA on', () => {
       max: mossTurbo.steps!.max,
     });
     store.set({ resources: [] });
-    expect(slider(store, 'steps')).toMatchObject({ min: 4, max: 60, value: 25 });
+    expect(slider(store, 'steps')).toMatchObject({ min: 4, max: 60, value: 40 });
     expect(slider(store, 'steps').recommended).toBeUndefined();
   });
 });

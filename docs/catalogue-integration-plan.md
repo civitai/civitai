@@ -22,7 +22,9 @@ model to another, one row per direction; nothing is inferred. An **accelerator**
 applied, samples as another base model. A **surface** is a picker entry (or a family of them)
 listing base models. A **version** is filed against a base model and may override its sampling.
 Few-step builds (Anima Turbo, ZImage Turbo, Flux.1 S) are base models of their own, with no
-accelerator rows, so the generator offers them nothing and no flag is needed.
+accelerator rows starting from them, so the generator offers no accelerator option on them and no
+flag is needed. Where the build is another base model's accelerator target (Anima Turbo for Anima),
+the picker also hides accelerator LoRAs (`isAccelerated`, design doc decision 6).
 
 ## Release order (decided 2026-11-06)
 

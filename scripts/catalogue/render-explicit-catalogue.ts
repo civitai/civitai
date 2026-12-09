@@ -159,7 +159,8 @@ const file = `/**
  * Base models of one of today's ecosystems have full fit rows both ways; each cross-ecosystem
  * rule is a row from every label of its source to every label of its target. Rows noted "via
  * the root fallback today" come from rules aimed at a parent ecosystem, which today also reach
- * its children.
+ * its children. A row nothing can read (a disabled base model, a type the source does not
+ * generate, a target that does not generate) is left out.
  *
  * Turbo accelerator targets and the few-step builds are new base models, not parity: the
  * source's add-ons work on them with some loss; nothing is offered back.

@@ -18,7 +18,7 @@ import {
   supportOverrides,
 } from '../../basemodel.constants';
 import type { MediaType, ModelType } from '@civitai/db-schema/enums';
-import type { OutputType } from './model';
+import { fitUnreadable, type OutputType } from './model';
 import type {
   AcceleratorRow,
   Sampling,
@@ -206,10 +206,13 @@ export function tablesFromConstants(
     hidden: !!b.hidden,
     disabled: !!b.disabled,
   }));
-  const baseModelSupport: BaseModelSupportRow[] = baseModelRecords.flatMap((b) => [
-    ...generationRowsToday(b.id, b.name, b.ecosystemId, declaredDefaults),
-    ...auctionRowsToday(b.id, b.name),
-  ]);
+  // A disabled base model supports nothing, so it gets no generation or auction row.
+  const baseModelSupport: BaseModelSupportRow[] = baseModelRecords
+    .filter((b) => !b.disabled)
+    .flatMap((b) => [
+      ...generationRowsToday(b.id, b.name, b.ecosystemId, declaredDefaults),
+      ...auctionRowsToday(b.id, b.name),
+    ]);
   const idByName = new Map(baseModelRecords.map((b) => [b.name, b.id]));
   const trainable = new Map<number, boolean>();
   const trainingAirs = new Map<number, Set<string>>();
@@ -471,7 +474,7 @@ export function tablesFromConstants(
     nonCommercial: !!l.nonCommercial,
     requiresSameLicense: !!l.requiresSameLicense,
   }));
-  return {
+  const tables: Tables = {
     baseModel,
     baseModelSupport,
     licence,
@@ -480,6 +483,9 @@ export function tablesFromConstants(
     surface,
     version: [],
   };
+  // Rows the constants imply but nothing can read (a disabled base model, a type the source does
+  // not generate, a target that does not generate) are left out.
+  return { ...tables, fit: fit.filter((r) => !fitUnreadable(tables, r)) };
 }
 
 /**

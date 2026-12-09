@@ -159,7 +159,8 @@ describe('generation settings', () => {
   it('API-only and experimental flags match today', () => {
     const mismatches: string[] = [];
     for (const b of baseModelRecords) {
-      if (!getEcosystemSupport(b.ecosystemId, 'generation')) continue;
+      // A disabled base model has no generation row.
+      if (b.disabled || !getEcosystemSupport(b.ecosystemId, 'generation')) continue;
       const s = catalogue.generationSettings(b.id);
       const apiOnly = !isSelfHostedEcosystem(ecosystems.find((e) => e.id === b.ecosystemId)?.key);
       if (s?.apiOnly !== apiOnly) mismatches.push(`${b.name}: apiOnly today ${apiOnly}`);

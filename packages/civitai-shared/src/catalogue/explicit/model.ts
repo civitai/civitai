@@ -456,9 +456,28 @@ export function supportProblems(t: Tables): string[] {
 }
 
 /**
+ * Why `addonLevel` can never return this fit row's level, or null where it can: either base
+ * model disabled, the source not generating add-ons of the row's type, or the target not
+ * generating at all.
+ */
+export function fitUnreadable(t: Tables, f: FitRow): string | null {
+  const from = t.baseModel.find((b) => b.id === f.fromBaseModelId);
+  const to = t.baseModel.find((b) => b.id === f.toBaseModelId);
+  if (!from || !to) return null;
+  if (from.disabled || to.disabled) return 'a base model is disabled';
+  const generation = (id: number) =>
+    t.baseModelSupport.find((r) => r.baseModelId === id && r.support === 'generation' && r.enabled);
+  if (!generation(from.id)?.modelTypes.includes(f.modelType))
+    return `${from.key} does not generate ${f.modelType}`;
+  if (!generation(to.id)) return `${to.key} does not generate`;
+  return null;
+}
+
+/**
  * What the database's keys and foreign keys would hold across tables: every id a row names
  * exists, and fit, accelerator and surface rows are unique where their key says. Checked here
- * while the rows live in code.
+ * while the rows live in code. Also what no key can hold: each accelerator's source has a fit row
+ * to its target, and every fit row can be read.
  */
 export function tableProblems(t: Tables): string[] {
   const problems: string[] = [];
@@ -483,6 +502,8 @@ export function tableProblems(t: Tables): string[] {
     const key = `${name(f.fromBaseModelId)} > ${name(f.toBaseModelId)} for ${f.modelType}`;
     if (fits.has(key)) problems.push(`two fit rows for ${key}`);
     fits.add(key);
+    const unread = fitUnreadable(t, f);
+    if (unread) problems.push(`the fit row ${key} is never read: ${unread}`);
   }
   const accelerators = new Set<string>();
   for (const a of t.accelerator) {
@@ -493,6 +514,19 @@ export function tableProblems(t: Tables): string[] {
     accelerators.add(key);
     if (baseModels.has(a.toBaseModelId) && !baseModels.get(a.toBaseModelId)!.settings.sampling)
       problems.push(`${key} samples as ${name(a.toBaseModelId)}, which has no sampling`);
+    // The accelerator only picks the sliders; whether the source's add-ons work on the target is fit's.
+    if (
+      a.fromBaseModelId !== a.toBaseModelId &&
+      !t.fit.some(
+        (f) =>
+          f.fromBaseModelId === a.fromBaseModelId &&
+          f.toBaseModelId === a.toBaseModelId &&
+          f.level !== 'none'
+      )
+    )
+      problems.push(
+        `${key} samples as ${name(a.toBaseModelId)}, but no fit row offers its add-ons there`
+      );
   }
   const surfaceKeys = new Set<string>();
   for (const s of t.surface) {

@@ -66,4 +66,37 @@ describe('data rules', () => {
       ])
     );
   });
+
+  it('every fit row can be read', () => {
+    const sdxlTurbo = byName('SDXL Turbo');
+    expect(sdxlTurbo.disabled).toBe(true);
+    const broken = {
+      ...data,
+      fit: [
+        ...data.fit,
+        {
+          fromBaseModelId: byName('Illustrious').id,
+          toBaseModelId: sdxlTurbo.id,
+          modelType: 'LORA' as const,
+          level: 'partial' as const,
+          note: null,
+        },
+      ],
+    };
+    expect(tableProblems(broken)).toEqual([
+      'the fit row Illustrious > SDXL Turbo for LORA is never read: a base model is disabled',
+    ]);
+  });
+
+  it("an accelerator's source has a fit row to its target", () => {
+    const anima = byName('Anima').id;
+    const animaTurbo = byName('Anima Turbo').id;
+    const broken = {
+      ...data,
+      fit: data.fit.filter((f) => !(f.fromBaseModelId === anima && f.toBaseModelId === animaTurbo)),
+    };
+    expect(tableProblems(broken)).toEqual([
+      'turbo from Anima samples as Anima Turbo, but no fit row offers its add-ons there',
+    ]);
+  });
 });
