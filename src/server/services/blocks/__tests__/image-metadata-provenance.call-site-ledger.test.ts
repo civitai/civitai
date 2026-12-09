@@ -683,7 +683,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-grace-marker-lift',
     sites: 1,
   },
-  'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
+  'src/server/services/image-owner-minor.service.ts#writeOwnerMinor': {
     decision: 'owner-minor-write',
     sites: 1,
   },
