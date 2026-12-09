@@ -574,9 +574,8 @@ describe('model page design-system markup: the collapsed description', () => {
     await renderPage({ ds, scheme: 'light', viewport: DESKTOP });
     const sidebar = region().querySelector('[class*="sidebarSection"], [class*="sidebarCol"]');
     const sidebarEnd = sidebar?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
-    // Lands ~4px above the sidebar end; without the hook's 28px control reservation it would sit ~24px below.
+    // Tight enough that dropping the hook's room for the "Show More" control fails.
     expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(12);
-    expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(40);
   });
 
   test('phone: keeps the fixed 460px collapse', async () => {
