@@ -29,7 +29,7 @@ const SCHEMA = `
     "tosViolation" boolean NOT NULL DEFAULT false, unlisted boolean NOT NULL DEFAULT false,
     availability "Availability" NOT NULL DEFAULT 'Public',
     status "Model3DStatus" NOT NULL DEFAULT 'Published', "deletedAt" timestamp(3),
-    "nsfwLevel" int NOT NULL DEFAULT 1
+    "nsfwLevel" int NOT NULL DEFAULT 1, poi boolean NOT NULL DEFAULT false
   );
   INSERT INTO "Model3D" (id, "userId", unlisted, availability, "tosViolation") VALUES
     (1, 1, false, 'Public', false),
@@ -42,6 +42,7 @@ const SCHEMA = `
     (7, 1, 'Draft', NULL), (8, 1, 'Unpublished', NULL), (9, 1, 'Published', now()),
     (11, 1, 'Deleted', NULL);
   INSERT INTO "Model3D" (id, "userId", "nsfwLevel") VALUES (10, 1, ${NsfwLevel.Blocked});
+  INSERT INTO "Model3D" (id, "userId", poi) VALUES (12, 1, true);
 `;
 const OWNERS: Record<number, number> = {
   1: 1,
@@ -55,6 +56,7 @@ const OWNERS: Record<number, number> = {
   9: 1,
   10: 1,
   11: 1,
+  12: 1,
 };
 const DENIED = [
   ['a draft', 7],
@@ -62,6 +64,7 @@ const DENIED = [
   ['a deleted model', 9],
   ['the Deleted status', 11],
   ['the Blocked level', 10],
+  ['a POI flag', 12],
   ['Private availability', 3],
   ['a ToS violation', 4],
   ['a banned owner', 5],

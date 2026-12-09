@@ -30,6 +30,7 @@ import {
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { canViewModel3d } from '~/server/services/model3d.visibility';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   getAvailableCollectionItemsFilterForUser,
@@ -262,13 +263,16 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
-/** Whether reads keyed by a 3D model's id answer this viewer: moderators and the owner always; others only for a published, undeleted, reachable model below the Blocked level. */
+/**
+ * Whether reads keyed by a 3D model's id answer this viewer: moderators and the owner always; others
+ * only for a published, undeleted, reachable model below the Blocked level that is not flagged POI.
+ */
 export const canServeModel3DById = async (
   id: number,
   { userId, isModerator }: { userId?: number; isModerator?: boolean }
-) =>
-  !!isModerator ||
-  !!(await dbRead.model3D.findFirst({
+) => {
+  if (isModerator) return true;
+  const row = await dbRead.model3D.findFirst({
     where: {
       id,
       OR: [
@@ -281,8 +285,10 @@ export const canServeModel3DById = async (
         },
       ],
     },
-    select: { id: true },
-  }));
+    select: { userId: true, poi: true },
+  });
+  return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
+};
 
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
