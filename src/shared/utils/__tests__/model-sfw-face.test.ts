@@ -110,7 +110,8 @@ describe('withServedModelNames', () => {
 });
 
 describe('NEUTRAL_MODEL_NAME', () => {
-  // A wire value: the API and the og card serve it, and feed-go serves a copy of it.
+  // A wire value: the API and the og card serve it, and feed-go serves a copy of it. The wording
+  // is the one in docs/features/model-com-face.md; changing it also means regenerating modelface.json.
   it('is the wording the product agreed', () => {
     expect(NEUTRAL_MODEL_NAME).toBe('Mature model (hidden by your browsing settings)');
   });

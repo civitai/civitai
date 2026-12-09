@@ -229,18 +229,61 @@ export function getModelUrl({
 }
 
 /**
- * A notification's model path. A model shown under its stand-in name (`modelNameHidden`) gets the
- * bare id: its slug would spell out the stand-in, and the model page serves it either way.
+ * `getModelUrl` for a model that may be served under the stand-in name: that name makes no slug,
+ * so a model served `neutral` gets the bare id, which the model page serves just the same.
  */
+export function servedModelUrl({
+  servedFace,
+  modelName,
+  ...rest
+}: {
+  modelId: number;
+  modelName?: string | null;
+  servedFace?: string | null;
+  modelVersionId?: number | null;
+}): string {
+  return getModelUrl({ ...rest, modelName: servedFace === 'neutral' ? null : modelName });
+}
+
+/** A notification's model path; `modelNameHidden` is set when the name was replaced. */
 export function modelSlugPath(details: {
   modelId?: number;
   modelName?: string;
   modelNameHidden?: boolean;
 }): string {
-  return getModelUrl({
+  return servedModelUrl({
     modelId: details.modelId as number,
-    modelName: details.modelNameHidden ? null : details.modelName,
+    modelName: details.modelName,
+    servedFace: details.modelNameHidden ? 'neutral' : null,
   });
+}
+
+/**
+ * Where the model page sends a request whose slug is wrong, or null when it stays. A model served
+ * `neutral` has no slug, and one the request carries (a shared link spelling the real title) is
+ * dropped. A bare-id request with no query is the only permanent (308) redirect: some browsers
+ * cache a 308 by path alone and drop the query on later hits, stranding deep-link params.
+ */
+export function modelSlugRedirect({
+  modelId,
+  modelName,
+  servedFace,
+  currentSlug,
+  queryString,
+}: {
+  modelId: number;
+  modelName: string;
+  servedFace?: string | null;
+  currentSlug?: string;
+  queryString: string;
+}): { destination: string; permanent: boolean } | null {
+  const neutral = servedFace === 'neutral';
+  const correctSlug = neutral ? '' : slugit(modelName);
+  if (neutral ? !currentSlug : !correctSlug || currentSlug === correctSlug) return null;
+  return {
+    destination: `/models/${modelId}${correctSlug ? `/${correctSlug}` : ''}${queryString}`,
+    permanent: !neutral && !currentSlug && !queryString,
+  };
 }
 
 /**
