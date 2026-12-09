@@ -8,6 +8,7 @@ import { Page } from '~/components/AppLayout/Page';
 import { AppAssistantWorkspaceSkeleton } from '~/components/Apps/AppAssistant/AppAssistantWorkspaceSkeleton';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { AppsBuildBody, AppsBuildRequestView } from '~/components/Apps/AppsBuildBody';
+import { APPS_PITCH_MEASURE } from '~/components/Apps/appsPageWidths';
 import { resolveBuildPageAccess } from '~/components/Apps/resolveBuildPageAccess';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -141,10 +142,16 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
     // account with no store flag gets no rail and no nav query; one with the store (but no build
     // access) gets only the store rows it can use, never Build. Decided from the SSR props, so the
     // first paint is already this view.
+    //
+    // CENTRED, unlike the other modes: this is a recruiting pitch, often shown with no rail
+    // beside it, so a left-aligned 960px column left most of a wide screen empty. It centres
+    // the way the listing detail page does — the layout's declared `measure` + `align="center"`,
+    // which bounds the title and the pitch together. Not the full-measure note below: that is
+    // the workbench and assistant modes.
     return (
       <>
         <Meta title="Build on Civitai" deIndex />
-        <AppsPageLayout title="Build">
+        <AppsPageLayout title="Build" measure={APPS_PITCH_MEASURE} align="center">
           <AppsBuildRequestView />
         </AppsPageLayout>
       </>
@@ -205,7 +212,8 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
         deIndex={isAuthor}
       />
       {/*
-        NO `measure` — `/apps/build` takes the FULL container, and it is listed in
+        NO `measure` in this mode (the `request` mode above takes the pitch measure, centred) —
+        `/apps/build` takes the FULL container, and it is listed in
         `APPS_FULL_MEASURE_PAGES` for that reason. Two states need it: the workbench renders
         `MyAppsBody`'s table against a measured `SUBMISSIONS_TABLE_MIN_WIDTH` scroll floor of
         1424px (above `APPS_READABLE_MEASURE`'s 1368 ceiling), and the assistant puts a live

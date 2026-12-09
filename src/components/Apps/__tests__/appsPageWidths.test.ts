@@ -865,6 +865,108 @@ describe('every /apps page on disk is classified', () => {
     expect(routes).toContain('/apps/run/[slug]/[[...path]]');
   });
 
+  /**
+   * 🔴 THE `align` OPT-OUT, AS A LEDGER OF CALL SITES. `align="center"` is the one declared
+   * way out of the shared left edge (see `align` on `AppsPageLayout`), so every use of it is
+   * a deliberate product decision and is listed here: the set fails when it GROWS or
+   * SHRINKS. Each entry also records the `measure` passed beside it, because `align` without
+   * a measure is inert and would read as centred while centring nothing.
+   *
+   * Scans every `.tsx` under `src` that names the layout (not just the page files: a
+   * delegate such as `AppsSubmitEditView` mounts the layout one level down), parsed rather
+   * than grepped, so a JSX comment cannot count and `align={'center'}` cannot hide.
+   * ⚠️ Cannot see an `align` passed through a props SPREAD; none exists today.
+   */
+  describe('🔴 `align` on AppsPageLayout — every non-default use, pinned', () => {
+    const SRC_DIR = path.resolve(__dirname, '../../..');
+
+    /** `file: align=<value> measure=<expr>` for each `<AppsPageLayout>` with a non-default align. */
+    function alignSites(file: string, relTo = SRC_DIR): string[] {
+      const source = sourceFileOf(file);
+      const out: string[] = [];
+      const attrText = (attrs: ts.JsxAttributes, name: string): string | undefined => {
+        for (const a of attrs.properties) {
+          if (!ts.isJsxAttribute(a) || a.name.getText(source) !== name) continue;
+          if (!a.initializer) return 'true';
+          if (ts.isStringLiteral(a.initializer)) return a.initializer.text;
+          const expr = a.initializer.expression;
+          if (expr && ts.isStringLiteralLike(expr)) return expr.text;
+          return expr ? expr.getText(source) : '';
+        }
+        return undefined;
+      };
+      const visit = (node: ts.Node) => {
+        if (
+          (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+          node.tagName.getText(source) === 'AppsPageLayout'
+        ) {
+          const align = attrText(node.attributes, 'align');
+          if (align !== undefined && align !== 'start') {
+            const measure = attrText(node.attributes, 'measure') ?? '(none)';
+            out.push(`${path.relative(relTo, file)}: align=${align} measure=${measure}`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      return out;
+    }
+
+    function allTsx(dir: string): string[] {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...allTsx(full));
+        else if (entry.name.endsWith('.tsx') && !/\.(test|stories)\.tsx$/.test(entry.name))
+          out.push(full);
+      }
+      return out;
+    }
+
+    test('the centred call sites are exactly these (fails when the set GROWS or SHRINKS)', () => {
+      const candidates = allTsx(SRC_DIR).filter((f) =>
+        fs.readFileSync(f, 'utf8').includes('AppsPageLayout')
+      );
+      // Guard-the-guard: the scan reached the pages that mount the layout.
+      expect(candidates.length).toBeGreaterThanOrEqual(15);
+      const sites = candidates.flatMap((f) => alignSites(f)).sort();
+      expect(sites).toEqual([
+        // The recruiting pitch for a signed-in viewer without builder access.
+        'pages/apps/build.tsx: align=center measure=APPS_PITCH_MEASURE',
+        // The listing detail page: its not-viewable notice and the detail itself.
+        "pages/apps/store-preview/[slug].tsx: align=center measure=APPS_PAGE_MEASURES['/apps/store-preview/[slug]']",
+        "pages/apps/store-preview/[slug].tsx: align=center measure=APPS_PAGE_MEASURES['/apps/store-preview/[slug]']",
+      ]);
+    });
+
+    test('negative control: the walk sees every spelling, and ignores a comment and `start`', () => {
+      const tmp = path.join(os.tmpdir(), `apps-align-ledger-${process.pid}.tsx`);
+      fs.writeFileSync(
+        tmp,
+        [
+          'export function X() {',
+          '  return (',
+          '    <>',
+          '      {/* <AppsPageLayout align="center"> */}',
+          '      <AppsPageLayout align="start">a</AppsPageLayout>',
+          '      <AppsPageLayout align="center">b</AppsPageLayout>',
+          "      <AppsPageLayout align={'center'} measure={960} />",
+          '    </>',
+          '  );',
+          '}',
+        ].join('\n')
+      );
+      try {
+        expect(alignSites(tmp, os.tmpdir())).toEqual([
+          `${path.basename(tmp)}: align=center measure=(none)`,
+          `${path.basename(tmp)}: align=center measure=960`,
+        ]);
+      } finally {
+        fs.unlinkSync(tmp);
+      }
+    });
+  });
+
   test('no /apps route is unclassified', () => {
     const classified = new Set<string>([
       ...Object.keys(APPS_PAGE_MEASURES),

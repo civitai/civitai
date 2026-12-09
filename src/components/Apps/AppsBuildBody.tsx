@@ -10,6 +10,7 @@ import { EMBEDDED_KIND_LABEL, STANDALONE_KIND_LABEL } from '~/components/Apps/li
 import { GetStartedBody } from '~/components/Apps/GetStartedBody';
 import { MyAppsBody } from '~/components/Apps/MyAppsBody';
 import { AppDocStoreUsageCard } from '~/components/Apps/AppDocStoreUsageCard';
+import { APPS_PITCH_MEASURE } from '~/components/Apps/appsPageWidths';
 import {
   resolveAppsBuildSettled,
   resolveAppsBuildState,
@@ -302,13 +303,14 @@ export function AppsBuildBody() {
 
 /**
  * State A's content — the recruiting copy with the Request access panel as the hero's call to
- * action, above the fold. Capped at a readable measure: the page itself takes the full container
- * (see the note in `pages/apps/build.tsx`), and a full-width hero line is unreadable on a wide
- * screen.
+ * action, above the fold. Capped at `APPS_PITCH_MEASURE`: in the `build` mode the page takes the
+ * full container (see the note in `pages/apps/build.tsx`), and a full-width hero line is
+ * unreadable on a wide screen. The `request` mode passes the same measure to the layout and
+ * centres it there; no centring here (the layout forbids a second mechanism).
  */
 function AppsBuildPitch({ onRequest }: { onRequest: () => void }) {
   return (
-    <Stack gap="xl" maw={960} data-testid="apps-build-pitch">
+    <Stack gap="xl" maw={APPS_PITCH_MEASURE} data-testid="apps-build-pitch">
       <GetStartedBody
         cta={
           <Box w="100%" data-testid="apps-build-request-access">
