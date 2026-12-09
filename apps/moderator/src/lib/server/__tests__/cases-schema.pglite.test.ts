@@ -360,27 +360,16 @@ describe('cases/schema.sql', () => {
       );
     });
 
-    it('let the read-only role read case state, and not the tables behind it', async () => {
-      const caseId = await seedCase('TD-26-FEEDAA');
-      await db.query(
-        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
-         VALUES ($1, 'https://example.test/i/1', 'Image', 1, 2, 'ph')`,
-        [caseId]
-      );
-      expect(await asRo(`SELECT public_ref, state, imported FROM case_feed_v`)).toEqual([
-        { public_ref: 'TD-26-FEEDAA', state: 'Imported', imported: false },
-      ]);
-      expect(await asRo(`SELECT entity_type, entity_id FROM case_target_feed_v`)).toEqual([
-        { entity_type: 'Image', entity_id: 1 },
-      ]);
-      await expect(asRo(`SELECT 1 FROM case_record`)).rejects.toThrow(/permission denied/);
-      await expect(asRo(`SELECT 1 FROM case_target`)).rejects.toThrow(/permission denied/);
+    it('give the read-only role neither the views nor the tables behind them', async () => {
+      await seedCase('TD-26-FEEDAA');
+      for (const t of ['case_feed_v', 'case_target_feed_v', 'case_record', 'case_target'])
+        await expect(asRo(`SELECT 1 FROM ${t}`)).rejects.toThrow(/permission denied/);
       expect(await lockdown()).toBe('ok');
       // PGlite connects as postgres, so `owned` reads 0 here and 2 under internal_tools.
-      expect(await viewsReadBack()).toEqual([true, 0]);
+      expect(await viewsReadBack()).toEqual([false, 0]);
     });
 
-    it('show the read-only role nothing an import file said, and a form case as stored', async () => {
+    it('show nothing an import file said, and a form case as stored', async () => {
       const canary = 'CANARY Jane Doe';
       const { rows } = await db.query<{ id: string; public_ref: string }>(
         `INSERT INTO case_record (public_ref, process_key, state, source, received_at)
@@ -394,10 +383,11 @@ describe('cases/schema.sql', () => {
          VALUES ($1, $2, $2, 9, 2, 'ph')`,
         [imported, `https://elsewhere.test/${canary}`]
       );
-      const cases = await asRo<Record<string, unknown>>(
-        `SELECT * FROM case_feed_v ORDER BY public_ref`
-      );
-      const targets = await asRo<Record<string, unknown>>(`SELECT * FROM case_target_feed_v`);
+      const cases = (
+        await db.query<Record<string, unknown>>(`SELECT * FROM case_feed_v ORDER BY public_ref`)
+      ).rows;
+      const targets = (await db.query<Record<string, unknown>>(`SELECT * FROM case_target_feed_v`))
+        .rows;
       expect(JSON.stringify([cases, targets])).not.toContain('CANARY');
       expect(cases.map((c) => [c.public_ref, c.process_key, c.state])).toEqual([
         ['TD-26-FORMAA', 'dmca-notice', 'Open'],
@@ -415,9 +405,10 @@ describe('cases/schema.sql', () => {
            VALUES ($1, 'https://example.test/' || $3::int, $2, $3, 2, 'ph')`,
           [caseId, type, i + 1]
         );
-      const rows = await asRo<{ entity_type: string | null; entity_id: string | number | null }>(
-        `SELECT entity_type, entity_id FROM case_target_feed_v ORDER BY id`
-      );
+      const { rows } = await db.query<{
+        entity_type: string | null;
+        entity_id: string | number | null;
+      }>(`SELECT entity_type, entity_id FROM case_target_feed_v ORDER BY id`);
       expect(
         rows.map((r) => [r.entity_type, r.entity_id === null ? null : Number(r.entity_id)])
       ).toEqual(
@@ -435,7 +426,7 @@ describe('cases/schema.sql', () => {
          VALUES ($1, 'https://elsewhere.test/x', 'gallery', 5, 2, 'ph')`,
         [caseId]
       );
-      const rows = await asRo<Record<string, bigint | number>>(MASK_QUERY);
+      const { rows } = await db.query<Record<string, bigint | number>>(MASK_QUERY);
       expect(Object.values(rows[0]).map(Number)).toEqual([0, 0, 1]);
     });
 
@@ -447,13 +438,14 @@ describe('cases/schema.sql', () => {
       await expect(asRo(`DELETE FROM case_target_feed_v`)).rejects.toThrow(/permission denied/);
     });
 
-    it('keep their grant on a re-run, and a re-run removes a write grant on one', async () => {
-      await db.exec(`GRANT UPDATE ON case_feed_v TO internal_tools_ro`);
+    it('lose a grant made after the apply on a re-run', async () => {
+      await db.exec(`GRANT SELECT, UPDATE ON case_feed_v TO internal_tools_ro`);
       expect((await headerReadBack())[3]).toBe(false);
+      expect((await viewsReadBack())[0]).toBe(true);
       await db.exec(DDL);
       expect((await headerReadBack())[3]).toBe(true);
-      expect((await viewsReadBack())[0]).toBe(true);
-      await expect(asRo(`SELECT count(*) FROM case_feed_v`)).resolves.toHaveLength(1);
+      expect((await viewsReadBack())[0]).toBe(false);
+      await expect(asRo(`SELECT 1 FROM case_feed_v`)).rejects.toThrow(/permission denied/);
     });
 
     // Both views are auto-updatable: a write grant on one writes the closed table behind it.
@@ -472,9 +464,9 @@ describe('cases/schema.sql', () => {
       expect((await headerReadBack())[3]).toBe(false);
     });
 
-    it('the views read-back reports a missing grant', async () => {
-      await db.exec(`REVOKE SELECT ON case_target_feed_v FROM internal_tools_ro`);
-      expect(await viewsReadBack()).toEqual([false, 0]);
+    it('the views read-back reports a read grant on either view', async () => {
+      await db.exec(`GRANT SELECT ON case_target_feed_v TO internal_tools_ro`);
+      expect(await viewsReadBack()).toEqual([true, 0]);
     });
 
     it('stop a re-run, naming the view, when another role owns one', async () => {
