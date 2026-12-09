@@ -54,9 +54,9 @@ beforeEach(() => {
 });
 
 function buildLimiter({
-  fetchCount = vi.fn().mockResolvedValue(0),
+  fetchCount = vi.fn(async (_userKey: string) => 0),
   fetchOnUnknown,
-}: { fetchCount?: ReturnType<typeof vi.fn>; fetchOnUnknown?: boolean } = {}) {
+}: { fetchCount?: (userKey: string) => Promise<number>; fetchOnUnknown?: boolean } = {}) {
   return {
     fetchCount,
     limiter: createLimiter({ counterKey: 'download:count' as never, fetchCount, fetchOnUnknown }),
@@ -73,7 +73,7 @@ describe('createLimiter — getCount', () => {
 
   it('repopulates a count with no TTL from fetchCount, with the refetch TTL', async () => {
     redis.multi.mockReturnValueOnce(makeMulti(['7', -1]));
-    const { limiter, fetchCount } = buildLimiter({ fetchCount: vi.fn().mockResolvedValue(12) });
+    const { limiter, fetchCount } = buildLimiter({ fetchCount: vi.fn(async () => 12) });
     await expect(limiter.getCount('42')).resolves.toBe(12);
     expect(fetchCount).toHaveBeenCalledWith('42');
     expect(redis.set).toHaveBeenCalledWith('download:count:42', 12, { EX: 3600 });
@@ -89,7 +89,7 @@ describe('createLimiter — getCount', () => {
   it('a missing count is seeded from fetchCount with fetchOnUnknown', async () => {
     redis.multi.mockReturnValueOnce(makeMulti([null, -2]));
     const { limiter } = buildLimiter({
-      fetchCount: vi.fn().mockResolvedValue(9),
+      fetchCount: vi.fn(async () => 9),
       fetchOnUnknown: true,
     });
     await expect(limiter.getCount('42')).resolves.toBe(9);
@@ -135,7 +135,7 @@ describe('createLimiter — increment', () => {
   it('seeds a missing count before incrementing', async () => {
     redis.exists.mockResolvedValueOnce(0);
     redis.incrBy.mockResolvedValueOnce(6);
-    const { limiter } = buildLimiter({ fetchCount: vi.fn().mockResolvedValue(5) });
+    const { limiter } = buildLimiter({ fetchCount: vi.fn(async () => 5) });
     await expect(limiter.increment('42')).resolves.toBe(6);
     expect(redis.set).toHaveBeenCalledWith('download:count:42', 5, { EX: 3600 });
   });
@@ -175,7 +175,7 @@ describe('createLimiter — every counter command runs under the cluster guard',
     redis.exists.mockResolvedValueOnce(0);
     redis.incrBy.mockResolvedValueOnce(1);
 
-    const { limiter } = buildLimiter({ fetchCount: vi.fn().mockResolvedValue(5) });
+    const { limiter } = buildLimiter({ fetchCount: vi.fn(async () => 5) });
     await limiter.getCount('42');
     await limiter.increment('42');
 

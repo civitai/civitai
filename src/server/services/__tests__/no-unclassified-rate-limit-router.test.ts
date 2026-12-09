@@ -98,7 +98,7 @@ describe('rate-limit fail-closed ledger', () => {
         const el = stmt.importClause.namedBindings.elements.find((e) => e.name.text === name);
         if (!el) continue;
         const target = resolveModule(file, stmt.moduleSpecifier.text);
-        return target && bindingOf(target, (el.propertyName ?? el.name).text, depth - 1);
+        return target ? bindingOf(target, (el.propertyName ?? el.name).text, depth - 1) : undefined;
       }
     }
     return undefined;
