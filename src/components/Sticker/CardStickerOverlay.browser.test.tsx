@@ -161,8 +161,7 @@ describe('the overlay is sized to the artwork, not to the card', () => {
 });
 
 describe('the artwork request width', () => {
-  // Asking for less only helps if a small request is not rounded up to 100, which the CDN ladder
-  // (96, 320, ...) also serves at 320.
+  // A request under 320 must snap to 96: rounded up to 100 it is served at 320.
   test('a small request lands on the 96 step, not 320', async () => {
     const box = await renderCard({ artworkWidth: 80 });
     const marker = box.querySelector('[data-testid="placements"]') as HTMLElement;

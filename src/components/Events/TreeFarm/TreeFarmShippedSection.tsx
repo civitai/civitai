@@ -83,8 +83,8 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
 });
 
 /**
- * 96, the CDN's smallest width, covers a default-size ornament (9% of the card) at 3x; one resized
- * toward the 15% maximum is covered at 2x. Asked as 80 so a crop of up to 1.2x still snaps to 96, not 320.
+ * Ornaments are drawn small on a feed card, so the CDN's smallest rung (96) is enough. Asked as 80 so a
+ * crop of up to 1.2x still snaps to 96, not 320. Size against the tree-farm:ornament-scale KV row if it is retuned.
  */
 const ORNAMENT_ARTWORK_WIDTH = 80;
 
