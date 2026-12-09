@@ -705,6 +705,40 @@ const treeFarmGates = {
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
+async function openRungs(
+  treesShipped: number,
+  now: Date,
+  launched: () => Promise<boolean>,
+  send: typeof sendLineChanged
+) {
+  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  if (isTreeFarmPreview(now) || !(await launched())) return [];
+  let paced = false;
+  const opened = await openReachedRungs(treesShipped, now, () => (paced = true));
+  // Refresh before the push so the re-read sees the change.
+  if (opened.length || paced) {
+    await refreshRungCache();
+    send(treesShipped, true, []);
+  }
+  return opened;
+}
+
+/**
+ * After a ship: opens the rung the live count has reached, so it unlocks with the tree that reaches
+ * it rather than on the next boards run. The cached view gates it, so a ship short of the next target
+ * costs no query; the boards job stays the backstop.
+ */
+export async function openRungsIfReached(
+  treesShipped: number,
+  now = new Date(),
+  { launched = isTreeFarmLaunched, send = sendLineChanged } = {}
+) {
+  const rungs = await getRungCosmetics();
+  const next = rungs[nextRungIndex(rungs)];
+  if (!next || next.at === null || treesShipped < next.at) return [];
+  return openRungs(treesShipped, now, launched, send);
+}
+
 export async function refreshTreeFarmBoards(
   now = new Date(),
   gates = treeFarmGates,
@@ -724,17 +758,7 @@ export async function refreshTreeFarmBoards(
   });
   // Before the rungs, so a rung failure cannot leave the roster to expire.
   await writeRosterBoards(rows, owned ?? (await lastOwnedRows(rows)));
-  // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
-  let paced = false;
-  const opened =
-    !preview && (await gates.launched())
-      ? await openReachedRungs(treesShipped, now, () => (paced = true))
-      : [];
-  // Refresh before the push so the re-read sees the change.
-  if (opened.length || paced) {
-    await refreshRungCache();
-    send(treesShipped, true, []);
-  }
+  const opened = await openRungs(treesShipped, now, gates.launched, send);
   const owners = owned?.length ?? null;
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
