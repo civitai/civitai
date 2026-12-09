@@ -89,5 +89,5 @@ export default ModEndpoint(
       res.status(500).send(error);
     }
   },
-  ['GET']
+  ['POST']
 );

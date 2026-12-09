@@ -25,7 +25,7 @@ const (
 	SortOldest        = "Oldest"
 )
 
-// SortHot is ImageSort.Hot, declared here ahead of the app's enum. This service does not serve it: it
+// SortHot is ImageSort.Hot. This service does not serve it: it
 // is in imageSortValues and v1IssueTexts.imageSorts only, so both image routes hand it to Node.
 const SortHot = "Hot"
 
@@ -169,7 +169,7 @@ var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true
 
 // imageSortValues are ImageSort's values (src/server/common/enums.ts), the input schemas'
 // `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added, and SortHot,
-// which Node answers (its own 400 while the enum does not hold it).
+// which Node answers.
 var imageSortValues = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true,
 	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true, SortHot: true}
 
