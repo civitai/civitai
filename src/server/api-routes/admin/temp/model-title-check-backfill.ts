@@ -175,11 +175,12 @@ export async function runTitleBackfill(input: TitleBackfillInput, deps: { hits?:
 }
 
 /**
- * A stamp is never re-read, so only the moderators' managed list (or the shipped one while the
- * managed-list flag is off) may clear a title: a fallback or stale copy aborts the run.
+ * A stamp is never re-read, so only the moderators' managed list may clear a title. The shipped
+ * list is also what the service serves when the flag service cannot be reached, so it does not
+ * clear one; a fallback or stale copy aborts the run too.
  */
 export function assertListCanClear(source: string) {
-  if (source !== 'managed' && source !== 'shipped')
+  if (source !== 'managed')
     throw new Error(`profanity list source is ${source}, not the managed list; nothing stamped`);
 }
 

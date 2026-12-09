@@ -168,10 +168,10 @@ describe('runTitleBackfill versions', () => {
 });
 
 describe('which profanity list may clear a title', () => {
-  it.each(['managed', 'shipped'])('accepts the %s list', (source) => {
+  it.each(['managed'])('accepts the %s list', (source) => {
     expect(() => assertListCanClear(source)).not.toThrow();
   });
-  it.each(['fallback', 'stale'])(
+  it.each(['shipped', 'fallback', 'stale'])(
     'aborts on the %s list, so nothing is stamped against it',
     (source) => {
       expect(() => assertListCanClear(source)).toThrow(/not the managed list/);
