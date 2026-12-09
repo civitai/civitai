@@ -701,7 +701,8 @@ function validatePairs(run: TrainingRunInput, field: string): void {
  *  nothing); any other lookup failure is not, so it throws as the callers' retryable arm. */
 export async function customModelProblem(
   client: OrchestratorClient,
-  air: string
+  air: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
 ): Promise<string | null> {
   const { data, response } = await getResource({ client, path: { air } });
   if (!data) {
@@ -713,7 +714,7 @@ export async function customModelProblem(
   const requested = Air.parseSafe(air.trim());
   const resolved = Air.parseSafe(data.air);
   if (!requested) return MISSING_CUSTOM_MODEL_MESSAGE;
-  return customModelRefusal(
+  const refusal = customModelRefusal(
     Number(requested.id),
     resolved && resolved.source === requested.source
       ? {
@@ -723,6 +724,11 @@ export async function customModelProblem(
         }
       : undefined
   );
+  if (refusal) return refusal;
+  const versionId = Number(resolved?.version);
+  if (isTrainable && Number.isInteger(versionId) && !(await isTrainable(versionId)))
+    return MISSING_CUSTOM_MODEL_MESSAGE;
+  return null;
 }
 
 async function assertCustomModelTrainable(
@@ -731,12 +737,8 @@ async function assertCustomModelTrainable(
   field: string,
   isTrainable?: SubmitOptions['customModelTrainable']
 ): Promise<void> {
-  const problem = await customModelProblem(client, air);
+  const problem = await customModelProblem(client, air, isTrainable);
   if (problem) throw new TrainingBatchValidationError(`${field}.customModel: ${problem}`);
-  // customModelProblem has matched the version to the requested model, so its id is the one trained.
-  const versionId = Number(Air.parseSafe(air.trim())?.version);
-  if (isTrainable && Number.isInteger(versionId) && !(await isTrainable(versionId)))
-    throw new TrainingBatchValidationError(`${field}.customModel: ${MISSING_CUSTOM_MODEL_MESSAGE}`);
 }
 
 /** Whether each run's dataset is mature, which keeps its charge out of Green. The client's own count is not

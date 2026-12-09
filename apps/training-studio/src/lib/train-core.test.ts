@@ -632,7 +632,7 @@ describe('custom base model', () => {
   it('refuses a base the site removed before charging, asking about the version it resolved to', async () => {
     const calls = submitWorkflow.mock.calls.length;
     getResource.mockResolvedValueOnce({
-      data: { air: 'urn:air:sdxl:checkpoint:civitai:9@2', fileFormat: 'SafeTensor' },
+      data: { air: 'urn:air:sdxl:checkpoint:civitai:1@2', fileFormat: 'SafeTensor' },
     });
     const customModelTrainable = vi.fn().mockResolvedValue(false);
     await expect(
@@ -640,7 +640,7 @@ describe('custom base model', () => {
         checkText,
         customModelTrainable,
       })
-    ).rejects.toThrow(/runs\[0\]\.customModel: model could not be found/);
+    ).rejects.toThrow(/runs\[0\]\.customModel: custom model could not be found/i);
     expect(customModelTrainable).toHaveBeenCalledWith(2);
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
