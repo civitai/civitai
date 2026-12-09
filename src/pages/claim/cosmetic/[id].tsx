@@ -1,7 +1,6 @@
 import {
   Alert,
   Button,
-  Card,
   Center,
   Container,
   Group,
@@ -17,6 +16,7 @@ import { useEffect, useState } from 'react';
 import * as z from 'zod';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import {
   GRANNY_GRIPPERS_COSMETIC_ID,
   GrannyGrippersClaim,
@@ -58,7 +58,14 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-const availableCosmeticTypes: string[] = ['Badge', 'ContentDecoration'];
+// The types CosmeticSample can preview. Event milestones (Tree Farm) link here for every rung.
+const availableCosmeticTypes: string[] = [
+  'Badge',
+  'ContentDecoration',
+  'NamePlate',
+  'ProfileDecoration',
+  'ProfileBackground',
+];
 type ClaimStatus = 'unavailable' | 'pending' | 'claimed' | 'equipped';
 
 export default function ClaimCosmeticPage({ id }: { id: number }) {
@@ -190,19 +197,7 @@ function ClaimCosmeticPageInner({ id }: { id: number }) {
                 optimized
               />
             )}
-            {cosmetic.type === 'ContentDecoration' && (
-              <Card
-                withBorder
-                shadow="sm"
-                className="flex items-end justify-center"
-                h={144}
-                w={(144 * 2) / 3}
-              >
-                <Text size="xs" c="dimmed">
-                  Example Cosmetic here
-                </Text>
-              </Card>
-            )}
+            {cosmetic.type !== 'Badge' && <CosmeticSample cosmetic={cosmetic as never} size="lg" />}
           </Center>
           <Title order={1} ta="center" mb={5}>
             {cosmetic.name}

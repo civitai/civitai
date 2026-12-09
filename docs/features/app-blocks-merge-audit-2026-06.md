@@ -172,8 +172,8 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
   catch clears on a Job-creation failure (a 2nd-pass audit HIGH). TTL is only the backstop
   for the can't-clear cases (apply `timeout` where the Job may still run; watcher-crash /
   pod-restart). 15 handler-level tests cover the gate, replay, fail-open, trigger-throw-clear,
-  and clear-on-failure/timeout/success. Durable cross-window replay protection has since been added
-  (signed timestamp, checked within a fixed window).
+  and clear-on-failure/timeout/success. Durable cross-window replay protection has since been added:
+  the callback must carry a signed timestamp, and one outside a fixed window is rejected.
   **Follow-up:** sibling `workflow-completed.ts` still uses the non-atomic `incrBy`+`expire`
   dedup this PR replaced — same wedge risk; align it for convention consistency.
 - **INFO — H2 gate divergence confirmed** (fails safe; mod canary can't exercise the flow

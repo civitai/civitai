@@ -104,6 +104,8 @@ export function useTreeFarmMyMilestones() {
   const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, {
     enabled: !!currentUser,
     refetchInterval: milestonePollMs({ onScreen }),
+    // Claiming happens on the claim page; coming back must show the rung as claimed.
+    refetchOnMount: 'always',
   });
   return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
 }

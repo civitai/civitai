@@ -42,6 +42,8 @@ export enum ReviewFilter {
 
 export enum ImageSort {
   MostReactions = 'Most Reactions',
+  // Never remove once shipped: saved filters and shared links carry it.
+  Hot = 'Hot',
   MostComments = 'Most Comments',
   MostCollected = 'Most Collected',
   Newest = 'Newest',
