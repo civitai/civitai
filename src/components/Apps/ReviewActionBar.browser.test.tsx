@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as TrpcMod from '~/utils/trpc';
 import type * as NotificationsMod from '@mantine/notifications';
-import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../test/component-setup';
+import { renderWithProviders as renderWithViewer } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 
 /**
@@ -51,14 +51,6 @@ const mocks = vi.hoisted(() => ({
   flags: null as Record<string, boolean> | null,
   agentRuns: undefined as { status: string }[] | undefined,
 }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
-  const actual = await importOriginal<typeof FeatureFlagsMod>();
-  return {
-    ...actual,
-    useFeatureFlags: () => mocks.flags ?? {},
-  };
-});
 
 const notified = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock('@mantine/notifications', async (importOriginal) => {
@@ -138,6 +130,16 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 });
 
 const { ReviewActionBar } = await import('./ReviewActionBar');
+const { FeatureFlagsProvider } = await import('~/providers/FeatureFlagsProvider');
+
+// The real flags provider, seeded per test; `useFeatureFlags` throws outside it.
+const withFlags = (ui: React.ReactElement) => (
+  <FeatureFlagsProvider flags={(mocks.flags ?? {}) as FeatureAccess}>{ui}</FeatureFlagsProvider>
+);
+const renderWithProviders = async (ui: React.ReactElement) => {
+  const result = await renderWithViewer(withFlags(ui));
+  return { ...result, rerender: (next: React.ReactElement) => result.rerender(withFlags(next)) };
+};
 
 beforeEach(() => {
   mocks.invalidate.mockClear();
