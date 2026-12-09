@@ -281,7 +281,7 @@ describe('reviewFlaggedEntry', () => {
     );
   });
 
-  it('lets exactly one of two concurrent decisions win', async () => {
+  it('a second decision is refused', async () => {
     const results = await Promise.allSettled([review(11, 'keep'), review(11, 'keep')]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect((await detailOf(11)).flag.review).toMatchObject({ decision: 'keep', by: OWNER });

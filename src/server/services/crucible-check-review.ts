@@ -291,11 +291,11 @@ const isOpen = (flag?: { review?: FlagReview }) =>
   !!flag && (!flag.review || flag.review.state === 'removing');
 
 /**
- * Check-flagged entries still to be decided, one row per flag, in running crucibles whose queue is on:
+ * Check-flagged entries still to be decided, one item per flag, in running crucibles whose queue is on:
  * the caller's own crucibles, one crucible (its owner or a moderator), or every crucible (moderators).
  * An entry image is listed only while anyone may see it (as the entries grid); one outside the
  * viewer's browsing level comes back `hidden` with no URL, and the same goes for the starting image
- * it matched. Paged by entry, so a page holds up to two rows per entry.
+ * it matched. Paged by entry, so a page holds up to two items per entry.
  */
 export async function getFlaggedEntries({
   crucibleId,
@@ -481,7 +481,13 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  const norm = (value: string) => value.toLowerCase().replace(/\s+/g, ' ');
+  // As echoesSecret: fold compatibility forms and drop format characters (zero-width and the like).
+  const norm = (value: string) =>
+    value
+      .normalize('NFKC')
+      .replace(/\p{Cf}/gu, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
   const haystack = norm(text);
   for (const prompt of prompts.map(norm))
     for (let i = 0; i + ECHO_WINDOW <= prompt.length; i += ECHO_WINDOW / 2)
