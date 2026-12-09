@@ -317,8 +317,9 @@ async function dispatchAgentReview(
 const AGENT_REVIEW_START_LOCK = { ttl: 30, autoRenew: true, retryDelay: 250, maxRetries: 20 };
 export const agentReviewRequestLockKey = (publishRequestId: string) =>
   `agent-review-request:${publishRequestId}`;
+// Also returned when Redis is unreachable: the lock cannot tell the two apart.
 export const AGENT_REVIEW_REQUEST_BUSY =
-  'This review is being started or torn down right now. Try again in a moment.';
+  'Could not start this review: another start or teardown of it is running, or the lock service is unavailable. Try again in a few seconds; if it keeps failing, report it.';
 
 /**
  * Tear down the agent review of a request a moderator already decided, once no run of it is
