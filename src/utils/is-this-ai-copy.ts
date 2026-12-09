@@ -19,3 +19,19 @@ export function isThisAiFootnote({
     return `${NO_CREDENTIALS} Sign in to check a file for Civitai's invisible watermark. Content Credentials can be checked without an account.`;
   return `${NO_CREDENTIALS} We're adding an invisible watermark to everything made on Civitai that survives this, and this page will check for it once it's live.`;
 }
+
+/** The check page's opening line about the watermark, shown to those the check runs for. */
+export const WATERMARK_LEAD =
+  "We also look for Civitai's invisible watermark, in JPEG, PNG and WebP images, MP4 video and MP3 audio.";
+
+/**
+ * What the watermark covers, one paragraph per entry. The wording is approved text: change a
+ * sentence only with a new approval, not in review.
+ */
+export const WATERMARK_COVERAGE_NOTE = [
+  'Our invisible watermark goes on the images, video and audio made with the Civitai generator, with the exceptions below.',
+  "We don't add it on top of results from partner models: we leave the partner's image, video or audio as they made it. Those carry Content Credentials where available, plus any watermark the partner applies.",
+  "Background removal results keep their transparent background and aren't watermarked.",
+  "Image-to-SVG and 3D model results aren't watermarked either: those formats can't carry our watermark yet.",
+  "In those cases, a missing Civitai watermark doesn't mean the file wasn't made on Civitai.",
+] as const;
