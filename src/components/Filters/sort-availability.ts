@@ -7,12 +7,39 @@ export type SortAvailability = {
   showNsfw: boolean;
   /** Callers that answer for the level themselves, so the rule below does not apply. */
   ignoreNsfwLevel?: boolean;
+  /** The `imageHotSort` flag. Off or unset, no image feed offers Hot. */
+  hotSort?: boolean;
+  /** A feed Hot has no order for: a hub, the followed and new-creator feeds, picked images, a post. */
+  withoutHot?: boolean;
 };
+
+/** Whether the feed these filters describe is one Hot has no order for. */
+export const isFeedWithoutHot = (filters: {
+  hubId?: unknown;
+  followed?: unknown;
+  newCreators?: unknown;
+  postId?: unknown;
+  postIds?: unknown[];
+  ids?: unknown[];
+  imageId?: unknown;
+}) =>
+  !!(
+    filters.hubId ||
+    filters.followed ||
+    filters.newCreators ||
+    filters.postId ||
+    filters.postIds?.length ||
+    filters.ids?.length ||
+    filters.imageId
+  );
 
 export function isSortAvailable(
   { type, value }: { type: FilterSubTypes; value: string },
-  { isModerator, canViewNsfw, showNsfw, ignoreNsfwLevel }: SortAvailability
+  { isModerator, canViewNsfw, showNsfw, ignoreNsfwLevel, hotSort, withoutHot }: SortAvailability
 ) {
+  // Before the moderator pass below: the flag and the feed decide this for everyone.
+  if (value === ImageSort.Hot && resolvedSortTypes.includes(type))
+    return !!hotSort && !withoutHot && type !== 'music';
   if (ignoreNsfwLevel || isModerator) return true;
   if (!canViewNsfw && (value === 'Newest' || value === 'Oldest')) return false;
   if (type === 'images' && !showNsfw && value === 'Newest') return false;
@@ -54,6 +81,8 @@ export function withheldSortReason(
   availability: SortAvailability
 ) {
   if (resolveFeedSort({ type, value }, availability) === value) return null;
+  if (value === ImageSort.Hot && availability.hotSort)
+    return `${value} isn't available on this feed yet.`;
   if (availability.canViewNsfw) return `${value} needs mature content turned on.`;
   // Not "on this site": a restricted region also lacks canViewNsfw on every domain.
   return `${value} isn't available here.`;

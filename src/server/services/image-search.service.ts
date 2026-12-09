@@ -11,7 +11,7 @@ import { getEdgeUrl } from '~/client-utils/edge-url';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
 import { getAllImages, getImagesFromFeedServiceForRest } from '~/server/services/image.service';
-import { parseFeedCursor } from '~/server/common/feed-cursor';
+import { isFeedCursor } from '~/server/common/feed-cursor';
 import { imageMetaCache, servableThumbnails, thumbnailCache } from '~/server/redis/caches';
 import type { PublicVideoThumbnail } from '~/server/utils/public-video-thumbnail';
 import { getPublicVideoThumbnail } from '~/server/utils/public-video-thumbnail';
@@ -119,7 +119,7 @@ const FEED_OFFSET_CURSOR = /^(-?\d+)(?:\|[^|]*)?$/;
 function assertFeedOffsetCursor(cursor: RunImageSearchInput['cursor']) {
   if (cursor === undefined || cursor === '') return;
   const value = cursor instanceof Date ? cursor.toISOString() : String(cursor);
-  if (parseFeedCursor(value)) return;
+  if (isFeedCursor(value)) return;
   const match = FEED_OFFSET_CURSOR.exec(value);
   if (!match) return throwBadRequestError(`Invalid cursor: not a feed offset "${value}"`);
   const offset = Number(match[1]);
@@ -291,7 +291,7 @@ export async function runImageSearch(
   // A `feed:` cursor is a later page of a feed-served scroll. Clients walking whole
   // back-catalogues spend nearly all their requests there, on images rarely read again, so those
   // pages don't write the per-image caches; first pages, which pollers repeat, still do.
-  const cacheWriteBack = parseFeedCursor(cursor) === undefined;
+  const cacheWriteBack = !isFeedCursor(cursor);
   const { items, nextCursor } = useLegacyMethod
     ? await getAllImages(dbQuery)
     : await getImagesFromFeedServiceForRest(

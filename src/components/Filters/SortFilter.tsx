@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import { HatIcon } from '~/components/HatTurf/HatIcon';
 import { useHatTurfFeedPlayer } from '~/components/HatTurf/useHatTurfFeedPlayer';
 import {
+  isFeedWithoutHot,
   isSortAvailable,
   modelSortOptions,
   resolveFeedSort,
@@ -108,7 +109,11 @@ function DumbSortFilter({
   options,
   ...props
 }: DumbProps) {
-  const availability = useSortAvailability();
+  // Hot has no order for some feeds (followed, new creators...); the store says which this is.
+  const withoutHot = useFiltersContext((state) =>
+    isFeedWithoutHot((state as Record<string, object | undefined>)[type] ?? {})
+  );
+  const availability = { ...useSortAvailability(), withoutHot };
   // The menu below drops what this viewer may not sort by, so a value outside it
   // would label the control with a sort its own menu will not offer.
   const resolved = resolveFeedSort({ type, value }, { ...availability, ignoreNsfwLevel });

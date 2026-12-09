@@ -89,7 +89,7 @@ import {
   serveFromFeed,
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
-import { parseFeedCursor } from '~/server/common/feed-cursor';
+import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
 import {
   hasBlockMarker,
@@ -4210,7 +4210,11 @@ const getThumbnailsForImages = async (imageIds: number[]) => {
 
 type GetAllImagesIndexResult = AsyncReturnType<typeof getAllImages>;
 /** Names who answered: the feed service, or the Postgres query when there is none. */
-type GetAllImagesIndexSourcedResult = GetAllImagesIndexResult & { source?: 'feed' | 'db' };
+type GetAllImagesIndexSourcedResult = GetAllImagesIndexResult & {
+  source?: 'feed' | 'db';
+  /** The sort the page is in, when it is not the one asked for (a refused Hot). */
+  servedSort?: ImageSort;
+};
 export async function findUserIdByUsername(username: string) {
   const user =
     (await readUserIdByUsernameViaKysely(kyselyRead, username)) ??
@@ -4358,7 +4362,7 @@ export async function getImagesFromFeedServiceForRest(
 ): Promise<GetAllImagesIndexResult> {
   // Without a feed service (local development) the Postgres query answers, which has no hubs.
   if (!feedPrimaryAvailable()) {
-    if (parseFeedCursor(searchInput.cursor) !== undefined)
+    if (isFeedCursor(searchInput.cursor))
       throw throwBadRequestError('This cursor can no longer be continued; start again without it');
     if (searchInput.hubId) return { items: [], nextCursor: undefined };
     return getAllImages(hydrateInput);
@@ -4394,7 +4398,7 @@ export async function getImagesFromFeedServiceForRest(
   // A `feed:` cursor is a scroll the feed started: one it cannot continue under these filters is
   // refused rather than answered as an empty end of the feed.
   if (
-    parseFeedCursor(searchInput.cursor) !== undefined &&
+    isFeedCursor(searchInput.cursor) &&
     served.reason !== 'hydrate:empty' &&
     !isTransientFeedReason(served.reason)
   )
@@ -4486,7 +4490,12 @@ export const getAllImagesIndex = async (
     'website'
   );
   if (served.ok)
-    return { items: served.page.data, nextCursor: served.page.nextCursor, source: 'feed' };
+    return {
+      items: served.page.data,
+      nextCursor: served.page.nextCursor,
+      source: 'feed',
+      ...(served.page.servedSort ? { servedSort: served.page.servedSort } : {}),
+    };
   return { ...answerWithoutFeed(served, 'website'), source: 'feed' };
 };
 
