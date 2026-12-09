@@ -186,11 +186,13 @@ describe('DownloadImage file name', () => {
       </DownloadImage>
     );
 
-  test('a song saves under its title, with the extension of the file', async () => {
+  test('a song saves under its title, cleaned for a file name, with the extension of the file', async () => {
     // A song can have no stored name: the extension then comes from the URL.
-    renderNamed({ title: 'Midnight Arcade' });
+    renderNamed({ title: 'AC/DC: Midnight Arcade' });
     await userEvent.click(downloadButton());
-    await vi.waitFor(() => expect(saved).toEqual(['Midnight Arcade.png']), { timeout: 3000 });
+    await vi.waitFor(() => expect(saved).toEqual(['AC_DC_ Midnight Arcade.png']), {
+      timeout: 3000,
+    });
   });
 
   test('without a title the file keeps its stored name', async () => {

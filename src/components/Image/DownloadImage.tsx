@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useState } from 'react';
 import type { EdgeUrlProps } from '~/client-utils/cf-images-utils';
-import { songDownloadName } from '~/components/Music/song-download-name';
+import { sanitizeOverrideName } from '~/utils/model-file-naming';
 import { useEdgeUrl } from '~/client-utils/cf-images-utils';
 import { showErrorNotification } from '~/utils/notifications';
 
@@ -72,7 +72,7 @@ export function DownloadImage({
         cleanFilename = cleanFilename.replace(dupePattern, `.${ext}`);
       }
 
-      a.download = songDownloadName(title, cleanFilename) ?? cleanFilename;
+      a.download = sanitizeOverrideName(title, cleanFilename) ?? cleanFilename;
       a.target = '_blank ';
       document.body.appendChild(a);
       a.click();
