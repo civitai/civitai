@@ -19,7 +19,8 @@ export const TAG_CATEGORIES: { key: string; label: string; tags: ModerationTag[]
       { id: 112481, name: 'Male Explicit Nudity', nsfwLevel: 8 },
       { id: 112683, name: 'Female Explicit Nudity', nsfwLevel: 8 },
       { id: 111991, name: 'Sexual Acts', nsfwLevel: 16 },
-      { id: 2561, name: 'Vore', nsfwLevel: 16 },
+      // Lowered from Retool's 16 to match Tag 2561 (vore is R at minimum, #12075).
+      { id: 2561, name: 'Vore', nsfwLevel: 4 },
     ],
   },
   {
