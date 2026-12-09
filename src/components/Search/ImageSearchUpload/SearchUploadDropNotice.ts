@@ -11,7 +11,6 @@ export const SEARCH_UPLOAD_DROP_NOTICES: Record<SearchUploadDropProblem | 'busy'
   busy: 'Your last image is still being checked. Drop this one again once it is done.',
 };
 
-/** Says why a file dropped on the search bar was not used, rather than doing nothing. */
 export function showSearchUploadDropNotice(problem: SearchUploadDropProblem | 'busy') {
   showWarningNotification({
     title: "Can't search with that",

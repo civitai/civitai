@@ -84,7 +84,6 @@ export const prepareImageSearchUploadSchema = z.object({
   source: searchUploadSourceSchema,
 });
 export const imageSearchUploadStatusSchema = z.object({ uploadId: z.string().uuid() });
-// The upload is the whole query, in similarity order: no text, image id, sort or steering.
 export type ImageSearchUploadSearchInput = z.infer<typeof imageSearchUploadSearchSchema>;
 export const imageSearchUploadSearchSchema = baseQuerySchema.extend({
   ...feedFilterFields,
