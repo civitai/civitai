@@ -364,6 +364,7 @@ import {
   TagTarget,
 } from '~/shared/utils/prisma/enums';
 import { decreaseDate } from '~/utils/date-helpers';
+import { OWNER_ONLY_LISTING_AVAILABILITY } from '~/server/utils/listing-availability';
 import { isPaidAccessActive } from '@civitai/buzz';
 import {
   bustPaidAccessCache,
@@ -1263,7 +1264,11 @@ export const getModelsRaw = async ({
     AND.push(Prisma.sql`${pSql}."availability" = ${availability}::"Availability"`);
   } else if (!isModerator) {
     // Makes it so that our feeds never contain private stuff by default.
-    AND.push(Prisma.sql`${pSql}."availability" != 'Private'::"Availability"`);
+    AND.push(
+      Prisma.sql`${pSql}."availability" != ${Prisma.raw(
+        `'${OWNER_ONLY_LISTING_AVAILABILITY}'`
+      )}::"Availability"`
+    );
   }
 
   if (supportsGeneration) {

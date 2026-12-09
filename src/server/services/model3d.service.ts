@@ -35,6 +35,8 @@ import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
+import { resolveFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { model3dListedToOthersWhere } from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -628,6 +630,18 @@ export const getModel3DsInfinite = async ({
 
     if (userId) AND.push({ userId });
     if (username) AND.push({ user: { username } });
+
+    if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
+    const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
+      browsingLevel,
+      userId,
+      username,
+      viewer: { id: user?.id, username: user?.username, isModerator },
+    });
+    if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
+    if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
+    if (disableMinor)
+      AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
     if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
 
