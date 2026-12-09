@@ -1,8 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+
+const { mockFilter } = vi.hoisted(() => ({ mockFilter: vi.fn() }));
+vi.mock('~/server/services/profanity-list.service', () => ({
+  getServerProfanityFilter: mockFilter,
+}));
 
 /**
  * The title-check backfill's selection, classification and stamp write against PGlite over stand-in
@@ -172,4 +177,27 @@ describe('which profanity list may clear a title', () => {
       expect(() => assertListCanClear(source)).toThrow(/not the managed list/);
     }
   );
+});
+
+describe('runTitleBackfill reading the list itself', () => {
+  const listOf = (source: string) => ({
+    filter: { evaluateContent: () => ({ shouldMarkNSFW: false, metrics: { matchCount: 0 } }) },
+    source,
+  });
+
+  it('writes nothing and says why when only the fallback list is loaded', async () => {
+    await addModel(1, 'Plain');
+    mockFilter.mockResolvedValue(listOf('fallback'));
+    await expect(runTitleBackfill(input({ dryRun: false }))).rejects.toThrow(
+      /not the managed list/
+    );
+    expect(await metaOf('Model', 1)).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('stamps through the route path when the managed list is loaded', async () => {
+    await addModel(1, 'Plain');
+    mockFilter.mockResolvedValue(listOf('managed'));
+    await runTitleBackfill(input({ dryRun: false }));
+    expect((await metaOf('Model', 1)).comTitleChecked.name).toBe('Plain');
+  });
 });
