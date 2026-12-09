@@ -120,8 +120,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
   const { isMobile, redesign: redesignFlag, wideRedesign: redesign } = useProfileRedesignLayout();
-  // Phones get the redesign's centred layout scaled to the block's width; the legacy profile keeps
-  // its compact phone layout.
   const phoneRedesign = redesignFlag && isMobile;
   const centered = redesign || phoneRedesign;
   const legacyMobile = isMobile && !phoneRedesign;
@@ -360,7 +358,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
-      // On a phone the name sits where the art is still showing.
+      // Keeps the name legible over the art.
       className={clsx(
         phoneRedesign &&
           sidebarBackground &&
@@ -522,7 +520,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
         <MemorialBanner username={user.username} tributes={memorial.tributes} />
       )}
       {centered && !user?.bannedAt && (
-        // Phones put Shop in the row with Customize, or with Tip and Chat.
         <Stack gap="xs">
           {isCurrentUser ? (
             muted ? (

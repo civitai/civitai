@@ -320,6 +320,8 @@ describe('ProfileSidebar phone actions', () => {
     await vi.waitFor(() => expect(shop()).toBeTruthy());
     expect(view.container.querySelector('[data-profile-phone-redesign]')).toBeTruthy();
     expect(shop()?.textContent).toBe('Shop');
-    expect(view.container.textContent).toContain('Follow');
+    expect(
+      [...view.container.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Follow')
+    ).toBe(true);
   });
 });
