@@ -3,7 +3,6 @@
 
 export const DEFAULT_PREVIEW_CEILING = 24;
 export const MIN_PREVIEW_CEILING = 4;
-/** Above this many playing previews the crash probe is armed. */
 export const PROBE_ARM_ABOVE = 8;
 const LOW_END_CEILING = 8;
 const STEP = 4;
@@ -111,7 +110,7 @@ export class PreviewBudget {
     this.enforce();
   }
 
-  /** A device sign of struggling (decode error, starved playback, dropped frames): step down. */
+  /** Steps the ceiling down and saves it; reports within 10 s of the last one are ignored. */
   reportTrouble() {
     const t = this.now();
     if (t - this.lastTrouble < TROUBLE_COOLDOWN_MS) return;

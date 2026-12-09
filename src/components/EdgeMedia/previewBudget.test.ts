@@ -132,6 +132,45 @@ describe('PreviewBudget', () => {
       expect(seen).toEqual([24, 12, 6, 6, 6, 6]);
     });
 
+    test('after the stable window the probe only re-arms for a higher count', () => {
+      const b = boot();
+      const releases = Array.from({ length: PROBE_ARM_ABOVE + 4 }, () =>
+        b.request(
+          1,
+          () => undefined,
+          () => undefined
+        )
+      );
+      vi.advanceTimersByTime(10_000);
+      expect(session.data.size).toBe(0);
+
+      // Same count again (one leaves, one arrives): not a new high.
+      releases[0]();
+      b.request(
+        1,
+        () => undefined,
+        () => undefined
+      );
+      expect(session.data.size).toBe(0);
+
+      // One more than ever held before arms it.
+      b.request(
+        1,
+        () => undefined,
+        () => undefined
+      );
+      expect(session.data.size).toBe(1);
+    });
+
+    test('a page shown again with many previews playing re-arms the probe', () => {
+      const b = boot();
+      startPreviews(b, PROBE_ARM_ABOVE + 1);
+      b.pageHidden();
+      expect(session.data.size).toBe(0);
+      b.pageShown();
+      expect(session.data.size).toBe(1);
+    });
+
     test('a count that holds for the stable window is not a crash', () => {
       const b = boot();
       startPreviews(b, PROBE_ARM_ABOVE + 4);

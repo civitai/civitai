@@ -9,7 +9,7 @@ const MEDIA_ERR_DECODE = 3;
 
 /**
  * While a preview is playing, tell the budget when this device cannot keep up: a decode error, a
- * stall with data already buffered (so not the network), or most frames dropped.
+ * stall with data already buffered (so not the network), or over 40% of frames dropped.
  */
 export function usePreviewHealth(
   videoRef: RefObject<HTMLVideoElement | null>,
