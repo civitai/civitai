@@ -32,7 +32,6 @@ vi.mock('~/server/clickhouse/client', () => ({
 }));
 vi.mock('~/server/utils/rate-limiting', () => ({
   createLimiter: () => ({
-    hasExceededLimit: vi.fn().mockResolvedValue(false),
     increment: mockIncrement,
     getCount: vi.fn(),
   }),
@@ -43,6 +42,8 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 
 import handler from '~/pages/api/download/models/[modelVersionId]';
 import { FREE_FILE_REPEATS } from '~/server/utils/download-repeats';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 
 const USER = 42;
 const BIG_FILE = 9;
@@ -112,6 +113,16 @@ const download = async (fileId = BIG_FILE, sizeKB = 24 * GIB_KB) => {
 };
 
 beforeEach(() => {
+  // `downloads.daily` on: nothing is counted while it is off.
+  resetUsageLimitConfigCache();
+  dbMock.dbRead.keyValue.findUnique.mockImplementation((async ({
+    where,
+  }: {
+    where: { key: string };
+  }) =>
+    where.key === 'usage-limits'
+      ? { value: { version: 1, limits: { 'downloads.daily': { disabled: false } } } }
+      : null) as never);
   store = new Map();
   keysWritten = [];
   mockIncrement.mockReset().mockResolvedValue(1);

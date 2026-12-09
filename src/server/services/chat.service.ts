@@ -24,7 +24,7 @@ import { getUserSettings } from '~/server/services/user.service';
 import { withSignals } from '~/server/signals/wrapper';
 import { decideDmRouting, inReadWindow, memberPreviewWindow } from '~/server/utils/chat';
 import { normalizeChatName, resolveChatIdentity } from '~/server/utils/chat-group';
-import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { truncateAuditValue, type ChatAuditRow } from '~/server/common/chat-audit.constants';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { safeUnfurl } from '~/server/utils/safe-unfurl';
@@ -52,9 +52,7 @@ export const maxUsersPerChat = MAX_CHAT_MEMBERS;
 // `chat.messages-hourly-new-account` in the usage-limit registry.
 const MESSAGE_WINDOW_SECONDS = 60 * 60;
 const messageLimiter = createLimiter({
-  counterStore: 'cache',
   counterKey: REDIS_KEYS.COUNTERS.CHAT_MESSAGES,
-  limitKey: REDIS_SYS_KEYS.LIMITS.CHAT_MESSAGES,
   fetchCount: async () => 0,
   refetchInterval: MESSAGE_WINDOW_SECONDS,
 });
