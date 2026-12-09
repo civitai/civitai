@@ -1,0 +1,248 @@
+import { imageUseTablesSql } from '@civitai/db-queries/test/image-uses';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
+import { Prisma } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+
+/**
+ * The model description backfill against real rows: which uuids get rows (issued to the owner, or
+ * the snapshot map's for the owner), that a re-run adds nothing, that it never ingests directly, and
+ * that rollback restores the level it raised. Ids and uuids are invented.
+ */
+
+const issued = vi.hoisted(() => new Map<string, number>());
+vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: async () => [] } }));
+const pgRead = vi.hoisted(() => ({ query: undefined as unknown as (sql: Prisma.Sql) => unknown }));
+vi.mock('~/server/db/pgDb', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  pgDbRead: {
+    cancellableQuery: async (sql: Prisma.Sql) => ({
+      cancel: async () => undefined,
+      result: () => pgRead.query(sql),
+    }),
+  },
+}));
+// Every ingestion request is logged as `<name>:enqueue` before it is sent (enqueueImageIngestion).
+const enqueued = () =>
+  (loggingMock.logToAxiom.mock.calls as [{ name?: string }][]).filter(([entry]) =>
+    String(entry?.name ?? '').endsWith(':enqueue')
+  );
+
+const { backfillModels, rollbackModels, runBackfill } = await import(
+  '~/server/api-routes/admin/temp/migrate-model-description-images'
+);
+
+const OWNER = 7;
+const OTHER = 8;
+const ISSUED = '11111111-1111-4111-8111-111111111111';
+const MAPPED = '22222222-2222-4222-8222-222222222222';
+const SHARED = '33333333-3333-4333-8333-333333333333';
+const UNMAPPED = '44444444-4444-4444-8444-444444444444';
+const OTHERS_KEY = '55555555-5555-4555-8555-555555555555';
+const img = (uuid: string) =>
+  `<p><img src="https://image.civitai.com/x/${uuid}/original=true" /></p>`;
+const DESCRIPTION = [ISSUED, MAPPED, SHARED, UNMAPPED, OTHERS_KEY].map(img).join('');
+const map = () =>
+  new Map([
+    [MAPPED, { ownerId: OWNER, multiOwner: false }],
+    [SHARED, { ownerId: OWNER, multiOwner: true }],
+  ]);
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+beforeAll(async () => {
+  h = await startPglitePrisma(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+    CREATE TYPE "NsfwLevel" AS ENUM ('None', 'Soft', 'Mature', 'X', 'Blocked');
+    CREATE TABLE "Image" (
+      id serial PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
+      name text, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Pending', "scanRequestedAt" timestamp(3),
+      "nsfwLevel" int NOT NULL DEFAULT 0, "needsReview" text, "postId" int,
+      "acceptableMinor" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,
+      "blockedFor" text, "createdAt" timestamp(3) NOT NULL DEFAULT now(), "updatedAt" timestamp(3),
+      metadata jsonb, nsfw "NsfwLevel", "nsfwLevelLocked" boolean, "hideMeta" boolean, minor boolean,
+      poi boolean, "modelRestricted" boolean
+    );
+    CREATE TABLE "ImageConnection" ("imageId" int NOT NULL, "entityId" int NOT NULL, "entityType" text NOT NULL,
+      PRIMARY KEY ("imageId", "entityType", "entityId"));
+    CREATE TABLE "Model" (
+      id int PRIMARY KEY, "userId" int NOT NULL, nsfw boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
+      "sfwName" text, "sfwCoverImageId" int, meta jsonb, status text NOT NULL DEFAULT 'Published',
+      description text, "sfwDescription" text
+    );
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, "nsfwLevel" int, status text);
+    CREATE TABLE "Post" (id int PRIMARY KEY, "modelVersionId" int, "userId" int, "publishedAt" timestamp);
+  `);
+  await h.pg.exec(imageUseTablesSql);
+  await applyCsamReportListing((sql) => h.pg.exec(sql));
+  pgRead.query = async (sql) => {
+    // pgDb's ModelStatus cast has no type here: the column is text.
+    const text = sql.text.replace(/::"ModelStatus"/g, '');
+    return h.prisma.$queryRawUnsafe(text, ...sql.values);
+  };
+}, 60_000);
+afterAll(() => h.stop());
+
+beforeEach(async () => {
+  const w = dbMock.dbWrite as unknown as Record<string, any>;
+  w.$transaction.mockImplementation(((fn: never, opts: never) =>
+    h.prisma.$transaction(fn, opts)) as never);
+  // Straight to PGlite, as updateModelNsfwLevels' other tests run it: its UPDATE … RETURNING
+  // through the socket left Prisma's next query with a closed connection.
+  const raw = async (strings: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) => {
+    const q = 'strings' in strings ? strings : Prisma.sql(strings, ...values);
+    return h.pg.query(q.text, q.values as unknown[]);
+  };
+  w.$queryRaw.mockImplementation(
+    (async (...args: Parameters<typeof raw>) => (await raw(...args)).rows) as never
+  );
+  w.$executeRaw.mockImplementation(
+    (async (...args: Parameters<typeof raw>) => (await raw(...args)).affectedRows ?? 0) as never
+  );
+  w.image.findMany.mockImplementation(((args: never) => h.prisma.image.findMany(args)) as never);
+  w.imageConnection.deleteMany.mockImplementation(((args: never) =>
+    h.prisma.imageConnection.deleteMany(args)) as never);
+  issued.clear();
+  issued.set(ISSUED, OWNER);
+  issued.set(OTHERS_KEY, OTHER);
+  redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+    keys.map((k) => {
+      const owner = issued.get(k.slice(k.lastIndexOf(':') + 1));
+      return owner ? String(owner) : null;
+    })) as never);
+  loggingMock.logToAxiom.mockClear();
+  await h.pg.exec(`
+    TRUNCATE "Image", "ImageConnection", "Model", "ModelVersion";
+    INSERT INTO "Model" (id, "userId", "nsfwLevel", description) VALUES
+      (1, ${OWNER}, 1, '${DESCRIPTION}'), (2, ${OWNER}, 1, '<p>no media</p>');
+  `);
+});
+
+const stats = () => ({
+  models: 0,
+  uuids: 0,
+  rowsCreated: 0,
+  connectionsCreated: 0,
+  issuerRows: 0,
+  mapRows: 0,
+  refusedIssuedToOthers: 0,
+  refusedOtherOwner: 0,
+  sharedMapEntries: 0,
+  mapOtherOwner: 0,
+  unmapped: 0,
+  offSiteImages: 0,
+  failedRanges: [] as string[],
+  errors: 0,
+});
+const model1 = { id: 1, userId: OWNER, description: DESCRIPTION, sfwDescription: null };
+// Through Prisma's connection: a direct PGlite read after a Prisma write can drop the socket's
+// connection (pglite-prisma.ts).
+const sql = <T>(text: string) => h.prisma.$queryRawUnsafe<T[]>(text);
+const rows = () =>
+  sql<{ url: string; userId: number; ingestion: string }>(
+    `SELECT url, "userId", ingestion::text FROM "Image" ORDER BY url`
+  );
+const connections = async () =>
+  (
+    await sql<{ url: string }>(
+      `SELECT i.url FROM "ImageConnection" ic JOIN "Image" i ON i.id = ic."imageId"
+       WHERE ic."entityType" = 'Model' AND ic."entityId" = 1 ORDER BY 1`
+    )
+  ).map((r) => r.url);
+const run = (dryRun: boolean) =>
+  runBackfill(
+    { dryRun, rollback: false, batchSize: 250, concurrency: 1, start: 0, end: undefined },
+    map(),
+    { on: () => undefined }
+  );
+
+describe('model description backfill', () => {
+  it('dry run counts and writes nothing', async () => {
+    const result = await run(true);
+    expect(result).toMatchObject({
+      models: 1,
+      uuids: 5,
+      rowsCreated: 2,
+      issuerRows: 1,
+      mapRows: 1,
+      refusedIssuedToOthers: 1,
+      sharedMapEntries: 1,
+      unmapped: 1,
+    });
+    expect(await rows()).toEqual([]);
+    expect(await sql(`SELECT meta FROM "Model" WHERE id = 1`)).toEqual([{ meta: null }]);
+  });
+
+  it('creates Pending rows for the issuer and map uuids only, never ingests, and a re-run adds none', async () => {
+    const first = await run(false);
+    expect(first).toMatchObject({ rowsCreated: 2, connectionsCreated: 2 });
+    expect(await rows()).toEqual([
+      { url: ISSUED, userId: OWNER, ingestion: 'Pending' },
+      { url: MAPPED, userId: OWNER, ingestion: 'Pending' },
+    ]);
+    expect(await connections()).toEqual([ISSUED, MAPPED]);
+    expect(enqueued()).toEqual([]);
+
+    const second = await run(false);
+    expect(second).toMatchObject({ rowsCreated: 0, connectionsCreated: 0 });
+    expect(await rows()).toHaveLength(2);
+  });
+
+  it('resumes from start: models below it are not touched', async () => {
+    await runBackfill(
+      { dryRun: false, rollback: false, batchSize: 250, concurrency: 1, start: 2, end: undefined },
+      map(),
+      { on: () => undefined }
+    );
+    expect(await rows()).toEqual([]);
+  });
+
+  it('does not link a mapped uuid to another owner', async () => {
+    const s = stats();
+    await backfillModels([{ ...model1, userId: OTHER }], { dryRun: false, map: map(), stats: s });
+    expect(s).toMatchObject({ mapOtherOwner: 1, rowsCreated: 1, issuerRows: 1 });
+    expect((await rows()).map((r) => r.url)).toEqual([OTHERS_KEY]);
+  });
+});
+
+describe('model description backfill rollback', () => {
+  async function backfillAndScan(level: number) {
+    await run(false);
+    await h.prisma.$executeRawUnsafe(
+      `UPDATE "Image" SET ingestion = 'Scanned', "nsfwLevel" = ${level}`
+    );
+    const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
+    await updateModelNsfwLevels([1]);
+  }
+  const level = async () =>
+    (await sql<{ nsfwLevel: number }>(`SELECT "nsfwLevel" FROM "Model" WHERE id = 1`))[0].nsfwLevel;
+
+  it('restores the prior level of a model with no Published version, also after a re-run', async () => {
+    await backfillAndScan(4);
+    expect(await level()).toBe(1 | 4);
+    await run(false);
+    const result = await rollbackModels({ start: 0, end: 10, dryRun: false });
+    expect(result).toMatchObject({ models: 1, levelsRestored: 1, connectionsDeleted: 2 });
+    expect(await level()).toBe(1);
+    expect(await connections()).toEqual([]);
+  });
+
+  it('keeps a later rise', async () => {
+    await backfillAndScan(4);
+    await h.prisma.$executeRawUnsafe(`UPDATE "Model" SET "nsfwLevel" = 1 | 4 | 8 WHERE id = 1`);
+    await rollbackModels({ start: 0, end: 10, dryRun: false });
+    expect(await level()).toBe(1 | 4 | 8);
+  });
+
+  it('recomputes a model with a Published version', async () => {
+    await h.prisma.$executeRawUnsafe(`INSERT INTO "ModelVersion" VALUES (1, 1, 1, 'Published')`);
+    await backfillAndScan(4);
+    expect(await level()).toBe(1 | 4);
+    await rollbackModels({ start: 0, end: 10, dryRun: false });
+    expect(await level()).toBe(1);
+  });
+});
