@@ -14,11 +14,16 @@ export const model3dListedToOthersText = ({ m = 'm', u = 'u' } = {}) =>
   AND ${m}.availability != '${OWNER_ONLY_LISTING_AVAILABILITY}'
   AND ${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL)`;
 
-export const model3dListedToOthersWhere = {
-  unlisted: false,
+/** The part of the rule a single-model read applies: an unlisted model stays reachable by its link. */
+export const model3dReachableByIdWhere = {
   tosViolation: false,
   availability: { not: OWNER_ONLY_LISTING_AVAILABILITY },
   user: { bannedAt: null, deletedAt: null },
+} satisfies Prisma.Model3DWhereInput;
+
+export const model3dListedToOthersWhere = {
+  unlisted: false,
+  ...model3dReachableByIdWhere,
 } satisfies Prisma.Model3DWhereInput;
 
 /**
