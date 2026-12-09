@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { fpTopicExists, readFpVisibility } from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { readSubscribe } from '~/server/registry-client/subscribe-read';
@@ -252,10 +252,11 @@ type LivePage = Awaited<ReturnType<typeof fetchLivePage>>;
 /**
  * The page's comments civitai's own state shows anyone, in answer order: visible and by an author in
  * standing (the mirror withholds the rest), with each one's author and the thread's topic for a
- * viewer's exclusions. A comment whose mirror row is missing is dropped.
+ * viewer's exclusions. A comment whose mirror row is missing is dropped. Read from the primary, once
+ * per page per TTL: a refresh during replica lag would cache a comment hidden since for another TTL.
  */
 async function moderate(page: LivePage) {
-  const facts = await readFpVisibility(kyselyRead, page.ids);
+  const facts = await readFpVisibility(kyselyWrite, page.ids);
   const byId = new Map(facts.map((row) => [row.commentId, row]));
   const entities: RelayEntity[] = [];
   const authors: number[] = [];
@@ -277,8 +278,9 @@ const isKnownSubject = (subject: string) =>
 /**
  * The subject's comments as the connector signed them, in answer order, each entity exactly as the
  * relay sent it: the ones civitai's own state does not show this viewer are dropped, none is
- * changed. The moderated page is cached, so a hide shows within the cache TTL; the viewer's hidden
- * and block lists apply on top, signed in only. A subject with no topic is answered empty without
+ * changed. The moderated page is cached, so a hide can take up to twice CACHE_TTL_S to show (a
+ * stale page is served while another pod refreshes it); the viewer's hidden and block lists apply on
+ * top, signed in only. A subject with no topic is answered empty without
  * asking the relay.
  */
 export async function listLiveComments(
