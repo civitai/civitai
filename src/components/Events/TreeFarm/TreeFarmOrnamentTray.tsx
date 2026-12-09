@@ -18,7 +18,7 @@ import { orderOrnaments } from './tree-farm.utils';
 const VISIBLE_TILES = 5;
 
 const LIST_SPACE = '--tree-farm-tray-space';
-/** Hands the popover's free space on screen to its list, which scrolls inside it. */
+/** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
 const fitListToScreen = ({
   availableHeight,
   elements,
@@ -135,7 +135,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
               </UnstyledButton>
             </Popover.Target>
             <Popover.Dropdown>
-              {/* Uncapped, a long collection opened off the top of the screen. */}
+              {/* Capped to the free space: a long collection otherwise opens off the top of the screen. */}
               <ScrollArea.Autosize
                 mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}
                 type="auto"
