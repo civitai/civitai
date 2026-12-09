@@ -237,7 +237,7 @@ export function trainingDataOwnerView<
   ) as T;
 }
 
-/** Owners get none too: only the generation service reads a locked version's files. */
+/** Owners get none too, on the reads that apply this (not `getMyTrainingModels`). */
 export function lockedVersionFiles<
   T extends { url?: unknown; metadata?: unknown; hashes?: unknown }[] | null | undefined
 >(files: T, { isModerator }: { isModerator: boolean }): T {
