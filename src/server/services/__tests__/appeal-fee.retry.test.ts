@@ -574,6 +574,13 @@ describe('a paid minor-flag review request', () => {
     expect(ledger.refunds()).toHaveLength(1);
   });
 
+  it('a ledger read that fails on a refused retry is "may have gone through", not "unavailable"', async () => {
+    reads({ paid: false, recorded: false });
+    ledger.failLookups();
+    await expect(request()).rejects.toMatchObject({ message: PAYMENT_OUTCOME_UNKNOWN_MESSAGE });
+    expect(ledger.charges()).toHaveLength(0);
+  });
+
   it('a retry whose key holds no charge is refused before any charge', async () => {
     reads({ paid: false, recorded: false });
     await expect(request()).rejects.toMatchObject({ code: 'BAD_REQUEST' });

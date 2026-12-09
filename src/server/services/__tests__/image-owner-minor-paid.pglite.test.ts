@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import type * as Caches from '~/server/redis/caches';
 import { TRPCError } from '@trpc/server';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -106,6 +106,8 @@ const {
 const { setUsageLimitConfigForTests, resetUsageLimitConfigCache } = await import(
   '~/server/services/usage-limit-config.service'
 );
+
+afterEach(() => resetUsageLimitConfigCache());
 
 beforeEach(async () => {
   await seed();
@@ -235,7 +237,13 @@ describe('the paid daily cap', () => {
     await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
       requested: true,
     });
-    resetUsageLimitConfigCache();
+  });
+
+  it('a free budget switched off in config is no cap: no price, a free request', async () => {
+    await spendFree();
+    const def = getUsageLimitDef('images.minor-review-requests');
+    setUsageLimitConfigForTests(new Map([[def.id, { ...def, disabled: true }]]));
+    expect(await state()).toEqual({ canRequest: true });
   });
 
   it('is a setting: an override moves it', async () => {

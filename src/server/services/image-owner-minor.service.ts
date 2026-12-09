@@ -242,19 +242,12 @@ export type MinorReviewFeeLedger = {
 const appealFeeLedger: MinorReviewFeeLedger = {
   chargeAndRecord: chargeAndRecordAppealFee,
   refundOnce: refundAppealFeeOnce,
+  // A failed read is "may have gone through", not "unavailable": this retry may be the one that
+  // settles a charge.
   holdsUnrefundedCharge: async (prefix, userId) => {
-    const { getPrefixRefundState } = await import('~/server/services/buzz-prefix-refund');
-    const { paymentOutcomeUnknown } = await import('~/server/services/buzz-keyed-charge');
-    try {
-      return (await getPrefixRefundState(prefix)).missing.length > 0;
-    } catch (lookupError) {
-      // The retry may be the one that settles a charge, so it must not be told "unavailable".
-      throw paymentOutcomeUnknown(
-        { externalTransactionId: prefix, userId, amount: APPEAL_FEE },
-        'held charge lookup failed',
-        { lookupError }
-      );
-    }
+    const { readPrefixRefundState } = await import('~/server/services/buzz-keyed-charge');
+    const state = await readPrefixRefundState(prefix, { userId, amount: APPEAL_FEE });
+    return state.missing.length > 0;
   },
 };
 
@@ -289,12 +282,20 @@ export async function requestPaidImageMinorReview(
   // A retry of a request already recorded skips this and is answered by the record. So does a
   // retry whose key already holds a charge with no refund (its record failed and its refund did
   // not land, or the image stopped being requestable since): it records the charge or refunds it.
+  // The ledger is read only for the caller's own image, so a refusal costs no Buzz call otherwise.
   const [state] = await dbWrite.$queryRaw<{ paid: boolean; recorded: boolean }[]>`
-    SELECT (${paidRequestableSql(userId, freeLimit, paidLimit)}) AS paid,
+    SELECT (${ownerImageSql(imageId, userId)} AND ${paidRequestableSql(
+    userId,
+    freeLimit,
+    paidLimit
+  )}) AS paid,
       EXISTS (${recordedFeeSql(imageId, prefix)}) AS recorded
-    FROM "Image" WHERE ${ownerImageSql(imageId, userId)}
+    FROM "Image" WHERE "Image".id = ${imageId} AND "Image"."userId" = ${userId}
   `;
-  if (!state?.paid && !state?.recorded && !(await ledger.holdsUnrefundedCharge(prefix, userId)))
+  if (
+    !state ||
+    (!state.paid && !state.recorded && !(await ledger.holdsUnrefundedCharge(prefix, userId)))
+  )
     throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
 
   const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import('~/server/services/buzz-charge-lock');
@@ -315,8 +316,8 @@ export async function requestPaidImageMinorReview(
       if (!written) throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
       return written;
     },
-    // A refusal here is routine, and a retry gets past the check above only while the charge is
-    // unrefunded, which the client may never send: the refund is retried here first.
+    // A refused record is routine, and the client may never retry it, so this request retries the
+    // refund itself rather than leave it to a retry.
     refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   });
 
