@@ -101,8 +101,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/model-text-moderation-backfill'),
   'temp/prune-article-orphan-connections': () =>
     import('~/server/api-routes/admin/temp/prune-article-orphan-connections'),
-  'temp/queue-accelerator-models-reindex': () =>
-    import('~/server/api-routes/admin/temp/queue-accelerator-models-reindex'),
   'temp/queue-held-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-held-cover-collections-reindex'),
   'temp/queue-held-showcase-models-reindex': () =>
@@ -111,6 +109,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
+  'temp/queue-sampling-mode-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-sampling-mode-models-reindex'),
   'temp/queue-takendown-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-takendown-models-reindex'),
   'temp/recompute-removal-scores': () =>
