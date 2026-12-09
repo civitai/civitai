@@ -39,6 +39,7 @@ const {
   mockPendingFindFirst,
   mockDeleteStaged,
   mockTeardown,
+  mockWriteQueryRaw,
   mockSiblingFindMany,
 } = vi.hoisted(() => ({
   mockEnv: {
@@ -70,6 +71,7 @@ const {
   mockPendingFindFirst: vi.fn(async () => ({ id: 'still-pending' } as { id: string } | null)),
   mockDeleteStaged: vi.fn(async (_id: string) => undefined),
   mockTeardown: vi.fn(async (_id: string) => undefined),
+  mockWriteQueryRaw: vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []),
   // Other approved listings on the same OAuth client (the review's sibling-declaration check).
   mockSiblingFindMany: vi.fn(async (_a: unknown) => [] as Array<Record<string, unknown>>),
 }));
@@ -84,17 +86,24 @@ vi.mock('~/server/db/client', () => ({
     appListingPublishRequest: { findUnique: mockListingRequestFindUnique },
     appListing: { findUnique: mockListingFindUnique, findMany: mockSiblingFindMany },
   },
-  dbWrite: {
-    // The teardown after a failed start reads both from the primary.
-    appBlockPublishRequest: { findUnique: mockFindUnique },
-    appReviewAgentReport: {
-      create: mockCreate,
-      updateMany: mockUpdateMany,
-      findFirst: mockReportFindFirst,
-    },
-    appReviewAgentReportCheck: { create: mockCheckCreate },
-    appListingPublishRequest: { findFirst: mockPendingFindFirst },
-  },
+  dbWrite: (() => {
+    const dbWrite = {
+      // The teardown after a failed start reads both from the primary.
+      appBlockPublishRequest: { findUnique: mockFindUnique },
+      appReviewAgentReport: {
+        create: mockCreate,
+        updateMany: mockUpdateMany,
+        findFirst: mockReportFindFirst,
+      },
+      appReviewAgentReportCheck: { create: mockCheckCreate },
+      appListingPublishRequest: { findFirst: mockPendingFindFirst },
+      // The app lock and the approve-claim read the running-row insert runs under.
+      $executeRaw: vi.fn(async () => 0),
+      $queryRaw: mockWriteQueryRaw,
+      $transaction: async (f: (tx: unknown) => unknown) => f(dbWrite),
+    };
+    return dbWrite;
+  })(),
 }));
 vi.mock('~/utils/bundle-s3', () => ({
   presignBundleGet: mockPresign,
@@ -123,7 +132,9 @@ import {
   deleteAgentReviewResources,
   buildAgentReviewApplyScript,
   agentReviewName,
+  AGENT_REVIEW_APPROVE_RUNNING,
   AGENT_REVIEW_REQUEST_BUSY,
+  teardownAgentReviewIfDecided,
 } from '~/server/services/blocks/agent-review.service';
 import {
   getAgentReviewModelOptions,
@@ -229,6 +240,7 @@ beforeEach(() => {
   mockGetPrior.mockResolvedValue(null);
   mockGetLatest.mockResolvedValue(null);
   mockUpdateMany.mockResolvedValue({ count: 1 });
+  mockWriteQueryRaw.mockResolvedValue([]);
   mockEnv.NEXTAUTH_URL = 'https://civitai.com';
   mockEnv.AGENT_REVIEW_CALLBACK_BASE_URL = undefined;
   stubFetch();
@@ -520,6 +532,7 @@ describe('startAgentReview — provisioning failure', () => {
     mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
     stubFetch(false);
     await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow();
+    expect(mockTeardown).toHaveBeenCalledTimes(1);
     expect(mockTeardown).toHaveBeenCalledWith(PUBREQ);
   });
 });
@@ -539,6 +552,35 @@ describe('startAgentReview — per-request lock', () => {
     } finally {
       redisMock.redis.set.mockImplementation(async () => 'OK');
     }
+  });
+
+  it('🔴 refuses an on-site start while a moderator approve of the app holds its claim', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest());
+    mockWriteQueryRaw.mockResolvedValue([{ n: 1 }]);
+    await expect(
+      startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: AGENT_REVIEW_APPROVE_RUNNING });
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+});
+
+describe('teardownAgentReviewIfDecided', () => {
+  it('🔴 logs a skip when the request lock is not acquired (held, or Redis unreachable)', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    redisMock.redis.set.mockImplementation(async () => null);
+    try {
+      await teardownAgentReviewIfDecided(PUBREQ);
+    } finally {
+      redisMock.redis.set.mockImplementation(async () => 'OK');
+    }
+    expect(mockTeardown).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'agent-report-teardown-skipped',
+        payload: { publishRequestId: PUBREQ },
+      })
+    );
   });
 });
 

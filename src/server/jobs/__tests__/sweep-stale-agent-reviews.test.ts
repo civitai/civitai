@@ -32,7 +32,6 @@ describe('sweepStaleAgentReviews', () => {
 
     expect(swept).toBe(2);
     const found = mockFindMany.mock.calls[0][0];
-    // Only running rows.
     expect(found.where.status).toBe('running');
     // Cutoff = now - 90m, pinned as a literal: deriving it from the constant
     // under test would pass whatever the constant said.

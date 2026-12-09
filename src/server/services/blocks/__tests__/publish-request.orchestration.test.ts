@@ -4033,7 +4033,8 @@ describe('approveRequest', () => {
           return [{ status: 'pending', deployState: null, deployDetail: null }];
         return [];
       };
-    const gateFixture = async (newest: Newest, columnPresent = true) => {
+    /** `atClaim`: the newest report as the claim's transaction reads it, if it moved since. */
+    const gateFixture = async (newest: Newest, columnPresent = true, atClaim: Newest = newest) => {
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
         pendingRequest({ deployState: null })
       );
@@ -4041,7 +4042,32 @@ describe('approveRequest', () => {
       mockBundleBuffer.current = await makeValidBundle();
       mockForgejo.commitFiles.mockRejectedValue(new Error('SENTINEL: past the gate'));
       mockDbWrite.$queryRaw.mockImplementation(primaryRead(newest, columnPresent) as never);
+      (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({
+            ...mockDbWrite,
+            $queryRaw: primaryRead(atClaim, columnPresent),
+            $executeRaw: async () => 0,
+            $executeRawUnsafe: async () => 0,
+          })
+      );
     };
+
+    it('🔴 a run started after the first gate read refuses at the claim, before anything is committed', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture('complete', true, 'running');
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+        })
+      ).rejects.toThrow(
+        'The agentic review is still running. Wait for it to finish, then approve.'
+      );
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    });
 
     it.each<[string, Newest]>([
       ['a failed review', 'failed'],

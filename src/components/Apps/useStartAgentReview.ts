@@ -2,8 +2,6 @@ import { showErrorNotification, showWarningNotification } from '~/utils/notifica
 import { trpc } from '~/utils/trpc';
 
 function isAlreadyRunningError(e: { message?: string; data?: { code?: string } | null }): boolean {
-  // Robust to the proc preserving the service's CONFLICT code OR (belt) matching
-  // the "already running" message if a wrapper ever flattens the code.
   return e?.data?.code === 'CONFLICT' || /already running/i.test(e?.message ?? '');
 }
 

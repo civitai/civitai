@@ -467,7 +467,12 @@ export async function checkAgentReviewBeforeApprove(
  */
 export async function claimApprove(
   tx: RawClient,
-  input: ApproveHoldInput & { publishRequestId: string; actorUserId: number }
+  input: ApproveHoldInput & {
+    publishRequestId: string;
+    actorUserId: number;
+    /** Set when the agent-review lane is on for the reviewer: the gate is read again here. */
+    agentReview?: { overrideReason?: string | null };
+  }
 ): Promise<ApproveClaim> {
   await lockApp(tx, input.slug);
   // Read under the lock a resubmit's replace takes ({@link replaceOwnPendingRequest}): a version
@@ -478,6 +483,13 @@ export async function claimApprove(
   if (request && request.status !== 'pending')
     throw new PublishRequestHeldError(NO_LONGER_PENDING_REFUSAL, []);
   assertHoldsOverridable(await getOpenHoldsBySlug(tx, [input.slug]), input);
+  // An agent review starts under this lock and refuses while a claim is live, so a run this read
+  // does not see cannot start until the approve ends.
+  if (input.agentReview)
+    await checkAgentReviewBeforeApprove(tx, {
+      publishRequestId: input.publishRequestId,
+      overrideReason: input.agentReview.overrideReason,
+    });
   if (await liveClaimExists(tx, input.slug))
     throw new PublishRequestHeldError(
       'Another approve of this app is already running. Wait for it to finish, then reload.',

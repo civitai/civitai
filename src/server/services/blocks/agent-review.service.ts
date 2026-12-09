@@ -174,9 +174,8 @@ export async function startAgentReview(
       throw err;
     }
   }
-  // A teardown of this request (its last report landing, or the sweep) holds the same lock, so a
-  // run started here is never torn down by the run it replaces. Any failure after the lock may
-  // leave a decided request's staged bundle and Job behind, so the same teardown runs then.
+  // Shares its key with teardownAgentReviewIfDecided, so a teardown never lands between this
+  // start's gate read and its running-row insert.
   const started = await withDistributedLock(
     { key: agentReviewRequestLockKey(publishRequestId), ...AGENT_REVIEW_START_LOCK },
     async () => {
@@ -277,21 +276,28 @@ async function dispatchAgentReview(
     subject.lane === 'connect'
       ? { kind: 'external', appBlockId: null, oauthClientId: subject.oauthClientId }
       : { kind: 'onsite', appBlockId: subject.appBlockId };
-  await dbWrite.appReviewAgentReport.create({
-    data: {
-      ...carried,
-      id: reportId,
-      publishRequestId,
-      slug: subject.slug,
-      ...laneData,
-      version: subject.version,
-      bundleSha256: subject.bundleSha256,
-      status: 'running',
-      startedAt: new Date(),
-      priorReportId: prior?.id ?? null,
-      // Named up front so the run is identifiable while it is running.
-      ...(analysisModel ? { model: toRunnerModelId(analysisModel.id) } : {}),
-    },
+  const { lockAppAndReadApproveRunning } = await import('./publish-request-holds.service');
+  await dbWrite.$transaction(async (tx) => {
+    // Under the app lock claimApprove takes: an approve either sees this running row when it
+    // claims, or holds the claim and this start refuses.
+    if (subject.lane === 'onsite' && (await lockAppAndReadApproveRunning(tx, subject.slug)))
+      throw new TRPCError({ code: 'CONFLICT', message: AGENT_REVIEW_APPROVE_RUNNING });
+    await tx.appReviewAgentReport.create({
+      data: {
+        ...carried,
+        id: reportId,
+        publishRequestId,
+        slug: subject.slug,
+        ...laneData,
+        version: subject.version,
+        bundleSha256: subject.bundleSha256,
+        status: 'running',
+        startedAt: new Date(),
+        priorReportId: prior?.id ?? null,
+        // Named up front so the run is identifiable while it is running.
+        ...(analysisModel ? { model: toRunnerModelId(analysisModel.id) } : {}),
+      },
+    });
   });
 
   if (subject.lane === 'connect') await finishConnectInsert(subject, reportId, publishRequestId);
@@ -318,6 +324,8 @@ const AGENT_REVIEW_START_LOCK = { ttl: 30, autoRenew: true, retryDelay: 250, max
 export const agentReviewRequestLockKey = (publishRequestId: string) =>
   `agent-review-request:${publishRequestId}`;
 // Also returned when Redis is unreachable: the lock cannot tell the two apart.
+export const AGENT_REVIEW_APPROVE_RUNNING =
+  'A moderator is approving this app right now. Check the request once the approve finishes.';
 export const AGENT_REVIEW_REQUEST_BUSY =
   'Could not start this review: another start or teardown of it is running, or the lock service is unavailable. Try again in a few seconds; if it keeps failing, report it.';
 
@@ -330,10 +338,21 @@ export const AGENT_REVIEW_REQUEST_BUSY =
  */
 export async function teardownAgentReviewIfDecided(publishRequestId: string): Promise<void> {
   try {
-    await withDistributedLock(
+    const ran = await withDistributedLock(
       { key: agentReviewRequestLockKey(publishRequestId), ttl: 30, autoRenew: true, maxRetries: 0 },
-      () => teardownIfDecided(publishRequestId)
+      async () => {
+        await teardownIfDecided(publishRequestId);
+        return true;
+      }
     );
+    // Also null when Redis is unreachable; the sweep only sees running rows, so leave a trace.
+    if (!ran)
+      logToAxiom({
+        name: 'agent-report-teardown-skipped',
+        type: 'warning',
+        message: 'request lock not acquired',
+        payload: { publishRequestId },
+      });
   } catch (err) {
     logToAxiom({
       name: 'agent-report-teardown-failed',

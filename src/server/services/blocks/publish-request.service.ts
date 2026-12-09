@@ -4679,6 +4679,9 @@ async function approveRequestUnderClaim(
       ...holdDecision,
       publishRequestId: request.id,
       actorUserId: params.reviewerUserId,
+      agentReview: params.agentReviewRequired
+        ? { overrideReason: params.agentReviewOverrideReason }
+        : undefined,
     })
   );
 
@@ -5746,7 +5749,6 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
-      agentReviewRequired: params.agentReviewRequired,
       agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,
