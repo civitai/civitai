@@ -1,4 +1,5 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
+import { building } from '$app/environment';
 import {
   isNavigationRequest,
   parseCookieHeader,
@@ -7,7 +8,7 @@ import {
   withSetCookies,
 } from '@civitai/auth';
 import { civitaiAppUrl } from '$lib/server/civitai-url';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { applyGrants, canAccess, resolvePermissions } from '$lib/server/access';
 import { movedViewTarget } from '$lib/moved-pages';
 import { loadPageAccessGrants } from '$lib/server/page-access';
@@ -161,6 +162,10 @@ function logCredentialAttribution(
 // Boot has no session, so no scan can resume here. Releasing this host's dead leases lets runs resume on
 // the next Test sets page load instead of after the lease goes stale.
 export const init: ServerInit = async () => {
+  // The server listens only after init settles, so the first signed-in request finds the session store
+  // already connected. Capped, so a store that is down delays startup by the cap and no more. Skipped while
+  // prerendering at build, which has no store.
+  if (!building) await isRevoked.warm();
   // Every send this app makes is a send row in the main app's emailEvents, through its internal route.
   registerEmailSendRecorder();
   // Its links to the main app go out tracked, signed by the main app (its internal route).
