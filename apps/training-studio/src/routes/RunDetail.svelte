@@ -72,7 +72,8 @@
   import { plural } from './trainingFlow';
   import { slugify } from '$lib/slug';
   import { RETENTION_DAYS, type EpochArchive } from '$lib/orchestrator-core';
-  import { nonBlueSpend } from '$lib/buzz-balance.svelte';
+  import { nonBlueSpend, priceSplit } from '$lib/buzz-balance.svelte';
+  import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import { MatureRepriceError } from '$lib/mature-charge';
   import { Checkbox } from '@civitai/ui/components/ui/checkbox/index.js';
   import { buzzMode } from '$lib/buzz-mode.svelte';
@@ -512,6 +513,11 @@
       quote?.matureCount ?? 0,
       refusedFurther?.run === workflowIdKey ? refusedFurther.count : 0
     )
+  );
+  const furtherSplit = $derived(
+    quote?.cost != null
+      ? priceSplit(quote.cost, buzzMode.value, { mature: furtherMature > 0 })
+      : null
   );
   const furtherSpend = $derived(
     quote?.cost != null
@@ -1277,7 +1283,11 @@
                 >
                   {#if continuing}Starting…{:else}Confirm{#if quote?.cost != null}
                       <span class="ml-1 inline-flex items-center"
-                        >— <IconBoltFilled size={13} stroke={2} class="mx-0.5 inline" />{quote.cost.toLocaleString()}</span
+                        >— <IconBoltFilled
+                          size={13}
+                          stroke={2}
+                          class="mx-0.5 inline {furtherSplit?.blue && !furtherSplit.rest ? 'text-blue-400' : ''}"
+                        />{quote.cost.toLocaleString()}</span
                       >{/if}{/if}
                 </Button>
                 <Button variant="outline" onclick={() => (confirming = false)} disabled={continuing}>
@@ -1293,9 +1303,10 @@
                 <span class="text-red-400">{quoteError}</span>
               {:else if quote?.cost != null}
                 {@const spend = furtherSpend}
-                Costs <span class="text-buzz"
-                  ><IconBoltFilled size={10} stroke={2} class="mb-px inline" />{quote.cost.toLocaleString()}</span
-                >{#if quote.eta} · {quote.eta}{/if} · spends Buzz on confirm{#if spend}
+                Costs {#if furtherSplit?.blue}<BuzzAmount amount={quote.cost} split={furtherSplit} size={10} />{:else}<span
+                    class="text-buzz"
+                    ><IconBoltFilled size={10} stroke={2} class="mb-px inline" />{quote.cost.toLocaleString()}</span
+                  >{/if}{#if quote.eta} · {quote.eta}{/if} · spends Buzz on confirm{#if spend}
                   · <span class="text-buzz"
                     >{spend.amount.toLocaleString()}
                     {spend.uncertain ? 'may come' : ''} from {spend.currency === 'green'
