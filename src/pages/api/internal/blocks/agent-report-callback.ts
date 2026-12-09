@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { Readable } from 'node:stream';
 import { withAxiom } from '@civitai/next-axiom';
+import { logToAxiom } from '~/server/logging/client';
 import { isAppBlocksPipelineEnabled } from '~/server/services/app-blocks-flag';
 import { stripImpersonationRecord } from '~/server/services/blocks/app-impersonation.logic';
 import { verifyAgentCallbackToken } from '~/server/services/blocks/review-session';
@@ -276,12 +277,11 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       }
     }
   } catch (err) {
-    const { logToAxiom } = await import('~/server/logging/client');
     logToAxiom({
       name: 'agent-report-teardown-failed',
       type: 'error',
-      publishRequestId: body.publishRequestId,
       message: err instanceof Error ? err.message : String(err),
+      payload: { publishRequestId: body.publishRequestId },
     });
   }
 
