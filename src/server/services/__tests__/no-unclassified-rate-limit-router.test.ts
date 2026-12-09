@@ -169,6 +169,8 @@ describe('rate-limit fail-closed ledger', () => {
     expect(callsIn('x.use(rateLimit({ limit: 1, period: 60 }))')).toEqual(['1: literal']);
     expect(callsIn('x.use(rateLimit([{ limit: 1, period: 60 }]))')).toEqual(['1: literal']);
     expect(callsIn('x.use(rateLimit())')).toEqual(['1: literal']);
+    // A type argument hid hidden-preferences' literal list from the old text match.
+    expect(callsIn('x.use(rateLimit<T>([{ limit: 1, period: 60 }]))')).toEqual(['1: literal']);
     expect(callsIn("x.use(rateLimit(usageLimits('a.b')))")).toEqual([]);
     // A comment holding `//` inside a string must not hide the call after it.
     expect(callsIn("const u = 'https://x'; x.use(rateLimit({ limit: 1, period: 60 }))")).toEqual([
