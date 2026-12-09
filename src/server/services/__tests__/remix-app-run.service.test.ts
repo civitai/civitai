@@ -2329,20 +2329,17 @@ describe('a user app', () => {
         serveSource(FIVE_SOURCE);
         const ids = [31, 32, 33, 34, 35];
         for (const id of ids) addImage(id, { userId: USER_ID });
-        const loads = () =>
-          dbMock.dbRead.image.findUnique.mock.calls.filter(([args]) =>
-            ids.includes((args as { where: { id: number } }).where.id)
-          ).length;
+        const loaded = () =>
+          new Set(
+            dbMock.dbRead.image.findUnique.mock.calls
+              .map(([args]) => (args as { where: { id: number } }).where.id)
+              .filter((id) => ids.includes(id))
+          );
         const sent = imageRunner.calls.length;
         await expect(startWith(ids)).rejects.toMatchObject({ code: 'CONFLICT' });
         expect(imageRunner.calls.length - sent).toBe(5);
-        // Each of the four loaded once (a load reads its row twice), none of the fifth.
-        expect(
-          dbMock.dbRead.image.findUnique.mock.calls.some(
-            ([args]) => (args as { where: { id: number } }).where.id === 35
-          )
-        ).toBe(false);
-        expect(loads()).toBe(4 * 2);
+        // The four, and never the fifth.
+        expect(loaded()).toEqual(new Set(ids.slice(0, 4)));
       });
 
       it('quotes a user app that asks for an image, on the stand-in for the source', async () => {

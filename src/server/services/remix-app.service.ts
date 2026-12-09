@@ -138,6 +138,13 @@ export function buildRemixAppRun({
   };
 }
 
+/** A loaded reference as an app's step names it: its url, at a size the runner's log accepts. */
+export const remixReferenceImage = (row: RemixSourceImage): RemixImage => ({
+  url: getRemixSourceUrl(row),
+  width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
+  height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
+});
+
 /** An image an `image` ask was answered with, as the run loaded it. */
 export type RemixReferenceRow = RemixSourceImage & {
   /** What a user app was handed for it (`remixImageHandle`); a team app is handed its url. */
@@ -201,11 +208,7 @@ function withReferenceUrls(
     if (remixImageHandleOrdinal(input.url) === undefined) return input;
     const row = references.find((r) => r.handle === input.url);
     if (!row) throw new TRPCError({ code: 'FORBIDDEN', message: REMIX_REFERENCE_UNAVAILABLE });
-    return {
-      url: getRemixSourceUrl(row),
-      width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-      height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
-    };
+    return remixReferenceImage(row);
   };
   return request.kind === 'upscale'
     ? { ...request, image: swap(request.image) }

@@ -41,6 +41,7 @@ import {
   runtimeSourceOf,
   viewerOf,
   REMIX_REFERENCE_UNAVAILABLE,
+  remixReferenceImage,
   type RemixAppCaller,
   type RemixReferenceRow,
 } from '~/server/services/remix-app.service';
@@ -93,7 +94,6 @@ import { orchestratorRefundableStatuses } from '~/shared/constants/generation.co
 import { isMature } from '~/shared/constants/orchestrator.constants';
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
 import {
-  getRemixSourceUrl,
   REMIX_FALLBACK_DIMENSIONS,
   type RemixSourceImage,
 } from '~/shared/utils/remix-tier';
@@ -630,11 +630,8 @@ async function advance({
         throw new TRPCError({ code: 'FORBIDDEN', message: resolved.refusal });
     }
     referenceRows.push(handle ? { ...row, handle } : row);
-    references.set(imageId, {
-      url: handle ?? getRemixSourceUrl(row),
-      width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-      height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
-    });
+    const sized = remixReferenceImage(row);
+    references.set(imageId, handle ? { ...sized, url: handle } : sized);
   };
   // Load the log's image answers the segments' signed provenance vouches for up front, in log
   // order (the order the run numbered them): a re-read is then one replay, not one more per image
