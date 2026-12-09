@@ -70,6 +70,12 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       `[data-profile-sidebar]{background:${profileSidebarBackground(
         sidebarColor
       )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
+    // Gray subtle icons (the profile links) colour from gray-light-color, not the text variables.
+    // Re-pointed on the icon only: gray light buttons ("Show all" badges) are darkened below and
+    // need their light text.
+    sidebarColor &&
+      sidebarInk &&
+      '[data-profile-sidebar] .mantine-ActionIcon-root[data-variant="subtle"]{--mantine-color-gray-light-color:var(--profile-ink-text)}',
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
     cardInk === 'dark' && `${lightButtons}{background-color:rgba(26,27,30,.85)}`,
     sidebarInk === 'dark' &&
