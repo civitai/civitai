@@ -56,13 +56,18 @@ LEFT JOIN "GenerationCoverage" gc ON gc."modelVersionId" = mv.id
 WHERE mv."modelId" = ANY($1::int[])
 ORDER BY mv."modelId", mv.index`
 
-// sqlModelDataHashes is the lookupFn's second query, on the same database as the first.
-const sqlModelDataHashes = `SELECT "modelId", hash
-FROM "ModelHash"
+// sqlModelDataHashes is the lookupFn's second query, on the same database as the first. A
+// weights-locked version's (flags & 128) hashes are left out, as Node's.
+const sqlModelDataHashes = `SELECT h."modelId", h.hash
+FROM "ModelHash" h
 WHERE
-  "modelId" = ANY($1::int[])
-  AND "hashType" = 'SHA256'
-  AND "fileType" IN ('Model', 'Pruned Model')`
+  h."modelId" = ANY($1::int[])
+  AND h."hashType" = 'SHA256'
+  AND h."fileType" IN ('Model', 'Pruned Model')
+  AND NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" lv
+    WHERE lv.id = h."modelVersionId" AND (lv.flags & 128) <> 0
+  )`
 
 // sqlModelTags is modelTagCache's lookupFn: `findMany({ where: { modelId: { in: ids } }, select:
 // { modelId, tagId } })`, no order (Prisma sends none either).
