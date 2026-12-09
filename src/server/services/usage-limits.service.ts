@@ -1,5 +1,6 @@
 import type { NextApiRequest } from 'next';
-import { calendarWindow, usageLimitCounters } from '~/server/services/usage-limit-counters';
+import { usageLimitCounters } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 import {
   resolveUsageLimit,
   resolveUsageLimitDisplay,

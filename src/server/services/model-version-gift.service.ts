@@ -33,7 +33,7 @@ import { sessionClient } from '~/server/auth/session-client';
 import { countCreatorGiftClaims } from '~/server/services/gift-claim-count';
 import { createNotification } from '~/server/services/notification.service';
 import { NotificationCategory } from '~/server/common/enums';
-import { calendarWindow } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { type UsageLimitSubject, usageLimitMessage } from '~/shared/constants/usage-limits';
 import { ModelStatus } from '~/shared/utils/prisma/enums';

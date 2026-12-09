@@ -86,7 +86,6 @@ const BASELINE: Counts = {
   'src/server/utils/block-goods-rate-limit.ts': 4,
   'src/server/utils/block-tip-rate-limit.ts': 4,
   'src/server/utils/moderator-endpoint.ts': 1,
-  'src/server/utils/rate-limiting.ts': 2,
 };
 
 const MESSAGE_GROWN =
