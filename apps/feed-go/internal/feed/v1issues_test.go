@@ -406,8 +406,16 @@ func TestServeV1UnmappedSorts(t *testing.T) {
 		all = append(all, v)
 	}
 	slices.Sort(all)
-	if want := []string{"Most Collected", "Most Comments", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
+	if want := []string{"Hot", "Most Collected", "Most Comments", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
 		t.Errorf("ImageSort %v, want %v", all, want)
+	}
+	// Hot is declared ahead of the app's enum and served by nothing here: it falls back with every
+	// switch on (Node answers it), never this build's copy of the schema's 400.
+	if _, err := ParseV1With("sort=Hot", v1AllInputPorts("")); v1Outcome(err) != "fallback:v1-sort" {
+		t.Errorf("sort=Hot, every switch on: %v, want the v1-sort fallback", err)
+	}
+	if v1Sorts[SortHot] || v1UnmappedSorts[SortHot] || knownSorts[SortHot] {
+		t.Errorf("Hot is in a served or unmapped sort list: it must only fall back")
 	}
 	// A sort the schema takes and the switch does not name falls back, with every switch on.
 	v1IssueTexts.imageSorts["Feed-Go Test Sort"] = true
