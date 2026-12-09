@@ -121,7 +121,14 @@ describe('recordMintedUploadKey', () => {
   it('never throws when the request log fails', async () => {
     ch.request.mockRejectedValue(new Error('tracker down'));
 
-    await expect(recordMintedUploadKey('server-key', OWNER)).resolves.toBeUndefined();
+    await expect(recordMintedUploadKey('server-key', OWNER)).resolves.toBe(true);
+  });
+
+  it('resolves false when the issue record cannot be written', async () => {
+    // One rejection per write attempt.
+    for (let i = 0; i < 3; i++) redisMock.redis.set.mockRejectedValueOnce(new Error('redis down'));
+
+    await expect(recordMintedUploadKey('server-key', OWNER)).resolves.toBe(false);
   });
 
   it('never throws when the tracker throws as it is called', async () => {
@@ -131,8 +138,6 @@ describe('recordMintedUploadKey', () => {
       },
     };
 
-    await expect(
-      recordMintedUploadKey('server-key', OWNER, tracker as never)
-    ).resolves.toBeUndefined();
+    await expect(recordMintedUploadKey('server-key', OWNER, tracker as never)).resolves.toBe(true);
   });
 });

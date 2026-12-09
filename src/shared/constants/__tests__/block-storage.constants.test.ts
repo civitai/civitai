@@ -732,7 +732,7 @@ describe('keyedBy (viewer-keyed documents)', () => {
     ],
     [
       { visibility: 'shared', write: 'own', keyedBy: 'parent' },
-      'storage.collections.votes.keyedBy must be one of viewer, parent+viewer',
+      'storage.collections.votes.keyedBy must be one of viewer, parent+viewer, author',
     ],
     [
       { visibility: 'shared', write: 'own', keyedBy: 'parent+viewer', marks: ['vote'] },

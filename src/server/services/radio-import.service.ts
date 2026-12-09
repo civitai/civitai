@@ -10,7 +10,7 @@ import {
 import type { ProtectedContext } from '~/server/createContext';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { stageGenerationOutputImage } from '~/server/services/blocks/block-image-upload.service';
-import { recordUploadKeyOwner } from '~/server/services/image-url-ownership';
+import { recordMintedUploadKey } from '~/server/services/image-upload-action.service';
 import { deletePost, setSongCover, setSongGenre } from '~/server/services/post.service';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
 import type { SongGenre } from '~/shared/constants/song-genres';
@@ -224,7 +224,7 @@ async function finishRadioSong({
         source: 'radio-import-cover',
       });
       // setSongCover takes a key only once it is recorded as issued to the owner, as an upload's is.
-      if (!(await recordUploadKeyOwner(cover.url, ctx.user.id)))
+      if (!(await recordMintedUploadKey(cover.url, ctx.user.id, ctx.track)))
         throw new Error('could not record the cover upload');
       await setSongCover({
         id: imageId,
