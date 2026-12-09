@@ -191,7 +191,15 @@ const firstRungStart = async () =>
     )
   ).rows[0].availableStart;
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(async () => {
+  // The job runs at AFTER_START and stamps rungs with Postgres now(), which follows the faked
+  // Date: frozen there, the two clocks agree whatever the real time is.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(AFTER_START);
   // The board read's user lookup is not served by this schema; its failure (which the read
   // survives) drops the harness connection.
   await h.recover();
@@ -278,14 +286,10 @@ describe('refreshTreeFarmBoards gates', () => {
     const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
     beforeEach(async () => {
       // The board reads take the clock: after the start they read preview writes as empty.
-      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(PREVIEW);
       await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Placement" SET "createdAt" = $1`, [PREVIEW]);
-    });
-    afterEach(() => {
-      vi.useRealTimers();
     });
 
     it('counts preview hangs and ships on the board and the goal', async () => {
