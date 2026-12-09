@@ -81,6 +81,7 @@ const reviewsRouter = router({
       getModel3DReviews({
         input,
         user: ctx.user,
+        browsingLevel: relatedPostsBrowsingLevel(ctx, undefined),
         asModerator: actsAsModerator(ctx),
         asOwner: isSessionOrFullUserKey(ctx),
       })

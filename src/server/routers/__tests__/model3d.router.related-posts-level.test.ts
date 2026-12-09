@@ -90,6 +90,45 @@ describe('model3d.getRelatedPosts', () => {
   });
 });
 
+describe('model3d.reviews.getInfinite', () => {
+  const reviewImageIds = async (user: Record<string, unknown> | undefined) => {
+    dbMock.dbRead.model3D.findFirst.mockResolvedValue({ userId: 1, poi: false } as never);
+    dbMock.dbRead.model3DReview.count.mockResolvedValue(1 as never);
+    dbMock.dbRead.model3DReview.findMany.mockResolvedValue([
+      {
+        id: 1,
+        post: {
+          id: 1,
+          images: [
+            { id: 101, userId: 1, nsfwLevel: NsfwLevel.PG },
+            { id: 102, userId: 1, nsfwLevel: NsfwLevel.R },
+          ],
+        },
+      },
+    ] as never);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { id: 101, userId: 1 },
+      { id: 102, userId: 1 },
+    ] as never);
+    const { items } = await caller(user, true, APP_TOKEN).reviews.getInfinite({
+      model3dId: 1,
+    } as never);
+    return items[0].post?.images.map((image) => image.id);
+  };
+
+  it("holds review images to the viewer's capped level", async () => {
+    expect(await reviewImageIds(undefined)).toEqual([101]);
+    const mature = {
+      id: 7,
+      isModerator: false,
+      showNsfw: true,
+      onboarding: 0xffff,
+      browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+    };
+    expect(await reviewImageIds(mature)).toEqual([101, 102]);
+  });
+});
+
 describe("model3d's owner view follows the credential", () => {
   const owner = { id: 7, isModerator: false, onboarding: 0xffff };
   const ownerViewOf = (call: unknown[]) => (call[0] as { asOwner: boolean }).asOwner;

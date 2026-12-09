@@ -67,7 +67,9 @@ beforeAll(async () => {
       (101, ${OWNER}, 1, 1, 'Scanned', NULL),
       (102, ${OWNER}, 1, ${NsfwLevel.Blocked}, 'Blocked', 'moderated'),
       (103, ${OWNER}, 1, 1, 'Pending', NULL),
-      (104, ${OWNER}, 1, 1, 'Blocked', NULL);`);
+      (104, ${OWNER}, 1, 1, 'Blocked', NULL),
+      (105, ${OWNER}, 1, ${NsfwLevel.R}, 'Scanned', NULL),
+      (106, ${OWNER}, 1, 0, 'Scanned', NULL);`);
   const raw = pgliteRaw(db);
   const query = ((s: TemplateStringsArray, ...v: unknown[]) => raw.queryRaw(s, ...v)) as never;
   dbMock.dbRead.$queryRaw.mockImplementation(query);
@@ -85,18 +87,29 @@ beforeEach(() => {
       id: 1,
       model3dId: 1,
       userId: OWNER,
-      post: { id: 1, images: [101, 102, 103, 104].map((id) => ({ id })) },
+      post: {
+        id: 1,
+        images: [
+          [101, NsfwLevel.PG],
+          [102, NsfwLevel.Blocked],
+          [103, NsfwLevel.PG],
+          [104, NsfwLevel.PG],
+          [105, NsfwLevel.R],
+          [106, 0],
+        ].map(([id, nsfwLevel]) => ({ id, nsfwLevel, userId: OWNER })),
+      },
     },
   ] as never);
 });
 
 const reviewImageIds = async (
   user?: { id: number; isModerator?: boolean },
-  { asModerator = false, asOwner = true } = {}
+  { asModerator = false, asOwner = true, browsingLevel = NsfwLevel.PG } = {}
 ) => {
   const { items } = await getModel3DReviews({
     input: { model3dId: 1, limit: 10, page: 1 },
     user: user as never,
+    browsingLevel,
     asModerator,
     asOwner,
   });
@@ -109,12 +122,21 @@ it('leaves a Blocked and an unscanned review image out for a stranger and a sign
 });
 
 it('shows its uploader the unscanned image but neither Blocked one, whose url it would carry', async () => {
-  expect(await reviewImageIds({ id: OWNER })).toEqual([101, 103]);
+  expect(await reviewImageIds({ id: OWNER })).toEqual([101, 103, 106]);
+});
+
+it("holds review images to the viewer's level, keeping only the uploader's own unrated one", async () => {
+  expect(await reviewImageIds({ id: STRANGER })).not.toContain(105);
+  const mature = NsfwLevel.PG | NsfwLevel.R;
+  expect(await reviewImageIds({ id: STRANGER }, { browsingLevel: mature })).toEqual([101, 105]);
+  expect(await reviewImageIds({ id: OWNER }, { browsingLevel: mature })).toEqual([
+    101, 103, 105, 106,
+  ]);
 });
 
 it('keeps all of them for a moderator', async () => {
   expect(await reviewImageIds({ id: 99, isModerator: true }, { asModerator: true })).toEqual([
-    101, 102, 103, 104,
+    101, 102, 103, 104, 105, 106,
   ]);
 });
 

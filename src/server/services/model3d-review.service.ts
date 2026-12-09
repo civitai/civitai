@@ -5,6 +5,8 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
 import { canServeModel3DById } from '~/server/services/model3d.service';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
+import { isServableLevel, isServableLevelOrOwnUnrated } from '~/server/common/image-visibility';
+import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -47,6 +49,7 @@ const reviewSelect = {
       images: {
         select: {
           id: true,
+          userId: true,
           url: true,
           name: true,
           width: true,
@@ -208,12 +211,15 @@ export const upsertModel3DReview = async ({
 export const getModel3DReviews = async ({
   input,
   user,
+  browsingLevel = publicBrowsingLevelsFlag,
   asModerator = false,
   asOwner = false,
 }: {
   input: GetModel3DReviewsInput;
   user?: SessionUser | null;
-  /** `actsAsModerator(ctx)`: excluded reviews are listed. */
+  /** The viewer's resolved, capped level (`relatedPostsBrowsingLevel`); unset reads PG only. */
+  browsingLevel?: number;
+  /** `actsAsModerator(ctx)`: excluded reviews are listed, and review images at every level. */
   asModerator?: boolean;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held review images are listed. */
   asOwner?: boolean;
@@ -244,9 +250,10 @@ export const getModel3DReviews = async ({
       dbRead.model3DReview.count({ where }),
     ]);
 
+    const ownerId = asOwner ? user?.id : undefined;
     const visibleImageIds = await getImageIdsVisibleToViewer({
       ids: items.flatMap((review) => review.post?.images.map((image) => image.id) ?? []),
-      userId: asOwner ? user?.id : undefined,
+      userId: ownerId,
       isModerator: asModerator,
       ownerKeepsBlockedRow: false,
     });
@@ -256,7 +263,14 @@ export const getModel3DReviews = async ({
             ...review,
             post: {
               ...review.post,
-              images: review.post.images.filter((image) => visibleImageIds.has(image.id)),
+              images: review.post.images.filter(
+                (image) =>
+                  visibleImageIds.has(image.id) &&
+                  (asModerator ||
+                    (ownerId
+                      ? isServableLevelOrOwnUnrated(image, browsingLevel, ownerId)
+                      : isServableLevel(image.nsfwLevel, browsingLevel)))
+              ),
             },
           }
         : review
