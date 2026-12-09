@@ -237,7 +237,6 @@ describe('the Similar tab', () => {
     render({ flags: SIMILAR });
     await expect.element(tab('Similar')).toBeVisible();
     await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
-    // Both tabs present: Similar comes first.
     expect(
       page
         .getByRole('tab')
