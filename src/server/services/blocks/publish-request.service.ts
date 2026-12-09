@@ -89,6 +89,7 @@ import { readOnBehalf } from '~/shared/utils/publish-request-on-behalf';
 import { supersedePlatformUpdate } from '~/server/services/blocks/app-platform-update.record';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
 import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
+import type { ReleaseNotesDiff } from '~/server/services/blocks/app-release-notes.service';
 import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
@@ -307,6 +308,12 @@ export type SubmitVersionParams = {
    * <owner>"). Refused unless the submitter is a moderator.
    */
   onBehalf?: OnBehalfSubmission;
+  /**
+   * The developer's "What's new" for this version: optional plain text, at most
+   * `OFFSITE_CHANGELOG_MAX` characters. Screened like the off-site changelog and stored in
+   * `app_release_notes` (`app-release-notes.service.ts`); public once the version is approved.
+   */
+  changelog?: string;
 };
 
 /**
@@ -1254,6 +1261,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     onBehalf,
     allowUnmergedPlatformUpdate,
     submittedOnBehalf,
+    changelog,
   } = params;
   if ((onBehalf || submittedOnBehalf) && !submitterIsModerator)
     throw new Error('only a moderator can submit on behalf of an app owner');
@@ -1655,6 +1663,11 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     await import('./storage-sdk-floor')
   ).assertStorageSdkFloor(manifest, async () => bundleBuffer);
 
+  const releaseNotes = await import('./app-release-notes.service');
+  const developerNotes = await releaseNotes.screenDeveloperNotes(changelog, {
+    isModerator: submitterIsModerator,
+  });
+
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
@@ -1790,6 +1803,24 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // The replaced version names this one, now that it exists (history shows it as replaced).
   if (replacedVersion)
     await markReplacedVersion(replacedVersion.publishRequestId, { publishRequestId, version });
+
+  // A failed save of the typed notes never fails the submit; it adds an advisory instead.
+  const releaseNotesNotStored =
+    !!developerNotes &&
+    !(await releaseNotes.saveDeveloperNotes(dbWrite, {
+      publishRequestId,
+      requestKind: 'block',
+      slug,
+      submittedByUserId,
+      developerNotes,
+    }));
+  void releaseNotes.startReleaseNotesGeneration({
+    db: dbWrite,
+    publishRequestId,
+    requestKind: 'block',
+    slug,
+    loadDiff: () => loadBlockReleaseNotesDiff(publishRequestId, { bundleBuffer }),
+  });
 
   // The verified GitHub Actions run, stored on the request it submitted. No-type columns, so a
   // raw UPDATE after the create rather than a field on it; best-effort (never throws), because the
@@ -1949,6 +1980,9 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     ...(replacedVersion ? { replaced: replacedVersion } : {}),
     advisories: [
       ...advisories,
+      ...(releaseNotesNotStored
+        ? [{ code: 'release-notes-not-saved', message: releaseNotes.RELEASE_NOTES_NOT_STORED }]
+        : []),
       ...sdkFloorAdvisories(sdkFloor.lockfile, sdkFloor.below),
       ...platformUpdateMissingAdvisories(
         platformUpdatesMissing.missing,
@@ -3114,9 +3148,21 @@ export async function recordPendingFromPush(args: {
   // Fire-and-forget: fill in the real diff + bundle size. enrichPushRequestRow
   // has its own try/catch + is scoped to status='pending', so it never gates the
   // park and can't clobber a row that was approved/rejected/superseded.
+  // Release notes come from the diff, so they wait for it.
   void enrichPushRequestRow(publishRequestId, args.slug, args.sha, {
     platformUpdatesMissing: pushPlatformUpdates,
-  }).catch(() => undefined);
+  })
+    .then(async () => {
+      const { startReleaseNotesGeneration } = await import('./app-release-notes.service');
+      await startReleaseNotesGeneration({
+        db: dbWrite,
+        publishRequestId,
+        requestKind: 'block',
+        slug: args.slug,
+        loadDiff: () => loadBlockReleaseNotesDiff(publishRequestId),
+      });
+    })
+    .catch(() => undefined);
 
   announceNewPendingRequest({
     publishRequestId,
@@ -8295,6 +8341,49 @@ export async function diffPendingBundle(
   // approved row doesn't compare it to itself → an all-empty diff).
   const previousFiles = await getPreviousApprovedFiles(pending.slug, publishRequestId);
   return computeBundleLineDiff(pending.files, previousFiles);
+}
+
+/**
+ * What a hosted version changed, for its release notes: the stored manifest and file summaries
+ * plus the line diff against the previous approved bundle. `null` for a first version, or before
+ * a push row's diff has been filled in. `bundleBuffer` saves re-reading a bundle the caller holds.
+ */
+export async function loadBlockReleaseNotesDiff(
+  publishRequestId: string,
+  opts: { bundleBuffer?: Buffer } = {}
+): Promise<ReleaseNotesDiff | null> {
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: runs right after the submit (or the push enrichment) wrote the row.
+  const row = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: {
+      id: true,
+      slug: true,
+      bundleKey: true,
+      forgejoCommitSha: true,
+      fileSummary: true,
+      manifestDiffSummary: true,
+    },
+  });
+  const manifestDiff = row?.manifestDiffSummary as ManifestDiffSummary | null | undefined;
+  if (!row || manifestDiff?.kind !== 'update') return null;
+  const fileSummary = row.fileSummary as Partial<FileSummary> | null;
+  const bundle =
+    opts.bundleBuffer ??
+    (row.bundleKey || row.forgejoCommitSha ? await readRequestBundle(row) : null);
+  const files = bundle ? await extractBundleFilesFromBuffer(bundle) : null;
+  const previous = files ? await getPreviousApprovedFiles(row.slug, row.id, dbWrite) : null;
+  return {
+    manifest: manifestDiff,
+    files: fileSummary
+      ? {
+          added: fileSummary.added ?? [],
+          removed: fileSummary.removed ?? [],
+          changed: fileSummary.changed ?? [],
+        }
+      : null,
+    lineDiff: files && previous ? computeBundleLineDiff(files, previous) : null,
+  };
 }
 
 /** Whether a bundle file is binary, by the same rule the line diff elides binaries with. */

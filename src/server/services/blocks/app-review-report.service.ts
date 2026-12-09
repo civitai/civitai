@@ -5,6 +5,7 @@ import {
   agentReviewLaneFor,
   type ConnectCivitaiChecksView,
 } from '~/shared/constants/connect-agent-review.constants';
+import type { ReleaseNotesCheckView } from '~/shared/constants/release-notes-check.constants';
 
 // App Blocks — agentic mod code-review report (P0 read/lookup layer).
 //
@@ -46,11 +47,16 @@ export async function getAgentReport(
     where: reportId ? { publishRequestId, id: reportId } : { publishRequestId },
     orderBy: { startedAt: 'desc' },
   });
+  if (!report) return null;
+  // Both lanes: Civitai's own release-notes check, when one was stored for this report.
+  const { getReleaseNotesCheck } = await import('./app-release-notes.service');
+  const releaseNotesCheck = await getReleaseNotesCheck(dbRead, report.id);
+  const withNotes = releaseNotesCheck ? { ...report, releaseNotesCheck } : report;
   // Connect lane: the "Checked by Civitai" view, from its own server-written table (never from
-  // the runner's sections) with the stale flag. On-site reports are returned exactly as before.
-  if (!report || agentReviewLaneFor(publishRequestId) !== 'connect') return report;
+  // the runner's sections) with the stale flag.
+  if (agentReviewLaneFor(publishRequestId) !== 'connect') return withNotes;
   const { getConnectChecksView } = await import('./connect-agent-review.service');
-  return { ...report, civitaiChecks: await getConnectChecksView(report.id, publishRequestId) };
+  return { ...withNotes, civitaiChecks: await getConnectChecksView(report.id, publishRequestId) };
 }
 
 /** How many runs the report picker lists for one request, newest first. */
@@ -90,6 +96,8 @@ export type AgentReportListItem = {
 /** A report row, plus (connect lane only) what Civitai checked itself. */
 export type AgentReportWithChecks = AppReviewAgentReport & {
   civitaiChecks?: ConnectCivitaiChecksView | null;
+  /** Both lanes: Civitai's release-notes check of this report's version, when one ran. */
+  releaseNotesCheck?: ReleaseNotesCheckView | null;
 };
 
 export type GetPriorAgentReportArgs = {
