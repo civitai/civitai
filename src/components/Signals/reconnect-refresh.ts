@@ -66,9 +66,9 @@ export function refreshAfterReconnect(
     runWhenVisible,
   }: { longDisconnect: boolean; runWhenVisible: (fn: () => void) => void }
 ) {
-  // BASE BEHAVIOUR (red-at-base commit): refreshes immediately whatever the visibility.
-  void runWhenVisible;
-  utils.buzz.getBuzzAccount.invalidate();
-  utils.system.getSiteStatus.invalidate();
+  runWhenVisible(() => {
+    utils.buzz.getBuzzAccount.invalidate();
+    utils.system.getSiteStatus.invalidate();
+  });
   if (longDisconnect) utils.orchestrator.queryGeneratedImages.invalidate();
 }
