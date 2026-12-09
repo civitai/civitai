@@ -493,7 +493,7 @@
                 "stampOrigin": {
                   "type": "string",
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
-                  "description": "A top-level document field the host sets on every write: \"red\" when the writer's token was issued on civitai.red, when the token does not carry its site (an OAuth bearer), or when the client sent \"red\"; else \"com\". The client can only narrow it to \"red\". Declare it together with the collection: it cannot be added, removed or renamed once a version declaring the collection is approved. A schema migration keeps each document's stamp as stored, and may not name the field in an op. Documents in the collection must be objects."
+                  "description": "A top-level document field the host sets on every write: \"red\" when the writer's token was issued on civitai.red or is a hub OAuth bearer, or when the client sent \"red\"; else \"com\" (a signed block token without a domain counts as \"com\"). The client can only narrow it to \"red\". Declare it together with the collection: it cannot be added, removed or renamed once a version declaring the collection is approved. A schema migration keeps each document's stamp as stored, and may not name the field in an op. Documents in the collection must be objects."
                 },
                 "ttlSeconds": {
                   "type": "integer",
