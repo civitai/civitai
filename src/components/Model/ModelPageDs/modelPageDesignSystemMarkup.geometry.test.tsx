@@ -574,7 +574,8 @@ describe('model page design-system markup: the collapsed description', () => {
     await renderPage({ ds, scheme: 'light', viewport: DESKTOP });
     const sidebar = region().querySelector('[class*="sidebarSection"], [class*="sidebarCol"]');
     const sidebarEnd = sidebar?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
-    // "Show More" sits one control height (28px) under the clamped text.
+    // Lands ~4px above the sidebar end; without the hook's 28px control reservation it would sit ~24px below.
+    expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(12);
     expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(40);
   });
 
