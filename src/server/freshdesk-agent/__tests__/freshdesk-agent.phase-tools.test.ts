@@ -37,7 +37,6 @@ const finish = {
   choices: [{ finishReason: 'stop', message: { role: 'assistant', content: 'done' } }],
 };
 
-/** The tool message the loop sent back to the model on its second turn. */
 function toolReplyOnSecondTurn() {
   const messages = send.mock.calls[1][0].messages as { role: string; content: string }[];
   return messages.find((m) => m.role === 'tool')?.content;

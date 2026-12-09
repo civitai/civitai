@@ -434,11 +434,10 @@ function createOpenRouterClient() {
             const name = tc.function.name;
             if (!offeredTools.has(name)) {
               agentLog(`TOOL NOT OFFERED: ${name}`);
-              logToAxiom({
-                name: 'openrouter-agent-loop',
-                type: 'tool-not-offered',
-                payload: { tool: name },
-              });
+              logToAxiom(
+                { name: 'freshdesk-agent', type: 'tool-not-offered', payload: { tool: name } },
+                'webhooks'
+              );
               return {
                 role: 'tool' as const,
                 content: `Error: ${name} is not available in this phase.`,
