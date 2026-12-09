@@ -498,11 +498,26 @@ describe('EdgeVideo — scrolled past in a feed', () => {
 
     const video = document.querySelector('video')!;
     Object.defineProperty(video, 'error', { value: { code: 3 }, configurable: true });
+    Object.defineProperty(video, 'currentTime', { value: 2, configurable: true });
     video.dispatchEvent(new Event('error'));
     await nextFrames();
 
     await vi.waitFor(() => expect(playingNow()).toBe(4));
     expect(previewBudget.ceiling).toBe(4);
+  });
+
+  test('a decode error before the first frame is a bad file, not a device problem', async () => {
+    previewBudget.resetForTest(8);
+    await mountMany(8);
+    await allInView();
+
+    const video = document.querySelector('video')!;
+    Object.defineProperty(video, 'error', { value: { code: 3 }, configurable: true });
+    video.dispatchEvent(new Event('error'));
+    await nextFrames();
+
+    expect(previewBudget.ceiling).toBe(8);
+    expect(playingNow()).toBe(8);
   });
 
   test('a missing file is not a device problem', async () => {
