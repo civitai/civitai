@@ -89,6 +89,9 @@ type DumbProps = {
   onChange: (value: SortOption) => void;
   /** The image feed's Hat Turf sorts, for players: the one picked, or null for none. */
   hat?: { value: HatSort | null; onChange: (value: HatSort) => void };
+  /** The feed has no Hot order (`isFeedWithoutHot`). Read from the filters store by the stateful
+   * filter; a dumb caller (no store in the tree) leaves it unset. */
+  withoutHot?: boolean;
 } & SortFilterComponentProps;
 
 const HAT_GROUP = {
@@ -106,13 +109,11 @@ function DumbSortFilter({
   value,
   onChange,
   hat,
+  withoutHot = false,
   ignoreNsfwLevel,
   options,
   ...props
 }: DumbProps) {
-  const withoutHot = useFiltersContext((state) =>
-    isFeedWithoutHot((state as Record<string, object | undefined>)[type] ?? {})
-  );
   // The menu's own rule can miss a feed the server has no Hot order for; the feed's answer says so.
   const refusedHot = useRefusedHotStore((state) => state.refused) && value === ImageSort.Hot;
   const availability = { ...useSortAvailability(), withoutHot, refusedHot };
@@ -168,6 +169,9 @@ type StatefulProps = SortFilterComponentProps;
 function StatefulSortFilter({ type, ...props }: StatefulProps) {
   const { query, pathname, replace } = useRouter();
   const globalSort = useFiltersContext((state) => state[type].sort);
+  const withoutHot = useFiltersContext((state) =>
+    isFeedWithoutHot((state as Record<string, object | undefined>)[type] ?? {})
+  );
   const querySort = query.sort as typeof globalSort | undefined;
 
   const setFilters = useSetFilters(type);
@@ -180,8 +184,17 @@ function StatefulSortFilter({ type, ...props }: StatefulProps) {
   };
 
   const sort = querySort ? querySort : globalSort;
-  if (type === 'images') return <ImageSortFilter value={sort} onChange={setSort} {...props} />;
-  return <DumbSortFilter type={type} value={sort} onChange={setSort} {...props} />;
+  if (type === 'images')
+    return <ImageSortFilter value={sort} onChange={setSort} withoutHot={withoutHot} {...props} />;
+  return (
+    <DumbSortFilter
+      type={type}
+      value={sort}
+      onChange={setSort}
+      withoutHot={withoutHot}
+      {...props}
+    />
+  );
 }
 
 /** The image feed's sorts, with Hat Turf's for players. A Hat Turf sort, while picked, wins. */
