@@ -182,8 +182,8 @@ describe('post.getResources: the names the model page serves', () => {
     type: 'LORA',
     nsfw: true,
     nsfwLevel: 28,
-    sfwName: null,
-    sfwCoverImageId: null,
+    sfwName: null as string | null,
+    sfwCoverImageId: null as number | null,
     meta: null,
   };
   const read = async (model: typeof mature) => {

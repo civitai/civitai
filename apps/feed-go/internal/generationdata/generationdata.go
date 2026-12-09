@@ -970,9 +970,8 @@ func servedNames(ctx context.Context, q Querier, resources []resource, req Reque
 				removed = truthy(r)
 			}
 		}
-		switch modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
-			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed}, req.Red, showSfwFace) {
-		case modelface.Com:
+		if modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
+			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed}, req.Red, showSfwFace) == modelface.Com {
 			names[float64(id)] = *sfwName
 		}
 	}
