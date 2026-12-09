@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { getLineSlots } from '~/server/events/tree-farm/tuning';
+import { getLineSlots, getLoadInMs } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
 import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
@@ -20,7 +20,6 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
-  TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
@@ -343,7 +342,10 @@ async function freshTreesCollectionId() {
  * effects run after, so a job and a poll can never both publish. A shipped tree whose post is still
  * a draft is repaired by `repairShipped`.
  */
-async function shipTree(treeId: number, { endOfEvent = false } = {}) {
+async function shipTree(
+  treeId: number,
+  { endOfEvent = false, loadInMs }: { endOfEvent?: boolean; loadInMs: number }
+) {
   const shipped = await dbWrite.$transaction(async (tx) => {
     const [tree] = await tx.$queryRaw<
       { id: number; status: string; imageId: number | null; fullAt: Date | null }[]
@@ -353,8 +355,7 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     `;
     if (!tree?.imageId) return null;
     if (tree.status !== 'full' && !(endOfEvent && tree.status === 'line')) return null;
-    if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + TREE_LOAD_IN_MS > Date.now()))
-      return null;
+    if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + loadInMs > Date.now())) return null;
 
     const ornaments = await countOrnaments(tx, tree.imageId);
     if (!endOfEvent && ornaments < TREE_CAPACITY) {
@@ -518,6 +519,7 @@ async function stageTrees(now = new Date()) {
 
 /** Ship what is due and refill the slots. Safe to run from any number of callers at once. */
 export async function shipDueTrees({ endOfEvent = false } = {}) {
+  const loadInMs = await getLoadInMs();
   const due = endOfEvent
     ? await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree" WHERE event = ${EVENT} AND status IN ('line', 'full')
@@ -525,14 +527,12 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
         WHERE event = ${EVENT} AND status = 'full'
-          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(
-            String(TREE_LOAD_IN_MS / 1000)
-          )})
+          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(String(loadInMs / 1000))})
       `;
   let shipped = 0;
   const ids: number[] = [];
   for (const { id } of due) {
-    const result = await shipTree(id, { endOfEvent });
+    const result = await shipTree(id, { endOfEvent, loadInMs });
     if (!result) continue;
     shipped++;
     if (result.published) ids.push(id);
@@ -693,7 +693,7 @@ async function shipOnRead() {
 
 /**
  * The line as the event page polls it. Also ships what is due (fire-and-forget, at most once per
- * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~TREE_LOAD_IN_MS after it
+ * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~its load-in (getLoadInMs) after it
  * fills rather than at the next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
@@ -710,6 +710,7 @@ export async function getLine() {
   const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
     ? await fetchThroughCache(LINE_CACHE_KEY, readLine, LINE_CACHE_OPTIONS)
     : { trees: [], treesShipped: 0 };
+  const loadInMs = await getLoadInMs();
   return {
     capacity: TREE_CAPACITY,
     liveTopic: await liveLineTopic(),
@@ -725,7 +726,7 @@ export async function getLine() {
       postId: t.postId,
       status: t.status,
       ornaments: t.ornaments,
-      shipsAt: shipsAt(t.fullAt),
+      shipsAt: shipsAt(t.fullAt, loadInMs),
       image: {
         id: t.imageId,
         url: t.url,
