@@ -172,6 +172,15 @@ export const getAllModelsInputSchema = getAllModelsSchema.extend({ page: z.never
 export type GetAllModelsInput = z.input<typeof getAllModelsSchema>;
 export type GetAllModelsOutput = z.infer<typeof getAllModelsSchema>;
 
+// The /models landing shelves. `browsingLevel` is required: the shelves are keyed and filtered on it.
+export const modelsLandingShelfSchema = z.object({ browsingLevel: z.number().int().min(1) });
+export type ModelsLandingShelfInput = z.infer<typeof modelsLandingShelfSchema>;
+
+export const recentModelsShelfSchema = modelsLandingShelfSchema.extend({
+  ids: z.array(z.number().int().positive()).max(12),
+});
+export type RecentModelsShelfInput = z.infer<typeof recentModelsShelfSchema>;
+
 /** Query contract for /api/v1/models, which parses it off `req.query` where every value is a string. */
 export const modelsEndpointSchema = getAllModelsSchema
   // Not part of the documented public contract.

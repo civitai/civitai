@@ -9,7 +9,7 @@ import {
   AGENT_REVIEW_SECTIONS,
   type AgentReviewSection,
 } from '~/shared/constants/agent-review-section.constants';
-import { checkCallbackTimestamp } from './review-build-callback';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 
 /**
  * POST /api/internal/blocks/agent-report-callback  (AGENTIC MOD CODE-REVIEW, P1)
@@ -184,7 +184,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   // Replay-freshness (enforce-if-present). The bearer's short TTL is the primary
   // replay bound; this tightens it when the runner stamps a `ts`.
-  const tsCheck = checkCallbackTimestamp(body.ts);
+  const tsCheck = checkCallbackTimestamp(body.ts, { allowMissing: true });
   if (!tsCheck.ok) {
     res.status(401).json({ error: 'Stale or invalid timestamp' });
     return;
@@ -249,14 +249,22 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   res.status(200).json({ ok: true, applied: true });
 
+  const publishRequestId = body.publishRequestId;
+  const onsite = agentReviewLaneFor(publishRequestId) !== 'connect';
+
+  // A request already decided (a moderator re-run after approval) has no later decision to tear
+  // its agent down, so the report landing is the last chance to. Never throws.
+  const { teardownAgentReviewIfDecided } = await import(
+    '~/server/services/blocks/agent-review.service'
+  );
+  await teardownAgentReviewIfDecided(publishRequestId);
+
   // Two checks after the response, so the agent pod is not held open by more model calls. They
   // run side by side and neither can delay, fail or skip the other (each also never throws):
   //   - the release-notes check, both lanes (see the function);
   //   - the IMPERSONATION check (name, branding, listing art), on-site only: it reads an
   //     AppBlockPublishRequest, which a connect listing request is not. It writes into the
   //     report's security audit.
-  const publishRequestId = body.publishRequestId;
-  const onsite = agentReviewLaneFor(publishRequestId) !== 'connect';
   await Promise.allSettled([
     checkReleaseNotesAfterReport(publishRequestId),
     onsite

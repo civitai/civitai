@@ -337,11 +337,18 @@ const finishedLate = (scan: SearchUploadScan, createdAt: number) =>
   scan.state === 'done' &&
   !(scan.completedAt && Date.parse(scan.completedAt) - createdAt <= SEARCH_UPLOAD_SCAN_TIMEOUT_MS);
 
+/** `scan-failed`: the scan ended failed, expired or canceled, so no content verdict ever came. */
 const NO_SOURCE_ALERT_REASONS: ReadonlySet<SearchUploadRefusal> = new Set([
   'minor',
   'blocked',
   'blob-blocked',
+  'scan-failed',
 ]);
+/** The alert reason for a no-source upload's decision, for the status read and the sweep alike. */
+const noSourceAlertReason = (decision: SearchUploadDecision) =>
+  decision.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(decision.reason)
+    ? decision.reason
+    : null;
 /** `scan-incomplete`: by the sweep deadline, decide() kept throwing or the record was gone. */
 type NoSourceAlertReason = SearchUploadRefusal | 'scan-incomplete';
 export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
@@ -438,9 +445,10 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
         EX: secondsLeft(record.createdAt),
         NX: true,
       })) !== null;
-    if (first && record.source.kind === 'none' && NO_SOURCE_ALERT_REASONS.has(decision.reason))
+    const alertReason = noSourceAlertReason(decision);
+    if (first && record.source.kind === 'none' && alertReason)
       void alertNoSourceRefusal({
-        reason: decision.reason,
+        reason: alertReason,
         userId: record.userId,
         workflowId: record.workflowId,
         at: new Date().toISOString(),
@@ -477,9 +485,7 @@ async function lateContent(
     timedOut: false,
   });
   if (verdict.verdict === 'pending') return undefined;
-  return verdict.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(verdict.reason)
-    ? verdict.reason
-    : null;
+  return noSourceAlertReason(verdict);
 }
 
 const SWEEP_KEY = REDIS_SYS_KEYS.SYSTEM.SEARCH_UPLOAD_NO_SOURCE_SWEEP;

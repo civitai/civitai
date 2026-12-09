@@ -18,7 +18,7 @@ import { trpc } from '~/utils/trpc';
  * The agentic review as the review page's Overview leads with it. 🔴 NO VERDICT: the agent emits
  * findings, not a judgement, so this never says "pass" — see `agent-review-findings`.
  *
- * 🔴 MOUNTED ONLY THROUGH `ReviewAgentSection variant="summary"`, which owns the gate (pending,
+ * 🔴 MOUNTED ONLY THROUGH `ReviewAgentSection variant="summary"`, which owns the gate (pending or approved,
  * on-site, the mod-only agentic flag). It reads the SAME `blocks.getAgentReview` query as the
  * full panel, so the two share one cache entry and never disagree about the report.
  *

@@ -382,7 +382,6 @@ import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
-import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import type {
   GetAssociatedResourcesInput,
@@ -1658,11 +1657,7 @@ export const getModelsRaw = async ({
       models
         .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
           const face = servedFaceOf(served, rawModel.id);
-          const text = servedModelText(
-            { ...rawModel, sfwName, sfwDescription },
-            face,
-            getDisplayName(rawModel.type)
-          );
+          const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
           const model = {
             ...rawModel,
             name: text.name,
@@ -6789,7 +6784,7 @@ function associatedModelItem<T extends AssociatedModelVisibility & ModelFaceRow>
     meta,
     ...item
   } = model;
-  const { name } = servedModelText(model, face, getDisplayName(model.type));
+  const { name } = servedModelText(model, face);
   return { id, item: { ...item, name }, resourceType: 'model' as const };
 }
 

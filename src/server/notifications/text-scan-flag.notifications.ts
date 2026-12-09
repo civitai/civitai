@@ -1,6 +1,6 @@
 import { NotificationCategory } from '~/server/common/enums';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
-import { slugit } from '~/utils/string-helpers';
+import { modelSlugPath } from '~/utils/string-helpers';
 
 const depicting: Record<string, string> = { poi: 'a real person', minor: 'a minor' };
 
@@ -12,7 +12,7 @@ export const textScanFlagNotifications = createNotificationProcessor({
       message: `Your model ${details.modelName} has been marked as depicting ${
         depicting[details.label] ?? 'restricted content'
       } and restricted to SFW generation. If you believe this is a mistake, you can request a review on the model page.`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}`,
+      url: modelSlugPath(details),
     }),
   },
   'bounty-text-scan-flagged': {

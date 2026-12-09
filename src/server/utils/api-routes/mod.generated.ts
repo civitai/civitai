@@ -87,6 +87,14 @@ export const routes: ApiRoutes = {
   'knights/shop/cosmetics': () => import('~/server/api-routes/mod/knights/shop/cosmetics'),
   'knights/shop/membership': () => import('~/server/api-routes/mod/knights/shop/membership'),
   'label-store/predictions': () => import('~/server/api-routes/mod/label-store/predictions'),
+  'landing-spotlight/create': () => import('~/server/api-routes/mod/landing-spotlight/create'),
+  'landing-spotlight/delete': () => import('~/server/api-routes/mod/landing-spotlight/delete'),
+  'landing-spotlight/disable': () => import('~/server/api-routes/mod/landing-spotlight/disable'),
+  'landing-spotlight/enable': () => import('~/server/api-routes/mod/landing-spotlight/enable'),
+  'landing-spotlight/list': () => import('~/server/api-routes/mod/landing-spotlight/list'),
+  'landing-spotlight/reorder': () => import('~/server/api-routes/mod/landing-spotlight/reorder'),
+  'landing-spotlight/resolve': () => import('~/server/api-routes/mod/landing-spotlight/resolve'),
+  'landing-spotlight/update': () => import('~/server/api-routes/mod/landing-spotlight/update'),
   'membership-gift/comp': () => import('~/server/api-routes/mod/membership-gift/comp'),
   'membership-gift/comp-revoke': () =>
     import('~/server/api-routes/mod/membership-gift/comp-revoke'),
@@ -136,7 +144,6 @@ export const routes: ApiRoutes = {
   'remove-images': () => import('~/server/api-routes/mod/remove-images'),
   'remove-placement': () => import('~/server/api-routes/mod/remove-placement'),
   'reprocess-buzz-purchases': () => import('~/server/api-routes/mod/reprocess-buzz-purchases'),
-  'reprocess-order': () => import('~/server/api-routes/mod/reprocess-order'),
   'reprocess-scan': () => import('~/server/api-routes/mod/reprocess-scan'),
   'requeue-training-data-scans': () =>
     import('~/server/api-routes/mod/requeue-training-data-scans'),

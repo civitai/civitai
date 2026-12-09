@@ -165,6 +165,7 @@ import {
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
   manifestDeclaresReadHook,
+  stampOriginField,
   type DeclaredStorageCollection,
 } from '~/shared/constants/block-storage.constants';
 
@@ -1389,10 +1390,15 @@ async function run(
       const created = route.op === 'create' ? parseBody(createBody, body) : null;
       const putIn = route.op === 'put' ? parseBody(putBody, body) : null;
       const deleteVersion = route.op === 'delete' ? deleteIfVersion(req) : undefined;
+      // Stamped before the schema check and the hook, so both see the body the row will hold.
+      // Idempotent: `write` re-stamps what it sends on.
+      const stamp = (data: Record<string, unknown>) =>
+        stampOriginField(coll.config.stampOrigin, ctx.writerOrigin, data);
+      const sent = created?.data ?? putIn?.data;
       // Every write that sets `data` (create and put are the only two), before the trust lookup,
       // the write budget and the moderation scan — the manifest schema documents a refusal as
       // spending no write budget and no scan.
-      const newData = created?.data ?? putIn?.data;
+      const newData = sent && stamp(sent);
       // The collection's schema first: the store checks it again itself (any caller), but here a
       // refusal also spends no ownership lookup. A put replaces the whole body, so `newData` IS
       // the resulting document.
@@ -1420,10 +1426,11 @@ async function run(
       const write = async (user: SessionUser | null, landed: () => void): Promise<Reply> => {
         const grant = await decide();
         if (created) {
+          const data = stamp(created.data);
           const afterCommit = user
-            ? await moderate(access, user, 'append', '', { data: created.data })
+            ? await moderate(access, user, 'append', '', { data })
             : nothingAfterCommit;
-          const doc = await store.create(ctx, await withSchemaMajor(access, coll), created.data, {
+          const doc = await store.create(ctx, await withSchemaMajor(access, coll), data, {
             key: grant?.key,
             hookPass: grant?.pass,
           });
@@ -1432,7 +1439,8 @@ async function run(
           return ok(await written(doc), 201);
         }
         if (putIn && route.op === 'put') {
-          const { data, ifVersion } = putIn;
+          const data = stamp(putIn.data);
+          const { ifVersion } = putIn;
           // A viewer-keyed document's key is a digest, not client text: only its parent is scanned.
           const scannedKey = keyed ? keyed.parent ?? undefined : route.key;
           const afterCommit = user

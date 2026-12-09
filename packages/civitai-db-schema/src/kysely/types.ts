@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -422,6 +423,11 @@ export type AppBlockPublishRequest = {
   reviewed_at: Timestamp | null;
   rejection_reason: string | null;
   approval_notes: string | null;
+  /**
+   * Moderator-only: why the version was approved while its newest agentic review had not
+   * completed. Never shown to the developer (`approvalNotes` is).
+   */
+  agent_review_override_reason: string | null;
   forgejo_commit_sha: string | null;
   source_commit: string | null;
   source_dirty: boolean | null;
@@ -3055,6 +3061,19 @@ export type CrucibleEntry = {
   referenceCheckedAt: Timestamp | null;
   referenceDetail: unknown | null;
 };
+export type CrucibleEntryRemoval = {
+  id: Generated<number>;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: Generated<boolean>;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: Generated<number>;
+  createdAt: Generated<Timestamp>;
+};
 export type CrucibleReport = {
   crucibleId: number;
   reportId: number;
@@ -4325,6 +4344,30 @@ export type KnightsYesNoReference = {
   prompt: string | null;
   active: Generated<boolean>;
   createdBy: number;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
@@ -7553,6 +7596,7 @@ export type DB = {
   Crucible: Crucible;
   CrucibleEngagement: CrucibleEngagement;
   CrucibleEntry: CrucibleEntry;
+  CrucibleEntryRemoval: CrucibleEntryRemoval;
   CrucibleReport: CrucibleReport;
   CryptoDeposit: CryptoDeposit;
   CryptoTransaction: CryptoTransaction;
@@ -7649,6 +7693,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;

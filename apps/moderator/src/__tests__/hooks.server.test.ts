@@ -47,6 +47,7 @@ const { loadPageAccessGrants, guardCheck, logToAxiom, logAxiomError } = vi.hoist
 
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/axiom', () => ({
   logToAxiom,
   logAxiomError,

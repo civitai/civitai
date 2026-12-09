@@ -91,6 +91,7 @@ const withPrefs = (override: Extra) =>
 describe('manifest storage — accepted declarations', () => {
   it.each<[string, unknown]>([
     ['private prefs', manifest({ collections: { prefs: PREFS } }, [STORAGE])],
+    ['a host-stamped origin field', withRequests({ stampOrigin: 'origin' })],
     [
       'private prefs + ledger with an index',
       manifest({ collections: { prefs: PREFS, ledger: LEDGER } }, [STORAGE]),
@@ -197,6 +198,40 @@ describe('manifest storage — shape rules', () => {
       'showAuthor on a private collection',
       withPrefs({ showAuthor: true }),
       'storage.collections.prefs.showAuthor applies only to shared collections',
+    ],
+    [
+      'a stampOrigin that is not a field name',
+      withRequests({ stampOrigin: 'data.origin' }),
+      'storage.collections.requests.stampOrigin must be a field name (letters, digits, _; at most 64)',
+    ],
+    [
+      'a migration op on the stampOrigin field',
+      withRequests({ stampOrigin: 'origin', migrations: [{ op: 'remove', path: '/origin' }] }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename onto the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/site', to: '/origin' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename away from the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/origin', to: '/site' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a migration op inside the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'default', path: '/origin/x', value: 1 }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
     ],
     [
       'dailyWritesPerAuthor on a private collection',

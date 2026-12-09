@@ -463,10 +463,16 @@ export async function getImageIdsVisibleToViewer({
   ids,
   userId,
   isModerator,
+  ownerKeepsBlockedRow = true,
 }: {
   ids: number[];
   userId?: number;
   isModerator?: boolean;
+  /**
+   * `imageVisibilityConditions`' option. False for a read that returns the image's url: the owner
+   * then keeps only what `ownerMediaSql` allows, as in a media list.
+   */
+  ownerKeepsBlockedRow?: boolean;
 }): Promise<Set<number>> {
   const wanted = [...new Set(ids)];
   if (wanted.length === 0) return new Set();
@@ -479,7 +485,8 @@ export async function getImageIdsVisibleToViewer({
       WHERE ${Prisma.join(
         [
           Prisma.sql`i.id IN (${Prisma.join(idList)})`,
-          ...imageVisibilityConditions({ userId, isModerator, ownerKeepsBlockedRow: true }),
+          ...imageVisibilityConditions({ userId, isModerator, ownerKeepsBlockedRow }),
+          ...(ownerKeepsBlockedRow || isModerator ? [] : [ownerMediaSql(userId)]),
         ],
         ' AND '
       )}

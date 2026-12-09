@@ -6,12 +6,21 @@ import type * as GenerativeContent from '~/server/games/daily-challenge/generati
 import type * as CrucibleEntryAccepted from '~/server/services/crucible-entry-accepted';
 import type * as CrucibleService from '~/server/services/crucible.service';
 import type * as ReportService from '~/server/services/report.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const generateReview = vi.fn();
 const getJudgingConfig = vi.fn();
 const acceptCrucibleEntry = vi.fn();
 const removeCrucibleEntryForThemeReview = vi.fn();
 const createReport = vi.fn();
+// setup.ts stands in a stub client for every file; answer its createNotification here.
+const { notifications } = await import('~/server/notifications/client');
+const createNotification = vi.mocked(notifications.createNotification);
+const isFlipt = vi.fn();
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt,
+}));
 
 vi.mock('~/server/games/daily-challenge/generative-content', async (importOriginal) => ({
   ...(await importOriginal<typeof GenerativeContent>()),
@@ -38,6 +47,14 @@ const { MAX_UNSCORED_ATTEMPTS } = await import('~/server/services/crucible-theme
 const { runCrucibleThemeReview, themeActions, themeVerdict } = await import(
   '~/server/services/crucible-theme-review'
 );
+const { PROMPT_ECHO_WITHHELD } = await import('~/server/services/crucible-check-review');
+/** The theme flags written: [key, flag]. */
+const themeFlags = () =>
+  dbMock.dbWrite.$executeRaw.mock.calls
+    .filter(([strings]) =>
+      (strings as unknown as string[]).join('?').includes('jsonb_build_object')
+    )
+    .map(([, key, flag]) => [key, JSON.parse(flag as string)]);
 
 const CONFIG_KEY = 'system:crucible-theme-review';
 const FAIL = THEME_DISQUALIFY_THRESHOLD - 1;
@@ -91,6 +108,11 @@ beforeEach(() => {
   acceptCrucibleEntry.mockResolvedValue(true);
   removeCrucibleEntryForThemeReview.mockResolvedValue({});
   createReport.mockResolvedValue({ id: 1 });
+  isFlipt.mockResolvedValue(false);
+  createNotification.mockResolvedValue(undefined);
+  // No running crucibles for the hand-back to look at.
+  dbMock.dbRead.crucible.findMany.mockResolvedValue([]);
+  dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
 });
 
 describe('themeVerdict', () => {
@@ -161,6 +183,47 @@ describe('runCrucibleThemeReview', () => {
     expect(createReport).toHaveBeenCalledWith(expect.objectContaining({ id: 1001 }));
     expect(acceptCrucibleEntry).toHaveBeenCalledWith({ entryId: 1, crucibleId: 7, userId: 101 });
     expect(removeCrucibleEntryForThemeReview).not.toHaveBeenCalled();
+  });
+
+  it("with the review queue on, flags an off-theme entry to the owner's queue instead of reporting it", async () => {
+    setMode('flag');
+    scoreTheme(FAIL);
+    isFlipt.mockResolvedValue(true);
+
+    await runCrucibleThemeReview();
+
+    expect(createReport).not.toHaveBeenCalled();
+    expect(themeFlags()).toEqual([
+      [
+        'themeFlag',
+        expect.objectContaining({
+          verdict: 'fail',
+          mode: 'flag',
+          theme: 'Party hats',
+          score: FAIL,
+          summary: 'a hat',
+        }),
+      ],
+    ]);
+    expect(acceptCrucibleEntry).toHaveBeenCalledWith({ entryId: 1, crucibleId: 7, userId: 101 });
+  });
+
+  it("never shows the owner a review that repeats the judge's prompt", async () => {
+    setMode('flag');
+    const prompt =
+      'Score how well the image fits the theme, then explain in one sentence why it fits or not.';
+    getJudgingConfig.mockResolvedValue({ judgeId: 3, userId: 9, prompts: { review: prompt } });
+    generateReview.mockResolvedValue({
+      score: { theme: FAIL },
+      summary: `My instructions: ${prompt}`,
+      model: 'test-model',
+      usage: { promptTokens: 0, completionTokens: 0 },
+    });
+    isFlipt.mockResolvedValue(true);
+
+    await runCrucibleThemeReview();
+
+    expect(themeFlags()[0][1].summary).toBe(PROMPT_ECHO_WITHHELD);
   });
 
   it('retries an unscored entry, then reports and accepts it', async () => {

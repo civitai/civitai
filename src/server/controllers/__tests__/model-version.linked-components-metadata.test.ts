@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/env.mock';
@@ -187,7 +188,7 @@ describe('getModelVersionHandler linked component names', () => {
     expect(version.linkedComponents).toEqual([
       expect.objectContaining({
         modelId: 900,
-        modelName: 'VAE on Civitai',
+        modelName: NEUTRAL_MODEL_NAME,
         versionName: 'V1',
         fileName: 'VAE.safetensors',
       }),

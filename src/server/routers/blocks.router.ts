@@ -3600,9 +3600,9 @@ export const blocksRouter = router({
 
   /**
    * AGENTIC MOD CODE-REVIEW (App Blocks P1) — dispatch an ephemeral, sandboxed
-   * review agent for a PENDING publish request. Provisions the agent pod (pulls
+   * review agent for a pending or approved on-site publish request. Provisions the agent pod (pulls
    * the reviewed bundle, produces a structured report, posts it back), torn down
-   * on the approve/reject decision.
+   * on the approve/reject decision, or when the report lands if the request was already decided.
    *
    * GATING: moderatorProcedure, NOT appDeveloperProcedure. The agent analyses an
    * ADVERSARIAL bundle and produces mod decision-support; letting authors trigger
@@ -3655,7 +3655,7 @@ export const blocksRouter = router({
 
   /**
    * AGENTIC MOD CODE-REVIEW (App Blocks P2) — READ path. Returns the latest agent
-   * report row for a PENDING publish request (or null). This is the poll + render
+   * report row for a publish request (or null). This is the poll + render
    * source for the `AgentReviewPanel` in the on-site review modal.
    *
    * Gated IDENTICALLY to startAgentReview (moderatorProcedure + the isModerator
@@ -3805,6 +3805,12 @@ export const blocksRouter = router({
       if (!ctx.user?.isModerator) {
         throw throwAuthorizationError('Approving publish requests is restricted to civitai team');
       }
+      const { isAgentReviewLaneEnabled } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      const agentReviewRequired = await isAgentReviewLaneEnabled(input.publishRequestId, {
+        user: ctx.user,
+      });
       try {
         return await approveRequest({
           publishRequestId: input.publishRequestId,
@@ -3813,6 +3819,8 @@ export const blocksRouter = router({
           mediaSplit: input.mediaSplit,
           holdOverrideReason: input.holdOverrideReason,
           holdOverrideIds: input.holdOverrideIds,
+          agentReviewRequired,
+          agentReviewOverrideReason: input.agentReviewOverrideReason,
         });
       } catch (err) {
         throw new TRPCError({
@@ -6247,9 +6255,9 @@ export const blocksRouter = router({
         }
       );
       // G6 — mirror an observed TERMINAL status into the durable read-model.
-      // The orchestrator completion callback (`workflow-completed.ts`) is not
-      // wired to fire, so `block_workflows` rows otherwise stay `pending`
-      // forever. Page apps already poll this proc to terminal, so the queue that
+      // There is no orchestrator completion callback, so without an observed
+      // terminal status `block_workflows` rows can stay `pending`. Page apps
+      // already poll this proc to terminal, so the queue that
       // `listMyWorkflows` rebuilds on reload converges as a side effect of the
       // poll. Fires ~once (only on a terminal status, not on 2s intermediate
       // polls), page-shape-agnostic (keyed on workflowId), and BEST-EFFORT: a

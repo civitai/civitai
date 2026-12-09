@@ -30,12 +30,13 @@ import {
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { canViewModel3d } from '~/server/services/model3d.visibility';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
-import { resolveFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
 import {
   model3dListedToOthersWhere,
   model3dReachableByIdWhere,
@@ -262,12 +263,29 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
-/** Whether a 3D model may be served by id to someone other than its owner or a moderator. */
-const isModel3DReachableById = async (id: number) =>
-  !!(await dbRead.model3D.findFirst({
-    where: { id, ...model3dReachableByIdWhere },
-    select: { id: true },
-  }));
+/** Whether reads keyed by a 3D model's id answer this viewer. */
+export const canServeModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean }
+) => {
+  if (isModerator) return true;
+  const row = await dbRead.model3D.findFirst({
+    where: {
+      id,
+      OR: [
+        ...(userId ? [{ userId }] : []),
+        {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          nsfwLevel: { not: NsfwLevel.Blocked },
+          ...model3dReachableByIdWhere,
+        },
+      ],
+    },
+    select: { userId: true, poi: true },
+  });
+  return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
+};
 
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
@@ -290,19 +308,8 @@ export const getModel3DById = async ({
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${id}`);
 
-    // Visibility rules:
-    // - Mods see everything.
-    // - Owner sees their own (any status).
-    // - Public sees Published and not-Deleted.
-    const isOwner = !!user && model3d.userId === user.id;
-    if (!isModerator && !isOwner) {
-      if (model3d.status !== Model3DStatus.Published) {
-        throw throwNotFoundError(`No 3D model with id ${id}`);
-      }
-      if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${id}`);
-      if (!(await isModel3DReachableById(id)))
-        throw throwNotFoundError(`No 3D model with id ${id}`);
-    }
+    if (!(await canServeModel3DById(id, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${id}`);
 
     // The signed-in user's own recommend (thumbs-up), so the detail page can
     // render the gold thumbs-up toggle in its correct state.
@@ -618,7 +625,7 @@ export const getModel3DsInfinite = async ({
     const isOwner =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeDrafts = isModerator || isOwner;
     const requestedStatuses = statuses?.length ? statuses : status ? [status] : undefined;
 
@@ -644,18 +651,25 @@ export const getModel3DsInfinite = async ({
     if (username) AND.push({ user: { username } });
 
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
-    const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
+    const feed: Parameters<typeof enforceBlockedBrowsingTags>[0] = {
       browsingLevel,
       userId,
       username,
-      viewer: { id: user?.id, username: user?.username, isModerator },
+      tags: tagIds,
+    };
+    const { emptyResult } = await enforceBlockedBrowsingTags(feed, {
+      id: user?.id,
+      username: user?.username,
+      isModerator,
     });
+    if (emptyResult) return { items: [], nextCursor: undefined };
+    const { disablePoi, disableMinor, excludedTagIds = [], tags: allowedTagIds } = feed;
     if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
     if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
     if (disableMinor)
       AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
-    if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
+    if (allowedTagIds?.length) AND.push({ tags: { some: { tagId: { in: allowedTagIds } } } });
 
     if (collectionId) {
       const permissions = await getUserCollectionPermissionsById({
@@ -705,7 +719,7 @@ export const getModel3DsInfinite = async ({
     const isOwnerScoped =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeUnrated = isModerator || isOwnerScoped;
 
     if (unrated && canSeeUnrated) {
@@ -1384,8 +1398,6 @@ export const getModel3DFiles = async ({
     select: {
       id: true,
       userId: true,
-      status: true,
-      deletedAt: true,
       files: {
         select: model3dFileSelect,
         orderBy: [
@@ -1397,15 +1409,8 @@ export const getModel3DFiles = async ({
   });
   if (!model3d) throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
-  const isOwner = !!user && model3d.userId === user.id;
-  if (!isModerator && !isOwner) {
-    if (model3d.status !== Model3DStatus.Published) {
-      throw throwNotFoundError(`No 3D model with id ${input.id}`);
-    }
-    if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${input.id}`);
-    if (!(await isModel3DReachableById(input.id)))
-      throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  }
+  if (!(await canServeModel3DById(input.id, { userId: user?.id, isModerator })))
+    throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
   // Sign each file URL. Two URL shapes can land in Model3DFile.url:
   //   - **Full URL** (e.g. https://civitai-media-uploads.s3.../key.glb) — this
@@ -1472,8 +1477,6 @@ export const getModel3DByPostId = async ({
           id: true,
           name: true,
           userId: true,
-          status: true,
-          deletedAt: true,
           thumbnailImage: {
             select: {
               id: true,
@@ -1492,18 +1495,7 @@ export const getModel3DByPostId = async ({
   const model3d = post?.model3d;
   if (!model3d) return null;
 
-  if (
-    !canViewModel3d({
-      status: model3d.status,
-      deletedAt: model3d.deletedAt,
-      ownerId: model3d.userId,
-      userId,
-      isModerator,
-    })
-  )
-    return null;
-  const isOwner = !!userId && model3d.userId === userId;
-  if (!isModerator && !isOwner && !(await isModel3DReachableById(model3d.id))) return null;
+  if (!(await canServeModel3DById(model3d.id, { userId, isModerator }))) return null;
 
   const { thumbnailImage: thumbnail } = withServableImage(
     model3d,
@@ -1596,12 +1588,21 @@ export const getVisibleModel3DIds = async ({
 // existing `useApplyHiddenPreferences` consumer doesn't need a separate
 // shape for model3d.
 // ---------------------------------------------------------------------------
-export const getModel3DGallerySettings = async ({ id }: { id: number }) => {
+export const getModel3DGallerySettings = async ({
+  id,
+  user,
+  asModerator = false,
+}: {
+  id: number;
+  user?: SessionUser | null;
+  asModerator?: boolean;
+}) => {
   const row = await dbRead.model3D.findUnique({
     where: { id },
     select: { id: true, userId: true, gallerySettings: true },
   });
   if (!row) return null;
+  if (!(await canServeModel3DById(id, { userId: user?.id, isModerator: asModerator }))) return null;
   const settings = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
   const { tags, users, images } = settings;
   const [hiddenTags, hiddenUsers, creatorHiddenUserIds] = await Promise.all([
@@ -1800,6 +1801,8 @@ export const getModel3DRelatedPosts = async ({
       select: { id: true, userId: true },
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${model3dId}`);
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
 
     const viewerId = user?.id;
 
@@ -1899,10 +1902,18 @@ export const getModel3DRelatedPosts = async ({
 
 export const getModel3DReviewSummary = async ({
   input,
+  user,
+  asModerator = false,
 }: {
   input: GetModel3DReviewSummaryInput;
+  user?: SessionUser | null;
+  asModerator?: boolean;
 }) => {
   try {
+    if (
+      !(await canServeModel3DById(input.model3dId, { userId: user?.id, isModerator: asModerator }))
+    )
+      throw throwNotFoundError(`No 3D model with id ${input.model3dId}`);
     // Pure thumbs system: clients compute % from `recommendedCount /
     // ratingCount`. The legacy `rating` 1-5 column was dropped in
     // migration `20260605120000_model3d_drop_legacy_rating`.

@@ -153,6 +153,10 @@ import {
   AppDeveloperTermsNotAcceptedError,
 } from '~/shared/constants/app-developer-terms.constants';
 import { FORGEJO_REVIEW_ORG } from '~/server/services/blocks/forgejo-orgs';
+import {
+  buildCallbackUrl,
+  gitPushWebhookUrl,
+} from '~/server/services/blocks/internal-callback-url';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import type { ReviewStorageCleanupOutcome } from '~/server/metrics/app-block-runtime.metrics';
 import type { ApproveClaim } from '~/server/services/blocks/publish-request-holds.service';
@@ -3683,6 +3687,7 @@ async function agentReviewSummariesForRequests(
   if (ids.length === 0) return out;
   try {
     const { dbRead } = await import('~/server/db/client');
+    const { agentReportSectionsOkSql } = await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
         r.publish_request_id AS "publishRequestId",
@@ -3708,13 +3713,7 @@ async function agentReviewSummariesForRequests(
            ) AS sv
           WHERE jsonb_typeof(sv) = 'object'
             AND lower(sv->>'justificationAccurate') = 'no') AS "inaccurate",
-        -- Every analysis produced a result: an object slot with no non-null error key.
-        (jsonb_typeof(r.code_review) = 'object'
-          AND jsonb_typeof(r.security_audit) = 'object'
-          AND jsonb_typeof(r.scope_verdicts) = 'object'
-          AND coalesce(jsonb_typeof(r.code_review->'error'), 'null') = 'null'
-          AND coalesce(jsonb_typeof(r.security_audit->'error'), 'null') = 'null'
-          AND coalesce(jsonb_typeof(r.scope_verdicts->'error'), 'null') = 'null') AS "sectionsOk",
+        ${agentReportSectionsOkSql} AS "sectionsOk",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
               THEN r.security_audit->'impersonationCheck'->>'status' END) AS "impersonationCheck",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
@@ -4177,6 +4176,14 @@ export type ApproveRequestParams = {
   holdOverrideReason?: string | null;
   /** The open holds the moderator was shown; an open hold not in this list refuses. */
   holdOverrideIds?: number[] | null;
+  /**
+   * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
+   * the request's newest agent review complete, or {@link agentReviewOverrideReason} when it failed
+   * or none exists. A review still running refuses, reason or not. The caller reads the lane flag
+   * with the session user, which this service does not have.
+   */
+  agentReviewRequired?: boolean;
+  agentReviewOverrideReason?: string | null;
 };
 
 export type ApproveRequestResult = {
@@ -4341,6 +4348,14 @@ async function approveRequestUnderClaim(
       'webhooks'
     );
   }
+  // Refuses early; the reason recorded is the one claimApprove's read under the app lock returns.
+  if (params.agentReviewRequired)
+    await (
+      await import('./publish-request-holds.service')
+    ).checkAgentReviewBeforeApprove(dbWrite, {
+      publishRequestId: request.id,
+      overrideReason: params.agentReviewOverrideReason,
+    });
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
   const hadReviewPreview =
@@ -4661,13 +4676,17 @@ async function approveRequestUnderClaim(
 
   // From here on this approve writes and calls Forgejo, so a hold placed now could not stop it:
   // the claim makes placing one refuse until the approve ends.
-  held.claim = await dbWrite.$transaction((tx) =>
+  const claim = await dbWrite.$transaction((tx) =>
     claimApprove(tx, {
       ...holdDecision,
       publishRequestId: request.id,
       actorUserId: params.reviewerUserId,
+      agentReview: params.agentReviewRequired
+        ? { overrideReason: params.agentReviewOverrideReason }
+        : undefined,
     })
   );
+  held.claim = claim;
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
   // any schema-migration run is written (so a refused approve reserves no migration run):
@@ -4783,13 +4802,9 @@ async function approveRequestUnderClaim(
       template: 'starter',
     });
     repoUrl = repo.html_url;
-    const callbackUrl = `${(process.env.NEXTAUTH_URL ?? '').replace(
-      /\/$/,
-      ''
-    )}/api/internal/blocks/git-push`;
     await ensurePushWebhook({
       slug: request.slug,
-      callbackUrl,
+      callbackUrl: gitPushWebhookUrl(),
       secret: env.FORGEJO_WEBHOOK_SECRET,
     });
 
@@ -5733,6 +5748,7 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
+      agentReviewOverrideReason: claim.agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,
       forgejoCommitSha,
@@ -5899,10 +5915,7 @@ async function approveRequestUnderClaim(
   // re-delivery cannot double-build.
   const { triggerBuild } = await import('./apps-pipeline.service');
   const { setCommitStatus } = await import('./forgejo.service');
-  const callbackUrl = `${(process.env.NEXTAUTH_URL ?? '').replace(
-    /\/$/,
-    ''
-  )}/api/internal/blocks/build-callback`;
+  const callbackUrl = buildCallbackUrl('build-callback');
   let buildRun: { name: string } | undefined;
   try {
     await setCommitStatus({
@@ -6400,10 +6413,7 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
   // (8) Fire it — the same step (7) `approveRequest` runs, nothing else.
   const { triggerBuild } = await import('./apps-pipeline.service');
   const { setCommitStatus } = await import('./forgejo.service');
-  const callbackUrl = `${(process.env.NEXTAUTH_URL ?? '').replace(
-    /\/$/,
-    ''
-  )}/api/internal/blocks/build-callback`;
+  const callbackUrl = buildCallbackUrl('build-callback');
 
   await setCommitStatus({
     slug: request.slug,
@@ -7111,10 +7121,7 @@ export async function startClaimedReviewBuild(
   const host = reviewHost(sha, env.APPS_DOMAIN);
   const url = `https://${host}/${request.slug}`;
 
-  const callbackUrl = `${(process.env.NEXTAUTH_URL ?? '').replace(
-    /\/$/,
-    ''
-  )}/api/internal/blocks/review-build-callback`;
+  const callbackUrl = buildCallbackUrl('review-build-callback');
 
   // Stamp the sha/host/url BEFORE the trigger so the UI sees them immediately even if the
   // trigger response is slow; a trigger failure flips it to failed below.

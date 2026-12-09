@@ -19,10 +19,26 @@ const {
   mockVerify,
   mockUpdateMany,
   mockFindFirst,
-  mockTs,
   mockImpersonation,
+  mockRequestFindUnique,
+  mockReportFindFirst,
   mockReleaseNotes,
 } = vi.hoisted(() => ({
+  // The on-site request's status, read after the report lands.
+  mockRequestFindUnique: vi.fn(
+    async (_args: unknown) =>
+      ({ status: 'pending' } as {
+        status: string;
+      } | null)
+  ),
+  // Every report lookup but the release-notes one: the handler's newer-run check (where status
+  // 'running') and the teardown's "did a review run" read. Tests steer it by `where.status`.
+  mockReportFindFirst: vi.fn(
+    async (_args: unknown) =>
+      ({ id: 'arar_TEST' } as {
+        id: string;
+      } | null)
+  ),
   // Connect lane: the running row's seeded sections, read before the update.
   mockFindFirst: vi.fn(async (_args: unknown) => null as Record<string, unknown> | null),
   mockImpersonation: vi.fn(async (_id: string) => 'checked'),
@@ -39,14 +55,6 @@ const {
     publishRequestId: 'x',
   })),
   mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
-  // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
-  mockTs: vi.fn((ts: unknown) => {
-    if (ts === undefined || ts === null) return { ok: true };
-    if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
-    return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
-      ? { ok: false, reason: 'skew' }
-      : { ok: true };
-  }),
 }));
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
@@ -56,18 +64,20 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
 vi.mock('~/server/services/blocks/review-session', () => ({
   verifyAgentCallbackToken: mockVerify,
 }));
-vi.mock('~/pages/api/internal/blocks/review-build-callback', () => ({
-  checkCallbackTimestamp: mockTs,
-}));
 vi.mock('~/server/services/blocks/app-impersonation-check.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImpersonationCheckService>()),
   runImpersonationCheckForRequest: mockImpersonation,
 }));
 vi.mock('~/server/db/client', () => ({
+  dbRead: {
+    appBlockPublishRequest: { findUnique: mockRequestFindUnique },
+  },
   dbWrite: {
     appReviewAgentReport: {
       updateMany: mockUpdateMany,
-      findFirst: mockReleaseNotes.reportFindFirst,
+      // The release-notes check orders by start (the newest report); the teardown's lookups do not.
+      findFirst: (a: { orderBy?: unknown }) =>
+        a?.orderBy ? mockReleaseNotes.reportFindFirst(a) : mockReportFindFirst(a),
     },
     // A version WITH a diff (the check is skipped without one): an on-site update, and a
     // listing revision whose name changed.
@@ -81,8 +91,11 @@ vi.mock('~/server/db/client', () => ({
           ? { name: 'Photo Sync 2', revisionOfId: 'apl_parent_cb' }
           : { name: 'Photo Sync', revisionOfId: null },
     },
+    // The teardown reads `status` (steered by mockRequestFindUnique); the release-notes check
+    // reads the rest.
     appBlockPublishRequest: {
-      findUnique: async () => ({
+      findUnique: async (a: unknown) => ({
+        ...(await mockRequestFindUnique(a)),
         id: 'pubreq_cb_diff',
         slug: 'cb-app',
         bundleKey: '',
@@ -105,6 +118,7 @@ import handler, {
   persistedStatusFor,
 } from '~/pages/api/internal/blocks/agent-report-callback';
 import { AGENT_REVIEW_SECTIONS } from '~/shared/constants/agent-review-section.constants';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const PUBREQ = 'pubreq_0123456789ABCDEFGHJKMNPQRS';
 
@@ -115,7 +129,9 @@ function makeReqRes(body: string, opts: { method?: string; auth?: string } = {})
   const res = {
     statusCode: 0,
     body: undefined as unknown,
-    setHeader() {},
+    setHeader() {
+      /* the handler sets headers the tests do not read */
+    },
     status(code: number) {
       this.statusCode = code;
       return this;
@@ -150,6 +166,8 @@ beforeEach(() => {
   mockFlag.enabled = true;
   mockVerify.mockReturnValue({ ok: true, publishRequestId: PUBREQ });
   mockUpdateMany.mockResolvedValue({ count: 1 });
+  mockRequestFindUnique.mockResolvedValue({ status: 'pending' });
+  mockReportFindFirst.mockResolvedValue({ id: 'arar_TEST' });
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -418,6 +436,92 @@ describe('POST /api/internal/blocks/agent-report-callback', () => {
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);
     expect(mockImpersonation).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent teardown once the report lands', () => {
+  const tornDownWrites = () =>
+    mockUpdateMany.mock.calls.filter(([a]) => a.data?.status === 'torn-down');
+
+  it('🔴 tears the agent down when the request was already approved (a moderator re-run)', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? null : { id: 'arar_TEST' }
+    );
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    // The report was stored first, as complete, and the teardown never overwrites it: it only
+    // touches a row still `running`.
+    expect(mockUpdateMany.mock.calls[0][0].data.status).toBe('complete');
+    expect(tornDownWrites()).toHaveLength(1);
+    expect(tornDownWrites()[0][0].where).toEqual({ publishRequestId: PUBREQ, status: 'running' });
+  });
+
+  it('🔴 leaves a newer run alone: a moderator re-ran after this report landed', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? { id: 'arar_NEWER' } : { id: 'arar_TEST' }
+    );
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(tornDownWrites()).toHaveLength(0);
+  });
+
+  it('🔴 leaves the agent alone while a start of the same request holds the lock', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? null : { id: 'arar_TEST' }
+    );
+    // The start took the per-request lock and has not inserted its running row yet.
+    redisMock.redis.set.mockImplementation(async (key: string) =>
+      key.endsWith(`agent-review-request:${PUBREQ}`) ? null : 'OK'
+    );
+    try {
+      const { req, res } = makeReqRes(goodBody());
+      await handler(req, res);
+      expect(res.body).toMatchObject({ ok: true, applied: true });
+      expect(tornDownWrites()).toHaveLength(0);
+      expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ);
+    } finally {
+      redisMock.redis.set.mockImplementation(async () => 'OK');
+    }
+  });
+
+  it('tears down before the impersonation check, so a slow check cannot widen the window', async () => {
+    mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
+    mockReportFindFirst.mockImplementation(async (args: any) =>
+      args?.where?.status === 'running' ? null : { id: 'arar_TEST' }
+    );
+    const order: string[] = [];
+    mockUpdateMany.mockImplementation(async (a) => {
+      if (a.data?.status === 'torn-down') order.push('teardown');
+      return { count: 1 };
+    });
+    mockImpersonation.mockImplementation(async () => {
+      order.push('impersonation');
+      return 'checked';
+    });
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(order).toEqual(['teardown', 'impersonation']);
+  });
+
+  it('🔴 a failed decided-request read still runs the impersonation check', async () => {
+    mockRequestFindUnique.mockRejectedValue(new Error('db down'));
+    const { req, res } = makeReqRes(goodBody());
+    await expect(handler(req, res)).resolves.not.toThrow();
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ);
+  });
+
+  it('leaves a pending request alone (its decision tears the agent down)', async () => {
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockReportFindFirst).not.toHaveBeenCalled();
+    expect(tornDownWrites()).toHaveLength(0);
   });
 });
 

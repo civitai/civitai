@@ -1,15 +1,10 @@
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
 /**
- * Pure visibility rule shared by every Model3D read surface. Mirrors
- * `getModel3DById`: mods see everything, the owner sees their own (any
- * status), the public sees only Published + not-Deleted.
- *
- * Kept in its own dependency-light module (only the Prisma enum) so it's
- * trivially unit-testable, and so the SAME predicate gates both the chip lookup
- * (`getModel3DByPostId`) and the inlined `image.get` enrichment
- * (`getVisibleModel3DIdForPost`). Exposing a `model3dId` on the image payload
- * must never reveal a Model3D the viewer couldn't otherwise see.
+ * Status and deletion rule over a 3D model row already read: moderators see everything, the owner
+ * sees their own (any status), others only Published and not deleted. Used where an image payload
+ * carries its post's `model3dId` (`getVisibleModel3DIdForPost`, `getVisibleModel3DIds`). Reads keyed
+ * by a 3D model's id use `canServeModel3DById`.
  */
 export const canViewModel3d = ({
   status,

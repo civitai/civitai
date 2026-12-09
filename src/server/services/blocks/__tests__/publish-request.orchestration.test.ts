@@ -2474,6 +2474,31 @@ describe('approveRequest', () => {
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
   });
 
+  it('sends the build callback to the internal base URL and keeps the push webhook on the public one', async () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
+    try {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+
+      await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+      expect(mockForgejo.ensurePushWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callbackUrl: 'https://example.test/api/internal/blocks/git-push',
+        })
+      );
+      expect(mockTriggerBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callbackUrl: 'http://web.internal.example:3000/api/internal/blocks/build-callback',
+        })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // approveRequest resets the request's deploy state (clearing its detail) before it tears the
   // preview down, so the teardown must use the detail read before that write: the preview's sha
   // and serving mode. The DB fake below clears the detail once the 'building' write lands, as the
@@ -4011,6 +4036,259 @@ describe('approveRequest', () => {
       await expect(
         approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
       ).rejects.toThrow('SENTINEL: past the gate');
+    });
+  });
+
+  describe('the agentic review gate at approve', () => {
+    const OVERRIDE_REFUSAL =
+      'The newest agentic review of this version did not complete. Re-run it, or approve anyway with a reason.';
+    const REASON = 'reviewed the bundle by hand; the agent run hit a provider outage';
+    /** The primary's answers: the newest agent report, and whether the override column exists. */
+    type Newest = string | { status: string; sectionsOk: boolean } | null;
+    const primaryRead =
+      (newest: Newest, columnPresent = true) =>
+      async (strings: unknown) => {
+        const sql = Array.isArray(strings) ? strings.join('?') : '';
+        if (sql.includes('FROM app_review_agent_reports'))
+          return newest == null
+            ? []
+            : [typeof newest === 'string' ? { status: newest, sectionsOk: true } : newest];
+        if (sql.includes('information_schema.columns')) return [{ present: columnPresent }];
+        if (sql.includes('FROM app_block_publish_requests'))
+          return [{ status: 'pending', deployState: null, deployDetail: null }];
+        return [];
+      };
+    /** `atClaim`: the newest report as the claim's transaction reads it, if it moved since. */
+    const gateFixture = async (newest: Newest, columnPresent = true, atClaim: Newest = newest) => {
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+        pendingRequest({ deployState: null })
+      );
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+      mockForgejo.commitFiles.mockRejectedValue(new Error('SENTINEL: past the gate'));
+      mockDbWrite.$queryRaw.mockImplementation(primaryRead(newest, columnPresent) as never);
+      (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({
+            ...mockDbWrite,
+            $queryRaw: primaryRead(atClaim, columnPresent),
+            $executeRaw: async () => 0,
+            $executeRawUnsafe: async () => 0,
+          })
+      );
+    };
+
+    it('🔴 a run started after the first gate read refuses at the claim, before anything is committed', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture('complete', true, 'running');
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+        })
+      ).rejects.toThrow(
+        'The agentic review is still running. Wait for it to finish, then approve.'
+      );
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Newest]>([
+      ['a failed review', 'failed'],
+      ['a review stopped at its cost cap', 'cost-capped'],
+      ['no review at all', null],
+      ['a complete review whose analysis errored', { status: 'complete', sectionsOk: false }],
+    ])('🔴 %s with no reason: refused before anything is committed', async (_l, newest) => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture(newest);
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+        })
+      ).rejects.toThrow(OVERRIDE_REFUSAL);
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['one character', 'x'],
+      ['under the minimum once trimmed, padded past it', '     too short     '],
+      ['whitespace only', '            '],
+    ])(
+      '🔴 a failed review with a reason that is %s: refused before anything is committed',
+      async (_l, reason) => {
+        const { approveRequest } = await import('../publish-request.service');
+        await gateFixture('failed');
+        await expect(
+          approveRequest({
+            publishRequestId: 'pubreq_1',
+            reviewerUserId: 999,
+            agentReviewRequired: true,
+            agentReviewOverrideReason: reason,
+          })
+        ).rejects.toThrow(OVERRIDE_REFUSAL);
+        expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      }
+    );
+
+    it('🔴 a running review is refused even with a reason', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture('running');
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+          agentReviewOverrideReason: REASON,
+        })
+      ).rejects.toThrow(
+        'The agentic review is still running. Wait for it to finish, then approve.'
+      );
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a failed review with a reason is refused while the override column is absent', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture('failed', false);
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+          agentReviewOverrideReason: REASON,
+        })
+      ).rejects.toThrow('unavailable until a database update is applied');
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a complete review', 'complete', true, undefined],
+      ['a failed review with a reason', 'failed', true, REASON],
+      ['a failed review where the lane is off', 'failed', false, undefined],
+    ])('%s: not refused (reaches the commit)', async (_l, newest, required, reason) => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture(newest);
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: required,
+          agentReviewOverrideReason: reason,
+        })
+      ).rejects.toThrow('SENTINEL: past the gate');
+    });
+
+    /** A full approve through finalise; returns the raw statements the transaction ran. */
+    const fullApprove = async (
+      newest: Newest,
+      agentReviewOverrideReason?: string,
+      atClaim: Newest = newest
+    ) => {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'apb_existing',
+        appId: 'oc_existing',
+        repoUrl: 'https://forgejo.example/civitai-apps/hello',
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
+      });
+      mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+      mockDbWrite.$queryRaw.mockImplementation(primaryRead(newest) as never);
+      const read = primaryRead(atClaim);
+      const executed: { sql: string; values: unknown[] }[] = [];
+      (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({
+            ...mockDbWrite,
+            $queryRaw: read,
+            $executeRaw: async (strings: unknown, ...values: unknown[]) => {
+              if (Array.isArray(strings)) executed.push({ sql: strings.join('?'), values });
+              return 1;
+            },
+            $executeRawUnsafe: async () => 0,
+          })
+      );
+
+      await approveRequest({
+        publishRequestId: 'pubreq_1',
+        reviewerUserId: 999,
+        approvalNotes: 'Reviewed.',
+        agentReviewRequired: true,
+        agentReviewOverrideReason,
+      });
+      return executed;
+    };
+
+    it('an override approves, records its reason on the request (never in the approval notes) and logs a ModActivity row', async () => {
+      const executed = await fullApprove('failed', `  ${REASON}  `);
+
+      expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'pending' }),
+          data: expect.objectContaining({
+            status: 'approved',
+            approvalNotes: 'Reviewed.',
+            agentReviewOverrideReason: REASON,
+          }),
+        })
+      );
+      const modActivity = executed.find((e) => e.sql.includes('INSERT INTO "ModActivity"'));
+      expect(modActivity?.values).toEqual(
+        expect.arrayContaining([999, 'publishRequest', 'publishRequestAgentReviewOverride'])
+      );
+      const details = modActivity?.values.find(
+        (v): v is string => typeof v === 'string' && v.startsWith('{')
+      );
+      expect(JSON.parse(details ?? 'null')).toEqual({
+        publishRequestId: 'pubreq_1',
+        slug: expect.any(String),
+      });
+      expect(claimReleases()).toBe(1);
+    });
+
+    // The reason recorded is the one the claim's read accepted, not the earlier precheck's.
+    it('🔴 records the override when the review failed only by the time of the claim', async () => {
+      const executed = await fullApprove('complete', REASON, 'failed');
+      expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ agentReviewOverrideReason: REASON }),
+        })
+      );
+      expect(executed.some((e) => e.values.includes('publishRequestAgentReviewOverride'))).toBe(
+        true
+      );
+    });
+
+    it('🔴 records no override when the review completed by the time of the claim', async () => {
+      const executed = await fullApprove('failed', REASON, 'complete');
+      const update = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
+        (c) => (c[0] as { data?: { status?: string } }).data?.status === 'approved'
+      );
+      expect(update).toBeDefined();
+      expect(Object.keys((update![0] as { data: object }).data)).not.toContain(
+        'agentReviewOverrideReason'
+      );
+      expect(executed.some((e) => e.values.includes('publishRequestAgentReviewOverride'))).toBe(
+        false
+      );
+    });
+
+    it('🔴 a complete review approves without naming the override column or logging an override', async () => {
+      const executed = await fullApprove('complete');
+      const update = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
+        (c) => (c[0] as { data?: { status?: string } }).data?.status === 'approved'
+      );
+      expect(update).toBeDefined();
+      // Naming the column fails every approve while its hand-applied migration is unapplied.
+      expect(Object.keys((update![0] as { data: object }).data)).not.toContain(
+        'agentReviewOverrideReason'
+      );
+      expect(executed.some((e) => e.values.includes('publishRequestAgentReviewOverride'))).toBe(
+        false
+      );
     });
   });
 

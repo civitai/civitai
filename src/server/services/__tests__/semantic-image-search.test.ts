@@ -932,7 +932,7 @@ describe('"more like this" steered by text', () => {
   };
   beforeEach(() => {
     h.recordAudit.mockReset();
-    // A verdict that refuses a moderator ('blocked' would not).
+    // 'minor' is the verdict that refuses a moderator and only narrows anyone else.
     h.includesInappropriate.mockImplementation(({ prompt }) =>
       prompt === MINOR_TEXT ? 'minor' : false
     );

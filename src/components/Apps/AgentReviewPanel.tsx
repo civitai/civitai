@@ -25,17 +25,14 @@ import {
   sectionErrorMessage,
   type AgentReportSection,
 } from '~/components/Apps/agentReviewReport';
-import {
-  showErrorNotification,
-  showSuccessNotification,
-  showWarningNotification,
-} from '~/utils/notifications';
+import { showSuccessNotification } from '~/utils/notifications';
+import { useStartAgentReview } from '~/components/Apps/useStartAgentReview';
 import { fromRunnerModelId } from '~/shared/constants/agent-review-model.constants';
 import { trpc } from '~/utils/trpc';
 
 /**
  * App Blocks — AGENTIC MOD CODE-REVIEW panel (P2). Rendered in the on-site review
- * modal's PENDING flow, next to the Review-preview + Screenshots panels.
+ * modal for a pending or approved request, next to the Review-preview + Screenshots panels.
  *
  * DARK: the modal only mounts this when the `app-blocks-agentic-review` CLIENT
  * feature flag is enabled (see the gate in OnsiteReviewModal). That flag has
@@ -119,12 +116,6 @@ export function isOnsiteReviewRequest(request: {
   return true;
 }
 
-function isAlreadyRunningError(e: { message?: string; data?: { code?: string } | null }): boolean {
-  // Robust to the proc preserving the service's CONFLICT code OR (belt) matching
-  // the "already running" message if a wrapper ever flattens the code.
-  return e?.data?.code === 'CONFLICT' || /already running/i.test(e?.message ?? '');
-}
-
 export function AgentReviewPanel({
   publishRequestId,
   slug,
@@ -132,8 +123,6 @@ export function AgentReviewPanel({
   publishRequestId: string;
   slug: string;
 }) {
-  const utils = trpc.useUtils();
-
   // When polling for the CURRENT run started (per-run, so the time ceiling is
   // measured from the run, not from mount). Set when the report first becomes
   // `running`; cleared on any terminal status; reset by the manual "Check again".
@@ -178,43 +167,13 @@ export function AgentReviewPanel({
   // can show its own spinner rather than the whole panel going busy.
   const [rerunningSection, setRerunningSection] = useState<AgentReportSection | null>(null);
 
-  const startMut = trpc.blocks.startAgentReview.useMutation({
-    onSuccess: async () => {
+  const startMut = useStartAgentReview(publishRequestId, {
+    // Cleared on the error path too: a failed targeted re-run otherwise leaves its section marked,
+    // and the next "Re-run all analyses" paints its spinner on that one section's button.
+    onSettled: () => setRerunningSection(null),
+    onSuccess: () => {
       showSuccessNotification({ message: `Agentic review started for ${slug}.` });
-      setRerunningSection(null);
       setSelectedReportId(null);
-      await Promise.all([
-        utils.blocks.getAgentReview.invalidate({ publishRequestId }),
-        utils.blocks.listAgentReviews.invalidate({ publishRequestId }),
-      ]);
-    },
-    onError: (e) => {
-      // 🔴 CLEAR THE TARGETED MARKER ON THE ERROR PATH TOO. It was cleared only in
-      // `onSuccess`, so after a FAILED targeted re-run the stale section survived — and the
-      // next "Re-run all analyses" painted its spinner on that one section's button while a
-      // whole-report run was in flight.
-      setRerunningSection(null);
-      // A CONFLICT ("a review is already running for this request") is EXPECTED
-      // when a run is already in flight — refetch so the panel falls into the
-      // running state instead of surfacing an error / crashing.
-      if (isAlreadyRunningError(e)) {
-        // 🔴 NOT A SUCCESS TOAST. This path means the request was DROPPED — the server
-        // refused it because a run is already in flight — and a green "a review is already
-        // running" told a moderator their re-run was fine. It is not: the section they asked
-        // for is never re-run, the next report still shows it failed, and that reads as "the
-        // re-run didn't help" and earns another click. Say what happened instead.
-        showWarningNotification({
-          title: 'Not re-run',
-          message:
-            'A review is already running for this submission, so this request was dropped. Wait for it to finish, then try again.',
-        });
-        void utils.blocks.getAgentReview.invalidate({ publishRequestId });
-        return;
-      }
-      showErrorNotification({
-        title: 'Could not start agentic review',
-        error: new Error(e.message),
-      });
     },
   });
 
@@ -366,8 +325,8 @@ export function AgentReviewPanel({
         )}
       </Group>
       <Text size="xs" c="dimmed">
-        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this pending bundle.
-        Advisory decision-support only.
+        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this bundle. Advisory
+        decision-support only.
       </Text>
       {report?.civitaiChecks && <CivitaiChecksBlock view={report.civitaiChecks} />}
       {report?.releaseNotesCheck && <ReleaseNotesCheckBlock view={report.releaseNotesCheck} />}
@@ -530,7 +489,7 @@ export function AgentReviewPanel({
           includes `failed` for exactly that reason. So a PARTIALLY failed report — whose
           surviving sections are precisely what a mod would want to ask about — is chattable
           too. Still hidden for no-report and torn-down: there is nothing persisted to ground
-          on. Inherits the panel's client-flag + onsite-pending gate. */}
+          on. Inherits the panel's client-flag + on-site gate. */}
       {(running || hasReport || partiallyUsable) && report && (
         // Keyed and grounded on the run on screen: switching runs starts a fresh conversation
         // about the report now shown, never one that mixes two runs' answers.
