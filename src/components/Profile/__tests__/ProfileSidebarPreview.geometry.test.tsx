@@ -133,8 +133,12 @@ describe('ProfileSidebarPreview', () => {
       expect(shown.left).toBeCloseTo(actual.left * scale, 0);
       expect(shown.width).toBeCloseTo(actual.width * scale, 0);
     }
-    const artBox = within(preview, '[aria-hidden].pointer-events-none.overflow-hidden.absolute');
-    expect(artBox.top).toBe(0);
+    // The frame pushes the picture down, and the art moves down with it (the shared origin).
+    const artSelector = '[aria-hidden].pointer-events-none.overflow-hidden.absolute';
+    const artBox = within(preview, artSelector);
+    const realArt = within(real, artSelector);
+    expect(realArt.top).toBeGreaterThan(0);
+    expect(artBox.top).toBeCloseTo(realArt.top * scale, 0);
     expect(artBox.width).toBeCloseTo(PREVIEW_WIDTH, 0);
     expect(artBox.height).toBeCloseTo(constants.profile.sidebarArtHeight * scale, 0);
   });

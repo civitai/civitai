@@ -42,7 +42,8 @@ export function SidebarBackgroundPreview({ data }: { data: SidebarBackgroundCosm
       {showAvatarGuide && (
         <Text size="xs" c="dimmed">
           The dashed circle is the profile picture: {sidebarAvatarSize}px on the {sidebarWidth}×
-          {sidebarArtHeight}px sidebar art (a showcase hat moves it down).
+          {sidebarArtHeight}px sidebar art. A showcase hat or large frame moves the picture and the
+          art down together, so it stays in this spot on the art.
         </Text>
       )}
     </Stack>

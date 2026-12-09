@@ -209,7 +209,13 @@ export function ProfileHeader({ username }: { username: string }) {
     return (
       <div data-profile-redesign-header className="flex flex-col gap-3">
         {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
-        <div data-profile-sidebar className={clsx(classes.profileSection, sidebarSurface.mobile)}>
+        <div
+          data-profile-sidebar
+          className={clsx(
+            'relative overflow-hidden rounded-xl border border-gray-3 dark:border-dark-4',
+            sidebarSurface.mobile
+          )}
+        >
           <ProfileSidebar username={username} />
         </div>
         {renderCoverImage()}

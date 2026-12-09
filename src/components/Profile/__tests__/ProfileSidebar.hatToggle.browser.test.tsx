@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AccountProvider } from '~/components/CivitaiWrapped/AccountProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import type { AvatarShowcaseHat } from '~/components/Cosmetics/EventDecoration/AvatarHat';
@@ -225,5 +225,73 @@ describe('ProfileSidebar background art', () => {
       expect(view.container.querySelector('.mantine-Stack-root')).toBeTruthy()
     );
     expect(art(view)).toBeNull();
+  });
+});
+
+// Ellie's shared origin (HQ task profile_redesign_g9th, part 2): the art moves down by exactly what a
+// hat or large frame adds to the padding above the picture, so the picture stays on the same point.
+describe('ProfileSidebar art follows the picture', () => {
+  // The harness loads no Mantine stylesheet: Mantine writes a px padding as `rem()` over
+  // `--mantine-scale`, which is unset here unless the test sets it.
+  beforeEach(() => document.documentElement.style.setProperty('--mantine-scale', '1'));
+  afterEach(() => {
+    document.documentElement.style.removeProperty('--mantine-spacing-md');
+    document.documentElement.style.removeProperty('--mantine-scale');
+    profile = user;
+  });
+  const PHONE = 390;
+  const artBox = (view: Awaited<ReturnType<typeof renderSidebar>>) =>
+    view.container
+      .querySelector<HTMLElement>('img[src*="sidebar-art"]')
+      ?.closest<HTMLElement>('[class*="-z-10"]') ?? null;
+  const rootStack = (view: Awaited<ReturnType<typeof renderSidebar>>) =>
+    view.container.querySelector<HTMLElement>(
+      '[data-profile-phone-redesign], [data-profile-redesign]'
+    ) as HTMLElement;
+  const hatted = { ...withSidebarArt, showcaseHat: user.showcaseHat };
+
+  test('a phone gets the centred layout, with the art 4:3 across the block from the top', async () => {
+    profile = withSidebarArt;
+    const view = await renderSidebar(true, PHONE);
+    await vi.waitFor(() => expect(artBox(view)).toBeTruthy());
+    expect(view.container.querySelector('[data-profile-phone-redesign]')).toBeTruthy();
+    const art = artBox(view) as HTMLElement;
+    expect(parseFloat(art.style.top)).toBe(0);
+    expect(parseFloat(art.style.height)).toBe(Math.round(PHONE * 0.75));
+    const baseTop = Math.round(
+      (PHONE * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
+    );
+    expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop);
+  });
+
+  test('on a phone, a hat moves the art down by exactly the padding it adds', async () => {
+    profile = hatted;
+    const view = await renderSidebar(true, PHONE);
+    React.act(() => setShown?.(true));
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('[data-showcase-hat]')).toBeTruthy()
+    );
+    const art = artBox(view) as HTMLElement;
+    const baseTop = Math.round(
+      (PHONE * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
+    );
+    const top = parseFloat(art.style.top);
+    expect(top).toBeGreaterThan(0);
+    expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop + top);
+  });
+
+  test('on desktop, a hat moves the art down by the room above the plain padding', async () => {
+    document.documentElement.style.setProperty('--mantine-spacing-md', '16px');
+    profile = hatted;
+    const view = await renderSidebar(true);
+    React.act(() => setShown?.(true));
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('[data-showcase-hat]')).toBeTruthy()
+    );
+    const art = artBox(view) as HTMLElement;
+    const room = avatarHatOverhang(user.showcaseHat, constants.profile.sidebarAvatarSize);
+    expect(parseFloat(art.style.top)).toBe(
+      Math.max(0, room + 4 - constants.profile.sidebarAvatarTop)
+    );
   });
 });
