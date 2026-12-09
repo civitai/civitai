@@ -28,6 +28,7 @@ const {
 const { writeVerdict } = await import('~/server/services/crucible-starting-image-review');
 const { startingImagePassedSql } = await import('~/server/services/crucible-entry-accepted');
 const { writeModeratorBlock } = await import('~/server/services/image.service');
+const { withdrawCrucibleEntry } = await import('~/server/services/crucible.service');
 const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
 
 const PG = 1;
@@ -258,6 +259,27 @@ describe('reviewFlaggedEntry', () => {
     await expect(review(12, 'remove')).rejects.toThrow('withdrawn');
     expect((await detailOf(12)).flag.review).toBeUndefined();
     expect(await getReviewQueueRemovals(7)).toEqual([]);
+  });
+
+  it('refuses a withdrawal while the queue is removing the entry, and keeps its image', async () => {
+    await h.prisma.$executeRaw`
+      UPDATE "CrucibleEntry"
+      SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', '{"decision": "remove", "state": "removing"}')
+      WHERE id = 12`;
+    await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+      'Entry not found'
+    );
+    const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
+      SELECT "imageId" FROM "CrucibleEntry" WHERE id = 12`;
+    expect(row.imageId).toBe(102);
+  });
+
+  it("refuses a moderator's decision on their own flagged entry", async () => {
+    await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "userId" = ${MODERATOR} WHERE id = 12`;
+    await expect(review(12, 'keep', MODERATOR, 'starting-image', true)).rejects.toThrow(
+      "can't review your own entry"
+    );
+    expect((await detailOf(12)).flag.review).toBeUndefined();
   });
 
   it('a theme Keep leaves a stranded enforce entry unaccepted and its other flag listed; a starting-image Keep accepts it', async () => {

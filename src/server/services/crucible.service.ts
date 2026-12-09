@@ -5613,10 +5613,6 @@ export const removeCrucibleEntry = ({
 }: RemoveCrucibleEntrySchema & { moderatorId: number }) =>
   removeEntry(entryId, { role: 'moderator', userId: moderatorId });
 
-/**
- * The crucible's owner removes an entry, at most CRUCIBLE_OWNER_REMOVAL_CAP times per crucible.
- * Everything else, the refund included, is a moderator's removal.
- */
 /** The entrant-facing text of an owner's removal reason; 'other' requires a note. */
 export function ownerRemovalReasonText(reason: CrucibleOwnerRemovalReason, note?: string) {
   const cleanNote = note ? removeTags(note).trim() : '';
@@ -5625,6 +5621,10 @@ export function ownerRemovalReasonText(reason: CrucibleOwnerRemovalReason, note?
   return getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote });
 }
 
+/**
+ * The crucible's owner removes an entry, at most CRUCIBLE_OWNER_REMOVAL_CAP times per crucible.
+ * Everything else, the refund included, is a moderator's removal.
+ */
 export const removeCrucibleEntryAsOwner = async ({
   entryId,
   ownerId,
@@ -5889,10 +5889,13 @@ export const withdrawCrucibleEntry = async ({
       FOR UPDATE
     `;
     if (!running.length) throw throwBadRequestError(NOT_RUNNING);
-    const { count } = await tx.crucibleEntry.updateMany({
-      where: { id: entryId, userId, imageId: { not: null } },
-      data: { imageId: null },
-    });
+    // Not while the review queue is removing it: that Remove refunds the fee a withdrawal forfeits.
+    const count = await tx.$executeRaw`
+      UPDATE "CrucibleEntry" SET "imageId" = NULL
+      WHERE id = ${entryId} AND "userId" = ${userId} AND "imageId" IS NOT NULL
+        AND "referenceDetail" -> 'flag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+        AND "referenceDetail" -> 'themeFlag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+    `;
     return count > 0;
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');

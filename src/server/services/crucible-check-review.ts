@@ -94,7 +94,11 @@ export const setEntryFlag = (
   `;
 };
 
-/** Sets a review on a flag that has none. Returns false when it is not flagged, or already reviewed. */
+/**
+ * Sets a review on a flag that has none. Returns false when it is not flagged, already reviewed, or
+ * withdrawn: a withdrawal forfeits the fee to the pool, which a Remove would refund outside the
+ * owner's cap. `withdrawCrucibleEntry` refuses an entry being removed, so the two serialise here.
+ */
 async function claimReview(entryId: number, key: FlagKey, review: FlagReview) {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
     UPDATE "CrucibleEntry"
@@ -102,6 +106,7 @@ async function claimReview(entryId: number, key: FlagKey, review: FlagReview) {
     review
   )}::jsonb)
     WHERE id = ${entryId}
+      AND "imageId" IS NOT NULL
       AND "referenceDetail" ? ${key}
       AND NOT ("referenceDetail" -> ${key}) ? 'review'
     RETURNING id
@@ -173,7 +178,7 @@ export async function reviewFlaggedEntry({
     where: { id: entryId },
     select: {
       crucibleId: true,
-      imageId: true,
+      userId: true,
       referenceDetail: true,
       crucible: { select: { userId: true } },
     },
@@ -186,8 +191,7 @@ export async function reviewFlaggedEntry({
     throw throwBadRequestError("This crucible's check review queue is off");
   if (!flagsOf(entry.referenceDetail)[key])
     throw throwBadRequestError(`The ${CHECK_LABEL[check]} didn't flag this entry`);
-  // A withdrawal forfeits the fee to the pool; a Remove now would refund it, outside the owner's cap.
-  if (entry.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
+  if (entry.userId === userId) throw throwBadRequestError("You can't review your own entry");
 
   const reasonText = decision === 'remove' ? removalReasonText(check, reason, note) : undefined;
   const review: FlagReview = {
@@ -201,8 +205,9 @@ export async function reviewFlaggedEntry({
     // primary: show the review that just won the claim.
     const current = await dbWrite.crucibleEntry.findUnique({
       where: { id: entryId },
-      select: { referenceDetail: true },
+      select: { imageId: true, referenceDetail: true },
     });
+    if (current?.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
     const existing = flagsOf(current?.referenceDetail)[key]?.review;
     const resumable =
       decision === 'remove' && existing?.decision === 'remove' && existing.state === 'removing';
