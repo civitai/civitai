@@ -6,7 +6,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
  * Coverage for POST /api/internal/blocks/build-callback:
  *  - L-CALLBACK imageRef binding (pure `expectedImageRef` helper), and
  *  - the security hardening added after the v1 audit: the `appBlocks` flag
- *    kill-switch (503 when dark, matching git-push / workflow-completed) and
+ *    kill-switch (503 when dark, matching git-push) and
  *    the apply-path replay guard (a captured signed callback can't re-trigger
  *    the deploy Job within the dedup window).
  *
