@@ -320,6 +320,8 @@ const unitTestConfig = {
   // Tracker FIRST, so reads made while the main setup file loads are recorded too.
   setupFiles: [
     ...(testCacheMode() !== 'off' ? ['scripts/test-cache/fs-tracker.mjs'] : []),
+    // Before anything a test file imports reads the clock (src/__tests__/clock-shift.ts).
+    ...(process.env.VITEST_CLOCK_SHIFT_DAYS ? ['src/__tests__/clock-shift.ts'] : []),
     'src/__tests__/network-guard.ts',
     'src/__tests__/setup.ts',
   ],
