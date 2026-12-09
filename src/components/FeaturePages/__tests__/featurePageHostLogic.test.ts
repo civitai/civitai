@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createFeaturePageHost } from '../featurePageHostLogic';
+import {
+  COMMENT_READ_DEADLINE_MS,
+  createFeaturePageHost,
+  MAX_COMMENT_READS,
+  MAX_QUEUED_COMMENT_READS,
+} from '../featurePageHostLogic';
 import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 
 const ORIGIN = 'https://features.example.com';
@@ -10,6 +15,9 @@ function setup(
     signedIn?: boolean;
     vote?: () => Promise<{ votes: number }>;
     mine?: () => Promise<{ votes: Record<string, 0 | 1> }>;
+    comments?: (input: {
+      subject: unknown;
+    }) => Promise<{ entities: unknown[]; next: string | null }>;
     /** Leave the frame without its fp-init, as before the host first sends it. */
     uninitialised?: boolean;
     discussion?: boolean;
@@ -33,6 +41,7 @@ function setup(
     editComment: vi.fn(async () => ({ comment: { urn: 'urn:data.civitai.com:c1', text: 'hi!' } })),
     retractComment: vi.fn(async () => ({ comment: 'urn:data.civitai.com:c1' })),
     reportComment: vi.fn(async () => ({ comment: 'urn:data.civitai.com:c1' })),
+    comments: vi.fn(overrides.comments ?? (async () => ({ entities: [], next: null }))),
     navigate: vi.fn(),
     onHeight: vi.fn(),
   };
@@ -319,5 +328,132 @@ describe('feature page comments', () => {
       expect.objectContaining({ payload: expect.objectContaining({ requestId: 'z1' }) }),
       expect.anything()
     );
+  });
+});
+
+describe('fp-comments', () => {
+  const SUBJECT = 'urn:data.civitai.com:feature-pages/features/dark-mode';
+  const read = (requestId: string, extra: Record<string, unknown> = {}) => ({
+    type: 'fp-comments',
+    payload: { requestId, subject: SUBJECT, ...extra },
+  });
+  const results = (frame: { postMessage: ReturnType<typeof vi.fn> }) =>
+    frame.postMessage.mock.calls
+      .filter(([m]) => (m as { type: string }).type === 'fp-comments-result')
+      .map(([m]) => (m as { payload: Record<string, unknown> }).payload);
+
+  it('answers with the entities the read returned, the same objects, and the cursor', async () => {
+    const entities = [{ urn: 'urn:conn.data.civitai.com:comments/7', meta: { signing: {} } }];
+    const { frame, deps, send, flush } = setup({
+      comments: async () => ({ entities, next: 'cursor-7' }),
+    });
+    send(read('c1', { after: 'cursor-6', limit: 10 }));
+    await flush();
+    expect(deps.comments).toHaveBeenCalledWith({ subject: SUBJECT, after: 'cursor-6', limit: 10 });
+    const [answer] = results(frame);
+    expect(answer).toEqual({ requestId: 'c1', ok: true, entities, next: 'cursor-7' });
+    expect(answer.entities).toBe(entities);
+  });
+
+  it('leaves next out on the last page', async () => {
+    const { frame, send, flush } = setup();
+    send(read('c1'));
+    await flush();
+    expect(results(frame)).toEqual([{ requestId: 'c1', ok: true, entities: [] }]);
+  });
+
+  it('reads signed out without opening the login', async () => {
+    const { frame, deps, send, flush } = setup({ signedIn: false });
+    send(read('c1'));
+    await flush();
+    expect(deps.comments).toHaveBeenCalledOnce();
+    expect(deps.openLogin).not.toHaveBeenCalled();
+    expect(results(frame)).toEqual([{ requestId: 'c1', ok: true, entities: [] }]);
+  });
+
+  it(`runs ${MAX_COMMENT_READS} reads at once and starts the next as one ends`, async () => {
+    const pending: Array<() => void> = [];
+    const { frame, deps, send, flush } = setup({
+      comments: () => new Promise((done) => pending.push(() => done({ entities: [], next: null }))),
+    });
+    for (let i = 0; i < 6; i++) send(read(`c${i}`));
+    await flush();
+    expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS);
+    pending.shift()!();
+    await flush();
+    expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS + 1);
+    while (pending.length) {
+      pending.shift()!();
+      await flush();
+    }
+    expect(deps.comments).toHaveBeenCalledTimes(6);
+    expect(results(frame).map((r) => r.requestId)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5']);
+  });
+
+  it(`answers try_again at once past ${MAX_QUEUED_COMMENT_READS} queued reads, and queues up to it`, async () => {
+    const { frame, deps, send, flush } = setup({
+      comments: () => new Promise<never>(() => undefined),
+    });
+    for (let i = 0; i < MAX_COMMENT_READS + MAX_QUEUED_COMMENT_READS; i++) send(read(`c${i}`));
+    await flush();
+    expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS);
+    expect(results(frame)).toEqual([]);
+    send(read('over'));
+    expect(results(frame)).toEqual([{ requestId: 'over', ok: false, error: 'try_again' }]);
+  });
+
+  it.each([
+    ['BAD_REQUEST', 'refused'],
+    ['FORBIDDEN', 'refused'],
+    ['UNAUTHORIZED', 'refused'],
+    ['SERVICE_UNAVAILABLE', 'try_again'],
+    ['TOO_MANY_REQUESTS', 'try_again'],
+  ])('answers a %s as %s', async (code, error) => {
+    const { frame, send, flush } = setup({
+      comments: async () => {
+        throw { data: { code } };
+      },
+    });
+    send(read('c1'));
+    await flush();
+    expect(results(frame)).toEqual([{ requestId: 'c1', ok: false, error }]);
+  });
+
+  it('answers try_again before fp-init', async () => {
+    const { frame, deps, send, flush } = setup({ uninitialised: true });
+    send(read('c1'));
+    await flush();
+    expect(deps.comments).not.toHaveBeenCalled();
+    expect(results(frame)).toEqual([{ requestId: 'c1', ok: false, error: 'try_again' }]);
+  });
+
+  it('answers try_again at its deadline, once, and frees the slot when the slow read ends', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending: Array<() => void> = [];
+      const { frame, deps, send } = setup({
+        comments: () =>
+          new Promise((done) => pending.push(() => done({ entities: [], next: null }))),
+      });
+      for (let i = 0; i <= MAX_COMMENT_READS; i++) send(read(`c${i}`));
+      await vi.advanceTimersByTimeAsync(COMMENT_READ_DEADLINE_MS);
+      expect(results(frame)).toEqual(
+        Array.from({ length: MAX_COMMENT_READS + 1 }, (_, i) => ({
+          requestId: `c${i}`,
+          ok: false,
+          error: 'try_again',
+        }))
+      );
+      pending.forEach((end) => end());
+      await vi.advanceTimersByTimeAsync(0);
+      // The queued read already answered is not started; no second answer goes out.
+      expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS);
+      expect(results(frame)).toHaveLength(MAX_COMMENT_READS + 1);
+      send(read('late'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

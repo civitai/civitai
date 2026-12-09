@@ -29,6 +29,7 @@ import {
 import type { SessionUser } from '~/types/session';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
 import { readVideoLengths } from '~/server/utils/video-lengths';
+import { id3TagLength, isMpegFrameSync } from '~/shared/utils/mp3-magic-bytes';
 
 // The provenance keys live in a module with no env/S3 imports; re-exported for existing callers.
 export {
@@ -182,6 +183,13 @@ const SUPPORTED_IMAGE_CONTENT_TYPE: Record<ImageMagicFormat, string> = {
   webp: 'image/webp',
 };
 
+type OutputMediaKind = 'image' | 'video' | 'audio';
+
+/** `audio/mpeg` when the bytes are an MP3: an MPEG frame header, after the ID3 tag when one leads. */
+function sniffMp3(bytes: Buffer): 'audio/mpeg' | null {
+  return isMpegFrameSync(bytes.subarray(id3TagLength(bytes))) ? 'audio/mpeg' : null;
+}
+
 /**
  * Hardened fetch of a generation output blob: host-allowlisted ({@link isAllowedOutputHost}),
  * redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated
@@ -196,8 +204,8 @@ export async function fetchGenerationOutputImage(
    * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
    */
   signal?: AbortSignal,
-  /** Accept MP4 / WebM bytes instead of an image: the output declared itself a video. */
-  video = false
+  /** What the bytes must be: an image, an MP4 / WebM video, or an MP3. */
+  kind: OutputMediaKind = 'image'
 ): Promise<{ bytes: Buffer; contentType: string }> {
   // The real output blob url 301s to a SAME-host content url, so we FOLLOW
   // redirects manually (up to MAX_OUTPUT_REDIRECTS hops) instead of the browser
@@ -288,13 +296,16 @@ export async function fetchGenerationOutputImage(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
   // Validate by MAGIC BYTES (not the spoofable content-type header / url ext).
-  const contentType = video ? sniffVideoMimeType(bytes) : sniffSupportedImage(bytes);
+  const contentType =
+    kind === 'video'
+      ? sniffVideoMimeType(bytes)
+      : kind === 'audio'
+      ? sniffMp3(bytes)
+      : sniffSupportedImage(bytes);
   if (!contentType) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: video
-        ? 'generation output is not a supported video'
-        : 'generation output is not a supported image',
+      message: `generation output is not a supported ${kind}`,
     });
   }
 
@@ -318,6 +329,7 @@ export async function stageGenerationOutputImage({
   transform,
   signal,
   video = false,
+  audio = false,
 }: {
   imageUrl: string;
   width: number | null;
@@ -337,9 +349,19 @@ export async function stageGenerationOutputImage({
    * that has none.
    */
   video?: boolean;
+  /**
+   * Stage an MP3 instead of an image: no blurhash and no dimensions. The duration is the caller's
+   * to supply, as a song's metadata.
+   */
+  audio?: boolean;
 }) {
-  if (video && transform) throw new Error('a video output cannot be transformed');
-  const fetched = await fetchGenerationOutputImage(imageUrl, signal, video);
+  if ((video || audio) && transform) throw new Error('only an image output can be transformed');
+  if (video && audio) throw new Error('an output is a video or an audio, not both');
+  const fetched = await fetchGenerationOutputImage(
+    imageUrl,
+    signal,
+    video ? 'video' : audio ? 'audio' : 'image'
+  );
   const bytes = transform ? await transform(fetched.bytes) : fetched.bytes;
   const contentType = transform ? sniffSupportedImage(bytes) : fetched.contentType;
   if (!contentType)
@@ -361,6 +383,16 @@ export async function stageGenerationOutputImage({
     throwIfGenerationOutputDeadlinePassed(signal);
     throw error;
   }
+
+  if (audio)
+    return {
+      url: key,
+      mimeType: contentType,
+      hash: undefined,
+      width: undefined,
+      height: undefined,
+      metadata: { size: bytes.byteLength },
+    };
 
   if (video) {
     // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes

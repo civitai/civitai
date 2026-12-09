@@ -96,6 +96,4 @@ function ReportCsamUserPage() {
 
 export const getServerSideProps = createServerSideProps({ requireModerator: true });
 
-export default Page(ReportCsamUserPage, {
-  footer: null,
-});
+export default Page(ReportCsamUserPage);

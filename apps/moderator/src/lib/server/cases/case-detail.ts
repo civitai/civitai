@@ -183,7 +183,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
         state: t.state,
         actedAt: iso(t.acted_at),
         keptUntil: iso(t.kept_until),
-        // A strike is the case's own enforcement record, not something a reader needs to see the item.
+        // Who uploaded the item, and the strike against them, name a party to the case: personal data.
         ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
       };
     }),

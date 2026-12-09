@@ -2794,14 +2794,18 @@ export const takedownCosmeticShopItem = async ({
       const { members, ownerIds, packClaimKeys } = packScope;
       const terms = takedownTerms({ reason, moderatorId, at: now.toISOString() });
       if (ownerIds.length)
-        for (const member of members)
+        for (const member of members) {
+          const memberCreatorId = member.cosmetic?.createdById ?? null;
           await freezeStickerTopUps({
             shopItemId: id,
             cosmeticId: member.cosmeticId,
-            creatorId: member.cosmetic?.createdById ?? null,
-            terms,
+            creatorId: memberCreatorId,
+            // A member sticker by someone other than the pack owner is not what was taken down:
+            // the platform refunds its top-ups (docs/features/creator-shop.md, Takedown).
+            terms: memberCreatorId === creatorId ? terms : { ...terms, clawback: false },
             scope: { userIds: ownerIds, orphansOnly: true, revoking: packClaimKeys },
           });
+        }
     }
     await refundTakedownPurchases();
     // Frozen for every buyer even if a pack still lists the sticker: a taken-down sticker is never

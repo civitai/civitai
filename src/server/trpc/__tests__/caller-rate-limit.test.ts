@@ -12,7 +12,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * body under test never runs.
  */
 
-vi.mock('~/env/other', () => ({ isDev: false, isProd: true, isTest: false, isPreview: false }));
+// The flag's site rules read the host's color, which server-domain.ts reads from these at import.
+vi.hoisted(() => {
+  process.env.SERVER_DOMAIN_GREEN = 'civitai.com';
+  process.env.SERVER_DOMAIN_BLUE = 'civitai.blue';
+  process.env.SERVER_DOMAIN_RED = 'civitai.red';
+});
+
+vi.mock('~/env/other', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isDev: false,
+  isProd: true,
+  isTest: false,
+  isPreview: false,
+}));
 vi.mock('~/server/flipt/client', () => ({
   FLIPT_FEATURE_FLAGS: { TRPC_CALLER_RATE_LIMIT: 'trpc-caller-rate-limit' },
   getFliptVariantDetailSync: vi.fn(),
@@ -30,6 +43,7 @@ import {
 import {
   CALLER_LIMIT_SCRIPT,
   CALLER_RATE_LIMIT_MESSAGE,
+  CALLER_RATE_LIMITS,
   callerRateLimitMode,
   runCallerRateLimit,
 } from '~/server/trpc/caller-rate-limit';
@@ -63,9 +77,11 @@ let seed: (key: string) => number = () => 0;
 
 const evalMock = redisMock.redis.eval;
 
-function mode(variantKey: string | null, match = true) {
+function mode(variantKey: string | null, match = true, variantAttachment: string | null = null) {
   vi.mocked(getFliptVariantDetailSync).mockReturnValue(
-    variantKey === null ? null : ({ match, variantKey, segmentKeys: [] } as never)
+    variantKey === null
+      ? null
+      : ({ match, variantKey, segmentKeys: [], variantAttachment } as never)
   );
 }
 
@@ -421,5 +437,274 @@ describe('a call over a limit, enforced', () => {
     expect(error).toBe('answered');
     expect(next).toHaveBeenCalledTimes(1);
     expect(countOf('account:image_detail:60')).toBe(1);
+  });
+});
+
+/** The script ARGV of call `n` as [ttl, max, scope] triples, with its keys' group:window. */
+function limitsOfCall(n = 0) {
+  const { keys, arguments: args } = evalMock.mock.calls[n]?.[1] as {
+    keys: string[];
+    arguments: string[];
+  };
+  return keys.map((k, i) => {
+    const [group, window] = k.split(':').slice(-3, -1);
+    return `${args[3 * i + 2]}:${group}:${window}:${args[3 * i + 1]}`;
+  });
+}
+
+async function refused(ctx: object, path: string) {
+  const next = vi.fn(async () => 'answered');
+  const error = await runCallerRateLimit({ ctx: ctx as never, path, next }).catch((e) => e);
+  return { next, error };
+}
+
+describe('the default limits (no attachment)', () => {
+  // The numbers in effect before the limits moved into the flag, as literals.
+  const DEFAULT_IMAGE_CALL = [
+    'c:general:60:6000',
+    'c:general:10:1500',
+    'a:general:60:12000',
+    'c:image_detail:60:600',
+    'c:image_detail:10:150',
+    'a:image_detail:60:1200',
+  ];
+
+  it("pins today's constants", () => {
+    expect(CALLER_RATE_LIMITS).toEqual({
+      general: {
+        caller: [
+          { max: 6000, windowSeconds: 60 },
+          { max: 1500, windowSeconds: 10 },
+        ],
+        account: [{ max: 12000, windowSeconds: 60 }],
+      },
+      image_detail: {
+        caller: [
+          { max: 600, windowSeconds: 60 },
+          { max: 150, windowSeconds: 10 },
+        ],
+        account: [{ max: 1200, windowSeconds: 60 }],
+      },
+    });
+  });
+
+  it.each([
+    ['no attachment', null],
+    ['an empty attachment', ''],
+    ['an attachment naming no limits', '{}'],
+  ])("%s: an image call carries today's limits", async (_, attachment) => {
+    mode('enforce', true, attachment);
+    await call(keyCtx, 'image.get');
+    expect(limitsOfCall()).toEqual(DEFAULT_IMAGE_CALL);
+  });
+
+  it("no flag answer at all: today's limits, log-only", async () => {
+    mode(null);
+    await call(keyCtx, 'image.get');
+    expect(limitsOfCall()).toEqual(DEFAULT_IMAGE_CALL);
+  });
+});
+
+describe('limits from the variant attachment', () => {
+  // Pairwise distinct, and distinct from every default limit and window. NOW is 37 s into a 45 s
+  // window, so it ends in 8 s.
+  const IMAGE_CALLER_ONLY = JSON.stringify({
+    limits: { image_detail: { caller: [{ max: 7, windowSeconds: 45 }] } },
+  });
+
+  it('a named group and scope replaces that group and scope; the rest keep the defaults', async () => {
+    mode('enforce', true, IMAGE_CALLER_ONLY);
+    await call(keyCtx, 'image.get');
+    expect(limitsOfCall()).toEqual([
+      'c:general:60:6000',
+      'c:general:10:1500',
+      'a:general:60:12000',
+      'c:image_detail:45:7',
+      'a:image_detail:60:1200',
+    ]);
+  });
+
+  it('enforced: the attachment limit refuses, with the time left in its own window', async () => {
+    mode('enforce', true, IMAGE_CALLER_ONLY);
+    seed = (key) => (key.includes(':key:977:image_detail:45:') ? 7 : 0);
+    const { next, error } = await refused(keyCtx, 'image.getDetail');
+    expect(next).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(error.code).toBe('TOO_MANY_REQUESTS');
+    expect(rateLimitMetaOf(error)?.retryAfterSeconds).toBe(8);
+  });
+
+  it('a call at the attachment limit is answered', async () => {
+    mode('enforce', true, IMAGE_CALLER_ONLY);
+    seed = (key) => (key.includes(':key:977:image_detail:45:') ? 6 : 0);
+    const { next, error } = await refused(keyCtx, 'image.getDetail');
+    expect(error).toBe('answered');
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('can raise a limit: a default-limit count is answered under a higher one', async () => {
+    mode(
+      'enforce',
+      true,
+      JSON.stringify({
+        limits: { general: { caller: [{ max: 9100, windowSeconds: 60 }], account: [] } },
+      })
+    );
+    // `account: []` is malformed (it would lift the limit), so the whole attachment is ignored:
+    // the 6000 default refuses.
+    seed = (key) => (key.includes(':session:general:60:') ? 6000 : 0);
+    expect((await refused(sessionCtx, 'model.getById')).error.code).toBe('TOO_MANY_REQUESTS');
+
+    mode(
+      'enforce',
+      true,
+      JSON.stringify({ limits: { general: { caller: [{ max: 9100, windowSeconds: 60 }] } } })
+    );
+    const { next, error } = await refused(sessionCtx, 'model.getById');
+    expect(error).toBe('answered');
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a malformed attachment leaves every limit at the default, and never throws', () => {
+  const DEFAULT_GENERAL_CALL = ['c:general:60:6000', 'c:general:10:1500', 'a:general:60:12000'];
+  const w = (max: unknown, windowSeconds: unknown) => ({ max, windowSeconds });
+  const lim = (windows: unknown) => JSON.stringify({ limits: { general: { caller: windows } } });
+
+  it.each([
+    ['not JSON', '{limits'],
+    ['JSON but not an object', '[1,2]'],
+    ['a misspelt top-level key', JSON.stringify({ limit: { general: {} } })],
+    ['an unknown group', JSON.stringify({ limits: { images: { caller: [w(5, 60)] } } })],
+    ['an unknown scope', JSON.stringify({ limits: { general: { user: [w(5, 60)] } } })],
+    ['an empty window list (would lift the limit)', lim([])],
+    ['a window list that is not a list', lim(w(5, 60))],
+    ['a zero max', lim([w(0, 60)])],
+    ['a negative max', lim([w(-5, 60)])],
+    ['a fractional max', lim([w(5.5, 60)])],
+    ['a string max', lim([w('5', 60)])],
+    ['a window over an hour', lim([w(5, 3601)])],
+    ['a zero window', lim([w(5, 0)])],
+    ['an extra key in a window', lim([{ max: 5, windowSeconds: 60, burst: 2 }])],
+    ['two windows of one length', lim([w(5, 60), w(9, 60)])],
+    ['five windows', lim([w(1, 1), w(2, 2), w(3, 3), w(4, 4), w(5, 5)])],
+    // One good part does not rescue a bad one: the whole attachment is ignored.
+    [
+      'a good group beside a bad one',
+      JSON.stringify({
+        limits: {
+          general: { caller: [w(5, 60)] },
+          image_detail: { caller: [] },
+        },
+      }),
+    ],
+  ])('%s', async (_, attachment) => {
+    mode('enforce', true, attachment);
+    const { next } = await call(keyCtx, 'model.getById');
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(limitsOfCall()).toEqual(DEFAULT_GENERAL_CALL);
+    // Logged once per process for each malformed value, never per call.
+    const logged = () =>
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([e]) => (e as { payload?: { attachment?: string } }).payload?.attachment === attachment
+      ).length;
+    expect(logged()).toBe(1);
+    await call(keyCtx, 'model.getById');
+    expect(logged()).toBe(1);
+  });
+
+  it('the mode never depends on the attachment: a malformed one still enforces', async () => {
+    mode('enforce', true, '{limits');
+    seed = (key) => (key.includes(':session:general:60:') ? 6000 : 0);
+    const { next, error } = await refused(sessionCtx, 'model.getById');
+    expect(next).not.toHaveBeenCalled();
+    expect(error.code).toBe('TOO_MANY_REQUESTS');
+  });
+});
+
+describe('the mode, from the variant key', () => {
+  it.each([
+    ['off', 'off'],
+    ['off-members', 'off'],
+    ['enforce', 'enforce'],
+    ['enforce-red-strict', 'enforce'],
+    ['log', 'log'],
+    ['log-red', 'log'],
+    ['offline', 'log'],
+    ['enforced', 'log'],
+  ])('%s is %s', (variantKey, expected) => {
+    mode(variantKey);
+    expect(callerRateLimitMode()).toBe(expected);
+  });
+});
+
+describe('per-site and per-group rules, through the flag evaluation', () => {
+  // A stand-in for the Flipt engine with three rules, in order: members are off, the red site is
+  // log-only with a lower image limit, everyone else is enforced at the defaults.
+  const RED_LIMITS = JSON.stringify({
+    limits: { image_detail: { caller: [{ max: 11, windowSeconds: 45 }] } },
+  });
+  beforeEach(() => {
+    vi.mocked(getFliptVariantDetailSync).mockImplementation(((
+      _flag: string,
+      _entityId?: string,
+      context?: Record<string, string>
+    ) => {
+      if (context?.isMember === 'true')
+        return { match: true, variantKey: 'off-members', segmentKeys: ['members'] };
+      if (context?.domain === 'red')
+        return {
+          match: true,
+          variantKey: 'log-red',
+          segmentKeys: ['domain-red'],
+          variantAttachment: RED_LIMITS,
+        };
+      return { match: true, variantKey: 'enforce', segmentKeys: ['all-users'] };
+    }) as never);
+  });
+
+  const at = (host: string, ctx: object = keyCtx) => ({ ...ctx, req: { headers: { host } } });
+
+  it('evaluates with the user id as entity and the request context, domain included', async () => {
+    await call(at('civitai.red'), 'image.get');
+    const [flag, entityId, context] = vi.mocked(getFliptVariantDetailSync).mock.calls[0];
+    expect(flag).toBe('trpc-caller-rate-limit');
+    expect(entityId).toBe('41');
+    expect(context).toMatchObject({ userId: '41', isLoggedIn: 'true', domain: 'red' });
+  });
+
+  it('the red site rule: log-only, so a call over its limit is answered', async () => {
+    seed = (key) => (key.includes(':key:977:image_detail:45:') ? 11 : 0);
+    const { next, error } = await refused(at('civitai.red'), 'image.get');
+    expect(error).toBe('answered');
+    expect(next).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(countTrpcCallerLimited).toHaveBeenCalledWith(
+      { group: 'image_detail', caller: 'api_key', scope: 'caller', mode: 'log' },
+      true
+    );
+  });
+
+  it('the red site rule carries its own limits', async () => {
+    await call(at('civitai.red'), 'image.get');
+    expect(limitsOfCall()).toContain('c:image_detail:45:11');
+    expect(limitsOfCall()).not.toContain('c:image_detail:60:600');
+  });
+
+  it('another site falls through to the all-users rule: enforced at the defaults', async () => {
+    seed = (key) => (key.includes(':key:977:image_detail:60:') ? 600 : 0);
+    const { next, error } = await refused(at('civitai.com'), 'image.get');
+    expect(next).not.toHaveBeenCalled();
+    expect(error.code).toBe('TOO_MANY_REQUESTS');
+    expect(limitsOfCall()).toContain('c:image_detail:60:600');
+  });
+
+  it('the members rule: a member is not counted on any site, a free user is', async () => {
+    const member = { user: { id: USER_ID, tier: 'gold' }, cache: {} };
+    await call(at('civitai.com', member), 'image.get');
+    await call(at('civitai.red', member), 'image.get');
+    expect(evalMock).not.toHaveBeenCalled();
+    await call(at('civitai.com', sessionCtx), 'image.get');
+    expect(evalMock).toHaveBeenCalledTimes(1);
   });
 });

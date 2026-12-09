@@ -33,6 +33,7 @@ import { AdsProvider } from '~/components/Ads/AdsProvider';
 import { AppLayout } from '~/components/AppLayout/AppLayout';
 import { BaseLayout } from '~/components/AppLayout/BaseLayout';
 import { FeatureLayout } from '~/components/AppLayout/FeatureLayout';
+import { isModeratorOnlyRoute } from '~/components/AppLayout/moderator-only-routes';
 import type { CustomNextPage } from '~/components/AppLayout/Page';
 import { AuctionContextProvider } from '~/components/Auction/AuctionProvider';
 import { BrowserRouterProvider } from '~/components/BrowserRouter/BrowserRouterProvider';
@@ -276,7 +277,7 @@ function MyApp(props: CustomAppProps) {
                 pageNav={Component.pageNav}
                 scrollable={Component.scrollable}
                 header={Component.header}
-                footer={Component.footer}
+                footer={isModeratorOnlyRoute(props.router.pathname) ? null : Component.footer}
                 announcements={Component.announcements}
               >
                 {Component.InnerLayout ? (

@@ -7,6 +7,7 @@ import {
   countTrpcCallerLimitStoreFailure,
 } from '~/server/prom/trpc-caller-limit.metrics';
 import { prefixCacheKey, redis } from '~/server/redis/client';
+import { buildFliptContext } from '~/server/services/feature-flags.service';
 import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import type { SessionUser } from '~/types/session';
 
@@ -18,13 +19,29 @@ import type { SessionUser } from '~/types/session';
  *
  * Signed-out callers are not counted here: they have no account to key on.
  *
- * Mode, from the `trpc-caller-rate-limit` Flipt variant (see FLIPT_FEATURE_FLAGS):
- * - `off`: nothing is counted.
- * - log-only, the default: calls are counted off the request path (the call never waits on the
- *   store), and a call over a limit is counted in `civitai_trpc_caller_limited_calls_total` and
- *   never refused.
- * - `enforce`: the call waits on the count, and one over a limit is refused with
+ * Mode and limits come from ONE evaluation of the `trpc-caller-rate-limit` Flipt variant (see
+ * FLIPT_FEATURE_FLAGS), made per call with the caller's user id as the entity and
+ * `buildFliptContext(user, host)` as the context, so a flag rule can pick a site (the `domain`
+ * property: the `domain-red` / `domain-green` segments) or a group of users (any segment on the
+ * context, or a percentage of users). The mode is read from the matched variant's KEY:
+ * - `off` or `off-…`: nothing is counted.
+ * - log-only, the default (any other key, no match, or no answer): calls are counted off the
+ *   request path (the call never waits on the store), and a call over a limit is counted in
+ *   `civitai_trpc_caller_limited_calls_total` and never refused.
+ * - `enforce` or `enforce-…`: the call waits on the count, and one over a limit is refused with
  *   TOO_MANY_REQUESTS carrying the retry meta (`Retry-After`).
+ * The limits are read from the matched variant's ATTACHMENT (see `callerRateLimitsFromAttachment`):
+ * each group and scope it names replaces that group and scope of CALLER_RATE_LIMITS. No
+ * attachment, or one that is malformed in any part, leaves every limit at CALLER_RATE_LIMITS: a
+ * bad attachment never lifts a limit and never throws. The mode never depends on the attachment.
+ *
+ * Two limits of a site or group rule, by design:
+ * - The COUNTERS are per caller and per account, not per site or rule: a rule changes the ceiling a
+ *   call is checked against, never which counter it adds to. A key calling two sites fills one
+ *   counter, and a site with a lower ceiling refuses it on calls the other site made.
+ * - The site is the request's host, which the caller chooses. A site staged more leniently (log, or
+ *   higher limits) is open to any caller who points at that host, so it is a rollback or staging
+ *   lever, not an exemption that keeps the other sites protected from that caller.
  * Either way, the first call over a limit in a window writes one `trpc-caller-rate-limit` log line
  * with the user id and the key id (never the key), so the account behind a script can be found.
  *
@@ -68,10 +85,7 @@ export const IMAGE_DETAIL_PROCEDURES: ReadonlySet<string> = new Set([
  * sizing data is in civitai#11904. The account limit is twice the caller limit, so a second key
  * or a key beside a session cannot double an account's budget.
  */
-export const CALLER_RATE_LIMITS: Record<
-  CallerLimitGroup,
-  Record<CallerLimitScope, readonly CallerLimitWindow[]>
-> = {
+export const CALLER_RATE_LIMITS: CallerRateLimits = {
   general: {
     caller: [
       { max: 6000, windowSeconds: 60 },
@@ -87,6 +101,124 @@ export const CALLER_RATE_LIMITS: Record<
     account: [{ max: 1200, windowSeconds: 60 }],
   },
 };
+
+export type CallerRateLimits = Record<
+  CallerLimitGroup,
+  Record<CallerLimitScope, readonly CallerLimitWindow[]>
+>;
+
+const LIMIT_GROUPS: readonly CallerLimitGroup[] = ['general', 'image_detail'];
+const LIMIT_SCOPES: readonly CallerLimitScope[] = ['caller', 'account'];
+/** Bounds on an attachment's windows: a counter's key and TTL come from its window. */
+const MAX_WINDOW_SECONDS = 3600;
+const MAX_WINDOWS_PER_SCOPE = 4;
+
+function isWindow(value: unknown): value is CallerLimitWindow {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('max') || !keys.includes('windowSeconds')) return false;
+  const { max, windowSeconds } = value as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(max) &&
+    (max as number) >= 1 &&
+    Number.isSafeInteger(windowSeconds) &&
+    (windowSeconds as number) >= 1 &&
+    (windowSeconds as number) <= MAX_WINDOW_SECONDS
+  );
+}
+
+/** The limits a variant attachment's JSON sets, or `null` when it is malformed in any part. */
+function parseCallerLimitAttachment(raw: string): CallerRateLimits | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const top = parsed as Record<string, unknown>;
+  // `limits` is the only key: a misspelt one is malformed, not silently ignored.
+  if (Object.keys(top).some((k) => k !== 'limits')) return null;
+  const limits = top.limits;
+  if (limits === undefined) return CALLER_RATE_LIMITS;
+  if (typeof limits !== 'object' || limits === null || Array.isArray(limits)) return null;
+  const byGroup = limits as Record<string, unknown>;
+  if (Object.keys(byGroup).some((g) => !LIMIT_GROUPS.includes(g as CallerLimitGroup))) return null;
+  const out = {} as CallerRateLimits;
+  for (const group of LIMIT_GROUPS) {
+    const scopes = byGroup[group];
+    if (scopes === undefined) {
+      out[group] = CALLER_RATE_LIMITS[group];
+      continue;
+    }
+    if (typeof scopes !== 'object' || scopes === null || Array.isArray(scopes)) return null;
+    const byScope = scopes as Record<string, unknown>;
+    if (Object.keys(byScope).some((k) => !LIMIT_SCOPES.includes(k as CallerLimitScope)))
+      return null;
+    const groupOut = {} as Record<CallerLimitScope, readonly CallerLimitWindow[]>;
+    for (const scope of LIMIT_SCOPES) {
+      const windows = byScope[scope];
+      if (windows === undefined) {
+        groupOut[scope] = CALLER_RATE_LIMITS[group][scope];
+        continue;
+      }
+      // At least one window: an empty list would lift the limit, which only `off` may do.
+      if (!Array.isArray(windows) || windows.length < 1 || windows.length > MAX_WINDOWS_PER_SCOPE)
+        return null;
+      if (!windows.every(isWindow)) return null;
+      // Two windows of one length would share a counter key, and the call would add to it twice.
+      if (new Set(windows.map((w) => w.windowSeconds)).size !== windows.length) return null;
+      groupOut[scope] = Object.freeze(
+        windows.map(({ max, windowSeconds }) => Object.freeze({ max, windowSeconds }))
+      );
+    }
+    out[group] = Object.freeze(groupOut);
+  }
+  return Object.freeze(out);
+}
+
+/** Parsed attachments by their text: a few variants, each evaluated on every signed-in call. */
+const attachmentLimitsCache = new Map<string, CallerRateLimits>();
+const ATTACHMENT_CACHE_MAX = 64;
+
+/**
+ * The limits a `trpc-caller-rate-limit` variant attachment sets. Its JSON, every part optional:
+ *
+ *   { "limits": { "<general|image_detail>": { "<caller|account>": [{ "max": n, "windowSeconds": s }] } } }
+ *
+ * Each group and scope it names replaces that group and scope of CALLER_RATE_LIMITS whole; the
+ * others keep theirs. No attachment (null, '') answers CALLER_RATE_LIMITS. So does one that is
+ * malformed in ANY part (not JSON, an unknown key, an empty or over-long window list, a `max` or
+ * `windowSeconds` that is not a positive integer, a window over an hour, two windows of one
+ * length): it is logged once per process and ignored whole. Never throws.
+ */
+export function callerRateLimitsFromAttachment(raw: string | null | undefined): CallerRateLimits {
+  if (!raw) return CALLER_RATE_LIMITS;
+  const cached = attachmentLimitsCache.get(raw);
+  if (cached) return cached;
+  let limits: CallerRateLimits | null = null;
+  try {
+    limits = parseCallerLimitAttachment(raw);
+  } catch {
+    limits = null;
+  }
+  if (!limits) {
+    limits = CALLER_RATE_LIMITS;
+    try {
+      void logToAxiom({
+        name: 'trpc-caller-rate-limit',
+        type: 'error',
+        message: 'Malformed trpc-caller-rate-limit variant attachment; using the default limits',
+        payload: { attachment: raw.slice(0, 500) },
+      });
+    } catch {
+      // logging never fails a request
+    }
+  }
+  if (attachmentLimitsCache.size >= ATTACHMENT_CACHE_MAX) attachmentLimitsCache.clear();
+  attachmentLimitsCache.set(raw, limits);
+  return limits;
+}
 
 export const CALLER_RATE_LIMIT_MESSAGE =
   'Too many requests from this account or API key. Please slow down and retry shortly.';
@@ -110,6 +242,8 @@ const COUNTER_KEY_PREFIX = 'trpc:caller-limit';
 type CallerContext = {
   user?: SessionUser;
   bannedUser?: SessionUser;
+  /** The request, for its host: the flag's site rules read the host's domain. */
+  req?: { headers?: { host?: string | string[] } };
   apiKeyId?: number;
   apiKeyType?: string;
   subject?: { type: 'apiKey'; id: number } | { type: 'oauth'; id: string };
@@ -169,7 +303,8 @@ export type CallerLimitCounter = {
 export function callerLimitCounters(
   subject: CallerSubject,
   path: string,
-  nowMs: number
+  nowMs: number,
+  limits: CallerRateLimits = CALLER_RATE_LIMITS
 ): CallerLimitCounter[] {
   const groups: CallerLimitGroup[] = IMAGE_DETAIL_PROCEDURES.has(path)
     ? ['general', 'image_detail']
@@ -179,7 +314,7 @@ export function callerLimitCounters(
   for (const group of groups) {
     for (const scope of ['caller', 'account'] as const) {
       const bucket = scope === 'caller' ? subject.bucket : 'account';
-      for (const { max, windowSeconds } of CALLER_RATE_LIMITS[group][scope]) {
+      for (const { max, windowSeconds } of limits[group][scope]) {
         const index = Math.floor(nowSec / windowSeconds);
         counters.push({
           key: prefixCacheKey(
@@ -252,15 +387,55 @@ function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
 }
 
-/** The `trpc-caller-rate-limit` mode. Anything but `off` or `enforce` is log-only. */
-export function callerRateLimitMode(): CallerRateLimitMode {
+export type CallerRateLimitSettings = { mode: CallerRateLimitMode; limits: CallerRateLimits };
+
+const DEFAULT_SETTINGS: CallerRateLimitSettings = Object.freeze({
+  mode: 'log',
+  limits: CALLER_RATE_LIMITS,
+});
+
+/** A variant key's mode: `off`/`off-…` and `enforce`/`enforce-…`; anything else is log-only. */
+export function callerRateLimitModeOfVariant(variantKey: string | null | undefined) {
+  if (!variantKey) return 'log' as const;
+  if (variantKey === 'off' || variantKey.startsWith('off-')) return 'off' as const;
+  if (variantKey === 'enforce' || variantKey.startsWith('enforce-')) return 'enforce' as const;
+  return 'log' as const;
+}
+
+/**
+ * The `trpc-caller-rate-limit` mode and limits for one call, from one evaluation: entity = the
+ * caller's user id, context = `buildFliptContext(user, host)`. No ctx evaluates as before this
+ * change (no entity, no context), so only an all-users rule matches. Never throws: no answer, no
+ * match or an error is log-only at CALLER_RATE_LIMITS.
+ */
+export function callerRateLimitSettings(ctx?: CallerContext): CallerRateLimitSettings {
   try {
-    const detail = getFliptVariantDetailSync(FLIPT_FEATURE_FLAGS.TRPC_CALLER_RATE_LIMIT);
-    const variant = detail?.match ? detail.variantKey : undefined;
-    return variant === 'off' || variant === 'enforce' ? variant : 'log';
+    let detail;
+    if (ctx) {
+      const user = ctx.user ?? ctx.bannedUser;
+      const rawHost = ctx.req?.headers?.host;
+      const host = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+      detail = getFliptVariantDetailSync(
+        FLIPT_FEATURE_FLAGS.TRPC_CALLER_RATE_LIMIT,
+        user?.id != null ? String(user.id) : undefined,
+        buildFliptContext(user, host)
+      );
+    } else {
+      detail = getFliptVariantDetailSync(FLIPT_FEATURE_FLAGS.TRPC_CALLER_RATE_LIMIT);
+    }
+    if (!detail?.match) return DEFAULT_SETTINGS;
+    return {
+      mode: callerRateLimitModeOfVariant(detail.variantKey),
+      limits: callerRateLimitsFromAttachment(detail.variantAttachment),
+    };
   } catch {
-    return 'log';
+    return DEFAULT_SETTINGS;
   }
+}
+
+/** The `trpc-caller-rate-limit` mode alone: see `callerRateLimitSettings`. */
+export function callerRateLimitMode(ctx?: CallerContext): CallerRateLimitMode {
+  return callerRateLimitSettings(ctx).mode;
 }
 
 export type CallerLimitVerdict = { limited: false } | { limited: true; retryAfterSeconds: number };
@@ -273,19 +448,21 @@ export async function countCallerCall({
   subject,
   path,
   mode,
+  limits = CALLER_RATE_LIMITS,
   nowMs = Date.now(),
   deadlineMs = mode === 'enforce' ? enforceDeadlineMs() : LOG_DEADLINE_MS,
 }: {
   subject: CallerSubject;
   path: string;
   mode: Exclude<CallerRateLimitMode, 'off'>;
+  limits?: CallerRateLimits;
   nowMs?: number;
   deadlineMs?: number;
 }): Promise<CallerLimitVerdict> {
   let reply: unknown;
   let counters: CallerLimitCounter[] = [];
   try {
-    counters = callerLimitCounters(subject, path, nowMs);
+    counters = callerLimitCounters(subject, path, nowMs, limits);
     reply = await withDeadline(
       Promise.resolve().then(() =>
         redis.eval(CALLER_LIMIT_SCRIPT, {
@@ -374,14 +551,14 @@ export async function runCallerRateLimit<T>({
   if (isDev || isTest || isPreview) return next();
   const subject = callerLimitSubject(ctx);
   if (!subject) return next();
-  const mode = callerRateLimitMode();
+  const { mode, limits } = callerRateLimitSettings(ctx);
   if (mode === 'off') return next();
   if (mode === 'log') {
     // Off the request path: the call never waits on the store.
-    void countCallerCall({ subject, path, mode });
+    void countCallerCall({ subject, path, mode, limits });
     return next();
   }
-  const verdict = await countCallerCall({ subject, path, mode });
+  const verdict = await countCallerCall({ subject, path, mode, limits });
   if (verdict.limited)
     throwRateLimited(rateLimitMetaFor(verdict.retryAfterSeconds), CALLER_RATE_LIMIT_MESSAGE);
   return next();

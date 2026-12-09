@@ -227,7 +227,35 @@ describe('createFliptClient', () => {
         match: true,
         variantKey: 'b',
         segmentKeys: ['exp-pin-b'],
+        variantAttachment: null,
       });
+    });
+
+    it("carries the matched variant's attachment, and none without a match", async () => {
+      evaluateVariant.mockImplementation(() => ({
+        match: true,
+        variantKey: 'b',
+        variantAttachment: '{"n":7}',
+        segmentKeys: [],
+      }));
+      const flipt = createFliptClient(baseConfig);
+      await flipt.ensureInitialized();
+      expect(flipt.getVariantDetailSync('exp', '7')?.variantAttachment).toBe('{"n":7}');
+      // The engine answers '' for a variant with no attachment.
+      evaluateVariant.mockImplementation(() => ({
+        match: true,
+        variantKey: 'c',
+        variantAttachment: '',
+        segmentKeys: [],
+      }));
+      expect(flipt.getVariantDetailSync('exp', '8')?.variantAttachment).toBeNull();
+      evaluateVariant.mockImplementation(() => ({
+        match: false,
+        variantKey: '',
+        variantAttachment: '{"n":7}',
+        segmentKeys: [],
+      }));
+      expect(flipt.getVariantDetailSync('exp', '9')?.variantAttachment).toBeNull();
     });
 
     it('reports a disabled or unmatched flag as no match with no variant', async () => {
@@ -238,6 +266,7 @@ describe('createFliptClient', () => {
         match: false,
         variantKey: null,
         segmentKeys: [],
+        variantAttachment: null,
       });
     });
 
@@ -275,6 +304,7 @@ describe('createFliptClient', () => {
         match: true,
         variantKey: 'b',
         segmentKeys: ['local-override'],
+        variantAttachment: null,
       });
       expect(init).not.toHaveBeenCalled();
     });

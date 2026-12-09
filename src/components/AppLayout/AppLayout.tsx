@@ -114,7 +114,7 @@ export function AppLayout({
 
 export function AdhesiveFooter() {
   const hidden = useBottomAdHidden();
-  return hidden ? null : <AdhesiveAd belowAppFooter />;
+  return hidden ? null : <AdhesiveAd />;
 }
 
 const CollapseSubnavContext = createContext<((collapse: boolean) => void) | null>(null);
