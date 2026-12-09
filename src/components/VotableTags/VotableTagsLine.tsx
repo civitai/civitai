@@ -9,7 +9,7 @@ import { useResizeObserver } from '~/hooks/useResizeObserver';
 import type { VotableTagModel } from '~/libs/tags';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
-// Between links the comma's own space separates them; the gap only spaces the badge and controls.
+// Between every item, links included; a link's own trailing ", " is its separator.
 const GAP = 2;
 
 /**

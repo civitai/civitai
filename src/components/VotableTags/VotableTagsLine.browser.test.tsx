@@ -177,6 +177,7 @@ describe('the tag line', () => {
     expect(sidebar.querySelectorAll('.tabler-icon-plus').length).toBe(0);
   });
 
+  // A rating vote, not a tag vote: the spec (v8, Task 2) keeps its click.
   test("the rating badge keeps today's rating vote", async () => {
     tags = manyTags.slice(0, 3);
     render(line());
