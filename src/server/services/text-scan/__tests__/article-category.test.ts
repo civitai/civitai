@@ -202,6 +202,24 @@ describe('scanEntity: the article category call', () => {
     expect(await submit()).toBe('no-categories');
   });
 
+  it('marks a re-ask in the workflow metadata, and never a live call', async () => {
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    const profile = getTextScanProfile('Article')!;
+    await submitTextCategoryScan({
+      entityType: 'Article',
+      entityId: 5,
+      subject: (await profile.load([5])).get(5)!,
+      hook: profile.category!,
+      model: 'm',
+      maxInputChars: 4000,
+      scanCallbackUrl: 'https://example.com/cb?token=t',
+      keepOnNoAnswer: true,
+    });
+    const [live, reask] = categoryCalls();
+    expect(live.metadata).not.toHaveProperty('keepOnNoAnswer');
+    expect(reask.metadata).toMatchObject({ keepOnNoAnswer: true });
+  });
+
   it('clears the category, and sends no call, when the text is now empty', async () => {
     dbMock.dbWrite.article.findMany.mockResolvedValue([
       { ...ARTICLE, title: '', content: '' },

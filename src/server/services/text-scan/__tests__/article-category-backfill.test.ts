@@ -114,6 +114,7 @@ describe('runShortMediaStoryRescan', () => {
       dryRun: false,
       includeMature: false,
     });
+    expect(submit).toHaveBeenCalledTimes(2);
     for (const [arg] of submit.mock.calls) expect(arg.keepOnNoAnswer).toBeFalsy();
   });
 });
