@@ -3540,9 +3540,10 @@ export async function setModelSfwOnly({
     if (before.meta?.ownerFlagOverride) await writeOwnerFlagOverride(tx, id, null);
     await markMinorSnapshotSuperseded(tx, id);
 
-    // Unset deliberately leaves nsfw/gallerySettings untouched — the model may have been
-    // legitimately SFW before it was flagged, and guessing wrong would silently re-open
-    // NSFW generation nobody asked to re-open.
+    // Unset deliberately leaves nsfw untouched — the model may have been legitimately SFW before
+    // it was flagged, and guessing wrong would silently re-open NSFW generation nobody asked to
+    // re-open. The PG/PG-13 cap goes only with an unlocked flag, as on a save (savedGalleryLevel).
+    const galleryLevel = savedGalleryLevel(prevGallerySettings?.level, before, { poi: before.poi });
     const data = sfwOnly
       ? {
           sfwOnly: true,
@@ -3553,6 +3554,9 @@ export async function setModelSfwOnly({
       : {
           sfwOnly: false,
           lockedProperties,
+          ...(galleryLevel !== prevGallerySettings?.level && {
+            gallerySettings: { ...prevGallerySettings, level: galleryLevel },
+          }),
         };
 
     const result = await tx.model.update({ where: { id }, data, select: flagResultSelect });
