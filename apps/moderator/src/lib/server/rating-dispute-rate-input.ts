@@ -1,4 +1,4 @@
-import { fail, isActionFailure, type Action } from '@sveltejs/kit';
+import { fail, type Action } from '@sveltejs/kit';
 import { z } from 'zod';
 import { isCountedArticleImage } from './article-rating-inputs';
 import { dbRead } from './db';
@@ -39,7 +39,6 @@ export const rateDisputeInputAction: Action = async ({ request, locals }) => {
   form.set('imageIds', String(imageId));
   form.set('nsfwLevel', nsfwLevel);
   const result = await rateImages(form, locals, `Rating dispute #${reviewId}`);
-  if (isActionFailure(result))
-    return refuse(result.status, result.data.error ?? 'Could not set that rating.');
-  return { success: true, ratedImageId: imageId };
+  if ('success' in result) return { success: true, ratedImageId: imageId };
+  return refuse(result.status, result.data.error);
 };
