@@ -15,7 +15,7 @@ const schema = z.object({
       z.object({
         type: z.string(),
         details: z.record(z.string(), z.any()),
-        // The recipients' saved settings; the worker renders once per distinct set.
+        // The recipients' saved settings.
         browsingLevel: z.number().int().nullish(),
         showNsfw: z.boolean().nullish(),
         isModerator: z.boolean().nullish(),

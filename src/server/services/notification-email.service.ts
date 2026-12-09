@@ -135,7 +135,6 @@ export async function sendNotificationEmails({
   if (!(await isNotificationEmailEnabled())) return { ...outcome, skipped: 'disabled' };
   if (userIds.length === 0) return outcome;
 
-  // What a line may name depends on the recipient's browsing level.
   const rendered = new Map<number, ReturnType<typeof getNotificationMessage>>();
   const render = async (recipient: OffSiteRecipient | null) => {
     const reader = offSiteReader(recipient);

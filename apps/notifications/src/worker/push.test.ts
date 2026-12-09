@@ -411,6 +411,19 @@ describe('dispatchPush', () => {
       ]);
     });
 
+    it('splits more than 100 distinct readers across render requests, so every user is still pushed', async () => {
+      // 64 levels x mature on/off = 128 distinct readers.
+      h.state.subscriptionRows = Array.from({ length: 128 }, (_, i) =>
+        sub(i + 1, i + 1, i % 64, i < 64)
+      );
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [
+        ...Array.from({ length: 128 }, (_, i) => i + 1),
+      ]);
+
+      expect(h.state.fetchCalls.map((c) => c.body.notifications.length)).toEqual([100, 28]);
+      expect(h.state.sends).toHaveLength(128);
+    });
+
     it('renders a user who turned mature content off apart from one at the same saved level', async () => {
       h.state.subscriptionRows = [sub(1, 10, 31, true), sub(2, 20, 31, false)];
       await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20]);

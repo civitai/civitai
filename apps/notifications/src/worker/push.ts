@@ -76,6 +76,7 @@ const readerOf = ({ browsingLevel, showNsfw, isModerator }: SubscriptionRow): Re
 const readerKey = (sub: SubscriptionRow) => JSON.stringify(readerOf(sub));
 
 type PushPayload = { title: string; body: string; url: string | null };
+const RENDER_BATCH_MAX = 100;
 
 function quotaKey(userId: number) {
   const day = new Date().toISOString().slice(0, 10);
@@ -294,8 +295,13 @@ export async function dispatchPush(
     if (subscriptions.length === 0) return;
 
     const readers = new Map(subscriptions.map((sub) => [readerKey(sub), readerOf(sub)]));
-    const rendered = await renderPayloads(type, details, [...readers.values()]);
-    if (!rendered) return;
+    // render-push takes at most 100 entries a request.
+    const rendered: (PushPayload | null)[] = [];
+    for (const batch of chunk([...readers.values()], RENDER_BATCH_MAX)) {
+      const payloads = await renderPayloads(type, details, batch);
+      if (!payloads) return;
+      rendered.push(...payloads);
+    }
     const payloadByReader = new Map([...readers.keys()].map((key, i) => [key, rendered[i]]));
 
     const byUser = new Map<number, SubscriptionRow[]>();
