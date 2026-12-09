@@ -82,8 +82,7 @@ export type AutoApproveGateResult =
  * `articleScannedImageLevelText` (Scanned images only), not `articleImageLevelText`.
  * `evaluateAutoApproveGate` rejects Blocked covers up front, so the Blocked
  * branch is unreachable here. Allowing Blocked covers through the gate means
- * widening `articleScannedImageLevelText` itself, which the moderator app's
- * override-basis snapshot also reads, never this call site alone.
+ * widening `articleScannedImageLevelText`, not switching this call.
  */
 export async function computeArticleDerivedNsfwLevel(articleId: number): Promise<number | null> {
   const rows = await dbRead.$queryRaw<{ derived: number | null }[]>(Prisma.sql`

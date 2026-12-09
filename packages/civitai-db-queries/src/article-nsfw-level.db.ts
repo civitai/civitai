@@ -34,9 +34,9 @@ const levelText = (counts: (alias: string, role: ArticleImageRole) => string) =>
 export const articleImageLevelText = () => levelText(articleImageCountedText);
 
 /**
- * `articleImageLevelText` as the auto-approve derivation reads it: Scanned images only. A moderator
- * resolve snapshots its override basis from this reading and compares against it later, so do not
- * widen it to the written level.
+ * `articleImageLevelText` as the auto-approve derivation reads it: Scanned images only. Change it
+ * only with the auto-approve gate: a moderator resolve snapshots its override basis from this
+ * reading and compares against it later.
  */
 export const articleScannedImageLevelText = () =>
   levelText((alias) => `${alias}."ingestion" = 'Scanned'`);
