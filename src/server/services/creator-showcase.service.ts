@@ -1,10 +1,8 @@
 import type { AugmentedPool } from '~/server/db/db-helpers';
 import { pgDbRead } from '~/server/db/pgDb';
 import { userBasicCache } from '~/server/redis/caches';
-import {
-  milestoneShowableUserSql,
-  toUtcTimestamp,
-} from '~/server/services/creator-milestone-exclusions';
+import { toUtcTimestamp } from '@civitai/db/kysely';
+import { milestoneShowableUserSql } from '~/server/services/creator-milestone-exclusions';
 import { CacheTTL } from '~/server/common/constants';
 import {
   achievedAtIsObserved,

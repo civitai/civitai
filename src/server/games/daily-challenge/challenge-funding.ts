@@ -28,8 +28,17 @@
  * non-numeric token so one challenge's refund can't collide with another's (5 vs 50, 51, ...).
  */
 import { TRPCError } from '@trpc/server';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { recordPaidChallengeEntries } from '@civitai/db-queries/challenge-entry-fee';
+import { dbRead } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import type { ChallengeBuzzType } from '~/server/games/daily-challenge/challenge-currency';
+import {
+  entryFeeLegPrefix,
+  hasPoolCreditMarker,
+  houseFeeExternalId,
+  POOL_CREDIT_MARKER,
+  poolFeeExternalId,
+} from '~/server/games/daily-challenge/challenge-entry-fee-ledger';
 import { dedupeWinnersForPayout } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -59,11 +68,6 @@ import {
 
 const log = createLogger('challenge-funding', 'yellow');
 
-const houseFeeExternalId = (challengeId: number, imageId: number) =>
-  `challenge-entry-house-${challengeId}-${imageId}`;
-const poolFeeExternalId = (challengeId: number, imageId: number) =>
-  `challenge-entry-fee-${challengeId}-${imageId}`;
-
 /** Escrow the creator's optional initial prize when a user challenge is created. Idempotent. */
 export async function chargeInitialPrize({
   challengeId,
@@ -81,6 +85,7 @@ export async function chargeInitialPrize({
     fromAccountId: userId,
     toAccountId: 0,
     fromAccountType,
+    toAccountType: fromAccountType,
     type: TransactionType.Purchase,
     amount,
     description: 'Challenge initial prize pool',
@@ -118,12 +123,14 @@ export type ChargeEntryFeesResult = {
  */
 export async function chargeEntryFees({
   challengeId,
+  collectionId,
   userId,
   imageIds,
   entryFee,
   fromAccountType,
 }: {
   challengeId: number;
+  collectionId: number;
   userId: number;
   imageIds: number[];
   entryFee: number;
@@ -137,9 +144,8 @@ export async function chargeEntryFees({
   // House legs first: if the payer runs dry mid-submission the orphaned leg is the (small,
   // non-refundable anyway) house cut rather than the pool contribution.
   //
-  // Only legs missing from the ledger are sent. Buzz reports a replayed leg in `transactions`
-  // (with the existing id) today and in `conflicts` once it stops pre-checking duplicates, so a
-  // batch count alone cannot tell a first charge from a re-validation of the same image.
+  // Only legs missing from the ledger are sent. Buzz returns only legs it inserted in
+  // `transactions` and a duplicate external id in `conflicts`.
   const houseCharged = await filterChargedImageIds(imageIds, (imageId) =>
     houseFeeExternalId(challengeId, imageId)
   );
@@ -149,6 +155,7 @@ export async function chargeEntryFees({
       fromAccountId: userId,
       toAccountId: 0,
       fromAccountType,
+      toAccountType: fromAccountType,
       type: TransactionType.Purchase,
       amount: houseAmount,
       description: 'Challenge entry fee (house)',
@@ -173,23 +180,24 @@ export async function chargeEntryFees({
   // ends up pool-only. entryFee <= house cut ⇒ no pool leg at all (fee is all house).
   let poolPaidIds = housePaidIds;
   let newPoolCharges = 0;
+  let poolCreditIds: number[] = [];
   if (poolAmount > 0 && housePaidIds.length > 0) {
-    const poolCharged = await filterChargedImageIds(housePaidIds, (imageId) =>
+    const poolLegs = await readLegs(housePaidIds, (imageId) =>
       poolFeeExternalId(challengeId, imageId)
     );
-    const poolResult = await chargeMissingLegs(
-      housePaidIds.filter((imageId) => !poolCharged.includes(imageId)),
-      (imageId) => ({
-        fromAccountId: userId,
-        toAccountId: 0,
-        fromAccountType,
-        type: TransactionType.Purchase,
-        amount: poolAmount,
-        description: 'Challenge entry fee (prize pool)',
-        externalTransactionId: poolFeeExternalId(challengeId, imageId),
-        details: { challengeId, imageId },
-      })
-    );
+    const poolCharged = housePaidIds.filter((imageId) => poolLegs.get(imageId) != null);
+    const poolToCharge = housePaidIds.filter((imageId) => poolLegs.get(imageId) == null);
+    const poolResult = await chargeMissingLegs(poolToCharge, (imageId) => ({
+      fromAccountId: userId,
+      toAccountId: 0,
+      fromAccountType,
+      toAccountType: fromAccountType,
+      type: TransactionType.Purchase,
+      amount: poolAmount,
+      description: 'Challenge entry fee (prize pool)',
+      externalTransactionId: poolFeeExternalId(challengeId, imageId),
+      details: { challengeId, imageId, [POOL_CREDIT_MARKER]: true },
+    }));
     newPoolCharges = poolResult.transactions.length;
     const poolSettled = poolCharged.length + newPoolCharges + poolResult.conflicts.length;
     poolPaidIds =
@@ -198,23 +206,35 @@ export async function chargeEntryFees({
         : await filterChargedImageIds(housePaidIds, (imageId) =>
             poolFeeExternalId(challengeId, imageId)
           );
+
+    // A pod running the code from before ChallengeEntryFee credited its own pool legs, so a leg
+    // this call did not cleanly charge credits only if it carries the marker.
+    const noConflicts = poolResult.conflicts.length === 0;
+    const recheck = noConflicts
+      ? new Map<number, LedgerLeg>()
+      : await readLegs(poolToCharge, (imageId) => poolFeeExternalId(challengeId, imageId));
+    const paidPool = new Set(poolPaidIds);
+    poolCreditIds = housePaidIds.filter((imageId) => {
+      if (!paidPool.has(imageId)) return false;
+      if (poolLegs.get(imageId) != null) return hasPoolCreditMarker(poolLegs.get(imageId));
+      return noConflicts || hasPoolCreditMarker(recheck.get(imageId));
+    });
   }
 
   const paidImageIds = poolPaidIds;
   const paidSet = new Set(paidImageIds);
   const unpaidImageIds = imageIds.filter((id) => !paidSet.has(id));
 
-  // Grow the pool only by pool legs charged for the FIRST time (conflicts were already counted
-  // on the original charge), so re-validation of the same images can't inflate the pool. A pool
-  // leg for an image the caller ends up not committing still backs the pool with real Buzz —
-  // safe direction (never minted), and the void refund returns it.
-  const poolDelta = getEntryPoolContribution(entryFee) * newPoolCharges;
-  if (poolDelta > 0) {
-    await dbWrite.challenge.update({
-      where: { id: challengeId },
-      data: { prizePool: { increment: poolDelta } },
-    });
-  }
+  // A paid image the caller ends up not committing still backs the pool with real Buzz (never
+  // minted), and the void refund returns it.
+  await recordPaidChallengeEntries(kyselyWrite, {
+    challengeId,
+    collectionId,
+    userId,
+    imageIds: paidImageIds,
+    creditImageIds: poolCreditIds,
+    poolContribution: poolAmount > 0 ? getEntryPoolContribution(entryFee) : 0,
+  });
 
   if (unpaidImageIds.length > 0) {
     const houseOrphans =
@@ -246,15 +266,22 @@ export async function chargeEntryFees({
   return { paidImageIds, unpaidImageIds };
 }
 
-/** Ledger truth for "was this image's leg charged?" — survives crashes and unknown batch results. */
+type LedgerLeg = Awaited<ReturnType<typeof getTransactionByExternalId>> | undefined;
+
+/** Ledger truth per image for one leg kind — survives crashes and unknown batch results. */
+async function readLegs(imageIds: number[], toExternalId: (imageId: number) => string) {
+  const legs = await Promise.all(
+    imageIds.map((imageId) => getTransactionByExternalId(toExternalId(imageId)))
+  );
+  return new Map<number, LedgerLeg>(imageIds.map((imageId, i) => [imageId, legs[i]]));
+}
+
 async function filterChargedImageIds(
   imageIds: number[],
   toExternalId: (imageId: number) => string
 ) {
-  const transactions = await Promise.all(
-    imageIds.map((imageId) => getTransactionByExternalId(toExternalId(imageId)))
-  );
-  return imageIds.filter((_, i) => transactions[i] != null);
+  const legs = await readLegs(imageIds, toExternalId);
+  return imageIds.filter((imageId) => legs.get(imageId) != null);
 }
 
 /** One batch for the legs not yet on the ledger; no call when there are none. */
@@ -326,7 +353,7 @@ export async function refundUserChallengeFunds(
       // The trailing `-` keeps this prefix from matching another challenge's fees (e.g. challenge 5's
       // `challenge-entry-fee-5-` never matches challenge 50's `challenge-entry-fee-50-...`).
       const res = await refundChallengeFundsByPrefix({
-        externalTransactionIdPrefix: `challenge-entry-fee-${challengeId}-`,
+        externalTransactionIdPrefix: entryFeeLegPrefix('fee', challengeId),
         description: 'Challenge cancelled — entry fee refund',
         details: { challengeId },
       });

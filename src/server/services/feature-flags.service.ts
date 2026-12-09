@@ -921,6 +921,7 @@ const featureFlags = createFeatureFlags({
   // fallback (on for every anonymous request), not the on-switch: the rollout is
   // `enabled: false` plus a segment rule.
   userHubs: { availability: [], fliptKey: 'user-hubs' },
+  imageHotSort: { availability: [], fliptKey: 'image-hot-sort' },
   // Rewrite orchestrator blob URLs to the Cloudflare-fronted proxy for RU users
   // (their ISPs DPI-block the bare orchestration origin). `availability: []` =
   // DARK by default and FAILS CLOSED (empty availability → static eval false when
