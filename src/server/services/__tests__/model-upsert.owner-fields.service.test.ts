@@ -8,6 +8,10 @@ import type * as ModelCoverService from '~/server/services/model-cover.service';
 import type * as ComFaceRecheck from '~/server/services/model-com-face-recheck.service';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 import type { TextScanField } from '~/server/services/text-scan/types';
+import {
+  setProfanityListReaderForTests,
+  type ProfanityListSource,
+} from '~/server/services/profanity-list.service';
 import { sfwFaceStampHash } from '~/server/services/model-sfw-face-stamp';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
@@ -35,18 +39,9 @@ vi.mock('~/server/db/pgDb', () => ({ pgDbRead: {}, pgDbWrite: {}, pgDbReadLong: 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: null, Tracker: class {} }));
 vi.mock('~/server/flipt/client', () => ({ isFlipt: vi.fn(() => false), FLIPT_FEATURE_FLAGS: {} }));
 // The title stamp needs the managed list; the real service answers 'shipped' with the flag mocked off.
-const { listSource } = vi.hoisted(() => ({ listSource: { value: 'managed' } }));
-vi.mock('~/server/services/profanity-list.service', async (importOriginal) => {
-  const original = await importOriginal<
-    typeof import('~/server/services/profanity-list.service')
-  >();
-  return {
-    ...original,
-    getServerProfanityFilter: async () => ({
-      ...(await original.getServerProfanityFilter()),
-      source: listSource.value,
-    }),
-  };
+const listSource = { value: 'managed' as ProfanityListSource };
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: listSource.value }),
 });
 vi.mock('~/server/metrics', () => ({ modelMetrics: {} }));
 vi.mock('~/server/redis/caches', () => ({
