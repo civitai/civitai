@@ -364,8 +364,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           releaseSlot = undefined;
           if (!inView || !isPreview) return setCanPlay(inView);
           // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
-          // video covers would start each one it passes, so only one the viewer stops on plays,
-          // and only while the page is under its concurrent-preview budget.
+          // video covers would start each one it passes, so only one the viewer stops on plays.
           dwell = setTimeout(() => {
             releaseSlot = previewBudget.request(
               intersectionRatio,

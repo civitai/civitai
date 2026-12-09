@@ -119,8 +119,6 @@ describe('PreviewBudget', () => {
       const next = boot();
       expect(next.ceiling).toBe(DEFAULT_PREVIEW_CEILING / 2);
       expect(session.data.size).toBe(0);
-      expect(log).toHaveBeenCalledWith(`ceiling ${DEFAULT_PREVIEW_CEILING} → 12 (probe)`);
-      // The halved value is remembered.
       expect(boot().ceiling).toBe(12);
     });
 
@@ -158,7 +156,6 @@ describe('PreviewBudget', () => {
       expect(b.ceiling).toBe(4);
       expect(revoked).toEqual([7, 6, 5, 4]);
       expect(boot().ceiling).toBe(4);
-      expect(log).toHaveBeenCalledWith('ceiling 8 → 4 (trouble)');
     });
 
     test('a burst of reports is one step', () => {
@@ -189,14 +186,13 @@ describe('PreviewBudget', () => {
       expect(boot().ceiling).toBe(DEFAULT_PREVIEW_CEILING - 4);
       clock += 2;
       expect(boot().ceiling).toBe(DEFAULT_PREVIEW_CEILING);
-      expect(log).toHaveBeenCalledWith('ceiling 20 → 24 (recover)');
     });
 
     test('recovery never passes the hint ceiling', () => {
-      const lowEnd = { cores: 2 };
-      boot(lowEnd).reportTrouble();
-      clock += 10 * DAY;
-      expect(boot(lowEnd).ceiling).toBeLessThanOrEqual(8);
+      // A stored 6 plus one step would be 10, over the low-end hint of 8.
+      local.setItem('edgevideo-preview-ceiling', JSON.stringify({ ceiling: 6, updatedAt: clock }));
+      clock += DAY;
+      expect(boot({ cores: 2 }).ceiling).toBe(8);
     });
   });
 

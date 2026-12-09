@@ -450,13 +450,25 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     expect(playingNow()).toBe(DEFAULT_PREVIEW_CEILING);
   });
 
+  test('a playing preview whose visibility changes keeps its slot', async () => {
+    previewBudget.resetForTest(4);
+    await mountMany(5);
+    await allInView();
+
+    // Ratio crossings while still in view must not free the slot for the waiting fifth.
+    await scrollTo(0.6);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+    await nextFrames();
+
+    expect(playingNow()).toBe(4);
+  });
+
   test('a waiting preview starts once a playing one leaves view', async () => {
     previewBudget.resetForTest(4);
     await mountMany(5);
     await allInView();
     expect(playingNow()).toBe(4);
 
-    // The first preview scrolls away; the one that was waiting takes its place.
     observers[0]([{ intersectionRatio: 0 }]);
     await nextFrames();
 

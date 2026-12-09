@@ -140,7 +140,6 @@ export class PreviewBudget {
 
   private drain() {
     while (this.playing.size < this.ceiling && this.waiting.size > 0) {
-      // Most visible first; ties go to whoever has waited longest.
       let bestId: symbol | undefined;
       let best: Entry | undefined;
       for (const [id, w] of this.waiting) {
