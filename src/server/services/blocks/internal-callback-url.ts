@@ -1,9 +1,9 @@
 // Reads process.env rather than ~/env/server so publish-request.service keeps the validated env
-// out of its static import graph. The schema still validates APP_BLOCKS_CALLBACK_BASE_URL at boot.
+// out of its static import graph. The schema still validates APP_BLOCKS_BUILD_CALLBACK_BASE_URL at boot.
 
-export type BlocksCallbackRoute = 'git-push' | 'build-callback' | 'review-build-callback';
+export type BuildCallbackRoute = 'build-callback' | 'review-build-callback';
 
-function routeUrl(base: string, route: BlocksCallbackRoute): string {
+function routeUrl(base: string, route: string): string {
   return `${base.replace(/\/$/, '')}/api/internal/blocks/${route}`;
 }
 
@@ -13,22 +13,20 @@ function publicBase(): string {
 
 // A PR preview can inherit configuration from another deployment, and its callbacks must reach
 // the preview itself, so it always uses its own public host.
-function internalBase(): string | undefined {
+function internalBuildCallbackBase(): string | undefined {
   if (process.env.NEXT_PUBLIC_IS_PR_PREVIEW === 'true') return undefined;
-  return process.env.APP_BLOCKS_CALLBACK_BASE_URL || undefined;
+  return process.env.APP_BLOCKS_BUILD_CALLBACK_BASE_URL || undefined;
 }
 
-/** The URL a platform service (Forgejo, Tekton) calls back into this app on. */
-export function blocksCallbackUrl(route: BlocksCallbackRoute): string {
-  return routeUrl(internalBase() ?? publicBase(), route);
+/** The URL a build pipeline calls back into this app on when a build finishes. */
+export function buildCallbackUrl(route: BuildCallbackRoute): string {
+  return routeUrl(internalBuildCallbackBase() ?? publicBase(), route);
 }
 
 /**
- * Every URL this deployment may have registered for `route`: the current one and the public one it
- * replaces. Lets a re-registration remove this deployment's earlier hook without touching hooks
- * another deployment registered.
+ * The URL Forgejo delivers push webhooks to. Always the public base: the webhook is signed, and
+ * Forgejo is only allowed to call public hosts.
  */
-export function ownBlocksCallbackUrls(route: BlocksCallbackRoute): string[] {
-  const urls = [blocksCallbackUrl(route), routeUrl(publicBase(), route)];
-  return [...new Set(urls)];
+export function gitPushWebhookUrl(): string {
+  return routeUrl(publicBase(), 'git-push');
 }

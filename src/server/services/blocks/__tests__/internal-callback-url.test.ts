@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  blocksCallbackUrl,
-  ownBlocksCallbackUrls,
+  buildCallbackUrl,
+  gitPushWebhookUrl,
 } from '~/server/services/blocks/internal-callback-url';
 
 const PUBLIC = 'https://public.example';
@@ -9,7 +9,7 @@ const INTERNAL = 'http://web.internal.example:3000';
 
 beforeEach(() => {
   vi.stubEnv('NEXTAUTH_URL', `${PUBLIC}/`);
-  vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', undefined);
+  vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', undefined);
   vi.stubEnv('NEXT_PUBLIC_IS_PR_PREVIEW', undefined);
 });
 
@@ -17,14 +17,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('blocksCallbackUrl', () => {
+describe('buildCallbackUrl', () => {
   it('uses the internal base when it is set', () => {
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', `${INTERNAL}/`);
-    expect(blocksCallbackUrl('git-push')).toBe(`${INTERNAL}/api/internal/blocks/git-push`);
-    expect(blocksCallbackUrl('build-callback')).toBe(
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', `${INTERNAL}/`);
+    expect(buildCallbackUrl('build-callback')).toBe(
       `${INTERNAL}/api/internal/blocks/build-callback`
     );
-    expect(blocksCallbackUrl('review-build-callback')).toBe(
+    expect(buildCallbackUrl('review-build-callback')).toBe(
       `${INTERNAL}/api/internal/blocks/review-build-callback`
     );
   });
@@ -33,35 +32,24 @@ describe('blocksCallbackUrl', () => {
     ['unset', undefined],
     ['empty', ''],
   ])('falls back to the public NEXTAUTH_URL when the internal base is %s', (_label, value) => {
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', value);
-    expect(blocksCallbackUrl('build-callback')).toBe(
-      `${PUBLIC}/api/internal/blocks/build-callback`
-    );
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', value);
+    expect(buildCallbackUrl('build-callback')).toBe(`${PUBLIC}/api/internal/blocks/build-callback`);
   });
 
   it('keeps a PR preview on its own public host even when an internal base is configured', () => {
     vi.stubEnv('NEXTAUTH_URL', 'https://pr-1.preview.example');
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', INTERNAL);
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', INTERNAL);
     vi.stubEnv('NEXT_PUBLIC_IS_PR_PREVIEW', 'true');
-    expect(blocksCallbackUrl('review-build-callback')).toBe(
+    expect(buildCallbackUrl('review-build-callback')).toBe(
       'https://pr-1.preview.example/api/internal/blocks/review-build-callback'
     );
   });
 });
 
-describe('ownBlocksCallbackUrls', () => {
-  it('lists the internal URL and the public one it replaces', () => {
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', INTERNAL);
-    expect(ownBlocksCallbackUrls('git-push')).toEqual([
-      `${INTERNAL}/api/internal/blocks/git-push`,
-      `${PUBLIC}/api/internal/blocks/git-push`,
-    ]);
-  });
-
-  it('lists only the public URL when no internal base is in effect', () => {
-    expect(ownBlocksCallbackUrls('git-push')).toEqual([`${PUBLIC}/api/internal/blocks/git-push`]);
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', INTERNAL);
-    vi.stubEnv('NEXT_PUBLIC_IS_PR_PREVIEW', 'true');
-    expect(ownBlocksCallbackUrls('git-push')).toEqual([`${PUBLIC}/api/internal/blocks/git-push`]);
+describe('gitPushWebhookUrl', () => {
+  // Forgejo may only call public hosts, so the push webhook never follows the build-callback base.
+  it('stays on the public base even when the internal build-callback base is set', () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', INTERNAL);
+    expect(gitPushWebhookUrl()).toBe(`${PUBLIC}/api/internal/blocks/git-push`);
   });
 });

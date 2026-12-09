@@ -153,8 +153,8 @@ import {
 } from '~/shared/constants/app-developer-terms.constants';
 import { FORGEJO_REVIEW_ORG } from '~/server/services/blocks/forgejo-orgs';
 import {
-  blocksCallbackUrl,
-  ownBlocksCallbackUrls,
+  buildCallbackUrl,
+  gitPushWebhookUrl,
 } from '~/server/services/blocks/internal-callback-url';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import type { ReviewStorageCleanupOutcome } from '~/server/metrics/app-block-runtime.metrics';
@@ -4743,8 +4743,7 @@ async function approveRequestUnderClaim(
     repoUrl = repo.html_url;
     await ensurePushWebhook({
       slug: request.slug,
-      callbackUrl: blocksCallbackUrl('git-push'),
-      replaceUrls: ownBlocksCallbackUrls('git-push'),
+      callbackUrl: gitPushWebhookUrl(),
       secret: env.FORGEJO_WEBHOOK_SECRET,
     });
 
@@ -5854,7 +5853,7 @@ async function approveRequestUnderClaim(
   // re-delivery cannot double-build.
   const { triggerBuild } = await import('./apps-pipeline.service');
   const { setCommitStatus } = await import('./forgejo.service');
-  const callbackUrl = blocksCallbackUrl('build-callback');
+  const callbackUrl = buildCallbackUrl('build-callback');
   let buildRun: { name: string } | undefined;
   try {
     await setCommitStatus({
@@ -6352,7 +6351,7 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
   // (8) Fire it — the same step (7) `approveRequest` runs, nothing else.
   const { triggerBuild } = await import('./apps-pipeline.service');
   const { setCommitStatus } = await import('./forgejo.service');
-  const callbackUrl = blocksCallbackUrl('build-callback');
+  const callbackUrl = buildCallbackUrl('build-callback');
 
   await setCommitStatus({
     slug: request.slug,
@@ -7060,7 +7059,7 @@ export async function startClaimedReviewBuild(
   const host = reviewHost(sha, env.APPS_DOMAIN);
   const url = `https://${host}/${request.slug}`;
 
-  const callbackUrl = blocksCallbackUrl('review-build-callback');
+  const callbackUrl = buildCallbackUrl('review-build-callback');
 
   // Stamp the sha/host/url BEFORE the trigger so the UI sees them immediately even if the
   // trigger response is slow; a trigger failure flips it to failed below.

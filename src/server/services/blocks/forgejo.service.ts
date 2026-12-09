@@ -490,21 +490,19 @@ export async function removeCollaborator(opts: {
 /**
  * Attach a push webhook pointing at our webhook handler. HMAC secret is
  * read from FORGEJO_WEBHOOK_SECRET so all repos share the same key (the
- * receiver doesn't need per-repo state to verify). A webhook at `callbackUrl`
- * or at any of `replaceUrls` is replaced, so re-submissions stay idempotent
- * and a changed callback URL moves the hook instead of stacking a second one.
+ * receiver doesn't need per-repo state to verify). If a webhook with the
+ * same URL exists, replace it — keeps re-submissions idempotent.
  */
 export async function ensurePushWebhook(opts: {
   slug: string;
   callbackUrl: string;
   secret: string;
-  replaceUrls?: string[];
 }): Promise<void> {
-  const replace = new Set([opts.callbackUrl, ...(opts.replaceUrls ?? [])]);
+  // List existing webhooks; we don't want to stack identical ones.
   const list = await fjFetch(`/api/v1/repos/${FORGEJO_ORG}/${opts.slug}/hooks`);
   const hooks = await unwrap<Array<{ id: number; config: { url?: string } }>>(list);
   for (const h of hooks) {
-    if (h.config?.url && replace.has(h.config.url)) {
+    if (h.config?.url === opts.callbackUrl) {
       await fjFetch(`/api/v1/repos/${FORGEJO_ORG}/${opts.slug}/hooks/${h.id}`, {
         method: 'DELETE',
       });

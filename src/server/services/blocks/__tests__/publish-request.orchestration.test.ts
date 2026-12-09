@@ -2393,8 +2393,8 @@ describe('approveRequest', () => {
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
   });
 
-  it('points the push webhook and the build callback at the internal base URL when one is set', async () => {
-    vi.stubEnv('APP_BLOCKS_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
+  it('sends the build callback to the internal base URL and keeps the push webhook on the public one', async () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
     try {
       const { approveRequest } = await import('../publish-request.service');
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
@@ -2405,11 +2405,7 @@ describe('approveRequest', () => {
 
       expect(mockForgejo.ensurePushWebhook).toHaveBeenCalledWith(
         expect.objectContaining({
-          callbackUrl: 'http://web.internal.example:3000/api/internal/blocks/git-push',
-          replaceUrls: [
-            'http://web.internal.example:3000/api/internal/blocks/git-push',
-            'https://example.test/api/internal/blocks/git-push',
-          ],
+          callbackUrl: 'https://example.test/api/internal/blocks/git-push',
         })
       );
       expect(mockTriggerBuild).toHaveBeenCalledWith(
