@@ -88,6 +88,14 @@ const proposalSchema = z.object({
 const applySchema = z.object({ proposals: z.array(proposalSchema).min(1).max(10) });
 type Proposal = z.infer<typeof proposalSchema>;
 
+/** A dry-run proposal the POST would reject (e.g. a generated article with no title) would 400 its whole batch. */
+export function validProposal(proposal: Proposal): Proposal {
+  const parsed = proposalSchema.safeParse(proposal);
+  if (!parsed.success)
+    throw new Error(`proposal fails the apply schema: ${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
+
 type Ctx = { config: ChallengeConfig; defaultJudge: JudgingConfig; flags: DailyPlanFlags };
 
 async function loadCtx(): Promise<Ctx> {
@@ -227,7 +235,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
           challengeId: row.id,
           startsAt: row.startsAt,
           before: preImage(row),
-          proposal: await propose(row, mode, rubricOnly, ctx, plan),
+          proposal: validProposal(await propose(row, mode, rubricOnly, ctx, plan)),
         });
       } catch (e) {
         results.push({
