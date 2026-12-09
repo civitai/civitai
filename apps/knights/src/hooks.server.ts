@@ -1,11 +1,12 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
+import { building } from '$app/environment';
 import {
   isNavigationRequest,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
 } from '@civitai/auth';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { accessFor } from '$lib/server/access';
 import { logToAxiom } from '$lib/server/axiom';
 import { closedPageHtml } from '$lib/server/closed-page';
@@ -30,10 +31,9 @@ const PUBLIC_PATHS = new Set([
 // lookup, so a probe never depends on the hub, Flipt or the database.
 const PROBE_PATHS = new Set(['/healthz', '/readyz', '/metrics']);
 
-// Open both Redis connections at boot instead of on the first request that needs one. Not awaited: a
-// connect that hangs must not hold up serving, and @civitai/redis logs and retries a failed connect. A client
-// that cannot even be built (bad config) is logged, not thrown: the first request that needs it retries.
-export const init: ServerInit = () => {
+// Open both Redis connections at boot instead of on the first request that needs one. A client that cannot
+// even be built (bad config) is logged, not thrown: the first request that needs it retries.
+export const init: ServerInit = async () => {
   for (const [name, open] of [
     ['sys', getSysRedis],
     ['cache', getCacheRedis],
@@ -51,6 +51,8 @@ export const init: ServerInit = () => {
   // The image gate reads CsamReport listings through "CsamReportListedImage": no traffic until it is in step.
   readiness.provide(CSAM_REPORT_LISTING_GATE, () => csamReportListingReady(db));
   void readiness.check();
+  // Until the session store answers, a moderator's request is refused with a 503.
+  if (!building) await isRevoked.warm();
 };
 
 const FORBIDDEN_REDIRECT = 'https://civitai.com';
