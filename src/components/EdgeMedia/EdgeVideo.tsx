@@ -29,6 +29,7 @@ import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useIsFrontLayer } from '~/components/Dialog/dialogId';
+import { requestPreviewSlot } from '~/components/EdgeMedia/previewBudget';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
 type VideoProps = Omit<
@@ -351,20 +352,29 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       const videoElem = ref.current;
       if (!videoElem || !options?.anim || autoPlay) return;
       let dwell: ReturnType<typeof setTimeout> | undefined;
+      let releaseSlot: (() => void) | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
+          // Already playing and still in view (a ratio crossing): keep the slot, no restart.
+          if (inView && isPreview && releaseSlot) return;
+          releaseSlot?.();
+          releaseSlot = undefined;
           if (!inView || !isPreview) return setCanPlay(inView);
           // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
-          // video covers would start each one it passes, so only one the viewer stops on plays.
-          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
+          // video covers would start each one it passes, so only one the viewer stops on plays,
+          // and only while the page is under its concurrent-preview budget.
+          dwell = setTimeout(() => {
+            releaseSlot = requestPreviewSlot(intersectionRatio, () => setCanPlay(true));
+          }, PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
       observer.observe(videoElem);
       return () => {
         clearTimeout(dwell);
+        releaseSlot?.();
         observer.unobserve(videoElem);
         observer.disconnect();
       };

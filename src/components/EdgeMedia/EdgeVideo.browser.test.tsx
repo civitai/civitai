@@ -3,6 +3,7 @@ import { userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { EdgeVideo, PREVIEW_PLAY_DWELL_MS } from '~/components/EdgeMedia/EdgeVideo';
+import { MAX_CONCURRENT_PREVIEWS } from '~/components/EdgeMedia/previewBudget';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
@@ -393,6 +394,46 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
 
     await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  });
+
+  test('a feed zoomed out until every preview is in view starts at most the budget', async () => {
+    const total = MAX_CONCURRENT_PREVIEWS * 2;
+    await renderWithProviders(
+      <>
+        {Array.from({ length: total }, (_, i) => (
+          <EdgeVideo key={i} src={SRC} options={{ anim: true }} />
+        ))}
+      </>
+    );
+    await vi.waitFor(() => expect(observers.length).toBe(total));
+
+    await scrollTo(1);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+    await nextFrames();
+
+    expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS);
+  });
+
+  test('a waiting preview starts once a playing one leaves view', async () => {
+    const total = MAX_CONCURRENT_PREVIEWS + 1;
+    await renderWithProviders(
+      <>
+        {Array.from({ length: total }, (_, i) => (
+          <EdgeVideo key={i} src={SRC} options={{ anim: true }} />
+        ))}
+      </>
+    );
+    await vi.waitFor(() => expect(observers.length).toBe(total));
+    await scrollTo(1);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+    await nextFrames();
+    expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS);
+
+    // The first preview scrolls away; the one that was waiting takes its place.
+    observers[0]([{ intersectionRatio: 0 }]);
+    await nextFrames();
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS + 1));
   });
 
   test('a player with controls starts as soon as it is in view', async () => {
