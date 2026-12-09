@@ -319,7 +319,10 @@ const PASS_THROUGH_OUTPUT_WALK_DEPTH = 32;
  * the orchestrator client `JSON.parse`s the response, so every value here is
  * plain JSON — and the thing to re-check if a response transformer is ever added.
  */
-export function splitPassThroughStepOutput(output: unknown): {
+export function splitPassThroughStepOutput(
+  output: unknown,
+  typeAt?: SlotTypeByPosition
+): {
   media: StepOutputMedia[];
   rest: unknown;
   model3d: Model3dOutputLabel[];
@@ -328,7 +331,7 @@ export function splitPassThroughStepOutput(output: unknown): {
   /** Subtrees nested past the walk cap, nulled rather than forwarded. */
   truncated: number;
 } {
-  const sink: PassThroughOutputSink = { media: [], model3d: [], slots: [], truncated: 0 };
+  const sink: PassThroughOutputSink = { media: [], model3d: [], slots: [], truncated: 0, typeAt };
   const rest = walkPassThroughOutput(output, sink, 0, []);
   return {
     media: sink.media,
@@ -366,11 +369,32 @@ type PassThroughOutputSink = {
   model3d: Model3dOutputLabel[];
   slots: StepOutputSlot[];
   truncated: number;
+  typeAt?: SlotTypeByPosition;
 };
+
+/** The media type a step's schema gives the blob at a key path, or null. */
+type SlotTypeByPosition = (path: string[]) => string | null;
+
+/**
+ * `videoGen`'s `video` and `additionalVideos[]` are `VideoBlob`s by schema, so a blob there is a
+ * video whatever it carries: a live clip blob reached publish with no `type`, and `duration` is
+ * optional upstream. Used only when the blob itself gives no type.
+ */
+function slotTypeByPosition(stepType: string): SlotTypeByPosition | undefined {
+  if (stepType.toLowerCase() !== 'videogen') return undefined;
+  return (path) =>
+    (path.length === 1 && path[0] === 'video') ||
+    (path.length === 2 && path[0] === 'additionalVideos')
+      ? 'video'
+      : null;
+}
 
 /** Lift one blob-shaped value into the sink: its media, and its 3D label if it is one. */
 function liftBlob(value: OrchestratorBlobLike, sink: PassThroughOutputSink, path: string[]) {
-  sink.slots.push(...mediaSlotsFromBlobs(value));
+  const byPosition = sink.typeAt?.(path) ?? null;
+  for (const slot of mediaSlotsFromBlobs(value)) {
+    sink.slots.push(slot.type === null && byPosition ? { ...slot, type: byPosition } : slot);
+  }
   const lifted = mediaFromBlobs(value);
   sink.media.push(...lifted);
   const blob = value as OrchestratorBlobLike & { type?: unknown; format?: unknown };
@@ -441,7 +465,10 @@ export function splitPassThroughStep(
   const visible = stripPlainUrlFields(stepType, output);
   const trainingType = canonicalTrainingStepType(stepType);
   if (!trainingType) {
-    return { ...splitPassThroughStepOutput(visible), trainedEpochs: [] };
+    return {
+      ...splitPassThroughStepOutput(visible, slotTypeByPosition(stepType)),
+      trainedEpochs: [],
+    };
   }
   const trainedEpochs: TrainedEpoch[] = [];
   const sampleUrls: string[] = [];

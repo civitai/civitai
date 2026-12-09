@@ -1560,6 +1560,53 @@ describe('output positions carry the media type publish routes on', () => {
     expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
   });
 
+  it.each([
+    [
+      'video',
+      { video: { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 } },
+    ],
+    [
+      'additionalVideos',
+      {
+        additionalVideos: [
+          { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 },
+        ],
+      },
+    ],
+  ])('🔴 a videoGen %s blob with no type and no duration is a video position', (_l, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          { $type: 'videoGen', name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it('a typeless blob with no duration outside a videoGen video slot stays untyped', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'comfy',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              blobs: [
+                { id: 'i', available: true, url: 'https://cdn/i.png', width: 768, height: 960 },
+              ],
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual([null]);
+  });
+
   it('a videoGen blob typed video with a null duration is a video position', () => {
     const { positions } = projectAppWorkflowWithPositions(
       wf([], {
