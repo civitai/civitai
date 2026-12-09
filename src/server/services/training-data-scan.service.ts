@@ -69,13 +69,23 @@ export async function resolveTrainingDataSource(fileId: number, url: string) {
 }
 
 /**
- * The largest zip the copy can move inside UPLOAD_TIMEOUT_MS. Since the blob scan began, the
- * largest zip it has cleared is about 2.7 GB; a bigger one times out, which never counts toward a
- * give-up, so it would stay Pending for good.
+ * About the largest zip the copy can move inside UPLOAD_TIMEOUT_MS. A copy that times out never
+ * counts toward a give-up, so a bigger zip would stay Pending for good.
  */
 export const TRAINING_DATA_MAX_SCAN_BYTES = 4 * 1024 ** 3;
 
-/** An Error, so the zip stays refused to everyone but its owner and moderators. */
+/** Gives up on a zip still Pending at `url`; a zip swapped in meanwhile is untouched. */
+async function markTrainingDataScanError(fileId: number, url: string, message: string) {
+  await dbWrite.modelFile.updateMany({
+    where: { id: fileId, url, type: 'Training Data', virusScanResult: ScanResultCode.Pending },
+    data: {
+      virusScanResult: ScanResultCode.Error,
+      virusScanMessage: message,
+      scannedAt: new Date(),
+    },
+  });
+}
+
 async function markTooLargeToScan({
   fileId,
   url,
@@ -85,14 +95,7 @@ async function markTooLargeToScan({
   url: string;
   size: number;
 }) {
-  await dbWrite.modelFile.updateMany({
-    where: { id: fileId, url, type: 'Training Data', virusScanResult: ScanResultCode.Pending },
-    data: {
-      virusScanResult: ScanResultCode.Error,
-      virusScanMessage: 'This file is too large to scan.',
-      scannedAt: new Date(),
-    },
-  });
+  await markTrainingDataScanError(fileId, url, 'This file is too large to scan.');
   logToAxiom({
     type: 'warning',
     name: 'training-data-scan-too-large',
@@ -522,19 +525,7 @@ export async function healStalledTrainingDataScans() {
           : undefined;
       if (!reason) return true;
 
-      await dbWrite.modelFile.updateMany({
-        where: {
-          id: file.id,
-          url: file.url,
-          type: 'Training Data',
-          virusScanResult: ScanResultCode.Pending,
-        },
-        data: {
-          virusScanResult: ScanResultCode.Error,
-          virusScanMessage: 'The virus scan could not be completed.',
-          scannedAt: new Date(),
-        },
-      });
+      await markTrainingDataScanError(file.id, file.url, 'The virus scan could not be completed.');
       gaveUp.push(file.id);
       logToAxiom({
         type: 'error',

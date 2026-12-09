@@ -1481,6 +1481,7 @@ describe('model-file-scan.service', () => {
 
         await deliver();
 
+        expect(mockTrainingDataObjectUnchanged).toHaveBeenCalledTimes(1);
         expect(mockTrainingDataObjectUnchanged).toHaveBeenCalledWith(
           expect.objectContaining({ b2FileId: '4_zB2', size: 2048 })
         );
