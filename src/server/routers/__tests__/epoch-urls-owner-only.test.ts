@@ -178,3 +178,27 @@ describe.each(SURFACES)('%s', (_, read) => {
     expect(file.metadata).toMatchObject({ format: 'SafeTensor', fp: 'fp16' });
   });
 });
+
+describe('model.getById version hashes', () => {
+  const versionHashes = async (user: Viewer, flags = 0) => {
+    getModelHandler.mockResolvedValue({
+      id: 1,
+      user: { id: OWNER },
+      status: 'Published',
+      mode: null,
+      modelVersions: [{ id: VERSION, flags, files: [weights()], hashes: [SHA256.toLowerCase()] }],
+    });
+    const res = await modelRouter.createCaller(ctx(user)).getById({ id: 1 });
+    return (res.modelVersions[0] as unknown as { hashes: string[] }).hashes;
+  };
+
+  it.each([
+    ['an anonymous caller', undefined],
+    ['the owner', { id: OWNER, isModerator: false }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])('gives %s none for a weights-locked version', async (__, user) => {
+    expect(await versionHashes(user)).toEqual([SHA256.toLowerCase()]);
+
+    expect(await versionHashes(user, ModelVersionFlag.WeightsLocked)).toEqual([]);
+  });
+});

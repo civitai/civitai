@@ -165,7 +165,7 @@ func TestIntegrationModelDataLeavesOutLockedHashes(t *testing.T) {
 	if err := e.src.fillModelData(ctx, ids, got, writable); err != nil {
 		t.Fatal(err)
 	}
-	if hashes := asList(got[1152003].Value["hashes"]); !reflect.DeepEqual(hashes, []any{"OPEN"}) {
+	if hashes := asList(ObjectField(got[1152003].Ordered(), "hashes")); !reflect.DeepEqual(hashes, []any{"OPEN"}) {
 		t.Fatalf("1152003 hashes = %v, want [OPEN]", hashes)
 	}
 }

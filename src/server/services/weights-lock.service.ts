@@ -40,9 +40,11 @@ async function throughLockedCache<T>(name: string, read: () => Promise<T>): Prom
 
 const getLockedStorageKeys = () => throughLockedCache('', readLockedStorageKeys);
 
-// A literal, not a bind parameter, so the planner can match the partial index
-// "ModelVersion_weightsLocked_idx", whose predicate is this expression exactly.
-const lockedVersion = (alias: 'lv' | 'mv') =>
+/**
+ * The version is weights-locked, in SQL. A literal, not a bind parameter, so the planner can match
+ * the partial index "ModelVersion_weightsLocked_idx", whose predicate is this expression exactly.
+ */
+export const weightsLockedSql = (alias: 'lv' | 'mv') =>
   Prisma.raw(`(${alias}.flags & ${ModelVersionFlag.WeightsLocked}) <> 0`);
 
 async function readLockedTrainingWorkflowIds(): Promise<string[]> {
@@ -53,18 +55,18 @@ async function readLockedTrainingWorkflowIds(): Promise<string[]> {
         SELECT DISTINCT w."workflowId" FROM (
           SELECT m.meta->>'trainingStudioWorkflowId' AS "workflowId"
           FROM "ModelVersion" lv JOIN "Model" m ON m.id = lv."modelId"
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingWorkflowId' FROM "ModelVersion" lv
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingStudioWorkflowId' FROM "ModelVersion" lv
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT mf.metadata->'trainingResults'->>'workflowId'
           FROM "ModelVersion" lv
           JOIN "ModelFile" mf ON mf."modelVersionId" = lv.id AND mf.type = 'Training Data'
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
         ) w
         WHERE w."workflowId" IS NOT NULL
       `);
@@ -84,7 +86,7 @@ export async function lockedTrainingWorkflowIds(workflowIds: string[]): Promise<
 async function readLockedVersionIds(): Promise<number[]> {
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');
   const rows = await db.$queryRaw<{ id: number }[]>(
-    Prisma.sql`SELECT lv.id FROM "ModelVersion" lv WHERE ${lockedVersion('lv')}`
+    Prisma.sql`SELECT lv.id FROM "ModelVersion" lv WHERE ${weightsLockedSql('lv')}`
   );
   return rows.map(({ id }) => id);
 }
@@ -99,7 +101,7 @@ async function readLockedStorageKeys(): Promise<string[]> {
         SELECT mf.url
         FROM "ModelFile" mf
         JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-        WHERE ${lockedVersion('mv')}
+        WHERE ${weightsLockedSql('mv')}
       `);
   return rows.map(({ url }) => parseKey(url).key);
 }

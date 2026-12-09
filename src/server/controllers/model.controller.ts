@@ -610,11 +610,11 @@ export const getModelHandler = async ({
           ? version.flags
           : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
-        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
+        // A weights-locked version's files and hashes are decided by model.getById's `lockedFiles`.
         // A file's custom download name is the owner's text, like the stored model name.
-        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
-          withSfwFace ? { ...file, overrideName: null } : file
-        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
+        files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
+          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
+        >,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta

@@ -355,7 +355,7 @@ export async function prepareModelVersionResponse(
     paidAccess = toPublicPaidAccessDto(
       (await getPaidAccess('ModelVersion', [version.id]))[version.id]
     );
-  // A weights-locked version's files are not listed (`lockedVersionFiles`), nor downloadable.
+  // A weights-locked version, like an archived one, lists no files and no download url.
   const includeDownloadUrl = model.mode !== ModelModifier.Archived && !isWeightsLocked(flags);
   const includeImages = !isModelWithheld(model);
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });

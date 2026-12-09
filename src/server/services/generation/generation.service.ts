@@ -106,7 +106,10 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
-import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
+import {
+  bustWeightsLockedStorageKeys,
+  weightsLockedSql,
+} from '~/server/services/weights-lock.service';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
@@ -2101,6 +2104,42 @@ export function prefersHashMatch(candidate: HashMatch, existing: HashMatch | und
   return candidate.fileId < existing.fileId;
 }
 
+/**
+ * The files an image's meta hashes name, with what `prefersHashMatch` ranks them by: hash →
+ * ModelFileHash → ModelFile → ModelVersion, the JOIN chain of get_image_resources.sql. A
+ * weights-locked version's hashes resolve to nothing.
+ */
+export async function readImageMetaHashMatches(hashes: string[]) {
+  return dbRead.$queryRaw<
+    Array<{
+      hash: string;
+      modelVersionId: number;
+      fileId: number;
+      versionPublished: boolean;
+      isOfficial: boolean;
+      versionDate: Date;
+      excludeFromAutoDetection: boolean;
+    }>
+  >`
+    SELECT
+      LOWER(mfh.hash::text) AS hash,
+      mf."modelVersionId",
+      mf.id AS "fileId",
+      mv.status = 'Published' AS "versionPublished",
+      COALESCE(m."isOfficial", false) AS "isOfficial",
+      COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
+      COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
+    FROM "ModelFileHash" mfh
+    JOIN "ModelFile" mf ON mf.id = mfh."fileId"
+    JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
+    JOIN "Model" m ON m.id = mv."modelId"
+    WHERE mfh.hash IN (${Prisma.join(hashes)})
+      AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
+      AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
+      AND NOT ${weightsLockedSql('mv')}
+  `;
+}
+
 export async function resolveImageMeta({
   input,
   user,
@@ -2121,37 +2160,7 @@ export async function resolveImageMeta({
   const uniqueHashes = [...new Set(hashCandidates.map((c) => c.hash))];
 
   if (uniqueHashes.length > 0) {
-    // Batch query: hash → ModelFileHash → ModelFile → ModelVersion
-    // Same JOIN chain as get_image_resources.sql lines 98-104
-    const hashResults = await dbRead.$queryRaw<
-      Array<{
-        hash: string;
-        modelVersionId: number;
-        fileId: number;
-        versionPublished: boolean;
-        isOfficial: boolean;
-        versionDate: Date;
-        excludeFromAutoDetection: boolean;
-      }>
-    >`
-      SELECT
-        LOWER(mfh.hash::text) AS hash,
-        mf."modelVersionId",
-        mf.id AS "fileId",
-        mv.status = 'Published' AS "versionPublished",
-        COALESCE(m."isOfficial", false) AS "isOfficial",
-        COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
-        COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
-      FROM "ModelFileHash" mfh
-      JOIN "ModelFile" mf ON mf.id = mfh."fileId"
-      JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-      JOIN "Model" m ON m.id = mv."modelId"
-      WHERE mfh.hash IN (${Prisma.join(uniqueHashes)})
-        AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
-        AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
-        -- A weights-locked version's hashes resolve to nothing.
-        AND (mv.flags & ${ModelVersionFlag.WeightsLocked}::int) = 0
-    `;
+    const hashResults = await readImageMetaHashMatches(uniqueHashes);
 
     // Build a map of hash → best matching modelVersionId
     const bestByHash = new Map<string, (typeof hashResults)[0]>();

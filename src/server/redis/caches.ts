@@ -18,7 +18,7 @@
  * Delete this disable once the caches below are lazy — the rule then guards them.
  */
 import { Prisma } from '@prisma/client';
-import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { weightsLockedSql } from '~/server/services/weights-lock.service';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
@@ -854,7 +854,7 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
       ORDER BY mv."modelId", mv.index;
     `;
 
-    // A weights-locked version's hashes are not listed (`lockedVersionFiles`). Go: hydrate/modeldata.go.
+    // A weights-locked version's hashes are not listed. Go: hydrate/modeldata.go.
     const hashes = await db.$queryRaw<{ modelId: number; hash: string }[]>`
       SELECT h."modelId", h.hash
       FROM "ModelHash" h
@@ -864,9 +864,7 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
         AND h."fileType" IN ('Model', 'Pruned Model')
         AND NOT EXISTS (
           SELECT 1 FROM "ModelVersion" lv
-          WHERE lv.id = h."modelVersionId" AND (lv.flags & ${Prisma.raw(
-            String(ModelVersionFlag.WeightsLocked)
-          )}) <> 0
+          WHERE lv.id = h."modelVersionId" AND ${weightsLockedSql('lv')}
         );
     `;
 
