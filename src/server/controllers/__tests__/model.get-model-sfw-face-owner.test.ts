@@ -423,6 +423,7 @@ describe('model.getById face by host, signed out', () => {
     expect(JSON.stringify(shown)).not.toContain('Red description');
   });
 
+  // Policy: Justin's decision, card hub:request:2026-12-09-143629-824ec30a.
   it('civitai.com shows the stored title, and no description, of a mature model nothing holds back', async () => {
     const shown = await getByHost(matureClean, 'civitai.com', COM);
     expect(shown.name).toBe(RED_TITLE);

@@ -852,9 +852,10 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
 	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
+	removed, titleHeld := modelface.MetaFlagsJSON(r.Meta, r.Name)
 	served := modelface.Served(modelface.Model{
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-		ComFaceRemoved: metaComFaceRemoved(r.Meta), TitleHeld: modelface.TitleHeldJSON(r.Meta, r.Name),
+		ComFaceRemoved: removed, TitleHeld: titleHeld,
 	}, face.red, showSfwFace)
 	var listed []int
 	switch served {
@@ -1017,15 +1018,6 @@ type metaPrivacy struct {
 
 var privacyKeys = [3]string{"buzz", "downloads", "generations"}
 var legacyHideKeys = [3]string{"hideBuzz", "hideDownloads", "hideGenerations"}
-
-// metaComFaceRemoved is `!!meta.comFaceRemoved`.
-func metaComFaceRemoved(raw []byte) bool {
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return false
-	}
-	return modelface.Truthy(m["comFaceRemoved"])
-}
 
 // faceOptions is what buildFeedItem's served face reads from the request.
 type faceOptions struct {

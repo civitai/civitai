@@ -3,6 +3,7 @@ package modelface
 import "testing"
 
 // Policy: docs/features/model-com-face.md (civitai/civitai#12086), mirrored from isComTitleHeld.
+// Policy: Justin's decision, card hub:request:2026-12-09-143629-824ec30a (restore a mature model's real title on civitai.com unless held).
 func TestServedMatureOnCom(t *testing.T) {
 	mature := Model{Nsfw: true, NsfwLevel: 28}
 	intent := map[string]any{"systemNsfwLock": map[string]any{"source": "com-face-intent"}}
@@ -57,5 +58,21 @@ func TestTitleHeldJSON(t *testing.T) {
 	}
 	if !TitleHeldJSON([]byte(`{"comTitleChecked":{"name":"T"},"profanityMatches":["x"]}`), "T") {
 		t.Error("recorded matches hold the title")
+	}
+}
+
+func TestMetaFlagsJSON(t *testing.T) {
+	removed, held := MetaFlagsJSON([]byte(`{"comTitleChecked":{"name":"T"},"comFaceRemoved":true}`), "T")
+	if !removed || !held {
+		t.Fatalf("removed face must read removed and held, got %v %v", removed, held)
+	}
+	removed, held = MetaFlagsJSON([]byte(`{"comTitleChecked":{"name":"T"}}`), "T")
+	if removed || held {
+		t.Fatalf("a clean check of this title shows it, got %v %v", removed, held)
+	}
+	for _, raw := range [][]byte{nil, []byte("{")} {
+		if removed, held = MetaFlagsJSON(raw, "T"); removed || !held {
+			t.Fatalf("unreadable meta holds the title without removing the face, got %v %v", removed, held)
+		}
 	}
 }

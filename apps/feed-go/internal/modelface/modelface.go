@@ -78,9 +78,13 @@ func Served(m Model, red, showSfwFace bool) Face {
 // intentLockSource is `meta.systemNsfwLock.source` of the listing intent check's lock.
 const intentLockSource = "com-face-intent"
 
-// TitleHeld is isComTitleHeld: no clean-check record for this exact title (comTitleChecked), the intent lock's marker, the profanity filter's marker for the
-// title or any recorded profanityMatches (a conservative read of legacy rows with no per-field
-// marker), or a removed .com face.
+// TitleHeld is isComTitleHeld: whether a mature model's title stays neutral on .com. It does when
+// any of these holds:
+//   - meta has no clean-check record for this exact title (comTitleChecked);
+//   - the listing intent check's lock marker is set;
+//   - the profanity filter's marker names the title, or any profanityMatches are recorded (a
+//     conservative read of legacy rows that carry no per-field marker);
+//   - the .com face was removed.
 func TitleHeld(meta map[string]any, name string) bool {
 	if checked, ok := meta["comTitleChecked"].(map[string]any); !ok || checked["name"] != name {
 		return true
@@ -113,6 +117,16 @@ func TitleHeldJSON(raw []byte, name string) bool {
 		return true
 	}
 	return TitleHeld(m, name)
+}
+
+// MetaFlagsJSON decodes a raw meta column once for both flags the served face reads. An
+// unreadable or null column holds the title and does not mark the face removed.
+func MetaFlagsJSON(raw []byte, name string) (comFaceRemoved, titleHeld bool) {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false, true
+	}
+	return Truthy(m["comFaceRemoved"]), TitleHeld(m, name)
 }
 
 // Truthy is JavaScript truthiness of a decoded JSON value.
