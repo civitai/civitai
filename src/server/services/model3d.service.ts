@@ -35,7 +35,7 @@ import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
-import { resolveFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
 import { model3dListedToOthersWhere } from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
@@ -606,7 +606,7 @@ export const getModel3DsInfinite = async ({
     const isOwner =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeDrafts = isModerator || isOwner;
     const requestedStatuses = statuses?.length ? statuses : status ? [status] : undefined;
 
@@ -632,18 +632,27 @@ export const getModel3DsInfinite = async ({
     if (username) AND.push({ user: { username } });
 
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
-    const { disablePoi, disableMinor, excludedTagIds } = await resolveFeedAddonExclusions({
+    // As the image feed: blocked tags are stripped from the caller's tag filter, and the addon
+    // exclusions at the served level are applied.
+    const feed: Parameters<typeof enforceBlockedBrowsingTags>[0] = {
       browsingLevel,
       userId,
       username,
-      viewer: { id: user?.id, username: user?.username, isModerator },
+      tags: tagIds,
+    };
+    const { emptyResult } = await enforceBlockedBrowsingTags(feed, {
+      id: user?.id,
+      username: user?.username,
+      isModerator,
     });
+    if (emptyResult) return { items: [], nextCursor: undefined };
+    const { disablePoi, disableMinor, excludedTagIds = [], tags: allowedTagIds } = feed;
     if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
     if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
     if (disableMinor)
       AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
-    if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
+    if (allowedTagIds?.length) AND.push({ tags: { some: { tagId: { in: allowedTagIds } } } });
 
     if (collectionId) {
       const permissions = await getUserCollectionPermissionsById({
@@ -693,7 +702,7 @@ export const getModel3DsInfinite = async ({
     const isOwnerScoped =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeUnrated = isModerator || isOwnerScoped;
 
     if (unrated && canSeeUnrated) {
