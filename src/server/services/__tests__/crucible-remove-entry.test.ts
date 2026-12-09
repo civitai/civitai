@@ -228,6 +228,10 @@ describe('removeCrucibleEntry', () => {
     await expect(
       removeCrucibleEntryAsOwner({ entryId: 5, ownerId: OWNER, reason: 'off-topic' })
     ).rejects.toThrow('withdrawn');
+    // Only the crucible's owner learns that an entry was withdrawn.
+    await expect(
+      removeCrucibleEntryAsOwner({ entryId: 5, ownerId: 77, reason: 'off-topic' })
+    ).rejects.toThrow(/your own crucible/);
     expect(refundMultiAccountTransaction).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();

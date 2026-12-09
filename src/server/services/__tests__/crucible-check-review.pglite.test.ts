@@ -381,6 +381,37 @@ describe('reviewFlaggedEntry', () => {
       ]);
     });
 
+    it('keeps a Remove whose refund call failed, and a retry finishes it', async () => {
+      refundMultiTransaction.mockRejectedValueOnce(new Error('ledger down'));
+      await expect(review(12, 'remove')).rejects.toThrow('will finish');
+
+      expect((await detailOf(12)).flag.review).toMatchObject({ state: 'removing' });
+      await expect(review(12, 'keep')).rejects.toThrow('Already reviewed');
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+    });
+
+    it('keeps the claim of a resumed Remove that fails again before its refund', async () => {
+      await h.prisma.$executeRaw`
+        UPDATE "CrucibleEntry"
+        SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${JSON.stringify({
+          decision: 'remove',
+          state: 'removing',
+          by: OWNER,
+          role: 'owner',
+          reason: 'Off-topic',
+          at: new Date(),
+        })}::jsonb)
+        WHERE id = 12`;
+      await setEnd('-1 minute');
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).not.toHaveBeenCalled();
+      expect((await detailOf(12)).flag.review).toMatchObject({ state: 'removing' });
+    });
+
     it('puts a Remove that failed before its refund back in the queue', async () => {
       await setEnd('-1 minute');
       await expect(review(12, 'remove')).rejects.toThrow();

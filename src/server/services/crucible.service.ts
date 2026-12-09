@@ -5722,14 +5722,14 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
     },
   });
   if (!entry) throw throwNotFoundError('Entry not found');
-  // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
-  // A resumed Remove may already have refunded it, so it must finish and take the fee out of the pool.
-  if (entry.imageId === null && !fromQueue?.resuming)
-    throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   const { crucible, crucibleId } = entry;
   if (remover.role === 'owner' && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
   if (entry.userId === moderatorId) throw throwBadRequestError("You can't remove your own entry");
+  // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
+  // A resumed Remove may already have refunded it, so it must finish and take the fee out of the pool.
+  if (entry.imageId === null && !fromQueue?.resuming)
+    throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
     throw throwBadRequestError(NOT_RUNNING);
   const fee = entry.buzzTransactionId ? crucible.entryFee : 0;
@@ -5801,8 +5801,11 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         ...actor,
         buzzTransactionId: entry.buzzTransactionId,
       });
+      // A queue Remove keeps its claim once the refund is attempted, so it is finished later.
       throw throwBadRequestError(
-        "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
+        fromQueue
+          ? "The entry fee couldn't be refunded yet. The removal will finish shortly."
+          : "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
       );
     }
   }
