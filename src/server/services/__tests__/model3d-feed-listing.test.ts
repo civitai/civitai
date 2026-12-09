@@ -13,8 +13,6 @@ import type { SessionUser } from '~/types/session';
  * Which published 3D models the feed's `where` lets through, run against real rows. The browsing
  * settings addons are the defaults (poi hidden at every level, minor once the level reaches R) plus
  * one entry scoped to a single surface, as the system store may hold. Ids are invented.
- * OWNER_ONLY_LISTING_AVAILABILITY is spliced into SQL text (getModelsRaw, the semantic 3D rule), so it
- * must stay a code constant and never be derived from a request.
  */
 const SCOPED_TAG_ID = 777;
 const BLOCKED_TAG_ID = 888;
@@ -52,6 +50,7 @@ const SCHEMA = `
     (9, 4, false, 'Unsearchable', false, false, false),
     (10, 4, false, 'EarlyAccess', false, false, false),
     (11, 4, false, 'Public', false, false, false);
+  INSERT INTO "Model3D" (id, "userId", "nsfwLevel") VALUES (12, 1, 0);
   CREATE TABLE "TagsOnModel3D" ("model3dId" int NOT NULL, "tagId" int NOT NULL);
   INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1), (10, ${SCOPED_TAG_ID}),
     (1, ${BLOCKED_TAG_ID});
@@ -127,11 +126,11 @@ describe('3D models feed listing', () => {
 
   it('shows the owner all their own models on their own listing', async () => {
     expect(await listed({ userId: owner.id, user: owner, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 7, 8,
+      1, 2, 3, 4, 7, 8, 12,
     ]);
     dbMock.dbRead.model3D.findMany.mockClear();
     expect(await listed({ username: owner.username, user: owner, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 7, 8,
+      1, 2, 3, 4, 7, 8, 12,
     ]);
   });
 
@@ -141,7 +140,7 @@ describe('3D models feed listing', () => {
 
   it('shows a moderator every published model', async () => {
     expect(await listed({ user: moderator, asModerator: true, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
     ]);
   });
   it('shows the owner their own models when their username differs only in case', async () => {
@@ -149,7 +148,7 @@ describe('3D models feed listing', () => {
     // on the session side here.
     const sameOwner = { ...owner, username: 'MAKER' };
     expect(await listed({ username: 'maker', user: sameOwner, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 7, 8,
+      1, 2, 3, 4, 7, 8, 12,
     ]);
   });
 

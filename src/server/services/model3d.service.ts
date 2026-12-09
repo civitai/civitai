@@ -632,8 +632,6 @@ export const getModel3DsInfinite = async ({
     if (username) AND.push({ user: { username } });
 
     if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
-    // As the image feed: blocked tags are stripped from the caller's tag filter, and the addon
-    // exclusions at the served level are applied.
     const feed: Parameters<typeof enforceBlockedBrowsingTags>[0] = {
       browsingLevel,
       userId,
