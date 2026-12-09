@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -277,9 +277,15 @@ describe('refreshTreeFarmBoards gates', () => {
   describe('in the preview, before the start', () => {
     const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
     beforeEach(async () => {
+      // The board reads take the clock: after the start they read preview writes as empty.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(PREVIEW);
       await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Placement" SET "createdAt" = $1`, [PREVIEW]);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
     });
 
     it('counts preview hangs and ships on the board and the goal', async () => {
