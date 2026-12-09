@@ -12,10 +12,12 @@
 -- Access: the definition tables hold no personal data. The other five do, or point at people who are
 -- party to a claim: names, emails, phone numbers, postal addresses, organisations, the accounts a claim
 -- names, and the messages sent to them. `internal_tools_ro`, the read-only login agents use, gets SELECT
--- on the two definition tables and nothing on the other five. It reads case state through two views,
--- `case_feed_v` and `case_target_feed_v`, that carry only state, dates and the item a target points at;
--- they run with their owner's rights, so the role reads those columns and no others. PUBLIC gets nothing
--- on any of them. Created the role after this file? Re-run the whole file.
+-- on the two definition tables and nothing on the other five. Two views, `case_feed_v` and
+-- `case_target_feed_v`, carry only state, dates and the item a target points at, with an imported case's
+-- process key and state masked; they run with their owner's rights. This file grants them to no one: the
+-- read-only role and PUBLIC get nothing on them. Granting them to a role needs a named consumer, Legal's
+-- yes and its own approval, and never from an older copy of this file, whose views are unmasked. Created
+-- the role after this file? Re-run the whole file.
 --
 -- The Legal desk's role, `internal_tools_legal`, gets SELECT on one view, `case_legal_dmca_notice_v`: a
 -- DMCA notice's or counter-notice's submitter, statements, fields and targets. Nothing else, and the
@@ -56,15 +58,27 @@
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
 --
--- Read back the feed views (one row). Expected: t | 2
---   SELECT bool_and(COALESCE(has_table_privilege(r.oid, to_regclass(v), 'SELECT'), false)) AS readable,
+-- Read back the feed views (one row). Expected: f | 2
+--   SELECT bool_or(EXISTS (SELECT 1 FROM pg_roles g WHERE (g.oid = r.oid OR pg_has_role(r.oid, g.oid, 'MEMBER'))
+--            AND COALESCE(has_table_privilege(g.oid, to_regclass(v), 'SELECT'), false))) AS readable,
 --          (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 --            WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname IN ('case_feed_v', 'case_target_feed_v')
 --              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
 --   FROM pg_roles r, unnest(ARRAY['case_feed_v', 'case_target_feed_v']) v
 --   WHERE r.rolname = 'internal_tools_ro';
--- `readable` is the role's grant; that it can't write them is part of `ro_ok` above. `owned` below 2
+-- `readable` is t if the read-only role can read either view, directly or through a role it can SET ROLE
+-- to (a direct grant a re-run removes; a membership it can't, so ask an infra owner); that it can't
+-- write them is part of `ro_ok` above. `owned` below 2
 -- means another login created a view; a re-run then stops, naming it, before the grants.
+--
+-- Read back the mask, as the application role (one row). Expected: 0 | 0 | the number of imported cases
+--   SELECT (SELECT count(*) FROM case_feed_v
+--            WHERE source = 'import' AND (process_key <> 'import' OR state <> 'Imported')) AS unmasked_cases,
+--          (SELECT count(*) FROM case_target_feed_v
+--            WHERE (entity_type IS NULL AND entity_id IS NOT NULL)
+--               OR entity_type NOT IN ('Model', 'Image', 'Post', 'Article')) AS unmasked_targets,
+--          (SELECT count(*) FROM case_feed_v WHERE source = 'import') AS imported_cases;
+-- The third column is the control: 0 there means no imported case to mask, so the first two prove nothing.
 --
 -- Read back the Legal view (one row; none before the role exists). Expected: t | t | 1
 --   SELECT COALESCE(has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'SELECT'), false) AS reads,
@@ -320,19 +334,34 @@ END $$;
 
 -- What internal tools may read of a case: its state and dates, and each target's item and state. No
 -- submitter, statements, details, parties or messages, and of a target not its url, who uploaded it or
--- its content hash. Not security_invoker: the views
--- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
--- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
--- /api/cases/feed also returns case_record.decision and case_target.url through a join; a new column
+-- its content hash. Granted to no role. Not security_invoker: the views read the closed tables with
+-- their owner's rights, so a grant on a view would need none on those tables. A new column here is a
+-- new disclosure to any role later granted the view; `cases-schema.pglite.test.ts` pins both lists.
+-- /api/cases/feed also returns case_record.decision through a join; a new column
 -- there is a new disclosure too, pinned by the key-set test in `case-feed.pglite.test.ts`.
+--
+-- An imported case's process key and state are whatever its import file said, so they can carry names:
+-- here they read 'import' and 'Imported'. A target's item shows only when its type is one of the four
+-- Civitai types, matched ignoring ASCII case and shown in canonical spelling ('image' reads 'Image');
+-- otherwise type and id are both null. The same rule as
+-- `showsStoredText` and `shownEntity` in `cases-tables.ts`, which the pglite test holds these to.
 CREATE OR REPLACE VIEW case_feed_v AS
-  SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
+  SELECT id, public_ref,
+         CASE WHEN source = 'import' THEN 'import' ELSE process_key END AS process_key,
+         CASE WHEN source = 'import' THEN 'Imported' ELSE state END AS state,
+         is_test, source, (import_batch_id IS NOT NULL) AS imported,
          minor_flag, received_at, warn_at, due_at, decided_at, restore_earliest_at,
          restore_latest_at, updated_at
   FROM case_record;
 
 CREATE OR REPLACE VIEW case_target_feed_v AS
-  SELECT id, case_id, entity_type, entity_id, state, acted_at
+  SELECT id, case_id,
+         -- COLLATE "C": lower() folds ASCII only, so no locale maps another letter onto these names.
+         CASE lower(entity_type COLLATE "C") WHEN 'model' THEN 'Model' WHEN 'image' THEN 'Image'
+           WHEN 'post' THEN 'Post' WHEN 'article' THEN 'Article' END AS entity_type,
+         CASE WHEN lower(entity_type COLLATE "C") IN ('model', 'image', 'post', 'article')
+           THEN entity_id END AS entity_id,
+         state, acted_at
   FROM case_target;
 
 -- What the Legal desk reads to check a DMCA notice or counter-notice: the submitter's identity and contact
@@ -372,8 +401,6 @@ BEGIN
     REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
       case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_ro;
     GRANT SELECT ON process_definition, process_definition_version TO internal_tools_ro;
-    -- SELECT only: both views are auto-updatable, so a write grant on one writes the closed table.
-    GRANT SELECT ON case_feed_v, case_target_feed_v TO internal_tools_ro;
   ELSE
     RAISE WARNING 'role internal_tools_ro does not exist: grants skipped; create it, then re-run this file';
   END IF;
