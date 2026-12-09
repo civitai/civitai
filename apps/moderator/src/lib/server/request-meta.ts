@@ -7,7 +7,7 @@ export const callerLabel = (request: Request) =>
 // getClientAddress throws when the adapter can't resolve an address — guard it.
 export function clientAddress(getClientAddress: () => string): string | undefined {
   try {
-    return getClientAddress();
+    return getClientAddress() || undefined;
   } catch {
     return undefined;
   }
