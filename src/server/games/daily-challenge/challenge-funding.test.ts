@@ -448,6 +448,25 @@ describe('chargeEntryFees — pool legs charged before this code', () => {
     expect(await charge()).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
     expect(await prizePool()).toBe(0);
   });
+
+  it('credits a leg the batch reported as a conflict when the ledger shows the marker', async () => {
+    // The other pod marked its pool leg and crashed before recording it, so the credit is owed.
+    let poolCharged = false;
+    mockGetTransactionByExternalId.mockImplementation(async (extId: string) =>
+      extId.startsWith('challenge-entry-house-')
+        ? leg(extId, { challengeId: CHALLENGE_ID, imageId: 10 })
+        : poolCharged
+        ? leg(extId, { challengeId: CHALLENGE_ID, imageId: 10, recordsPaid: true })
+        : null
+    );
+    mockCreateBuzzTransactionMany.mockImplementationOnce(async () => {
+      poolCharged = true;
+      return batchResult(0, ['challenge-entry-fee-7-10']);
+    });
+
+    expect(await charge()).toEqual({ paidImageIds: [10], unpaidImageIds: [] });
+    expect(await prizePool()).toBe(getEntryPoolContribution(ENTRY_FEE));
+  });
 });
 
 describe('chargeInitialPrize fromAccountType', () => {
