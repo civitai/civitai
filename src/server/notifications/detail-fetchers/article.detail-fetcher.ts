@@ -6,14 +6,8 @@ import {
 } from '~/server/notifications/article.notifications';
 import { mentionNotifications } from '~/server/notifications/mention.notifications';
 import { simpleUserSelect } from '~/server/selectors/user.selector';
-import { Flags } from '~/shared/utils/flags';
+import { isArticleVisibleAtLevel } from '~/server/notifications/article.notifications';
 import { isDefined } from '~/utils/type-guards';
-
-/** Unknown on either side is not visible. */
-const isVisibleAtLevel = (nsfwLevel: unknown, browsingLevel: number | undefined) =>
-  typeof nsfwLevel === 'number' &&
-  typeof browsingLevel === 'number' &&
-  Flags.intersects(nsfwLevel, browsingLevel);
 
 /** The client receives `details`; rows written before the title left the row still carry it. */
 function hideArticle(n: BareNotification) {
@@ -26,7 +20,7 @@ export const articleDetailFetcher = createDetailFetcher({
     ...Object.keys(articleNotifications).filter((type) => !type.includes('milestone')),
     ...Object.keys(mentionNotifications),
   ],
-  fetcher: async (all, { db, browsingLevel }) => {
+  fetcher: async (all, { db, browsingLevel, offSite }) => {
     const notifications = all.filter(
       (n) => !(n.type in mentionNotifications) || n.details.mentionedIn === 'article'
     );
@@ -52,7 +46,11 @@ export const articleDetailFetcher = createDetailFetcher({
       }
       if (n.type === NEW_ARTICLE_FROM_FOLLOWING_TYPE) {
         const nsfwLevel = article?.nsfwLevel ?? n.details.articleNsfwLevel;
-        if (!isVisibleAtLevel(nsfwLevel, browsingLevel)) hideArticle(n);
+        // In the app the list decides from the viewer's current level (`withArticleVisibility`).
+        if (!offSite) {
+          if (article) n.details.articleTitle = article.title;
+          n.details.articleNsfwLevel = nsfwLevel;
+        } else if (!isArticleVisibleAtLevel(nsfwLevel, browsingLevel)) hideArticle(n);
         else if (article) n.details.articleTitle = article.title;
       }
     }

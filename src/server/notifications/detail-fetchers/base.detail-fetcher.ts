@@ -9,6 +9,11 @@ export type DetailFetcherContext = {
   showSfwFace: boolean;
   /** The reader's browsing level; content it excludes is named as hidden. Absent means hidden. */
   browsingLevel?: number;
+  /**
+   * Email, push and digest: rendered once at send time. In the app the list re-reads the viewer's
+   * level as it changes, so a fetcher may leave the level decision to it.
+   */
+  offSite?: boolean;
 };
 
 export function createDetailFetcher(fetcher: {

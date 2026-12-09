@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { NEW_ARTICLE_FROM_FOLLOWING_TYPE } from '~/server/notifications/article.notifications';
+import {
+  NEW_ARTICLE_FROM_FOLLOWING_TYPE,
+  withArticleVisibility,
+} from '~/server/notifications/article.notifications';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { offSiteReader, populateNotificationDetails } from '~/server/notifications/detail-fetchers';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
@@ -35,16 +38,25 @@ const row = (
   },
 });
 
-const reader = (browsingLevel?: number) =>
-  ({ site: 'com', showSfwFace: true, browsingLevel } as const);
+const IN_APP = { site: 'com', showSfwFace: true, browsingLevel: PG } as const;
 
-/** Every surface renders the same way: details enriched for the reader, then the message. */
-async function render(n: BareNotification, r: Parameters<typeof populateNotificationDetails>[1]) {
-  await populateNotificationDetails([n], r);
+/** In the app: details enriched once, then the list renders them at the viewer's current level. */
+async function inApp(n: BareNotification) {
+  await populateNotificationDetails([n], IN_APP);
+  return (level: number) =>
+    getNotificationMessage({ type: n.type, details: withArticleVisibility(n, level) });
+}
+
+/** Email, push and digest: enriched and rendered once, at the recipient's saved level. */
+async function offSite(n: BareNotification, recipient: Parameters<typeof offSiteReader>[0]) {
+  await populateNotificationDetails([n], offSiteReader(recipient));
   return getNotificationMessage(n);
 }
 
-// Policy: civitai/civitai#12081.
+const HIDDEN = "author published a new article. It's hidden at your current browsing level.";
+const settings = { showNsfw: true, isModerator: false };
+
+// Policy: civitai/civitai#12081; in the app the title is the viewer's level's to show.
 describe('new-article-from-following, read at the reader’s browsing level', () => {
   beforeEach(() => {
     dbMock.dbRead.article.findMany.mockImplementation((async ({
@@ -54,93 +66,72 @@ describe('new-article-from-following, read at the reader’s browsing level', ()
     }) => articles.filter((a) => where.id.in.includes(a.id))) as never);
   });
 
-  it('positive control: a reader whose level includes the article sees its title', async () => {
-    const n = row(11, R);
-    const prepared = await render(n, reader(ALL));
-    expect(prepared?.message).toBe(`author published a new article: "${TITLE}"`);
-    expect(n.details.articleTitle).toBe(TITLE);
-    expect(n.details.articleHidden).toBeUndefined();
-  });
-
-  it('a reader whose level excludes the article is told it is hidden, and the title leaves the payload', async () => {
-    const n = row(11, R);
-    const prepared = await render(n, reader(PG));
-    expect(prepared?.message).toBe(
-      "author published a new article. It's hidden at your current browsing level."
-    );
-    expect(prepared?.url).toBe('/articles/11');
-    expect(JSON.stringify(n.details)).not.toContain(TITLE);
-    expect(n.details.articleHidden).toBe(true);
-  });
-
-  it('a row written before the title left the row loses it for a reader whose level excludes it', async () => {
-    const n = row(11, R, { legacy: true });
-    const prepared = await render(n, reader(PG));
-    expect(prepared?.message).not.toContain(TITLE);
-    expect(JSON.stringify(n.details)).not.toContain(TITLE);
-  });
-
-  it('a deleted article with no title anywhere is announced without one', async () => {
-    const prepared = await render(row(99, PG), reader(PG));
-    expect(prepared?.message).toBe('author published a new article.');
-  });
-
-  it('a PG article is named to a PG reader', async () => {
-    const prepared = await render(row(12, PG), reader(PG));
-    expect(prepared?.message).toBe('author published a new article: "A PG title"');
-  });
-
-  it('the article’s rating now decides, not the one stored when the row was written', async () => {
-    const n = row(13, PG);
-    await render(n, reader(PG));
-    expect(n.details.articleHidden).toBe(true);
-  });
-
-  it('a deleted article falls back to the stored rating', async () => {
-    const shown = row(99, PG);
-    await render(shown, reader(PG));
-    expect(shown.details.articleHidden).toBeUndefined();
-
-    const hidden = row(98, R);
-    await render(hidden, reader(PG));
-    expect(hidden.details.articleHidden).toBe(true);
-  });
-
-  describe('fails closed', () => {
-    it('a reader with no browsing level', async () => {
+  describe('in the app', () => {
+    it('a reader whose level excludes the article still gets its title and rating', async () => {
       const n = row(11, R);
-      await render(n, reader(undefined));
+      await populateNotificationDetails([n], IN_APP);
+      expect(n.details.articleTitle).toBe(TITLE);
+      expect(n.details.articleNsfwLevel).toBe(R);
+      expect(n.details.articleHidden).toBeUndefined();
+    });
+
+    it('the viewer’s current level shows or hides the title on the same notification', async () => {
+      const at = await inApp(row(11, R));
+      expect(at(PG)?.message).toBe(HIDDEN);
+      expect(at(ALL)?.message).toBe(`author published a new article: "${TITLE}"`);
+      expect(at(PG)?.url).toBe('/articles/11');
+    });
+
+    it('the article’s rating now decides, not the one stored when the row was written', async () => {
+      const n = row(13, PG);
+      const at = await inApp(n);
+      expect(n.details.articleNsfwLevel).toBe(R);
+      expect(at(PG)?.message).toBe(HIDDEN);
+    });
+
+    it('a deleted article falls back to the stored rating, and has no title to show', async () => {
+      expect((await inApp(row(99, PG)))(PG)?.message).toBe('author published a new article.');
+      expect((await inApp(row(98, R)))(PG)?.message).toBe(HIDDEN);
+    });
+
+    it('fails closed: an article with no rating anywhere is hidden at every level', async () => {
+      expect((await inApp(row(98)))(ALL)?.message).toBe(HIDDEN);
+    });
+  });
+
+  // Rendered once and never re-rendered, so the reader's saved level decides at send time.
+  describe('off-site (push, email, digest)', () => {
+    it('positive control: a recipient whose level includes the article gets its title', async () => {
+      const n = row(11, R);
+      expect((await offSite(n, { ...settings, browsingLevel: ALL }))?.message).toBe(
+        `author published a new article: "${TITLE}"`
+      );
+    });
+
+    it('a recipient whose level excludes the article gets no title anywhere in the payload', async () => {
+      const n = row(11, R);
+      const prepared = await offSite(n, { ...settings, browsingLevel: PG });
+      expect(prepared?.message).toBe(HIDDEN);
       expect(JSON.stringify(n.details)).not.toContain(TITLE);
     });
 
-    it('an article with no rating anywhere', async () => {
-      const n = row(98);
-      await render(n, reader(ALL));
-      expect(n.details.articleHidden).toBe(true);
+    it('a row written before the title left the row loses it below the article’s level', async () => {
+      const n = row(11, R, { legacy: true });
+      await offSite(n, { ...settings, browsingLevel: PG });
+      expect(JSON.stringify(n.details)).not.toContain(TITLE);
     });
 
-    it('off-site with no saved level (push, email, digest)', async () => {
+    it('fails closed with no saved level', async () => {
       const n = row(12, PG);
-      await render(n, offSiteReader(null));
+      await offSite(n, null);
       expect(n.details.articleHidden).toBe(true);
     });
-  });
 
-  it('off-site, the recipient’s saved level decides', async () => {
-    const forPg = row(11, R);
-    const forAll = row(11, R);
-    const offMature = row(11, R);
-    const settings = { showNsfw: true, isModerator: false };
-    expect(
-      (await render(forPg, offSiteReader({ ...settings, browsingLevel: PG })))?.message
-    ).not.toContain(TITLE);
-    expect(
-      (await render(forAll, offSiteReader({ ...settings, browsingLevel: ALL })))?.message
-    ).toContain(TITLE);
-    // Mature content switched off: the saved level no longer counts, as on the site.
-    expect(
-      (await render(offMature, offSiteReader({ ...settings, showNsfw: false, browsingLevel: ALL })))
-        ?.message
-    ).not.toContain(TITLE);
+    it('mature content switched off: the saved level no longer counts, as on the site', async () => {
+      const n = row(11, R);
+      expect(
+        (await offSite(n, { ...settings, showNsfw: false, browsingLevel: ALL }))?.message
+      ).not.toContain(TITLE);
+    });
   });
 });
