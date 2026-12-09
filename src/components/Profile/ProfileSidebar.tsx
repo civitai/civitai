@@ -142,7 +142,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const phoneWidth =
     (phoneRedesign && contentWidth && sizeRef.current?.offsetWidth) ||
     constants.profile.sidebarWidth;
-  // At the desktop sidebar's proportions.
   const avatarSize = phoneRedesign
     ? Math.round(
         (phoneWidth * constants.profile.sidebarAvatarSize) / constants.profile.sidebarWidth
@@ -522,59 +521,42 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       {memorial && user.username && (
         <MemorialBanner username={user.username} tributes={memorial.tributes} />
       )}
-      {redesign && !user?.bannedAt && (
+      {centered && !user?.bannedAt && (
+        // Phones put Shop in the row with Customize, or with Tip and Chat.
         <Stack gap="xs">
           {isCurrentUser ? (
             muted ? (
               mutedAlert
+            ) : phoneRedesign ? (
+              <Group grow wrap="nowrap" gap="xs">
+                {editProfileBtn}
+                {shopBtn}
+              </Group>
             ) : (
               editProfileBtn
             )
           ) : (
             <>
               {followUserBtn}
-              {!memorial && (
+              {!memorial ? (
                 <Group grow wrap="nowrap" gap="xs">
                   <TipBuzzBtn />
                   <ChatBtn />
+                  {phoneRedesign && shopBtn}
                 </Group>
-              )}
-            </>
-          )}
-          {shopBtn && (
-            <Group grow wrap="nowrap" gap="xs">
-              {shopBtn}
-              {servicesBtn}
-            </Group>
-          )}
-        </Stack>
-      )}
-      {phoneRedesign && !user?.bannedAt && (
-        <Stack gap="xs">
-          {isCurrentUser ? (
-            muted ? (
-              mutedAlert
-            ) : (
-              <Group grow wrap="nowrap" gap="xs">
-                {editProfileBtn}
-                {shopBtn}
-              </Group>
-            )
-          ) : (
-            <>
-              {followUserBtn}
-              {memorial ? (
-                shopBtn
               ) : (
-                <Group grow wrap="nowrap" gap="xs">
-                  <TipBuzzBtn />
-                  <ChatBtn />
-                  {shopBtn}
-                </Group>
+                phoneRedesign && shopBtn
               )}
             </>
           )}
-          {servicesBtn}
+          {phoneRedesign
+            ? servicesBtn
+            : shopBtn && (
+                <Group grow wrap="nowrap" gap="xs">
+                  {shopBtn}
+                  {servicesBtn}
+                </Group>
+              )}
         </Stack>
       )}
       {!isMobile && !redesign && !user?.bannedAt && (

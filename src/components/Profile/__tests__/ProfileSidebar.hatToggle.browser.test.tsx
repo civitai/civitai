@@ -259,9 +259,12 @@ describe('ProfileSidebar art follows the picture', () => {
     const view = await renderSidebar(true, PHONE);
     await vi.waitFor(() => expect(artBox(view)).toBeTruthy());
     expect(view.container.querySelector('[data-profile-phone-redesign]')).toBeTruthy();
+    // The block's width is measured after the first render.
+    await vi.waitFor(() =>
+      expect(parseFloat((artBox(view) as HTMLElement).style.height)).toBe(Math.round(PHONE * 0.75))
+    );
     const art = artBox(view) as HTMLElement;
     expect(parseFloat(art.style.top)).toBe(0);
-    expect(parseFloat(art.style.height)).toBe(Math.round(PHONE * 0.75));
     const baseTop = Math.round(
       (PHONE * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
     );
@@ -284,7 +287,7 @@ describe('ProfileSidebar art follows the picture', () => {
     );
     const top = Math.max(0, avatarHatOverhang(user.showcaseHat, avatarSize) + 4 - baseTop);
     expect(top).toBeGreaterThan(0);
-    expect(parseFloat(art.style.top)).toBe(top);
+    await vi.waitFor(() => expect(parseFloat(art.style.top)).toBe(top));
     expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop + top);
   });
 
