@@ -129,7 +129,7 @@ describe('getModelVersionHandler linked components', () => {
 
 describe('getModelVersionHandler linked component names', () => {
   // The names stored when the component was linked; the linked model is mature, with no .com cover.
-  const linkedTo = (user: object | undefined, host: string) => {
+  const linkedTo = (user: object | undefined, host: string, ownModel: object = {}) => {
     getVersionByIdWithGenerationChildren.mockResolvedValue({
       id: 10,
       status: 'Published',
@@ -147,6 +147,7 @@ describe('getModelVersionHandler linked component names', () => {
         poi: false,
         user: { id: 7 },
         meta: null,
+        ...ownModel,
       },
       recommendedResources: [
         {
@@ -193,6 +194,19 @@ describe('getModelVersionHandler linked component names', () => {
         fileName: 'VAE.safetensors',
       }),
     ]);
+  });
+
+  // A mature model shown by its title only (a clean check, nothing holding it) is served as the
+  // neutral name serves it: its version text is withheld, not shown with the title.
+  it('withholds the version text of a model served by its title alone', async () => {
+    const version = await linkedTo(undefined, 'civitai.com', {
+      nsfw: true,
+      nsfwLevel: 28,
+      meta: { comTitleChecked: { name: 'm' } },
+      modelVersions: [{ id: 10, status: 'Published', publishedAt: new Date(0) }],
+    });
+    expect(version.name).toBe('V1');
+    expect(version.linkedComponents[0]).toMatchObject({ modelName: 'VAE', versionName: 'VAE' });
   });
 
   it('control: the owner keeps the names linked, since this seeds the editor', async () => {

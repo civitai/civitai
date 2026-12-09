@@ -629,6 +629,21 @@ describe('model.getById face by host, signed out', () => {
       ]);
     });
 
+    // The title face shows the stored title and serves the rest as the neutral one does.
+    it('serves the same version text under the title face as under the neutral name', async () => {
+      const title = await versionsOf(matureClean, 'civitai.com', COM);
+      const neutral = await versionsOf(matureNoCover, 'civitai.com', COM);
+      expect(title.map((v) => v.name)).toEqual(neutral.map((v) => v.name));
+      expect(title.map((v) => v.trainedWords)).toEqual([[], []]);
+      expect(title.map((v) => v.description ?? null)).toEqual(
+        neutral.map((v) => v.description ?? null)
+      );
+      expect(title[0].files.map((f) => f.name)).toEqual(neutral[0].files.map((f) => f.name));
+      expect(title[0].trainingDetails).toMatchObject({ samplePrompts: [] });
+      expect(title[0].linkedComponents).toEqual(neutral[0].linkedComponents);
+      expect(JSON.stringify(title)).not.toContain('red trigger word');
+    });
+
     it('names a linked component as its own model is served, under any face of this one', async () => {
       // The linked model is mature, with no .com cover.
       dbMock.dbRead.model.findMany.mockResolvedValueOnce([
