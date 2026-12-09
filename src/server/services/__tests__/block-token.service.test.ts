@@ -52,6 +52,34 @@ describe('BlockTokenService.sign — JWT round-trip', () => {
     expect(payload.buzzBudget).toBeUndefined();
   });
 
+  // isHubTokenClaims tells a hub bearer from a signed token by the jti prefix alone, so a signed
+  // token must never carry a jti its caller chose.
+  it.each([
+    ['a hub-prefixed jti', 'hub_forged'],
+    ['an arbitrary jti', 'chosen-by-caller'],
+  ])('🔴 ignores %s on the input and signs its own 32-hex jti', async (_l, jti) => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { HUB_TOKEN_JTI_PREFIX } = await import('../block-token-subject');
+    const result = await BlockTokenService.sign({
+      userId: 42,
+      blockId: 'blk_test',
+      appId: 'app_test',
+      appBlockId: 'apb_test',
+      blockInstanceId: 'bki_test',
+      scopes: ['models:read:self'],
+      ctx: {},
+      jti,
+    } as Parameters<typeof BlockTokenService.sign>[0]);
+    const { payload } = await jwtVerify(result.token, publicKey, {
+      issuer: 'civitai',
+      audience: 'civitai-app-block',
+      algorithms: ['RS256'],
+    });
+    expect(payload.jti).toMatch(/^[0-9a-f]{32}$/);
+    expect(payload.jti?.startsWith(HUB_TOKEN_JTI_PREFIX)).toBe(false);
+    expect(result.jti).toBe(payload.jti);
+  });
+
   it('includes buzzBudget only when supplied', async () => {
     const { BlockTokenService } = await import('../block-token.service');
     const withBudget = await BlockTokenService.sign({
