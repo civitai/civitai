@@ -2,7 +2,7 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 
 // "ChallengeEntryFee" holds one row per (challenge, image) whose entry fee is fully paid
-// (migration 20280112120000_challenge_entry_fee).
+// (migration 20280113120000_challenge_entry_fee).
 
 /**
  * Records the images whose fee legs are both on the ledger and grows the challenge's prizePool by

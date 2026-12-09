@@ -14,7 +14,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const MIGRATION = path.resolve(
   __dirname,
-  '../../../../packages/civitai-db-schema/prisma/migrations/20280112120000_challenge_entry_fee/migration.sql'
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280113120000_challenge_entry_fee/migration.sql'
 );
 
 const db = { pg: null as unknown as PGlite };

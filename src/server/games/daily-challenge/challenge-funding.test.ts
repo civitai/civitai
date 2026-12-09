@@ -46,7 +46,7 @@ beforeAll(async () => {
     readFileSync(
       path.resolve(
         __dirname,
-        '../../../../packages/civitai-db-schema/prisma/migrations/20280112120000_challenge_entry_fee/migration.sql'
+        '../../../../packages/civitai-db-schema/prisma/migrations/20280113120000_challenge_entry_fee/migration.sql'
       ),
       'utf8'
     )
