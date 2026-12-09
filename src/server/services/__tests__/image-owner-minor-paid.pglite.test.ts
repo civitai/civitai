@@ -216,6 +216,12 @@ describe('the paid daily cap', () => {
     await expect(paid()).resolves.toEqual({ requested: true });
   });
 
+  it('paid requests do not spend the free budget', async () => {
+    await ownerRows(FREE - 1);
+    await ownerRows(PAID - 1, { paid: true, base: 2000 });
+    expect(await state()).toEqual({ canRequest: true });
+  });
+
   it('is a setting: an override moves it', async () => {
     await spendFree();
     await ownerRows(2, { paid: true, base: 2000 });

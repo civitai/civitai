@@ -48,12 +48,14 @@ const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
       AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
   )`;
 
-/** Owner's queued flags and review requests in the last day share one budget (the review-request
- *  cap). Read under applyOwnerMinor's lock. */
+/** Owner's queued flags and free review requests in the last day share one budget (the
+ *  review-request cap); paid requests count only against the paid cap. Read under applyOwnerMinor's
+ *  lock. */
 const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
     WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR} AND q.details->>'queued' = 'true'
       AND q.activity IN (${OWNER_MINOR_FLAG_ACTIVITY}, ${OWNER_MINOR_REVIEW_ACTIVITY})
+      AND NOT q.details ? 'fee'
       AND q."createdAt" > now() - interval '1 day'
   ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
 
