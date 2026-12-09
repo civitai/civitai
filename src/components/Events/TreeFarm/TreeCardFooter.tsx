@@ -22,7 +22,7 @@ export function TreeCardFooter({ tree, width }: { tree: TreeCard; width?: number
   const more = tree.people - tree.faces.length;
   return (
     <div
-      // Not ImagesCard's actionsFooter: that hides itself when it holds no <button>, and this holds a link.
+      // Not ImagesCard's actionsFooter: that hides itself without a button or Badge, and this holds a link.
       className={clsx(cardClasses.footer, 'box-border flex flex-col justify-center px-2 py-1.5')}
       style={{ height: getImagesCardFooterHeight(width) }}
       data-tree-footer

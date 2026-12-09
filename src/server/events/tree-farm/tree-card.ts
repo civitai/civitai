@@ -10,7 +10,7 @@ import { ornamentOnImageSql } from './ornament-row';
 
 /** Faces a shipped tree's feed card shows; the rest are counted. */
 export const TREE_CARD_FACES = 4;
-/** Placers kept per tree: spares, so a deleted account among the first still leaves 4 faces. */
+/** Placers kept per tree: spares, so a deleted account among the first still leaves a full row. */
 const FACE_CANDIDATES = TREE_CARD_FACES * 2;
 
 type TreeCardLookup = {
