@@ -12,7 +12,7 @@ export function TitleHiddenPill() {
   );
 }
 
-/** `titleHidden` is the server's answer (`model.getById`): the neutral name was served on .red, where the viewer can turn on a mature level. .com serves it too, with the flag false. */
+/** `titleHidden` is `model.getById`'s flag; it is false on .com. */
 export function TitleHiddenNotice({
   titleHidden,
   signedIn,
