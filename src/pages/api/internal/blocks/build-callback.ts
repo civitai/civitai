@@ -225,7 +225,7 @@ const APPLY_DEDUP_TTL_SECONDS = 10 * 60; // > worst-case first attempt (~60s tri
 // Must stay below APPLY_DEDUP_TTL_SECONDS minus the trigger time.
 const APPLY_WATCH_TIMEOUT_MS = 8 * 60 * 1000;
 function applyDedupKey(appBlockId: string, sha: string): string {
-  // Reuse the block rate-limit key family (same convention as workflow-completed).
+  // Reuse the block rate-limit key family.
   return `${REDIS_KEYS.BLOCKS.TOKEN_RATE_LIMIT}:apply:${appBlockId}:${sha}`;
 }
 async function markApplyTriggered(appBlockId: string, sha: string): Promise<boolean> {
@@ -237,8 +237,7 @@ async function markApplyTriggered(appBlockId: string, sha: string): Promise<bool
       APPLY_DEDUP_TTL_SECONDS
     );
   } catch {
-    // Fail OPEN: unlike workflow-completed (which fails closed to avoid
-    // double-billing), a Redis incident here must not block a real deploy.
+    // Fail OPEN: a Redis outage here must not block a real deploy.
     // The HMAC secret + imageRef↔slug/sha binding already bound the blast
     // radius, so losing replay-dedup during an outage is the lesser evil.
     return true;
@@ -273,8 +272,8 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
-  // Kill switch: honour the PIPELINE flag like the sibling webhooks
-  // (git-push, workflow-completed). When the pipeline is dark, no legitimate
+  // Kill switch: honour the PIPELINE flag like the sibling webhook
+  // (git-push). When the pipeline is dark, no legitimate
   // build callback should fire — refuse so the apply/deploy chain can't run
   // independent of the flag. Decision 1: gated on the dedicated global
   // `app-blocks-pipeline-enabled` flag (NOT the mod-segmented user flag), so the

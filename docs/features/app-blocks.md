@@ -185,7 +185,6 @@ Unknown scopes are rejected at runtime (deny-by-default in middleware).
 | `GET /api/v1/blocks/me`                        | block JWT            | `user:read:self` — the viewer self-read, and **not deprecated**: a viewer read is data movement, so the API is its default surface. Its host-mediated twin is the `useViewer()` hook (`GET_VIEWER` bridge); both stay |
 | `GET /api/v1/models/[id]`                      | session OR block JWT | `models:read:self` (block path)                                                                                                                                                                                       |
 | `POST /api/v1/developer/block-manifests`       | `JOB_TOKEN`          | —                                                                                                                                                                                                                     |
-| `POST /api/internal/blocks/workflow-completed` | `JOB_TOKEN` + Flipt  | —                                                                                                                                                                                                                     |
 
 ⚠️ **This table is a sample, not the register.** It carries no count on purpose:
 block-token-authed routes also live under `/api/v1/blocks/*` (the catalog reads
@@ -318,7 +317,7 @@ viewer-keyed documents (above); reports go through the report API
 ## Feature flag
 
 `appBlocks` (Flipt key: `app-blocks-enabled`) gates the BlockSlot mount
-on model pages AND `/api/internal/blocks/workflow-completed`. Off by
+on model pages. Off by
 default. The per-block emergency kill list
 (`system:blocks:emergency-kill-list` SET in sys Redis) is the
 fine-grained tool for ops.
@@ -1583,8 +1582,8 @@ documented above, so they're dropped from this list.
   moderator surface to change it on an existing block afterward.
 - **ClickHouse block telemetry.** Render tracking is wired
   (`Tracker.blockRender()` → the block-render insert, `sendBlockRender.ts`,
-  `/api/track/block-render`) and workflow attribution flows through
-  `/api/internal/blocks/workflow-completed`, but the analytics tables are still
+  `/api/track/block-render`) and workflow status is mirrored by `blocks.pollWorkflow`,
+  but the analytics tables are still
   being stood up (the hosts note "until the … ClickHouse table exists"). Custom
   events are forwarded by both hosts, recorded, and shown to owners (see "Custom
   events").
