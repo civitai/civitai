@@ -251,7 +251,7 @@ export async function grantOffline(opts: {
           eb.val(utcTimestamp(now))
         ),
         ...capColumn,
-        updatedAt: now,
+        updatedAt: utcTimestamp(now),
         ...(opts.rememberScope && { scope: scopeToColumn(opts.scope) }),
       }))
     )

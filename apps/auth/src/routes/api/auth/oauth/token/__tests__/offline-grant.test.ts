@@ -542,6 +542,7 @@ describe('flag on: the offline grant', () => {
     await authorize(params, { offline: 'true', offline_cap_limit: '' });
     expect(h.tables.OauthConsent[0].buzzLimit).toEqual(custom);
     expect(h.tables.OauthConsent[0].offlineGrantedAt).toEqual(NOW_STORED);
+    expect(h.tables.OauthConsent[0].updatedAt).toEqual(NOW_STORED);
     expect(h.fetches).toEqual([]);
   });
 
