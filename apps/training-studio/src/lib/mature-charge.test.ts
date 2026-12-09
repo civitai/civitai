@@ -115,6 +115,12 @@ describe('chargeSplit', () => {
 });
 
 describe('chargeSplits', () => {
+  it('gives null for a missing price, and for every run when the balance is unknown', () => {
+    const a = { mode: 'yellow' as const, mature: false, blueFirst: true };
+    expect(chargeSplits([1000, null], { ...a, blue: 5000 })[1]).toBeNull();
+    expect(chargeSplits([1000, 500], { ...a, blue: undefined })).toEqual([null, null]);
+  });
+
   it('uses Blue up in run order and the parts add up to the total split', () => {
     const splits = chargeSplits([1000, 1400, 860], {
       blue: 1800,

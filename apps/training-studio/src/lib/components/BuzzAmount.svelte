@@ -3,8 +3,8 @@
   import type { ChargeSplit } from '$lib/mature-charge';
 
   // A price drawn as the Buzz actually charged: a blue bolt for the Blue part, then the paid account's
-  // colour for the rest. Without a split (Blue first off, or the balance unknown) it is one amount in the
-  // theme's `buzz` colour, as before.
+  // colour for the rest; a run Blue no longer reaches is all paid colour. Without a split it is one amount in
+  // the theme's `buzz` colour, as before.
   let {
     amount,
     split = null,
@@ -27,7 +27,7 @@
     {/if}
   </span>
 {:else}
-  <span class="text-buzz {className}" data-buzz="paid"
+  <span class="{split ? restClass : 'text-buzz'} {className}" data-buzz="paid"
     ><IconBoltFilled {size} stroke={2} class="mb-px inline" />{amount.toLocaleString()}</span
   >
 {/if}

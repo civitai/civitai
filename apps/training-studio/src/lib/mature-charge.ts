@@ -46,8 +46,8 @@ export type ChargeSplit = {
 
 /** What a price displays as when Blue spends first: the Blue part, then the remainder in the paid account
  *  (Yellow for a mature dataset, never Green). Display only: the orchestrator does the real split from the
- *  `spendOrder` it is sent. Null = the Blue balance is unknown, so the split can't be shown. `blueFirst`
- *  off puts the whole price in the paid account. */
+ *  `spendOrder` it is sent. `blueFirst` off puts the whole price in the paid account; with it on, a null
+ *  means the Blue balance is unknown, so the split can't be shown. */
 export function chargeSplit(args: {
   price: number;
   blue: number | undefined;
