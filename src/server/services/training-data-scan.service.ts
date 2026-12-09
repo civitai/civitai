@@ -405,7 +405,7 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     : clamInspectedBlob(summary);
 }
 
-/** A zip above this is not expected to copy to the scan; the dry run counts those rows apart. */
+/** The dry run counts the due rows above this size apart. */
 const COPY_LIMIT_BYTES = 4 * 1024 ** 3;
 
 /**
@@ -459,7 +459,6 @@ export async function reverifyTrainingDataScans({
       id,
       url,
       modelVersionId,
-      // Still the verdict it was picked for.
       guard: {
         virusScanResult: ScanResultCode.Success,
         rawScanResult: { equals: rawScanResult ?? Prisma.DbNull },
@@ -635,7 +634,7 @@ export async function healStalledTrainingDataScans() {
         },
         data: {
           virusScanResult: ScanResultCode.Error,
-          virusScanMessage: 'The virus scan could not be completed.',
+          virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
           scannedAt: new Date(),
         },
       });

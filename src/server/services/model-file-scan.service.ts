@@ -1136,7 +1136,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
         )
       );
     const result = readNothing ? ScanResultCode.Error : unproven ? ScanResultCode.Pending : derived;
-    // Logged so a change in the scanner's summary format shows at once, not at the self-heal's give-up.
+    // Logged at once, not only at the self-heal's give-up.
     if (unproven)
       logToAxiom(
         {
