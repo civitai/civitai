@@ -862,6 +862,14 @@ export default function ModelDetailsV2({
     );
   }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
 
+  // A masked model has no slug. The server cannot redirect it away: a browser that cached the
+  // 308 from the bare id to a slug (seen while the model was served another face) would loop.
+  useEffect(() => {
+    if (loadingModel || storedModel?.servedFace !== 'neutral' || !router.query.slug?.length) return;
+    const search = router.asPath.split('?')[1];
+    router.replace(`/models/${id}${search ? `?${search}` : ''}`, undefined, { shallow: true });
+  }, [id, storedModel?.servedFace, loadingModel, router]);
+
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
     if ((activeTour === 'model-page' || activeTour === 'welcome') && !running)

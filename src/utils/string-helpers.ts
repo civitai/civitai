@@ -260,9 +260,10 @@ export function modelSlugPath(details: {
 
 /**
  * Where the model page sends a request whose slug is wrong, or null when it stays. A model served
- * `neutral` has no slug, and one the request carries (a shared link spelling the real title) is
- * dropped. A bare-id request with no query is the only permanent (308) redirect: some browsers
- * cache a 308 by path alone and drop the query on later hits, stranding deep-link params.
+ * `neutral` has no slug and is never redirected: a browser may hold a cached 308 from the bare id
+ * to a slug (from when the model was served another face), and a redirect back would loop. The
+ * page drops the slug client-side instead. A bare-id request with no query is the only permanent
+ * (308) redirect: some browsers cache a 308 by path alone and drop the query on later hits.
  */
 export function modelSlugRedirect({
   modelId,
@@ -277,12 +278,12 @@ export function modelSlugRedirect({
   currentSlug?: string;
   queryString: string;
 }): { destination: string; permanent: boolean } | null {
-  const neutral = servedFace === 'neutral';
-  const correctSlug = neutral ? '' : slugit(modelName);
-  if (neutral ? !currentSlug : !correctSlug || currentSlug === correctSlug) return null;
+  if (servedFace === 'neutral') return null;
+  const correctSlug = slugit(modelName);
+  if (!correctSlug || currentSlug === correctSlug) return null;
   return {
-    destination: `/models/${modelId}${correctSlug ? `/${correctSlug}` : ''}${queryString}`,
-    permanent: !neutral && !currentSlug && !queryString,
+    destination: `/models/${modelId}/${correctSlug}${queryString}`,
+    permanent: !currentSlug && !queryString,
   };
 }
 

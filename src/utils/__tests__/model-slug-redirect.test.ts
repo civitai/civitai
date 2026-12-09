@@ -4,19 +4,11 @@ import { modelSlugPath, modelSlugRedirect, servedModelUrl } from '~/utils/string
 const own = { modelId: 5, modelName: 'Real Title', queryString: '' };
 
 describe('modelSlugRedirect', () => {
-  it('drops the real-title slug a link carries when the model is served the stand-in', () => {
-    expect(
-      modelSlugRedirect({
-        ...own,
-        servedFace: 'neutral',
-        currentSlug: 'real-title',
-        queryString: '?a=1',
-      })
-    ).toEqual({ destination: '/models/5?a=1', permanent: false });
-  });
-
-  it('leaves a bare-id request for a neutral model alone', () => {
-    expect(modelSlugRedirect({ ...own, servedFace: 'neutral' })).toBeNull();
+  it('never redirects a model served the stand-in: a cached 308 to a slug would loop', () => {
+    for (const currentSlug of [undefined, 'real-title'])
+      expect(
+        modelSlugRedirect({ ...own, servedFace: 'neutral', currentSlug, queryString: '?a=1' })
+      ).toBeNull();
   });
 
   it('control: a model served its own name still gets its slug', () => {
