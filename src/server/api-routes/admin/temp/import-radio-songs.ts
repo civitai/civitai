@@ -86,7 +86,6 @@ export default defineModeratorEndpoint('temp.importRadioSongs', {
   async handler(input, { req, res }) {
     const user = (await sessionClient.getSessionUserById(input.ownerId)) as SessionUser | null;
     if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: `no user ${input.ownerId}` });
-    // The owner is a moderator account: this endpoint never posts as a member, whoever gets songs.
     if (!user.isModerator)
       throw new TRPCError({
         code: 'BAD_REQUEST',

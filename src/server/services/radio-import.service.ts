@@ -402,7 +402,6 @@ export async function publishScannedRadioSongs({
 }) {
   // primary: a draft published a moment ago must not be published twice
   const drafts = await dbWrite.post.findMany({
-    // The owner's drafts are few, so the radio ones are picked out below.
     where: { userId: ctx.user.id, publishedAt: null },
     orderBy: { id: 'asc' },
     select: {
