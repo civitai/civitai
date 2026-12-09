@@ -1,6 +1,10 @@
 package modelface
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
 
 // Policy: docs/features/model-com-face.md (civitai/civitai#12086), mirrored from isComTitleHeld.
 func TestServedMatureOnCom(t *testing.T) {
@@ -72,6 +76,36 @@ func TestMetaFlagsJSON(t *testing.T) {
 	for _, raw := range [][]byte{nil, []byte("{")} {
 		if removed, held = MetaFlagsJSON(raw, "T"); removed || !held {
 			t.Fatalf("unreadable meta holds the title without removing the face, got %v %v", removed, held)
+		}
+	}
+}
+
+// TestTitleHeldSharedCases runs the table the TypeScript test of isComTitleHeld also runs.
+func TestTitleHeldSharedCases(t *testing.T) {
+	raw, err := os.ReadFile("title-held-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			Name string         `json:"name"`
+			Meta map[string]any `json:"meta"`
+			Held bool           `json:"held"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Cases) < 6 {
+		t.Fatalf("shared table has %d cases", len(table.Cases))
+	}
+	for _, c := range table.Cases {
+		meta := map[string]any{"comTitleChecked": map[string]any{"name": "T"}}
+		for k, v := range c.Meta {
+			meta[k] = v
+		}
+		if got := TitleHeld(meta, "T"); got != c.Held {
+			t.Errorf("%s: got %v, want %v", c.Name, got, c.Held)
 		}
 	}
 }

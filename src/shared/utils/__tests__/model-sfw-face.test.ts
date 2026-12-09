@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   publicBrowsingLevelsFlag,
@@ -340,5 +342,23 @@ describe('a mature model on .com', () => {
     expect(isComTitleHeld({ comTitleChecked: { name: 'T' }, systemNsfwLock: null }, 'T')).toBe(
       false
     );
+  });
+
+  // The same table runs against modelface.TitleHeld in apps/feed-go, so the two holds cannot drift.
+  const { cases: titleHeldCases } = JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, '../../../../apps/feed-go/internal/modelface/title-held-cases.json'),
+      'utf8'
+    )
+  ) as { cases: { name: string; meta: Record<string, unknown>; held: boolean }[] };
+
+  it('reads the shared table', () => {
+    expect(titleHeldCases.length).toBeGreaterThan(5);
+    expect(titleHeldCases.some((c) => c.held)).toBe(true);
+    expect(titleHeldCases.some((c) => !c.held)).toBe(true);
+  });
+
+  it.each(titleHeldCases)('holds the title as the shared table says: $name', (c) => {
+    expect(isComTitleHeld({ comTitleChecked: { name: 'T' }, ...c.meta }, 'T')).toBe(c.held);
   });
 });

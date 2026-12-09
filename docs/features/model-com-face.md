@@ -32,7 +32,8 @@ The face follows the viewer's browsing level, not only the site:
   with no description, and the rest served as under the neutral name (`servedModelFace` returns
   `title`), but only when `meta.comTitleChecked.name` records a clean check of exactly that title:
   a model never checked, or retitled since, gets the neutral name. The neutral name also stays when
-  `isComTitleHeld` reads a hold in `meta`: the listing check's lock, a text-filter record for the
+  `isComTitleHeld` reads a hold in `meta`: the listing check's lock or its stored detection while
+  nobody has overturned it (lock applied or not), a text-filter record for the
   title (any recorded `profanityMatches` counts, a conservative read of legacy rows with no
   per-field marker), or a removed .com face. Every hold fails closed. A title that passed the
   managed filter at save time is shown unless one of those holds applies, whichever scan rated the

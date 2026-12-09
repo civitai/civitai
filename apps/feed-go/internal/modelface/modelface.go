@@ -81,7 +81,7 @@ const intentLockSource = "com-face-intent"
 // TitleHeld is isComTitleHeld: whether a mature model's title stays neutral on .com. It does when
 // any of these holds:
 //   - meta has no clean-check record for this exact title (comTitleChecked);
-//   - the listing intent check's lock marker is set;
+//   - the listing intent check's lock marker is set, or its stored detection is not overturned;
 //   - the profanity filter's marker names the title, or any profanityMatches are recorded (a
 //     conservative read of legacy rows that carry no per-field marker);
 //   - the .com face was removed.
@@ -96,6 +96,9 @@ func TitleHeld(meta map[string]any, name string) bool {
 		if fields, ok := marker["fields"].([]any); ok && slices.Contains(fields, any("name")) {
 			return true
 		}
+	}
+	if intent, ok := meta["comFaceIntent"].(map[string]any); ok && intent["detected"] == true && !Truthy(intent["overturnedAt"]) {
+		return true
 	}
 	switch p := meta["profanityMatches"].(type) {
 	case []any:

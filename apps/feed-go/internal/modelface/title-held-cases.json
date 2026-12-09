@@ -1,0 +1,105 @@
+{
+  "note": "Every case carries comTitleChecked.name == 'T' and is read for the title 'T'. Read by isComTitleHeld's test and modelface.TitleHeld's test so the two rules cannot drift.",
+  "cases": [
+    {
+      "name": "detected, no lock, not overturned",
+      "meta": {
+        "comFaceIntent": {
+          "detected": true
+        }
+      },
+      "held": true
+    },
+    {
+      "name": "detected and overturned",
+      "meta": {
+        "comFaceIntent": {
+          "detected": true,
+          "overturnedAt": "2026-01-01T00:00:00Z"
+        }
+      },
+      "held": false
+    },
+    {
+      "name": "not detected",
+      "meta": {
+        "comFaceIntent": {
+          "detected": false
+        }
+      },
+      "held": false
+    },
+    {
+      "name": "detected is not a boolean true",
+      "meta": {
+        "comFaceIntent": {
+          "detected": "true"
+        }
+      },
+      "held": false
+    },
+    {
+      "name": "no intent record",
+      "meta": {},
+      "held": false
+    },
+    {
+      "name": "intent lock marker",
+      "meta": {
+        "systemNsfwLock": {
+          "source": "com-face-intent"
+        }
+      },
+      "held": true
+    },
+    {
+      "name": "filter marker for the title",
+      "meta": {
+        "systemNsfwLock": {
+          "source": "profanity-filter",
+          "fields": [
+            "name"
+          ]
+        }
+      },
+      "held": true
+    },
+    {
+      "name": "filter marker for the description only",
+      "meta": {
+        "systemNsfwLock": {
+          "source": "profanity-filter",
+          "fields": [
+            "description"
+          ]
+        }
+      },
+      "held": false
+    },
+    {
+      "name": "recorded profanityMatches",
+      "meta": {
+        "profanityMatches": [
+          "x"
+        ]
+      },
+      "held": true
+    },
+    {
+      "name": "empty profanityMatches",
+      "meta": {
+        "profanityMatches": []
+      },
+      "held": false
+    },
+    {
+      "name": "removed face",
+      "meta": {
+        "comFaceRemoved": {
+          "at": "x"
+        }
+      },
+      "held": true
+    }
+  ]
+}

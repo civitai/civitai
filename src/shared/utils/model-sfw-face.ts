@@ -303,7 +303,8 @@ export const COM_FACE_INTENT_LOCK_SOURCE = 'com-face-intent';
  * Whether a mature model's stored title is held back on .com. It is shown only on a positive
  * record: `meta.comTitleChecked.name` equals the title served, so a model never checked, or retitled
  * since, stays neutral. On top of that record, each read fails closed:
- * - the listing intent check's lock marker, even if a moderator has since lifted the lock;
+ * - the listing intent check's lock marker, even if a moderator has since lifted the lock, or its
+ *   stored detection while nobody has overturned it, lock applied or not;
  * - the save-time profanity filter's marker for the title, or any recorded `profanityMatches`.
  *   That is a conservative read of legacy rows, which have no per-field marker, and of matches
  *   recorded over title and description together;
@@ -312,6 +313,7 @@ export const COM_FACE_INTENT_LOCK_SOURCE = 'com-face-intent';
 export function isComTitleHeld(meta: unknown, name: string | null | undefined): boolean {
   const m = meta as {
     comTitleChecked?: { name?: unknown } | null;
+    comFaceIntent?: { detected?: unknown; overturnedAt?: unknown } | null;
     systemNsfwLock?: { source?: unknown; fields?: unknown } | null;
     profanityMatches?: unknown;
     comFaceRemoved?: unknown;
@@ -323,6 +325,8 @@ export function isComTitleHeld(meta: unknown, name: string | null | undefined): 
     if (marker.source === COM_FACE_INTENT_LOCK_SOURCE) return true;
     if (Array.isArray(marker.fields) && marker.fields.includes('name')) return true;
   }
+  // A detection nobody overturned holds the title whether or not the lock was ever applied.
+  if (m.comFaceIntent?.detected === true && !m.comFaceIntent.overturnedAt) return true;
   if (Array.isArray(m.profanityMatches) ? m.profanityMatches.length > 0 : !!m.profanityMatches)
     return true;
   return !!m.comFaceRemoved;
@@ -351,7 +355,8 @@ export type ModelFaceAudience =
 
 /**
  * Which title and description a host serves a model with. On .com a mature model never shows its
- * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
+ * .red description: it shows its .com pair only while that pair lists it there, else its stored
+ * title alone when `isComTitleHeld` reads no hold, else a neutral name. On
  * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
  * or the neutral name when it has none or the re-check took it off .com. A link preview of a
  * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
