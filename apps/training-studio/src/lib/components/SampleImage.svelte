@@ -3,6 +3,7 @@
   import { IconMusic } from '@tabler/icons-svelte';
   import { untrack } from 'svelte';
   import { sameBlob } from '$lib/stable-src';
+  import { useSampleRefresh } from '$lib/run-media.svelte';
 
   let {
     url,
@@ -27,14 +28,38 @@
   // sample URLs. Handing that fresh URL to a playing <audio>/<video> reloads it and stops playback, so
   // hold the URL we rendered until the blob itself changes — or the held signature stops working.
   let src = $state(untrack(() => url));
+  // A tile that won't load (an expired signature, a dropped request) gets MAX_RETRIES more tries, each
+  // with fresh signatures from a page re-read shared across the grid; then it says so.
+  const MAX_RETRIES = 2;
+  let retries = 0;
+  let failed = $state(false);
+  // The URL `src` was last taken from, before any retry param.
+  let base = untrack(() => url);
   $effect.pre(() => {
     const next = url;
     untrack(() => {
-      if (!src || !next || !sameBlob(src, next)) src = next;
+      if (!src || !next || !sameBlob(src, next)) {
+        src = base = next;
+        retries = 0;
+        failed = false;
+      }
     });
   });
-  function refreshExpired() {
-    if (url && src !== url) src = url;
+  const refresh = useSampleRefresh();
+  async function retry() {
+    if (retries >= MAX_RETRIES) {
+      failed = true;
+      return;
+    }
+    retries += 1;
+    const held = src;
+    if (url === base) await refresh?.();
+    // The re-read may have swapped the blob, which the $effect.pre above has already handled.
+    if (src !== held || !url) return;
+    // Same URL after the re-read: an extra param makes the browser request it anew. The signature
+    // covers only the path (see namedDownloadUrl).
+    src = url !== base ? url : `${url}${url.includes('?') ? '&' : '?'}retry=${retries}`;
+    base = url;
   }
 
   const tileClass = 'aspect-square w-full rounded object-cover ring-1 ring-inset ring-dark-4/60';
@@ -44,7 +69,7 @@
   import { playOnHover as play, resetOnLeave as reset } from '$lib/video-preview';
 </script>
 
-{#if src}
+{#if src && !failed}
   {#if isAudio}
     <!-- Audio samples aren't a square thumbnail — a full-width player card, so the controls are usable. -->
     <div
@@ -54,7 +79,7 @@
       )}
     >
       <IconMusic size={18} stroke={2} class="shrink-0 text-dark-2" />
-      <audio {src} controls preload="metadata" class="h-9 w-full" onerror={refreshExpired}></audio>
+      <audio {src} controls preload="metadata" class="h-9 w-full" onerror={retry}></audio>
     </div>
   {:else if isVideo}
     <video
@@ -67,14 +92,15 @@
       class={cn(tileClass, className)}
       onmouseenter={play}
       onmouseleave={reset}
-      onerror={refreshExpired}
+      onerror={retry}
     ></video>
   {:else}
-    <img {src} {alt} loading="lazy" class={cn(tileClass, className)} onerror={refreshExpired} />
+    <img {src} {alt} loading="lazy" class={cn(tileClass, className)} onerror={retry} />
   {/if}
 {:else}
-  {@const tone =
-    pending === true
+  {@const tone = failed
+    ? { cls: 'border-dark-4 text-dark-2', label: "couldn't load" }
+    : pending === true
       ? { cls: 'animate-pulse border-dark-4 text-dark-2', label: 'generating…' }
       : pending === false
         ? { cls: 'border-red-500/25 text-red-400/80', label: 'sample failed' }

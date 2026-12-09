@@ -11,6 +11,7 @@ import {
   trainingReviewState,
 } from '@civitai/shared/training-review';
 import { slugify } from '$lib/slug';
+import { extOfAir } from '$lib/media';
 import {
   cardByAirEcosystem,
   cardByEcosystem,
@@ -1023,6 +1024,40 @@ export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): Archiv
   }
   if (current.length) groups.push(current);
   return groups.map((g, i) => ({ entries: g, archiveName: nameFor(i, groups.length) }));
+}
+
+/** One sample image for the client-built samples zip: `base` names the image and its `.txt` (the
+ *  prompt that made it), as the dataset zip pairs an image with its caption. */
+export interface SampleZipEntry {
+  base: string;
+  ext?: string;
+  caption: string;
+  url: string;
+}
+
+/** Every epoch's samples, ascending, as `<run>-<base>-epoch-NN-sample-K`: K is the prompt slot, kept
+ *  when a slot's sample is missing so a name always means the same prompt across epochs. Built from
+ *  the signed URLs, not blob ids, so a legacy run's samples download too. */
+export function sampleZipEntries(
+  d: Pick<TrainingDetail, 'name' | 'base' | 'prompts' | 'epochs'>
+): SampleZipEntry[] {
+  const stem = runFileStem(d.name, d.base);
+  const epochs = [...d.epochs].sort((a, b) => a.number - b.number);
+  const maxEpoch = Math.max(0, ...epochs.map((e) => e.number));
+  return epochs.flatMap((e) =>
+    e.samples.flatMap((url, i) =>
+      url
+        ? [
+            {
+              base: `${stem}-epoch-${epochTag(e.number, maxEpoch)}-sample-${i + 1}`,
+              ext: extOfAir(url),
+              caption: d.prompts[i] ?? '',
+              url,
+            },
+          ]
+        : []
+    )
+  );
 }
 
 /** Preview rows for the dev-login user (id 0), who has no real orchestrator token. */

@@ -16,15 +16,17 @@ async function readKeys(token: string, asker: Asker, workflowId: string): Promis
     if (error?.status === 404) return new Set();
     throw new Error(`dataset keys: workflow read failed (${error?.detail ?? 'no data returned'})`);
   }
+  const detail = workflowToDetail(data);
   const airs = [
-    ...(workflowToDetail(data)?.dataset ?? []).map((i) => i.air),
+    ...(detail?.dataset ?? []).map((i) => i.air),
+    ...(detail?.epochs ?? []).flatMap((e) => e.samples.filter((s): s is string => !!s)),
     ...editSourceAirs(data),
   ];
   return new Set(airs.map(blobIdFromAir));
 }
 
-/** The blob keys `workflowId` may serve as dataset images: a training run's dataset, or an image
- *  edit's starting images. Read with the caller's token, so another user's run gives none. Rejects
+/** The blob keys `workflowId` may serve as media: a training run's dataset and its epochs' samples,
+ *  or an image edit's starting images. Read with the caller's token, so another user's run gives none. Rejects
  *  with RunWithheldError for a withheld run. */
 export function runDatasetKeys(
   token: string,

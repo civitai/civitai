@@ -136,7 +136,10 @@ describe('GET /api/dataset-blob', () => {
       "a sample of a run the caller cannot read (another user's run)",
       `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=someone-else`,
     ],
-    ['a sample blob that is not in the named run', `air=${encodeURIComponent(`${BLOB}smp-9.png`)}&workflowId=wf-1`],
+    [
+      'a sample blob that is not in the named run',
+      `air=${encodeURIComponent(`${BLOB}smp-9.png`)}&workflowId=wf-1`,
+    ],
     [
       "another run's sample named against an image edit",
       `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=gen-1`,

@@ -54,6 +54,8 @@
   import ReviewStatusPanel from '$lib/components/ReviewStatusPanel.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
+  import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
+  import { fetchRunBlob, provideSampleRefresh, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -88,6 +90,10 @@
     onRefresh: () => void | Promise<void>;
   } = $props();
   const d = $derived(detail);
+  provideSampleRefresh(
+    () => onRefresh(),
+    () => d.epochs.flatMap((e) => [...e.samples, e.modelUrl])
+  );
 
   // Overall, monotonic training progress. The orchestrator's estimatedProgressRate is PER-EPOCH — it runs
   // 0→1 for the current epoch's job and restarts each epoch — so folding it into the count of finished
@@ -305,13 +311,6 @@
     const fromAir = extOfAir(air);
     return fromAir && fromAir.length <= 4 ? fromAir : undefined;
   }
-  async function fetchDatasetBlob(air: string): Promise<Blob> {
-    const direct = directDatasetUrl(air);
-    if (!direct) return (await backend().datasetBlob(air, d.workflowId)).blob;
-    const res = await fetch(direct);
-    if (!res.ok) throw new Error(String(res.status));
-    return res.blob();
-  }
 
   const pairDataset = $derived(isPairDataset(d.dataset));
   const pairCount = $derived(editPairCount(d.dataset));
@@ -330,7 +329,7 @@
           base: item.path?.replace(/\.[^./]+$/, '') ?? String(i + 1).padStart(pad, '0'),
           ext: (item.path && extOfAir(item.path)) || airExt(item.air),
           caption: item.caption,
-          load: () => fetchDatasetBlob(item.air),
+          load: () => fetchRunBlob(item.air, d.workflowId),
         })),
         runZipTrigger(d.settings.training)
       );
@@ -354,9 +353,8 @@
   // A blob KEY, not a URL: a legacy run's epochs download one by one from signed URLs but name no
   // blob the archive could include.
   const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
-  const hasSamples = $derived(
-    archivableEpochs > 0 && d.epochs.some((e) => e.samples.some((s) => s !== null))
-  );
+  const samples = samplesZip(() => d);
+  const hasSamples = $derived(d.epochs.some((e) => e.samples.some((s) => s !== null)));
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -814,11 +812,11 @@
         </Button>
       {/if}
       {#if hasSamples}
-        <Button size="sm" variant="ghost" disabled={archiving !== null}
-          onclick={() => downloadArchive('samples')}
-          title="Every checkpoint's sample images">
+        <Button size="sm" variant="ghost" disabled={samples.zipping}
+          onclick={() => samples.run()}
+          title="Every checkpoint's sample images, each with its prompt as a .txt">
           <IconPhoto size={14} stroke={2} />
-          {archiving === 'samples' ? 'Building archive…' : 'Samples (.zip)'}
+          {samples.zipping ? 'Zipping…' : 'Samples (.zip)'}
         </Button>
       {/if}
       <Button size="sm" variant="ghost" onclick={downloadSettings} title="The run's effective training configuration as JSON">
@@ -826,6 +824,9 @@
       </Button>
       {#if archiveError}
         <span class="font-mono text-xs text-red-400">{archiveError}</span>
+      {/if}
+      {#if samples.error}
+        <span class="font-mono text-xs text-red-400">{samples.error}</span>
       {/if}
       {#if archiveParts.length}
         <span class="basis-full font-mono text-xs text-dark-2">
@@ -837,6 +838,7 @@
           {/each}
         </span>
       {/if}
+      <EpochDownloadLinks epochs={oldestFirst} href={weightsHref} />
     </div>
   </header>
 
