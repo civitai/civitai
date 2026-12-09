@@ -271,12 +271,9 @@ const isKnownSubject = (subject: string) =>
   cachedRead(`topic:${subject}`, () => fpTopicExists(kyselyRead, subject));
 
 /**
- * The subject's comments as the connector signed them, in answer order, each entity exactly as the
- * relay sent it: the ones civitai's own state does not show this viewer are dropped, none is
- * changed. The moderated page is cached, so a hide can take up to twice CACHE_TTL_S to show (a
- * stale page is served while another pod refreshes it); the viewer's hidden and block lists apply on
- * top, signed in only. A subject with no topic is answered empty without
- * asking the relay.
+ * The subject's comments as the relay sent them, minus the ones civitai does not show this viewer.
+ * The moderated page is cached, so a hide can take up to twice CACHE_TTL_S to show (a stale page is
+ * served while another pod refreshes it).
  */
 export async function listLiveComments(
   input: ListInput & { viewerId?: number },
