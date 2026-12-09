@@ -433,6 +433,8 @@ async function mint(opts: {
   maxBrowsingLevel?: number;
   /** The viewer's own browsing level claim; absent unless a test sets it. */
   viewerBrowsingLevel?: number;
+  /** The host the token was minted on; green unless a test needs another. */
+  domain?: 'green' | 'red';
 }): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: opts.uid,
@@ -446,7 +448,7 @@ async function mint(opts: {
     ...(opts.viewerBrowsingLevel !== undefined
       ? { viewerBrowsingLevel: opts.viewerBrowsingLevel }
       : {}),
-    domain: 'green',
+    domain: opts.domain ?? 'green',
     ...(opts.dev ? { dev: true } : {}),
     ...(opts.reviewRunForReal ? { reviewRunForReal: true } : {}),
   });
@@ -1955,6 +1957,23 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
         kind: 'abuse',
       },
     });
+  });
+
+  it('🔴 resolver review branch: a review token minted on red writes as origin red', async () => {
+    const pr = { id: 'pubreq_01JREVIEWORIGIN00000000000', status: 'pending', manifest: MANIFEST };
+    publishRequests.push(pr);
+    const token = await mint({
+      app: { id: pr.id, appId: 'appblk-review-origin', blockId: 'review-origin' },
+      uid: VIEWER_IDS.v1,
+      scopes: contract.defaultScopes,
+      dev: true,
+      reviewRunForReal: true,
+      domain: 'red',
+    });
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+    expect(access.tokenKind).toBe('review');
+    expect(access.ctx.writerOrigin).toBe('red');
   });
 
   // Hand-signed review tokens, so each resolver gate below is reached on its own (the REAL
@@ -3593,6 +3612,66 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     expect(own.tokenKind).toBe('hub');
     return resolveImportAccess(own, { from: S.blockId, collection, op: opts.op ?? 'read' });
   };
+
+  it.each([
+    ['red', 'red'],
+    ['green', 'com'],
+    [undefined, 'com'],
+  ] as const)(
+    '🔴 a signed token minted on domain %s writes as origin %s',
+    async (domain, origin) => {
+      const { C } = importApps();
+      const claims = {
+        ...hubClaims(C, VIEWER_IDS.v1),
+        jti: '0123456789abcdef0123456789abcdef',
+        ...(domain ? { domain } : {}),
+      };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('app');
+      expect(access.ctx.writerOrigin).toBe(origin);
+    }
+  );
+
+  it.each(['red', 'green', undefined] as const)(
+    '🔴 a hub token whatever its domain (%s) writes as origin red',
+    async (domain) => {
+      const { C } = importApps();
+      const claims = { ...hubClaims(C, VIEWER_IDS.v1), ...(domain ? { domain } : {}) };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('hub');
+      expect(access.ctx.writerOrigin).toBe('red');
+    }
+  );
+
+  it('🔴 a hub token whose request named the green site imports as origin red', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    const own = await resolveStorageAccess(
+      { ...hubClaims(C, VIEWER_IDS.v1), domain: 'green' },
+      { consentUnavailable: false }
+    );
+    const access = await resolveImportAccess(own, {
+      from: S.blockId,
+      collection: 'notes',
+      op: 'author',
+    });
+    expect(access.ctx).toMatchObject({ appId: S.id, writerOrigin: 'red' });
+  });
+
+  it("🔴 a write through an import keeps the importing token's origin", async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    const own = await resolveStorageAccess(
+      { ...hubClaims(C, VIEWER_IDS.v1), domain: 'red' },
+      { consentUnavailable: false }
+    );
+    const access = await resolveImportAccess(own, {
+      from: S.blockId,
+      collection: 'notes',
+      op: 'author',
+    });
+    expect(access.ctx).toMatchObject({ appId: S.id, writerOrigin: 'red' });
+  });
 
   it("🔴 a hub token with the viewer's full grant imports, as the viewer, into the source app", async () => {
     const { S, C } = importApps();
