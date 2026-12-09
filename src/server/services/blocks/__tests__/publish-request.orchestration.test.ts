@@ -4130,7 +4130,8 @@ describe('approveRequest', () => {
       ).rejects.toThrow('SENTINEL: past the gate');
     });
 
-    it('an override approves, records its reason on the request (never in the approval notes) and logs a ModActivity row', async () => {
+    /** A full approve through finalise; returns the raw statements the transaction ran. */
+    const fullApprove = async (newest: Newest, agentReviewOverrideReason?: string) => {
       const { approveRequest } = await import('../publish-request.service');
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
       mockDbRead.appBlock.findFirst.mockResolvedValue({
@@ -4140,7 +4141,7 @@ describe('approveRequest', () => {
         app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
-      const read = primaryRead('failed');
+      const read = primaryRead(newest);
       mockDbWrite.$queryRaw.mockImplementation(read as never);
       const executed: { sql: string; values: unknown[] }[] = [];
       (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
@@ -4161,8 +4162,13 @@ describe('approveRequest', () => {
         reviewerUserId: 999,
         approvalNotes: 'Reviewed.',
         agentReviewRequired: true,
-        agentReviewOverrideReason: `  ${REASON}  `,
+        agentReviewOverrideReason,
       });
+      return executed;
+    };
+
+    it('an override approves, records its reason on the request (never in the approval notes) and logs a ModActivity row', async () => {
+      const executed = await fullApprove('failed', `  ${REASON}  `);
 
       expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -4186,6 +4192,21 @@ describe('approveRequest', () => {
         slug: expect.any(String),
       });
       expect(claimReleases()).toBe(1);
+    });
+
+    it('🔴 a complete review approves without naming the override column or logging an override', async () => {
+      const executed = await fullApprove('complete');
+      const update = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
+        (c) => (c[0] as { data?: { status?: string } }).data?.status === 'approved'
+      );
+      expect(update).toBeDefined();
+      // Naming the column fails every approve while its hand-applied migration is unapplied.
+      expect(Object.keys((update![0] as { data: object }).data)).not.toContain(
+        'agentReviewOverrideReason'
+      );
+      expect(executed.some((e) => e.values.includes('publishRequestAgentReviewOverride'))).toBe(
+        false
+      );
     });
   });
 

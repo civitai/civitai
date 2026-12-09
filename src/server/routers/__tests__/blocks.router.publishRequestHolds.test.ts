@@ -269,10 +269,16 @@ describe('blocks.approveRequest with an open review hold', () => {
   });
 });
 
-// The agentic review gate rides the on-site lane flag, which only the router can read for the
-// moderator (the flag rolls out through a moderators segment; a read without the user returns its base
-// value, which is off).
+// The router reads the lane flag with the session user (a read without it returns the base value,
+// off); the service cannot. Gate: docs/features/app-blocks.md, "Agentic-review gate".
 describe('blocks.approveRequest and the agentic review', () => {
+  // This fixture's owner has not accepted the developer terms, a check that runs after the gate:
+  // reaching it shows the gate let the approve through.
+  const PAST_THE_GATE = {
+    code: 'BAD_REQUEST',
+    message: expect.stringContaining('App Developer Terms'),
+  };
+
   function reportsTable(newest: string | null) {
     dbMock.dbWrite.$queryRaw.mockImplementation(((
       strings: TemplateStringsArray,
@@ -310,15 +316,14 @@ describe('blocks.approveRequest and the agentic review', () => {
         agentReviewOverrideReason: 'reviewed by hand; the agent hit a provider outage',
       })
       .catch((e) => e);
-    // It fails later on this fixture's minimal request; what matters is the gate let it through.
-    expect(String(err?.message)).not.toMatch(/agentic review/);
+    expect(err).toMatchObject(PAST_THE_GATE);
   });
 
   it('lane off: a failed review does not gate the approve', async () => {
     reportsTable('failed');
     const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
     const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
-    expect(String(err?.message)).not.toMatch(/agentic review/);
+    expect(err).toMatchObject(PAST_THE_GATE);
   });
 });
 

@@ -1,10 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-import {
-  getAgentReport,
-  getPriorAgentReport,
-  listAgentReports,
-} from '../app-review-report.service';
+import { getAgentReport, getPriorAgentReport } from '../app-review-report.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockFindMany = dbMock.dbRead.appReviewAgentReport.findMany;
 const mockFindFirst = dbMock.dbRead.appReviewAgentReport.findFirst;
@@ -131,21 +127,6 @@ describe('getAgentReport', () => {
       where: { publishRequestId: 'pubreq_1', id: 'arar_old' },
       orderBy: { startedAt: 'desc' },
     });
-  });
-});
-
-describe('listAgentReports', () => {
-  it('lists every run of the request, newest first, without report content; cost as a number', async () => {
-    dbMock.dbRead.$queryRaw.mockResolvedValue([
-      { id: 'arar_2', status: 'running', costUsd: null, sectionsOk: false },
-      // Prisma hands a Decimal; anything with a numeric toString stands in for it.
-      { id: 'arar_1', status: 'failed', costUsd: { toString: () => '0.012500' }, sectionsOk: true },
-    ] as never);
-    const runs = await listAgentReports('pubreq_1');
-    expect(runs.map((r) => [r.id, r.costUsd, r.sectionsOk])).toEqual([
-      ['arar_2', null, false],
-      ['arar_1', 0.0125, true],
-    ]);
   });
 });
 

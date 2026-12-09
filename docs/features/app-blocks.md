@@ -1353,9 +1353,11 @@ approval**, never on a git push:
    build itself**. → build-callback → apply Job → deploy.
    - **Agentic-review gate** (only when the `app-blocks-agentic-review` flag is on for the
      moderator; `checkAgentReviewBeforeApprove` in `publish-request-holds.service.ts`, UI
-     `AgentReviewApproveGate` in `ReviewActionBar`): Approve is refused while the newest agent
-     review report is running, and needs a typed override reason when there is no complete report
-     or the newest one completed with an analysis that errored.
+     `useAgentReviewApproveGate` / `AgentReviewApproveNotice` in
+     `components/Apps/AgentReviewApproveGate.tsx`, used by `ReviewActionBar`): Approve is refused
+     while the newest agent review report is running, and otherwise needs a typed override reason
+     unless the newest report completed with every analysis producing a result (so a failed,
+     cost-capped or errored-analysis newest report needs one, as does no report at all).
      The reason is stored in `app_block_publish_requests.agent_review_override_reason` (never in
      the developer-visible approval notes) and logged as a `publishRequestAgentReviewOverride`
      ModActivity row.
