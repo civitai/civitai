@@ -249,30 +249,18 @@ function Providers({ children }: { children: React.ReactNode }) {
 // Loaded after the test file has registered its `vi.mock`s: a setup file's static imports
 // evaluate first, and those mocks would then miss every module this graph pulls in.
 let session: typeof SessionModule;
-// The flags provider comes from `~/providers/FeatureFlagsContext`, which imports only React,
+// The flags provider comes from `~/providers/FeatureFlagsContext` (only runtime import: React),
 // NOT from `~/providers/FeatureFlagsProvider`: loading that module links its imports from
 // `~/utils/trpc` and the transport modules, so every test whose `vi.mock` factory for one of
 // those lacked a named export it imports would fail at load, whatever it renders. It is the
 // same module instance `FeatureFlagsProvider` re-exports `useFeatureFlags` from, so an
-// unmocked `useFeatureFlags` reads this context; a mocked one never reads it. The fallback
-// covers a test that factory-mocks `FeatureFlagsContext` itself (reading a missing export
-// off a factory mock can throw). (Not `vi.importActual`: in browser mode that is a second
-// module instance, whose context the component's `useFeatureFlags` never sees.)
-let FlagsProvider: (props: {
-  flags: Partial<FeatureAccess>;
-  children: React.ReactNode;
-}) => React.ReactElement;
-function NoFlagsProvider({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
-}
+// unmocked `useFeatureFlags` reads this context; a mocked one never reads it. (Not
+// `vi.importActual`: in browser mode that is a second module instance, whose context the
+// component's `useFeatureFlags` never sees.)
+let FlagsProvider: typeof FeatureFlagsModule.FixedFeatureFlagsProvider;
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
-  const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsContext');
-  try {
-    FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? NoFlagsProvider;
-  } catch {
-    FlagsProvider = NoFlagsProvider;
-  }
+  FlagsProvider = (await import('~/providers/FeatureFlagsContext')).FixedFeatureFlagsProvider;
 });
 
 /**

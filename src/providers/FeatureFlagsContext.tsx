@@ -1,11 +1,12 @@
 import { createContext, useContext } from 'react';
 import { type FeatureAccess } from '~/server/services/feature-flags.service';
 
-// The flag contexts and their hooks, with no imports beyond React. `FeatureFlagsProvider`
-// re-exports everything public here; app code keeps importing from there. This module
-// exists so the component-test harness can mount `FixedFeatureFlagsProvider` without
-// loading `FeatureFlagsProvider`'s module graph (tRPC and the transport setters), which a
-// test's `vi.mock` factory for one of those modules would otherwise have to satisfy.
+// The flag contexts and their hooks, with no runtime imports beyond React.
+// `FeatureFlagsProvider` re-exports everything public here; app code keeps importing from
+// there. This module exists so the component-test harness can mount
+// `FixedFeatureFlagsProvider` without loading `FeatureFlagsProvider`'s module graph (tRPC and
+// the transport setters), which a test's `vi.mock` factory for one of those modules would
+// otherwise have to satisfy.
 
 export const FeatureFlagsCtx = createContext<FeatureAccess | null>(null);
 // Whether the per-user `getFeatureFlags` overlay has resolved. SSR seeds
