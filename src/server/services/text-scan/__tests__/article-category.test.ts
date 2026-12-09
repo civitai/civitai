@@ -354,6 +354,22 @@ describe('scanEntity: an edit that only changes the article media', () => {
     expect(scanBodies()).toHaveLength(0);
   });
 
+  it('records only a call that went out, so a failed one is asked again', async () => {
+    vi.mocked(submitWorkflow).mockImplementation(async (arg) =>
+      (arg as { body?: { tags?: string[] } }).body?.tags?.includes('text-category')
+        ? ({ error: 'bad request' } as any)
+        : ({ data: { id: 'wf-1' } } as any)
+    );
+    const { result } = await saveThenAddImage();
+    expect(result).toEqual({ status: 'skipped', reason: 'unchanged' });
+    expect([...redisStore.keys()].filter((k) => k.includes('category-sent'))).toEqual([]);
+    vi.mocked(submitWorkflow).mockReset();
+    vi.mocked(submitWorkflow).mockResolvedValue({ data: { id: 'wf-2' } } as any);
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    expect(categoryCalls()).toHaveLength(1);
+    expect(scanBodies()).toHaveLength(0);
+  });
+
   it('sends nothing when the record cannot be read', async () => {
     redisMock.redis.get.mockRejectedValue(new Error('redis down'));
     const { result } = await saveThenAddImage();
