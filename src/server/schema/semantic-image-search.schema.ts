@@ -8,6 +8,10 @@ export const SEMANTIC_SEARCH_PAGE_SIZE = 50;
 export const SEMANTIC_STEER_MAX_LENGTH = 200;
 export const MAX_SEARCH_MODEL_VERSIONS = 20;
 
+/** Surfaces whose searches the search metrics label apart (`source`), for their own p95 and hit rate. */
+export const SEMANTIC_SEARCH_SOURCES = ['similar-tab'] as const;
+export type SemanticSearchSource = (typeof SEMANTIC_SEARCH_SOURCES)[number];
+
 /**
  * The query as typed: the service's spelling correction is skipped ("Search instead for"). The text
  * is still audited as any query is.
@@ -57,6 +61,8 @@ export const semanticImageSearchSchema = baseQuerySchema
     // newest: the best matches by similarity, newest first (text queries only; "more like this"
     // stays in similarity order). Absent or relevance: similarity order.
     sort: z.enum(['relevance', 'newest']).optional(),
+    // The surface that asked, as a label on the search metrics only; it changes no result.
+    source: z.enum(SEMANTIC_SEARCH_SOURCES).optional(),
   })
   .refine((x) => !!x.query || !!x.imageId, { message: 'Enter a query' })
   .refine((x) => !(x.steerText || x.steerNotText) || (!!x.imageId && !x.query), {
@@ -84,7 +90,6 @@ export const prepareImageSearchUploadSchema = z.object({
   source: searchUploadSourceSchema,
 });
 export const imageSearchUploadStatusSchema = z.object({ uploadId: z.string().uuid() });
-// The upload is the whole query, in similarity order: no text, image id, sort or steering.
 export type ImageSearchUploadSearchInput = z.infer<typeof imageSearchUploadSearchSchema>;
 export const imageSearchUploadSearchSchema = baseQuerySchema.extend({
   ...feedFilterFields,

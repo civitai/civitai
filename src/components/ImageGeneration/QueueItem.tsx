@@ -169,7 +169,7 @@ export function QueueItem({
     .flatMap((s) => s.errors ?? []);
   const failureReason = stepErrors.length
     ? stepErrors.join(',\n')
-    : allImages.find((x) => !x.available && x.blockedReason)?.blockedReason;
+    : request.shownOutput.find((x) => !x.available && x.blockedReason)?.blockedReason;
 
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
@@ -319,7 +319,9 @@ export function QueueItem({
                   status={status}
                   complete={completedCount}
                   processing={processingCount}
-                  quantity={allImages.length}
+                  // A hidden first stage (a ControlNet preprocess) runs before any shown step has
+                  // outputs; counting it keeps the badge, and its refund tooltip, on the card.
+                  quantity={request.outputCount || allImages.length}
                   tooltipLabel={overwriteStatusLabel}
                   progress
                 />

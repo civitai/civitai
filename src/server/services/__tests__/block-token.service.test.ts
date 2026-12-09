@@ -80,9 +80,9 @@ describe('BlockTokenService.sign — JWT round-trip', () => {
     expect(result.jti).toBe(payload.jti);
   });
 
-  // writerOriginOf stamps a domain-less signed token 'com', which holds only while every such
-  // token is held to the SFW ceiling; sign refuses one that is not.
-  it('🔴 refuses a domain-less token above the SFW ceiling; signs one at it', async () => {
+  // writerOriginOf stamps every signed token not on 'red' as 'com', which holds only while every
+  // such token is held to the SFW ceiling; sign refuses one that is not.
+  it('🔴 refuses a token above the SFW ceiling unless its domain is red; signs one at it', async () => {
     const { BlockTokenService } = await import('../block-token.service');
     const { allBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
       '~/shared/constants/browsingLevel.constants'
@@ -98,13 +98,21 @@ describe('BlockTokenService.sign — JWT round-trip', () => {
     };
     await expect(
       BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: allBrowsingLevelsFlag })
-    ).rejects.toThrow('A block token with no domain must carry the SFW browsing ceiling');
+    ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
     await expect(
       BlockTokenService.sign({ ...input, maxBrowsingLevel: allBrowsingLevelsFlag })
-    ).rejects.toThrow('A block token with no domain must carry the SFW browsing ceiling');
+    ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
     await expect(
       BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: sfwBrowsingLevelsFlag })
     ).resolves.toHaveProperty('token');
+    for (const domain of ['green', 'blue', 'com', 'RED', '']) {
+      await expect(
+        BlockTokenService.sign({ ...input, domain, maxBrowsingLevel: allBrowsingLevelsFlag })
+      ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
+      await expect(
+        BlockTokenService.sign({ ...input, domain, maxBrowsingLevel: sfwBrowsingLevelsFlag })
+      ).resolves.toHaveProperty('token');
+    }
     await expect(
       BlockTokenService.sign({ ...input, domain: 'red', maxBrowsingLevel: allBrowsingLevelsFlag })
     ).resolves.toHaveProperty('token');
