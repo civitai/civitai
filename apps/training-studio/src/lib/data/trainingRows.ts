@@ -1027,8 +1027,7 @@ export interface SampleZipEntry {
 }
 
 /** Every epoch's samples, ascending, as `<run>-<base>-epoch-NN-sample-K`: K is the prompt slot, kept
- *  when a slot's sample is missing so a name always means the same prompt across epochs. A legacy
- *  run's civitai-hosted samples can't be read through the run, so the zip reports them as missing. */
+ *  when a slot's sample is missing so a name always means the same prompt across epochs. */
 export function sampleZipEntries(
   d: Pick<TrainingDetail, 'name' | 'base' | 'prompts' | 'epochs'>
 ): SampleZipEntry[] {

@@ -42,7 +42,8 @@ export async function fetchRunBlob(air: string, workflowId: string): Promise<Blo
   return direct ? fetchDirect(direct) : (await backend().datasetBlob(air, workflowId)).blob;
 }
 
-/** One of the run's samples. Never through `datasetBlob`: a sample always reads through the run. */
+/** One of the run's samples: a dev stand-in fetches directly, anything else through `sampleBlob`, never
+ *  `datasetBlob`. */
 export async function fetchSampleBlob(air: string, workflowId: string): Promise<Blob> {
   const direct = directDatasetUrl(air);
   return direct ? fetchDirect(direct) : backend().sampleBlob(air, workflowId);
