@@ -4,16 +4,7 @@ import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
-import {
-  appendStoredMedia,
-  keepWithheldMedia,
-  restoreWithheldMedia,
-  withheldMediaPlaceholders,
-} from '~/server/utils/article-withheld-media';
-import {
-  WITHHELD_HREF_ATTRIBUTE,
-  WITHHELD_MEDIA_TYPE,
-} from '~/shared/constants/withheld-media.constants';
+import { mayDropWithheld, servedBody, withheldOnSave } from '~/server/utils/content-served-body';
 import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
@@ -40,15 +31,7 @@ import {
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
 import { getDbWithoutLag, preventReplicationLag } from '~/server/db/db-lag-helpers';
-import {
-  CSAM_HELD_REVIEW,
-  isCsamHeldBodyImage,
-  isServableBodyImage,
-  siteLinkUuidsIn,
-  readerArticleBody,
-  removeBodyMedia,
-  siteMediumKept,
-} from '~/server/utils/article-body-media';
+import { CSAM_HELD_REVIEW } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
 import { getServableProfilePictures } from '~/server/services/profile-picture.sql';
@@ -174,19 +157,21 @@ import {
 } from '~/server/services/article-content-link-hold';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
-  ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
   assertClientImageUrlsUsable,
-  assertClientKeysIssuedToCaller,
-  COVER_IMAGE_UNAVAILABLE_MESSAGE,
   imageUrlUnavailableError,
   isUnfinishedUploadUrl,
   keyIssuers,
   MAX_KEYS,
   recordedKeys,
-  serverCopySql,
   urlScheme,
 } from '~/server/services/image-url-ownership';
-import { assertNotDealFileImages } from '~/server/services/deal-file-image';
+import {
+  assertContentUrlsUsable,
+  contentUrlsWithoutRows,
+  linkContentImagesInTx,
+  orphanedConnectionImageIds,
+  urlChunks,
+} from '~/server/services/content-images.service';
 import { createNotification } from '~/server/services/notification.service';
 import { updateArticleNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { submitTextModeration } from '~/server/services/text-moderation.service';
@@ -1021,32 +1006,8 @@ export const getArticleById = async ({
 
     // Report-listed media, and media nobody but its owner and moderators may get, leave the body;
     // csam-held media, and media whose block refuses its owner (`ownerMediaAllowed`), leave it for
-    // the owner too.
-    const keptImages = bodyImages.filter(
-      (image) =>
-        !listedHidden.has(image.id) &&
-        (isModerator ||
-          (userId === article.userId
-            ? !withheldFromAuthor(image)
-            : isServableBodyImage(image) && image.userId === article.userId))
-    );
-    // On the edit form a listed body image, and one withheld from its author, is placeholdered, not
-    // dropped, so a save keeps it; it stays withheld so the strip below catches any other spelling
-    // of it.
-    const placeholderedUrls = bodyImages
-      .filter(
-        (image) =>
-          listedHidden.has(image.id) || (isOwner && !isModerator && withheldFromAuthor(image))
-      )
-      .map((image) => image.url);
-    const placeholdered = edit && (isOwner || !!isModerator) ? placeholderedUrls : [];
-    const withheld = bodyImages
-      .filter((image) => !keptImages.includes(image))
-      .map((image) => image.url);
-    const contentImages = keptImages.map((image) => {
-      const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
-      return withoutMinorFlag(viewed);
-    });
+    // the owner too. The owner's edit form keeps site media the article has no link to, so a save
+    // keeps an upload not yet linked.
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
@@ -1056,24 +1017,21 @@ export const getArticleById = async ({
             dbRead
           )
         : undefined;
-    const body =
-      placeholdered.length && article.content
-        ? withheldMediaPlaceholders(article.content, new Set(placeholdered))
-        : article.content;
-    const content = !body
-      ? body
-      : nonOwner
-      ? readerArticleBody(body, bodyImages, listedHidden, {
-          rowUrls,
-          ownerId: article.userId,
-        }).content
-      : removeBodyMedia(body, {
-          withheld,
-          // The owner's edit form keeps site media the article has no link to, so a save keeps an
-          // upload not yet linked.
-          keepSiteMedia:
-            edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
-        });
+    const served = servedBody(article.content ?? '', {
+      bodyImages,
+      listedHidden,
+      isOwner,
+      isModerator: !!isModerator,
+      ownerId: article.userId,
+      edit,
+      keepUnlinked: edit && isOwner,
+      rowUrls,
+    });
+    const content = article.content ? served.content : article.content;
+    const contentImages = served.kept.map((image) => {
+      const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
+      return withoutMinorFlag(viewed);
+    });
     // `content` is always sanitized HTML — the editor only ever emits `editor.getHTML()`.
     // Never parse it as JSON: sanitize-html passes a JSON body through untouched, so that
     // branch let any author store a doc with node types the renderer has no schema entry for
@@ -1254,34 +1212,27 @@ export const upsertArticle = async ({
     // article (`withheldFromAuthor`), goes back in: in place for an edit-form placeholder, which only
     // the edit form may delete, else at the end of the body.
     const sent = data.content;
-    if (
-      sent.includes(WITHHELD_MEDIA_TYPE) ||
-      sent.includes(WITHHELD_HREF_ATTRIBUTE) ||
-      (article?.content && sent !== article.content)
-    ) {
+    if (mayDropWithheld(sent, article?.content)) {
       const connected = article ? await connectedArticleImages(article.id) : [];
-      const hidden = await getReportListedHiddenImageIds(
+      const listedHidden = await getReportListedHiddenImageIds(
         connected.map((c) => c.image.id),
         { userId, ...reportListedViewer },
         dbWrite
       );
-      const authorSaves = !isModerator && article?.userId === userId;
-      const hiddenUrls = new Set(
-        connected
-          .filter((c) => hidden.has(c.image.id) || (authorSaves && withheldFromAuthor(c.image)))
-          .map((c) => c.image.url)
-      );
-      const restored = restoreWithheldMedia(sent, article?.content, hiddenUrls);
-      const withheldKept = editForm
-        ? restored
-        : keepWithheldMedia(restored, article?.content, hiddenUrls);
       // Anyone but the owner was not shown the site media the article has no link to
       // (`getArticleById`), so their save puts back what that same rule withholds.
-      let kept = withheldKept;
-      if (article?.content && article.userId !== userId) {
-        const shown = siteMediumKept(new Set(connected.map((c) => c.image.url)));
-        kept = appendStoredMedia(withheldKept, article.content, (src, tag) => !shown(tag, src));
-      }
+      const kept = withheldOnSave({
+        sent,
+        stored: article?.content,
+        connected: connected.map((c) => c.image),
+        listedHidden,
+        authorSaves: !isModerator && article?.userId === userId,
+        editForm: !!editForm,
+        unlinkedHiddenFrom:
+          article && article.userId !== userId
+            ? new Set(connected.map((c) => c.image.url))
+            : undefined,
+      });
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
       data.content =
@@ -2453,108 +2404,22 @@ export async function keepOffPublicAfterLinkFailure({
   `.catch((error) => handleLogError(error, 'article-image-linking-hold', { articleId }));
 }
 
-/** The content image urls of `content` with no `Image` row. */
-async function contentUrlsWithoutRows(content: string) {
-  const urls = [...new Set(getContentMedia(content).map((media) => media.url))];
-  if (!urls.length) return [];
-  const existing = await dbWrite.image.findMany({
-    where: { url: { in: urls } },
-    select: { url: true },
-  });
-  const existingUrls = new Set(existing.map((image) => image.url));
-  return urls.filter((url) => !existingUrls.has(url));
-}
-
 /**
  * The content urls `linkArticleContentImages` would create rows for, checked against the article's
- * owner. A url this save adds must pass the client image url checks; one already in the stored
- * content is refused only when its row or upload key belongs to another user.
+ * owner (`assertContentUrlsUsable`). Linking may hold any of them rather than link it, so the hold
+ * must be readable first.
  */
-export async function assertArticleContentUrlsUsable({
-  content,
-  storedContent,
-  userId,
-  ownerId,
-}: {
+export async function assertArticleContentUrlsUsable(args: {
   content: string;
   storedContent?: string | null;
   userId: number;
   ownerId: number;
 }) {
-  const missing = await contentUrlsWithoutRows(content);
-  const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
-  // A url this save adds may name an existing row; linking skips a copy already stored.
-  const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
-    (url) => !stored.has(url)
-  );
-  // A link adds no row, so one to a site image with none (and not uploaded by this save) is refused.
-  const media = new Set(getContentMedia(content).map((m) => m.url.toLowerCase()));
-  const storedLinks = new Set(storedContent ? siteLinkUuidsIn(storedContent) : []);
-  const addedLinks = siteLinkUuidsIn(content).filter(
-    (uuid) => !storedLinks.has(uuid) && !media.has(uuid)
-  );
-  if (addedLinks.length) {
-    // primary: guards the save, as the media check below.
-    const rows = await dbWrite.image.findMany({
-      // Both cases, as keys are stored; `lower(url)` would skip the url index.
-      where: { url: { in: [...addedLinks, ...addedLinks.map((uuid) => uuid.toUpperCase())] } },
-      select: { url: true },
-    });
-    const rowed = new Set(rows.map((row) => row.url.toLowerCase()));
-    if (addedLinks.some((uuid) => !rowed.has(uuid)))
-      throw imageUrlUnavailableError(ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE);
-  }
-  if (added.length) {
-    // primary: guards the save, and a copy recorded moments ago must already refuse.
-    const rows = await dbWrite.image.findMany({
-      where: { url: { in: added } },
-      select: { id: true, url: true, userId: true },
-    });
-    await assertNotDealFileImages(
-      rows.map((row) => row.id),
-      'used here'
-    );
-    const ownUrls = new Set(rows.filter((row) => row.userId === ownerId).map((row) => row.url));
-    if (rows.some((row) => !ownUrls.has(row.url)))
-      throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
-  }
-  try {
-    // Linking may hold any of these rather than link it, so the hold must be readable first.
-    if (missing.length) await assertContentLinkHoldWritable();
-    for (const urls of urlChunks(missing.filter((url) => !stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId, site: 'article-content' });
-      await assertClientKeysIssuedToCaller({
-        urls,
-        userId: ownerId,
-        alsoIssuedTo: userId,
-        site: 'article-content',
-      });
-    }
-    for (const urls of urlChunks(missing.filter((url) => stored.has(url)))) {
-      await assertClientImageUrlsUsable({
-        urls,
-        userId: ownerId,
-        shopArtwork: false,
-        site: 'article-content',
-      });
-      const { issuedToOthers } = await keyIssuers({ urls, userId: ownerId, alsoIssuedTo: userId });
-      if (issuedToOthers.length) throw imageUrlUnavailableError();
-    }
-  } catch (error) {
-    if (error instanceof TRPCError && error.message === COVER_IMAGE_UNAVAILABLE_MESSAGE)
-      throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
-    throw error;
-  }
-}
-
-/** Each check takes a bounded number of keys; an article can hold more images than that. */
-const CONTENT_URLS_PER_CHECK = 16;
-function urlChunks(urls: string[]) {
-  const chunks: string[][] = [];
-  for (let i = 0; i < urls.length; i += CONTENT_URLS_PER_CHECK) {
-    chunks.push(urls.slice(i, i + CONTENT_URLS_PER_CHECK));
-  }
-  return chunks;
+  await assertContentUrlsUsable({
+    ...args,
+    kind: 'article',
+    beforeKeyChecks: assertContentLinkHoldWritable,
+  });
 }
 
 /**
@@ -2624,17 +2489,6 @@ function connectedArticleImages(articleId: number) {
   });
 }
 
-/**
- * A body image withheld from the article's own author beyond the report-listed rule: held for csam
- * review, or under a block that refuses its owner the media (`ownerMediaAllowed`). getArticleById
- * strips it (a placeholder on the edit form) and upsertArticle puts it back.
- */
-function withheldFromAuthor(
-  image: { needsReview: string | null } & Parameters<typeof ownerMediaAllowed>[0]
-) {
-  return isCsamHeldBodyImage(image) || !ownerMediaAllowed(image);
-}
-
 /** `queueImageDeletes`, except that an image listed on a report is never queued for cleanup. */
 async function queueArticleImageDeletes(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
@@ -2649,29 +2503,13 @@ async function queueArticleImageDeletes(
   );
 }
 
-/**
- * The images linked to an article but not in `keepImageIds`. A csam-held image (`csamHeldImageSql`,
- * or flagged `CSAM_HELD_REVIEW` as the editor withholds it) is never one: its owner's save never
- * carries it, and only a moderator may drop its link.
- */
+/** The images linked to an article but not in `keepImageIds` (`orphanedConnectionImageIds`). */
 export async function orphanedArticleImageIds(
   db: Pick<Prisma.TransactionClient, 'imageConnection' | '$queryRaw'>,
   articleId: number,
   keepImageIds: number[]
 ) {
-  const linked = (
-    await db.imageConnection.findMany({
-      where: {
-        entityType: ImageConnectionType.Article,
-        entityId: articleId,
-        imageId: { notIn: keepImageIds },
-      },
-      select: { imageId: true },
-    })
-  ).map((conn) => conn.imageId);
-  // A deleted image (no foreign key in production) has no row here, so its connection is pruned.
-  const heldIds = new Set(await csamHeldImageIds(db, linked));
-  return linked.filter((imageId) => !heldIds.has(imageId));
+  return orphanedConnectionImageIds(db, ImageConnectionType.Article, articleId, keepImageIds);
 }
 
 async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: number[]) {
@@ -2784,109 +2622,25 @@ export async function linkArticleContentImages({
   const holdChanged = !cleanupOnly && !sameContentLinkHold(previousHold, hold);
 
   const { imagesToIngest, holdWritten } = await dbWrite.$transaction(async (tx) => {
-    const imageUrls = contentImages.map((img) => img.url);
-
     // Track content image IDs for orphan detection
     let contentImageIds: number[] = [];
     let imagesToIngest: { id: number; url: string; ingestion?: ImageIngestionStatus }[] = [];
 
     if (!cleanupOnly) {
-      // Batch query: Get all existing images in one query
-      const rowsByUrl = await tx.image.findMany({
-        where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true, userId: true },
+      const linked = await linkContentImagesInTx(tx, {
+        entityType: ImageConnectionType.Article,
+        entityId: articleId,
+        media: contentImages,
+        ownerId,
+        creatable: (url) => !held.has(url),
       });
-      // Only the owner's rows link; a url whose rows are all someone else's gets neither a link
-      // nor a new row.
-      const existingImages = rowsByUrl
-        .filter((img) => img.userId === ownerId)
-        .map(({ userId: _userId, ...img }) => img);
-      const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
-
-      const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
-      // Still content, so never an orphan, but no connection: it serves its deal or review only.
-      const copyIds = existingImages.length
-        ? new Set(
-            (
-              await tx.$queryRaw<{ id: number }[]>`
-                SELECT i.id FROM "Image" i
-                WHERE i.id IN (${Prisma.join(existingImages.map((img) => img.id))})
-                  AND ${serverCopySql('i')}
-              `
-            ).map((row) => row.id)
-          )
-        : new Set<number>();
-      if (copyIds.size)
-        logToAxiom({
-          type: 'info',
-          name: 'article-content-copy-skipped',
-          message: 'skipped linking a server copy in article content',
-          payload: { articleId, count: copyIds.size },
-        });
-
-      // Batch create: Missing images (upsert with unique constraint handles races)
-      const missingMedia = contentImages.filter(
-        (media) =>
-          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
-      );
-      const newlyCreatedImages: { id: number; url: string }[] = [];
-
-      if (missingMedia.length > 0) {
-        const newImages = await tx.image.createManyAndReturn({
-          data: missingMedia.map((media) => ({
-            url: media.url,
-            // The author's, whoever saved: only the author's rows link to the article.
-            userId: ownerId,
-            type: media.type,
-            name: media.alt,
-            ingestion: ImageIngestionStatus.Pending,
-            scanRequestedAt: new Date(),
-          })),
-          select: { id: true, url: true },
-          skipDuplicates: true,
-        });
-
-        newImages.forEach((img) => {
-          existingUrlMap.set(img.url, { ...img, ingestion: ImageIngestionStatus.Pending });
-          newlyCreatedImages.push(img);
-        });
-      }
-
-      // Batch upsert: ImageConnections
-      for (const url of imageUrls) {
-        const image = existingUrlMap.get(url);
-        if (!image || copyIds.has(image.id)) continue;
-
-        await tx.imageConnection.upsert({
-          where: {
-            imageId_entityType_entityId: {
-              imageId: image.id,
-              entityType: ImageConnectionType.Article,
-              entityId: articleId,
-            },
-          },
-          create: {
-            imageId: image.id,
-            entityType: ImageConnectionType.Article,
-            entityId: articleId,
-          },
-          update: {},
-        });
-      }
-
-      // Every row of a body url, not one per url: `Image.url` is not unique.
-      contentImageIds = [...existingImages, ...newlyCreatedImages].map((img) => img.id);
-
-      // Queue images for ingestion
-      const pendingExistingImages = existingImages.filter(
-        (img) => img.ingestion === ImageIngestionStatus.Pending && !copyIds.has(img.id)
-      );
-      imagesToIngest = [...newlyCreatedImages, ...pendingExistingImages];
+      contentImageIds = linked.contentImageIds;
+      imagesToIngest = [...linked.created, ...linked.pendingExisting];
     } else {
       // In cleanupOnly mode, we still need to know which images are in the current content
       // so we can detect orphans. Query by URL to get their IDs.
       const existingImages = await tx.image.findMany({
-        where: { url: { in: imageUrls }, userId: ownerId },
+        where: { url: { in: contentImages.map((img) => img.url) }, userId: ownerId },
         select: { id: true },
       });
       contentImageIds = existingImages.map((img) => img.id);

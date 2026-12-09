@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import {
   ImageConnectionType,
+  MODEL_DESCRIPTION_CONNECTION_TYPES,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
@@ -102,6 +103,11 @@ async function getImageConnectedEntities(imageIds: number[]) {
     crucibleIds: connections
       .filter((x) => x.entityType === ImageConnectionType.CrucibleStartingImage)
       .map((x) => x.entityId),
+    modelIds: uniq(
+      connections
+        .filter((x) => MODEL_DESCRIPTION_CONNECTION_TYPES.includes(x.entityType))
+        .map((x) => x.entityId)
+    ),
     comicProjectIds,
     collectionIds: collectionItems.map((x) => x.collectionId),
     model3dIds: model3ds.map((x) => x.id),
@@ -642,15 +648,35 @@ export async function updateCollectionsNsfwLevels(collectionIds: number[]) {
 
 export async function updateModelNsfwLevels(modelIds: number[]) {
   if (!modelIds.length) return;
+  // A model's level is its Published versions' levels and its scanned description images' (`Model`
+  // connections). One with no Published version keeps its stored level and only gains bits.
   const models = await dbWrite.$queryRaw<{ id: number; userId: number }[]>(Prisma.sql`
     WITH level AS (
       SELECT
-        mv."modelId" as "id",
-        bit_or(mv."nsfwLevel") "nsfwLevel"
-      FROM "ModelVersion" mv
-      WHERE mv."modelId" IN (${Prisma.join(modelIds)})
-      AND mv.status = 'Published'
-      GROUP BY mv."modelId"
+        m.id,
+        (
+          SELECT bit_or(mv."nsfwLevel")
+          FROM "ModelVersion" mv
+          WHERE mv."modelId" = m.id AND mv.status = 'Published'
+        ) AS "versionLevel",
+        COALESCE((
+          SELECT bit_or(i."nsfwLevel")
+          FROM "ImageConnection" ic
+          JOIN "Image" i ON i.id = ic."imageId"
+          WHERE ic."entityType" = ${ImageConnectionType.Model}
+            AND ic."entityId" = m.id
+            AND i.ingestion = 'Scanned'
+            AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
+        ), 0) AS "descriptionLevel"
+      FROM "Model" m
+      WHERE m.id IN (${Prisma.join(modelIds)})
+    ), next AS (
+      SELECT
+        level.id,
+        level."versionLevel",
+        COALESCE(level."versionLevel", m."nsfwLevel") | level."descriptionLevel" AS "nsfwLevel"
+      FROM level
+      JOIN "Model" m ON m.id = level.id
     )
     UPDATE "Model" m
     SET "nsfwLevel" = (
@@ -675,11 +701,15 @@ export async function updateModelNsfwLevels(modelIds: number[]) {
             AND i."tosViolation" = FALSE
             AND i.ingestion = 'Scanned'
         ), 0)
-        ELSE level."nsfwLevel"
+        ELSE next."nsfwLevel"
       END
     )
-    FROM level
-    WHERE level.id = m.id AND (level."nsfwLevel" != m."nsfwLevel" OR m.nsfw = TRUE)
+    FROM next
+    WHERE next.id = m.id
+      AND (
+        (m.nsfw = TRUE AND next."versionLevel" IS NOT NULL)
+        OR (m.nsfw = FALSE AND next."nsfwLevel" != m."nsfwLevel")
+      )
     RETURNING m.id, m."userId";
   `);
   await modelsSearchIndex.queueUpdate(

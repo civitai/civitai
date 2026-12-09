@@ -48,6 +48,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "postId" int, "nsfwLevel" int, "needsReview" text,
       "acceptableMinor" boolean, "tosViolation" boolean, ingestion text
     );
+    CREATE TABLE "ImageConnection" ("imageId" int, "entityType" text, "entityId" int);
   `);
   dbMock.dbWrite.$queryRaw.mockImplementation(
     (async (sql: Prisma.Sql) => (await db.query(sql.text, sql.values)).rows) as never
