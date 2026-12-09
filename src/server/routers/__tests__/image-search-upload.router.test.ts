@@ -6,7 +6,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const h = vi.hoisted(() => ({
-  flags: { imageSearchUpload: true, moreLikeThis: true },
+  flags: { imageSearchUpload: true, moreLikeThis: true } as Record<string, boolean>,
   status: vi.fn(),
   prepare: vi.fn(),
   anchor: vi.fn(),

@@ -25,7 +25,7 @@ import type {
 import { clearSearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
 
 export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
-/** Under the upload's chip, by what went wrong. A refusal is the server's one line, never more. */
+/** Under the upload's chip, by what went wrong; `refused` has its own fixed line above. */
 export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
   Exclude<SearchUploadErrorKind, 'refused'>,
   string

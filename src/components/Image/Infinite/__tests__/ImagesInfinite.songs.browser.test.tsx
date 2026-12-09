@@ -83,6 +83,7 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
 vi.mock('~/components/Image/Infinite/useImageFeedSearch', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageFeedSearch>()),
   useSemanticImageFeed: () => ({ images: [], isError: false }),
+  useSearchUploadFeed: () => ({ images: [], isError: false }),
 }));
 // The provider's batch fetches are not under test; the cards read the items it holds.
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
