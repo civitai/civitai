@@ -407,3 +407,7 @@ export const enableCollectionYoutubeSupportInput = z.object({
   collectionId: z.number(),
   authenticationCode: z.string(),
 });
+
+export const getPublicCollectionsByImageSchema = baseQuerySchema.extend({
+  imageId: z.number().int().positive(),
+});

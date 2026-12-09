@@ -95,6 +95,7 @@ export async function searchSemanticImages({
   refuseNarrowing = false,
   tagMatchesFirst = false,
   uploadAnchor,
+  metricIndex,
 }: {
   input: SemanticImageSearchInput;
   // Signed out: the site defaults for hidden tags and browsing add-ons.
@@ -121,6 +122,8 @@ export async function searchSemanticImages({
     /** Passed with no age check: searched at PG only, whatever the viewer asked for. */
     pgOnly?: boolean;
   };
+  /** The cache hit/miss counter's `index` label, for a caller that reads its own series. */
+  metricIndex?: string;
 }) {
   const user = searchViewer(sessionUser, asModerator);
   let browsingLevel = resolveSemanticBrowsingLevel(
@@ -298,7 +301,13 @@ export async function searchSemanticImages({
   // The candidate cache holds nothing per user, and an upload is one user's.
   const cachedSource = uploadAnchor
     ? candidateSource
-    : withCandidateCache(collection, candidateSource, user?.isModerator ? 'mod' : 'user');
+    : withCandidateCache(
+        collection,
+        candidateSource,
+        user?.isModerator ? 'mod' : 'user',
+        undefined,
+        metricIndex
+      );
 
   // Hidden tags, users and images are left to hydration and `excluded` below: as Qdrant must_nots
   // they cost over a second per search on the on-disk payload, and hydration enforces them anyway.

@@ -1,4 +1,11 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
+import {
+  getSimilarImagesSchema,
+  IMAGE_SIMILAR_LIMIT,
+} from '~/server/schema/semantic-image-search.schema';
+import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   assertGenerationDataAccess,
   toPublicProcessData,
@@ -58,6 +65,7 @@ import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
 import {
+  isFlagProtected,
   middleware,
   guardedProcedure,
   heavyProcedure,
@@ -171,6 +179,28 @@ const songSearchViewer = (ctx: MediaCredentialViewer) => ({
 
 // TODO.cleanup - remove unused router methods
 export const imageRouter = router({
+  // The image page's Similar tab. Its own gate, rate-limit count and timer, so it widens on one flag
+  // and its numbers are its own; the search and its per-image candidate cache are the search page's.
+  // No `track.search` row: a tab open is not a search someone typed.
+  getSimilar: publicProcedure
+    .use(timeSemanticSearch('image-similar'))
+    .use(isFlagProtected('imageDetailSimilar'))
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
+    .input(getSimilarImagesSchema)
+    .query(async ({ input, ctx }) => {
+      const { items } = await searchSemanticImages({
+        input: {
+          imageId: input.imageId,
+          browsingLevel: input.browsingLevel,
+          limit: IMAGE_SIMILAR_LIMIT,
+        },
+        user: ctx.user,
+        ...credentialViews(ctx),
+        domain: getRequestBoardDomainColor(ctx.req),
+        metricIndex: 'image-similar',
+      });
+      return items;
+    }),
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
   delete: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaDelete })

@@ -23,6 +23,8 @@ import {
   upsertCollectionHandler,
 } from '~/server/controllers/collection.controller';
 import { dbRead } from '~/server/db/client';
+import { getPublicCollectionsByImage } from '~/server/services/image-public-collections.service';
+import { getPublicCollectionsByImageSchema } from '~/server/schema/collection.schema';
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { getByIdSchema } from '~/server/schema/base.schema';
@@ -103,6 +105,11 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 });
 
 export const collectionRouter = router({
+  getPublicByImage: publicProcedure
+    .meta({ requiredScope: TokenScope.CollectionsRead })
+    .input(getPublicCollectionsByImageSchema)
+    .use(isFlagProtected('imageDetailExplore'))
+    .query(({ input, ctx }) => getPublicCollectionsByImage({ ...input, ctx })),
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getAllCollectionsInfiniteSchema)

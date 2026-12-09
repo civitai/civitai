@@ -334,4 +334,32 @@ describe('withCandidateCache and the query guard', () => {
     expect(calls()).toBe(1);
     expect(readStatus).not.toHaveBeenCalled();
   });
+
+  it("labels a caller's hits and misses on its own series, sharing the same cached block", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const counter = semanticSearchCandidateCache();
+    counter.reset();
+    const { source, calls } = rankedSource();
+    const args = { query: { similarTo: 7 }, filter: filter(), offset: 0, limit: 8, viewer };
+
+    // The hover card fills the block; the sidebar's caller reads the same block as a hit.
+    await withCandidateCache('images', source, 'user')({ ...args, limit: 6 });
+    const sidebar = withCandidateCache('images', source, 'user', undefined, 'image-similar');
+    expect((await sidebar(args)).cacheHit).toBe(true);
+    expect(calls).toHaveLength(1);
+
+    const values = (await counter.get()).values.map((v) => [
+      v.labels.index,
+      v.labels.result,
+      v.value,
+    ]);
+    expect(values).toEqual(
+      expect.arrayContaining([
+        ['images', 'miss', 1],
+        ['image-similar', 'hit', 1],
+      ])
+    );
+  });
 });

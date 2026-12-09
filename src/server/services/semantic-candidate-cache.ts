@@ -65,7 +65,9 @@ export function withCandidateCache(
   collection: SearchCollection,
   source: CandidateSource,
   viewerClass: 'mod' | 'user',
-  guardStatus: () => Promise<GuardStatus> = readGuardStatus
+  guardStatus: () => Promise<GuardStatus> = readGuardStatus,
+  /** The `index` label on the hit/miss counter (a caller's own series); never part of the key. */
+  metricIndex: string = collection
 ): CandidateSource {
   const fetched = new Map<string, Promise<Read>>();
   let guardKey: Promise<string | undefined> | undefined;
@@ -107,7 +109,7 @@ export function withCandidateCache(
         pending = (async (): Promise<Read> => {
           const cached = uncached ? null : await readBlock(key);
           semanticSearchCandidateCache().inc({
-            index: collection,
+            index: metricIndex,
             result: cached ? 'hit' : 'miss',
           });
           if (cached) return { block: cached, hit: true };

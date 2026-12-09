@@ -22,6 +22,7 @@ const {
   mockSearch,
   mockAction,
   mockImpressions,
+  mockImageSidebar,
   mockGetSession,
   mockInsert,
   mockIsFlipt,
@@ -34,6 +35,7 @@ const {
   mockSearch: vi.fn(),
   mockAction: vi.fn(),
   mockImpressions: vi.fn(),
+  mockImageSidebar: vi.fn(),
   mockGetSession: vi.fn(),
   mockInsert: vi.fn(async () => undefined),
   devStore: { isDev: false, sessionResolved: true, sessionCookie: false },
@@ -68,6 +70,7 @@ vi.mock('~/server/clickhouse/client', () => ({
     search = mockSearch;
     action = mockAction;
     impressions = mockImpressions;
+    imageSidebarInteractions = mockImageSidebar;
     getSession = mockGetSession;
     get isSessionResolved() {
       return devStore.sessionResolved;
@@ -205,6 +208,28 @@ describe('POST /api/track/batch', () => {
     // rate the batching exists to remove.
     expect(mockImpressions).toHaveBeenCalledTimes(1);
     expect(mockImpressions).toHaveBeenCalledWith(impressionEvent.data);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it('writes the image sidebar events of a batch as ONE Tracker.imageSidebarInteractions call', async () => {
+    const handler = await importHandler();
+    const fold = { imageId: 5, card: 'generationData', action: 'close' } as const;
+    const tagClick = { imageId: 5, card: 'tags', action: 'click', targetId: 8 } as const;
+    const req = makeReq({
+      origin: 'https://civitai.com',
+      body: [
+        { kind: 'imageSidebar', data: fold },
+        actionEvent,
+        { kind: 'imageSidebar', data: tagClick },
+      ],
+    });
+    const res = makeRes();
+
+    await handler(req as any, res);
+
+    expect(mockImageSidebar).toHaveBeenCalledTimes(1);
+    expect(mockImageSidebar).toHaveBeenCalledWith([fold, tagClick]);
+    expect(mockAction).toHaveBeenCalledWith(actionEvent.data);
     expect(res.status).toHaveBeenCalledWith(200);
   });
 

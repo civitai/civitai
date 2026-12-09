@@ -24,9 +24,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { LoginPopover } from '~/components/LoginPopover/LoginPopover';
-import { getTagDisplayName } from '~/libs/tags';
 import { constants } from '~/server/common/constants';
-import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { Countdown } from '~/components/Countdown/Countdown';
 import type { NsfwLevel } from '~/server/common/enums';
 import {
@@ -38,7 +36,7 @@ import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/Hidd
 import { useToggleHiddenPreferences } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { getTagFeedHref } from '~/components/VotableTags/tagFeedHref';
+import { TagFeedLink } from '~/components/VotableTags/TagFeedLink';
 import classes from './VotableTag.module.scss';
 
 type VotableTagProps = VotableTagConnectorInput & {
@@ -238,16 +236,13 @@ export function VotableTag({
             className="mr-0.5 text-yellow-4 dark:text-orange-9"
           />
         )}
-        <Text
-          component={Link}
-          href={getTagFeedHref(tagId, mediaType)}
-          data-activity="tag-click:image"
+        <TagFeedLink
+          tagId={tagId}
+          name={name}
+          mediaType={mediaType}
           title={!isVoting ? `Score: ${score}` : undefined}
           style={{ zIndex: 10 }}
-          inherit
-        >
-          {getTagDisplayName(name)}
-        </Text>
+        />
         {!!currentUser && (
           <Menu withinPortal withArrow>
             <Menu.Target>
