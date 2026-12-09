@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { datasetCharge, matureSpend, spendOrder } from './mature-charge';
+import { chargeSplit, chargeSplits, datasetCharge, matureSpend, spendOrder } from './mature-charge';
 
 describe('spendOrder', () => {
   it('spends Blue first by default, then the paid account', () => {
@@ -71,4 +71,61 @@ describe('datasetCharge', () => {
       expect(datasetCharge({ mature, failed, pricedMature, spendsGreen })).toBe(charge);
     }
   );
+});
+
+describe('chargeSplit', () => {
+  const args = { mode: 'yellow' as const, mature: false, blueFirst: true };
+
+  it('shows Blue covering a price in full', () => {
+    expect(chargeSplit({ ...args, price: 3260, blue: 5000 })).toEqual({
+      blue: 3260,
+      rest: 0,
+      currency: 'yellow',
+    });
+  });
+
+  it('spends Blue first and puts only the remainder in the paid account', () => {
+    expect(chargeSplit({ ...args, price: 3260, blue: 1000 })).toEqual({
+      blue: 1000,
+      rest: 2260,
+      currency: 'yellow',
+    });
+  });
+
+  it('puts a mature remainder in Yellow, never Green', () => {
+    expect(chargeSplit({ ...args, mode: 'green', mature: true, price: 100, blue: 40 })).toEqual({
+      blue: 40,
+      rest: 60,
+      currency: 'yellow',
+    });
+    expect(chargeSplit({ ...args, mode: 'green', price: 100, blue: 40 })?.currency).toBe('green');
+  });
+
+  it('shows no Blue when Blue first is off, whatever the balance', () => {
+    expect(chargeSplit({ ...args, blueFirst: false, price: 3260, blue: 5000 })).toEqual({
+      blue: 0,
+      rest: 3260,
+      currency: 'yellow',
+    });
+  });
+
+  it('has no split to show when the balance is unknown', () => {
+    expect(chargeSplit({ ...args, price: 3260, blue: undefined })).toBeNull();
+  });
+});
+
+describe('chargeSplits', () => {
+  it('uses Blue up in run order and the parts add up to the total split', () => {
+    const splits = chargeSplits([1000, 1400, 860], {
+      blue: 1800,
+      mode: 'yellow',
+      mature: false,
+      blueFirst: true,
+    });
+    expect(splits).toEqual([
+      { blue: 1000, rest: 0, currency: 'yellow' },
+      { blue: 800, rest: 600, currency: 'yellow' },
+      { blue: 0, rest: 860, currency: 'yellow' },
+    ]);
+  });
 });
