@@ -1113,6 +1113,57 @@ for (const [name, query] of [
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
 }
 
+// 18. Description images, the reader filter on (`model-description-media-raw` off). The
+// `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).
+// Kept: a linked, scanned PG image of the owner. Removed: a linked Pending image, one linked only to
+// the .com face (`ModelSfw`), another user's linked image, an unlinked one, an off-site `img`, a
+// report-listed one (`visible` false). A site link to an unlinked image keeps its text, not its href.
+{
+  const w = baseWorld();
+  const cdn = (n, rest = 'original=true') =>
+    `https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/${uuid(n)}/${rest}/${n}.jpeg`;
+  const description = [
+    '<p>Golden description</p>',
+    `<p><img src="${cdn(9901)}" alt="kept" /></p>`,
+    `<p><img src="${cdn(9902, 'width=450')}" /></p>`,
+    `<p><img src="${cdn(9903)}" /></p>`,
+    `<p><img src="${cdn(9904)}" /></p>`,
+    `<p><img src="${cdn(9905)}" /></p>`,
+    `<p><img src="${cdn(9906)}" /></p>`,
+    '<p><img src="https://elsewhere.example.test/picture.png" /></p>',
+    `<p><a target="_blank" rel="ugc" href="${cdn(
+      9907
+    )}">full size</a> and <a target="_blank" rel="ugc" href="https://elsewhere.example.test/page">elsewhere</a></p>`,
+  ].join('');
+  addModel(w, modelRow(5991, { description, cursorId: '1|1|5991' }), [version(6991)], {
+    files: { 6991: [file(7991, 6991)] },
+  });
+  const row = (id, o = {}) => ({
+    entityId: 5991,
+    entityType: 'Model',
+    id,
+    url: uuid(id),
+    userId: 1001,
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    needsReview: null,
+    blockedFor: null,
+    tosViolation: false,
+    modelRestricted: false,
+    minor: false,
+    visible: true,
+    ...o,
+  });
+  w.descriptionImages = [
+    row(9901),
+    row(9902, { ingestion: 'Pending', nsfwLevel: 0 }),
+    row(9903, { entityType: 'ModelSfw' }),
+    row(9904, { userId: 1002 }),
+    row(9906, { visible: false }),
+  ];
+  fx('list-description-images', list('limit=5'), w);
+}
+
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {
   const out = {};

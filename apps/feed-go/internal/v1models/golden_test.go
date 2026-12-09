@@ -308,6 +308,10 @@ type goldenEnv struct {
 // trainingDataColumns are the training data statement's columns.
 var trainingDataColumns = []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
 
+// descriptionImageColumns are descriptionImagesSQL's columns, in its order.
+var descriptionImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",
+	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible"}
+
 func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	t.Helper()
 	now, err := time.Parse(time.RFC3339Nano, fx.Now)
@@ -351,6 +355,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	}
 	var tagIDs map[string]int
 	fx.world(t, "tagIdsByName", &tagIDs)
+	var descriptionImages []map[string]any
+	if _, ok := fx.World["descriptionImages"]; ok {
+		descriptionImages = fx.rows(t, "descriptionImages")
+	}
 
 	env.db = &testkit.DB{Routes: []testkit.Route{
 		{Match: `as "cursorId"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
@@ -447,6 +455,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 				return toRows([]string{"id"}, []map[string]any{{"id": float64(id)}}), nil
 			}
 			return toRows([]string{"id"}, nil), nil
+		}},
+		// The description filter's statement (Node: servedModelDescriptions over the same rows).
+		{Match: `FROM "ImageConnection" ic`, Rows: func(args []any) (*testkit.Rows, error) {
+			return toRows(descriptionImageColumns, filterRows(descriptionImages, "entityId", argIDs(args))), nil
 		}},
 	}}
 
