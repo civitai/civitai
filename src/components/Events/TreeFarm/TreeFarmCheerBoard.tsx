@@ -197,7 +197,6 @@ function CheerRow({ item, sort }: { item: CheerItem; sort: CheerSort }) {
   );
 }
 
-/** The sort tabs; they sit on the celebration banner, beside the showcase picker. */
 export function CheerSortTabs({
   sort,
   onChange,

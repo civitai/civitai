@@ -85,7 +85,7 @@ describe('the Celebration board', () => {
     expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
   });
 
-  // Justin, 12/09: every player shows their showcase ornament large, not only the first.
+  // Every card, not only the first, carries the large showcase ornament.
   const showcased = () =>
     [
       VIEWER,
@@ -304,7 +304,7 @@ describe('the celebration board page', () => {
 });
 
 describe('the event page celebration list', () => {
-  test('every row shows its showcase ornament, with no View all link', async () => {
+  test('every row shows its showcase ornament, and the banner tabs re-sort the list', async () => {
     const items = [VIEWER, { id: 8, username: 'snowmaker' }, { id: 9, username: 'garland' }].map(
       (u, i) => ({
         ...player(u.id, u.username, i + 1),
@@ -324,6 +324,10 @@ describe('the event page celebration list', () => {
     expect(rows).toHaveLength(3);
     for (const row of rows)
       expect(row.element().querySelector('[data-testid="cheer-showcase"] img')).not.toBeNull();
-    expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
+
+    await page.getByText('Trees helped ship').click();
+    await expect
+      .poll(() => wire?.callsTo('treeFarm.getRoster').map((c) => c.input))
+      .toContainEqual(expect.objectContaining({ sort: 'trees', limit: 10 }));
   });
 });

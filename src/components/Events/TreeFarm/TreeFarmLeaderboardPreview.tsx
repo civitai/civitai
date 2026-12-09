@@ -146,7 +146,6 @@ function CelebrationHero({
   children,
 }: {
   badge?: string;
-  /** Sits above the bar. */
   title?: ReactNode;
   className?: string;
   children?: ReactNode;
