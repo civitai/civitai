@@ -6,18 +6,17 @@ import {
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 
 /**
- * Queue every model with an accelerator LoRA version for a models-index rewrite.
+ * Queue every model with a sampling-mode LoRA version for a models-index rewrite.
  *
  * Hidden admin route. Guarded by WEBHOOK_TOKEN via `?token=` query param.
  *
- * Purpose: `versions.accelerator` was added to the models search document, and the indexer writes
- * it only for documents it has rewritten since. Only models with a version whose settings carry an
- * accelerator or a turbo block need queueing: every other document is already right with the field
- * absent. Apply the filterable attribute first (`apply-models-index-filterable-attributes`), or a
- * filter on the field fails until it is.
+ * Purpose: the indexer writes `versions.samplingMode` only on documents it rewrites, so queue the
+ * models whose versions carry a sampling mode, an accelerator or a turbo block; every other
+ * document is right with the field absent. Apply the filterable attribute first
+ * (`apply-models-index-filterable-attributes`), or a filter on the field fails until it is.
  *
  * Usage:
- *   POST /api/admin/temp/queue-accelerator-models-reindex?token=$WEBHOOK_TOKEN&dryRun=false
+ *   POST /api/admin/temp/queue-sampling-mode-models-reindex?token=$WEBHOOK_TOKEN&dryRun=false
  *
  * Params (query):
  *   dryRun    - default true. Report the id count and the current queue depth, queue nothing.
@@ -26,11 +25,12 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  * The response is read back from the queue; what `landed` proves is in `queueModelsReindex`.
  */
 
-async function queryAcceleratorModelIds() {
+async function querySamplingModeModelIds() {
   const rows = await dbRead.$queryRaw<{ modelId: number }[]>`
     SELECT DISTINCT "modelId"
     FROM "ModelVersion"
-    WHERE settings->>'accelerator' IS NOT NULL
+    WHERE settings->>'samplingMode' IS NOT NULL
+       OR settings->>'accelerator' IS NOT NULL
        OR jsonb_typeof(settings->'turbo') = 'object'
   `;
   return rows.map((r) => Number(r.modelId));
@@ -42,5 +42,5 @@ export default WebhookEndpoint(async (req, res) => {
 
   return res
     .status(200)
-    .json(await queueModelsReindex(await queryAcceleratorModelIds(), parsed.data));
+    .json(await queueModelsReindex(await querySamplingModeModelIds(), parsed.data));
 });

@@ -11,6 +11,7 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
+import { TreeFarmTreesPerHour } from './TreeFarmTreesPerHour';
 import { useNow, useTreeFarmLine } from './tree-farm.data';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
@@ -49,6 +50,7 @@ export function TreeFarmLineSection() {
           ))}
         </div>
       </StickerPlacementBatchProvider>
+      <TreeFarmTreesPerHour />
     </section>
   );
 }
