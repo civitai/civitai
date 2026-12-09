@@ -30,7 +30,7 @@ export function useClampToElement<T extends HTMLElement>({
       return;
     }
 
-    // Only the target's top edge and the reference's bottom edge are read, so the clamp never feeds back.
+    // Reads only the target's top and the reference content's bottom, so the clamp never feeds back.
     const measure = () => {
       // The column's own box includes grid gutter padding that differs between the two markups.
       const contentEnd = reference.lastElementChild ?? reference;
