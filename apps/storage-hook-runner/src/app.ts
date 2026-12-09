@@ -333,7 +333,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const signed = readSigned(request, reply, RemixReplayRequest, MAX_REMIX_SOURCE_BYTES);
       if ('sent' in signed) return signed.sent;
       const { req, body } = signed;
-      const { source, base, branches = [], autoAnswer } = body.input;
+      const { source, base, branches = [], autoAnswer, references } = body.input;
       const logs = [base, ...branches.map((branch) => [...base, ...branch])];
 
       const ran = await runQuarantined(reply, req, body.appId, body.sha256, (admit) =>
@@ -343,6 +343,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           image: source,
           logs,
           autoAnswer,
+          references,
           budgetMs: remixBudgetMs(logs.length),
           admit,
         })

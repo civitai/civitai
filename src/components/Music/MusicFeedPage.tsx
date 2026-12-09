@@ -1,5 +1,5 @@
 import { Button, Center, Loader, Title } from '@mantine/core';
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { SortFilter } from '~/components/Filters/SortFilter';
 import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
@@ -64,6 +64,17 @@ export function MusicFeedPage() {
   const listName = genres.find((genre) => genre.id === activeId)?.label ?? ALL_MUSIC;
   const searchText = query.query?.trim();
   const { isShown } = useHiddenMusicSections();
+  // Only the list below them: the sections above are one list for everyone.
+  const genreChips = (
+    <TagChipRow
+      items={genres}
+      activeId={activeId}
+      onSelect={(item) => replace({ tags: item.id === activeId ? [] : [item.id as number] })}
+      onClear={() => replace({ tags: [] })}
+      loading={isLoading}
+      variant="outline"
+    />
+  );
 
   return (
     <>
@@ -86,19 +97,10 @@ export function MusicFeedPage() {
             >
               Music
             </Title>
-            <TagChipRow
-              items={genres}
-              activeId={activeId}
-              onSelect={(item) =>
-                replace({ tags: item.id === activeId ? [] : [item.id as number] })
-              }
-              onClear={() => replace({ tags: [] })}
-              loading={isLoading}
-              variant="outline"
-            />
             {searchText ? (
               <IsClient>
                 <SongSearchResults
+                  genreChips={genreChips}
                   query={searchText}
                   tagIds={tagIds.length ? tagIds : undefined}
                   view={view}
@@ -112,9 +114,10 @@ export function MusicFeedPage() {
                 <IsClient>
                   {isShown('featured') && <MusicSpotlight />}
                   {isShown('recent') && <RecentlyPlayedSection />}
-                  {isShown('rising') && <RisingSection tags={tagIds.length ? tagIds : undefined} />}
+                  {isShown('rising') && <RisingSection />}
                 </IsClient>
                 <AllMusicSection
+                  genreChips={genreChips}
                   listName={listName}
                   filters={filters}
                   view={view}
@@ -130,11 +133,13 @@ export function MusicFeedPage() {
 }
 
 function AllMusicSection({
+  genreChips,
   listName,
   filters,
   view,
   onViewChange,
 }: {
+  genreChips: ReactNode;
   listName: string;
   filters: Omit<ReturnType<typeof useImageFilters>, 'hidden'>;
   view: SongFeedView;
@@ -142,6 +147,7 @@ function AllMusicSection({
 }) {
   return (
     <section className="flex flex-col gap-4">
+      {genreChips}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
           {listName}
@@ -168,11 +174,13 @@ function AllMusicSection({
 
 /** `?query=` results: rank order, no sort or period. */
 function SongSearchResults({
+  genreChips,
   query,
   tagIds,
   view,
   onViewChange,
 }: {
+  genreChips: ReactNode;
   query: string;
   tagIds?: number[];
   view: SongFeedView;
@@ -200,6 +208,7 @@ function SongSearchResults({
 
   return (
     <section className="flex flex-col gap-4">
+      {genreChips}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
           {title}

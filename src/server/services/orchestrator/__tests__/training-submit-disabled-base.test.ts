@@ -102,7 +102,7 @@ describe('createTrainingWorkflow disabled base gate', () => {
     const versionRow = await dbMock.dbWrite.$queryRaw();
     dbMock.dbWrite.$queryRaw
       .mockResolvedValueOnce(versionRow)
-      .mockResolvedValue([{ fmt: 'SafeTensor' }]);
+      .mockResolvedValue([{ fmt: 'SafeTensor', modelId: 1, modelType: 'Checkpoint' }]);
     await submit();
     expect(submitWorkflow).toHaveBeenCalledTimes(1);
   });

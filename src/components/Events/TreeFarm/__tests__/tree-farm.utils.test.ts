@@ -3,6 +3,8 @@ import {
   canShowTreeImage,
   defaultSpot,
   formatCountdown,
+  formatEtaDuration,
+  goalEta,
   goalProgress,
   groupByOrnamentTier,
   orderOrnaments,
@@ -187,5 +189,44 @@ describe('rewardLabel', () => {
       title: 'Tree Farm Ornament Garland',
       kind: null,
     });
+  });
+});
+
+describe('goalEta', () => {
+  const asOf = new Date('2026-12-09T19:00:00Z');
+
+  it('projects the remaining trees at the trailing pace from when it was counted', () => {
+    // 30 trees in 3 h is 10 an hour, so 25 to go is 2.5 h after asOf.
+    const eta = goalEta(25, { trees: 30, hours: 3, asOf });
+    expect(eta?.hours).toBe(2.5);
+    expect(eta?.at.toISOString()).toBe('2026-12-09T21:30:00.000Z');
+  });
+
+  it('has no ETA with no target, nothing left, no pace or no ships in the window', () => {
+    const pace = { trees: 30, hours: 3, asOf };
+    expect(goalEta(null, pace)).toBeNull();
+    expect(goalEta(0, pace)).toBeNull();
+    expect(goalEta(25, null)).toBeNull();
+    expect(goalEta(25, undefined)).toBeNull();
+    expect(goalEta(25, { ...pace, trees: 0 })).toBeNull();
+  });
+
+  it('has no ETA at or after the end, when trees stop shipping', () => {
+    const pace = { trees: 30, hours: 3, asOf };
+    // 2.5 h after asOf is 21:30.
+    expect(goalEta(25, pace, new Date('2026-12-09T21:30:00Z'))).toBeNull();
+    expect(goalEta(25, pace, new Date('2026-12-09T21:31:00Z'))?.hours).toBe(2.5);
+  });
+});
+
+describe('formatEtaDuration', () => {
+  it.each([
+    [0.4, 'Under an hour'],
+    [1.2, 'About 1 hour'],
+    [9.6, 'About 10 hours'],
+    [47, 'About 47 hours'],
+    [80, 'About 3 days'],
+  ])('%s h reads "%s"', (hours, text) => {
+    expect(formatEtaDuration(hours)).toBe(text);
   });
 });
