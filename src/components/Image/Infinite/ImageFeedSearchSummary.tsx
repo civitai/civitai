@@ -77,8 +77,12 @@ export function ImageFeedSearchSummary({
             ...Object.fromEntries(inUrl.map((key) => [key, patch[key as keyof typeof patch]])),
             // A changed or cleared query is corrected again.
             ...('query' in patch && { [SEARCH_AS_TYPED_PARAM]: undefined }),
-            // A preference belongs to its anchor.
-            ...(('query' in patch || 'similarTo' in patch) && { prefer: undefined }),
+            // A preference and steer texts belong to their anchor.
+            ...(('query' in patch || 'similarTo' in patch) && {
+              prefer: undefined,
+              steer: undefined,
+              steerNot: undefined,
+            }),
           }),
         },
         undefined,
