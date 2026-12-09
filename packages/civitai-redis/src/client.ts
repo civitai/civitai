@@ -3848,6 +3848,13 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     CATEGORY_RETRIES: 'text-scan:category-retries',
     /*
+      Use: the text hash the last submitted category call read, so a save whose scan is skipped
+        re-asks only when the category text changed (a media-only article edit). Lost on eviction,
+        the next save of that entity sends one more call.
+      Structure: string, TTL 31d, key = `text-scan:category-sent:${entityType}:${entityId}`.
+     */
+    CATEGORY_SENT: 'text-scan:category-sent',
+    /*
       Use: one moderator resolution of a re-detected poi/minor label at a time, per model and label
         (`resolveTextScanRedetection`). Expires on its own if the process dies mid-ruling.
       Structure: string, set NX with EX, key suffix = "<modelId>:<label>"

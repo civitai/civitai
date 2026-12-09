@@ -1,4 +1,9 @@
 import { Prisma } from '@prisma/client';
+import {
+  bannedUserUnpublishMeta,
+  unpublishedByOtherSql,
+} from '~/server/common/model-moderator-action';
+import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import { TRPCError } from '@trpc/server';
@@ -1015,6 +1020,15 @@ export const upsertModel3D = async ({
   try {
     if (id) {
       const updated = await dbWrite.$transaction(async (tx) => {
+        // An owner's meta keeps the unpublish stamp, read under the row lock.
+        if (meta != null && !isModerator) {
+          const [locked] = await tx.$queryRaw<{ meta: unknown }[]>`
+            SELECT meta FROM "Model3D" WHERE id = ${id} FOR UPDATE
+          `;
+          const stamp = unpublishStampOf(locked?.meta);
+          if (Object.keys(stamp).length)
+            writeData.meta = { ...withoutUnpublishStamp(meta), ...stamp } as Prisma.InputJsonObject;
+        }
         const row = await tx.model3D.update({
           // A moderator may lock the rating after the lock read above; refuse rather than
           // swap the thumbnail under a locked rating.
@@ -1110,14 +1124,13 @@ export const publishModel3D = async ({
   }
 
   try {
-    const now = new Date();
-    const updated = await dbWrite.model3D.update({
-      where: { id: input.id },
-      data: {
-        status: Model3DStatus.Published,
-        publishedAt: now,
-      },
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      const written = await publishModel3DRow(tx, { id: input.id, ownerOnly: !isModerator });
+      if (!written)
+        throw isModerator
+          ? throwBadRequestError('Cannot publish a deleted 3D model')
+          : throwAuthorizationError(MODERATOR_UNPUBLISHED);
+      return tx.model3D.findUniqueOrThrow({ where: { id: input.id }, select: model3dDetailSelect });
     });
     await userContentOverviewCache.refresh(existing.userId);
     return detailForDisplay(updated, user, asOwner);
@@ -1145,12 +1158,16 @@ export const unpublishModel3D = async ({
   if (!existing) throw throwNotFoundError(`No 3D model with id ${input.id}`);
   if (!isModerator && existing.userId !== user.id) throw throwAuthorizationError();
   if (existing.deletedAt) throw throwBadRequestError('Cannot unpublish a deleted 3D model');
+  const stamp = isModerator && existing.userId !== user.id ? unpublishStamp(user.id) : null;
 
   try {
-    const updated = await dbWrite.model3D.update({
-      where: { id: input.id },
-      data: { status: Model3DStatus.Unpublished },
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      if (stamp) await stampModel3DUnpublished(tx, input.id, stamp);
+      return tx.model3D.update({
+        where: { id: input.id },
+        data: { status: Model3DStatus.Unpublished },
+        select: model3dDetailSelect,
+      });
     });
     await userContentOverviewCache.refresh(existing.userId);
     return detailForDisplay(updated, user, asOwner);
@@ -1193,6 +1210,105 @@ export const deleteModel3D = async ({
     throw throwDbError(error);
   }
 };
+
+// ---------------------------------------------------------------------------
+// Account-level unpublish (ban / account delete)
+// ---------------------------------------------------------------------------
+
+/** Written by a moderator or the system when it unpublishes; an owner upsert keeps them. */
+const UNPUBLISH_STAMP_KEYS = [
+  'unpublishedReason',
+  'customMessage',
+  'unpublishedAt',
+  'unpublishedBy',
+] as const;
+const MODERATOR_UNPUBLISHED = 'A moderator unpublished this 3D model.';
+
+type MetaObject = Record<string, unknown>;
+type RawWriter = Pick<Prisma.TransactionClient, '$executeRaw'>;
+const asMetaObject = (meta: unknown): MetaObject =>
+  meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as MetaObject) : {};
+
+function withoutUnpublishStamp(meta: unknown): Prisma.InputJsonObject {
+  const rest = { ...asMetaObject(meta) };
+  for (const key of UNPUBLISH_STAMP_KEYS) delete rest[key];
+  return rest as Prisma.InputJsonObject;
+}
+
+function unpublishStampOf(meta: unknown): MetaObject {
+  const current = asMetaObject(meta);
+  return Object.fromEntries(
+    UNPUBLISH_STAMP_KEYS.filter((key) => key in current).map((key) => [key, current[key]])
+  );
+}
+
+const unpublishStamp = (actorId: number) => ({
+  unpublishedReason: 'other',
+  unpublishedAt: new Date().toISOString(),
+  unpublishedBy: actorId,
+});
+
+/** Merges an unpublish stamp into the row's `meta`, in SQL so a concurrent meta write is kept. */
+export const stampModel3DUnpublished = (tx: RawWriter, id: number, stamp: MetaObject) =>
+  tx.$executeRaw`
+    UPDATE "Model3D"
+    SET meta = ${asJsonbObjectSql('meta')} || ${JSON.stringify(stamp)}::jsonb, "updatedAt" = now()
+    WHERE id = ${id}
+  `;
+
+/**
+ * Publishes the row and drops its unpublish stamp. With `ownerOnly`, it writes nothing while the
+ * row carries a stamp from anyone but its owner. Returns the rows written (0 or 1).
+ */
+export const publishModel3DRow = (
+  tx: RawWriter,
+  { id, ownerOnly }: { id: number; ownerOnly: boolean }
+) =>
+  tx.$executeRaw`
+    UPDATE "Model3D" AS m
+    SET
+      status = 'Published'::"Model3DStatus",
+      "publishedAt" = now(),
+      meta = CASE WHEN jsonb_typeof(m.meta) = 'object'
+        THEN m.meta - ${[...UNPUBLISH_STAMP_KEYS]}::text[] ELSE m.meta END,
+      "updatedAt" = now()
+    WHERE m.id = ${id} AND m."deletedAt" IS NULL
+      ${ownerOnly ? Prisma.sql`AND NOT ${Prisma.raw(unpublishedByOtherSql('m'))}` : Prisma.empty}
+  `;
+
+/** The ban counterpart of `unpublishModel3D`, over every Published 3D model the account owns. */
+export async function unpublishModel3DsOfBannedUser({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) {
+  const stamp = bannedUserUnpublishMeta({ actorId, unpublishedAt: new Date().toISOString() });
+  const count = await dbWrite.$executeRaw`
+    UPDATE "Model3D"
+    SET
+      status = 'Unpublished'::"Model3DStatus",
+      meta = ${asJsonbObjectSql('meta')} || ${JSON.stringify(stamp)}::jsonb,
+      "updatedAt" = now()
+    WHERE "userId" = ${userId} AND status = 'Published'::"Model3DStatus" AND "deletedAt" IS NULL
+  `;
+  if (count) await userContentOverviewCache.refresh(userId);
+  return count;
+}
+
+/** The account-delete counterpart of `deleteModel3D`, as a statement for `deleteUser`'s transaction. */
+export const deleteModel3DsOfUserQuery = ({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) =>
+  dbWrite.model3D.updateMany({
+    where: { userId, deletedAt: null },
+    data: { status: Model3DStatus.Deleted, deletedAt: new Date(), deletedBy: actorId },
+  });
 
 // ---------------------------------------------------------------------------
 // Moderation mutations (mod-only)
@@ -1334,7 +1450,13 @@ export const restoreModel3D = async ({
 
   const existing = await dbWrite.model3D.findUnique({
     where: { id },
-    select: { id: true, userId: true, status: true, deletedAt: true, thumbnailImageId: true },
+    select: {
+      id: true,
+      userId: true,
+      status: true,
+      deletedAt: true,
+      thumbnailImageId: true,
+    },
   });
   if (!existing) throw throwNotFoundError(`No 3D model with id ${id}`);
 
@@ -1349,24 +1471,22 @@ export const restoreModel3D = async ({
   // Two-step restore:
   //   Deleted     → Unpublished (clear deletedAt/deletedBy)
   //   Unpublished → Published
-  // Use the *Unchecked* variant so we can null the `deletedBy` scalar FK
-  // directly (the checked variant would require `deletedByUser: { disconnect }`).
-  const data: Prisma.Model3DUncheckedUpdateInput = isDeleted
-    ? {
-        status: Model3DStatus.Unpublished,
-        deletedAt: null,
-        deletedBy: null,
-      }
-    : {
-        status: Model3DStatus.Published,
-        publishedAt: new Date(),
-      };
-
+  // The first step leaves a moderator stamp, so only a moderator takes the second.
   try {
-    const updated = await dbWrite.model3D.update({
-      where: { id },
-      data,
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      if (isDeleted) {
+        await stampModel3DUnpublished(tx, id, unpublishStamp(user.id));
+        // Unchecked, to null the `deletedBy` scalar FK directly.
+        const data: Prisma.Model3DUncheckedUpdateInput = {
+          status: Model3DStatus.Unpublished,
+          deletedAt: null,
+          deletedBy: null,
+        };
+        return tx.model3D.update({ where: { id }, data, select: model3dDetailSelect });
+      }
+      if (!(await publishModel3DRow(tx, { id, ownerOnly: false })))
+        throw throwBadRequestError('Cannot publish a deleted 3D model');
+      return tx.model3D.findUniqueOrThrow({ where: { id }, select: model3dDetailSelect });
     });
 
     await userContentOverviewCache.refresh(existing.userId);

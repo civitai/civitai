@@ -1,6 +1,7 @@
 import type { ChatCompletionStepTemplate } from '@civitai/orchestration-client';
 import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
 import { logToAxiom } from '~/server/logging/client';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getCategoryTags } from '~/server/services/system-cache';
 import type { ChatCompletionStepLike } from '~/server/services/text-scan/parse';
@@ -17,6 +18,7 @@ import type {
 export const TEXT_CATEGORY_TAG = 'text-category';
 export const TEXT_CATEGORY_CALLBACK_PASS = 'category';
 const MAX_OUTPUT_TOKENS = 256;
+const CATEGORY_SENT_SECONDS = 31 * 24 * 60 * 60;
 
 function log(type: 'error' | 'warning' | 'info', message: string, extra: Record<string, unknown>) {
   return logToAxiom({ name: 'text-category', type, message, ...extra });
@@ -85,6 +87,33 @@ function categorySubject(subject: TextScanSubject): TextScanSubject {
   return subject.categoryFields ? { ...subject, fields: subject.categoryFields } : subject;
 }
 
+const categorySentKey = (entityType: TextScanEntityType, entityId: number) =>
+  `${REDIS_KEYS.TEXT_SCAN.CATEGORY_SENT}:${entityType}:${entityId}` as const;
+
+/**
+ * Whether the text the category call reads differs from what the last submitted call read. The scan
+ * skips by its own hash, which cannot see media markers. No record counts as changed; a failed
+ * read does not (logged), so a Redis outage sends no extra calls.
+ */
+export async function textCategoryChanged(
+  entityType: TextScanEntityType,
+  entityId: number,
+  subject: TextScanSubject
+) {
+  let sent: string | null;
+  try {
+    sent = await redis.get(categorySentKey(entityType, entityId));
+  } catch (e) {
+    await log('error', 'category record unreadable; no re-ask', {
+      entityType,
+      entityId,
+      error: (e as Error).message,
+    }).catch(() => undefined);
+    return false;
+  }
+  return sent !== textScanTextHash(categorySubject(subject));
+}
+
 export type TextCategorySubmitOutcome = 'submitted' | 'no-categories' | 'empty' | 'failed';
 
 /**
@@ -121,10 +150,11 @@ export async function submitTextCategoryScan({
   const [user] = segmentUserText(input, { budget: maxInputChars, maxSegments: 1 }).segments;
   if (!user?.trim()) return 'empty';
 
+  const textHash = textScanTextHash(input);
   const metadata: TextCategoryWorkflowMetadata = {
     entityType,
     entityId,
-    textHash: textScanTextHash(input),
+    textHash,
     categories: names,
     ...(keepOnNoAnswer && { keepOnNoAnswer: true }),
   };
@@ -169,6 +199,9 @@ export async function submitTextCategoryScan({
     });
     return 'failed';
   }
+  await redis
+    .set(categorySentKey(entityType, entityId), textHash, { EX: CATEGORY_SENT_SECONDS })
+    .catch(() => null);
   return 'submitted';
 }
 

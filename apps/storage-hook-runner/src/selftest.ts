@@ -1,3 +1,4 @@
+import { RemixReplayRequest } from './contract.ts';
 import { readHostAllowanceMs } from './limits.ts';
 import type { ReadArgs, ReadOutput, ReadPage } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
@@ -75,10 +76,15 @@ type RemixSelfTest = {
   name: string;
   source: string;
   logs: RemixArgs['logs'];
+  /** Read through the route's own contract first, so a runner that refuses them fails. */
+  references?: RemixArgs['references'];
   ok: (r: RemixOutput['results']) => boolean;
 };
 
-/** The remix-mode self-test: an app that finishes over its log, and a loop the interrupt stops. */
+/**
+ * The remix-mode self-test: an app that finishes over its log, an image answer handed over as its
+ * handle, and a loop the interrupt stops.
+ */
 export const REMIX_SELF_TESTS: RemixSelfTest[] = [
   {
     name: 'finish',
@@ -90,6 +96,18 @@ export const REMIX_SELF_TESTS: RemixSelfTest[] = [
       'done' in r &&
       r.effects.length === 1 &&
       JSON.stringify(r.done?.outputs) === '["self-test"]',
+  },
+  {
+    name: 'image-answer',
+    source:
+      'export default defineRemixApp({ async run(ctx) { const a = await ctx.ask({ kind: "image", prompt: "p" }); return [a.url]; } });',
+    logs: [[{ type: 'ask', answer: 7 }]],
+    references: [{ imageId: 7, url: 'remix-image:1', width: 1, height: 1 }],
+    ok: ([r]) =>
+      r !== undefined &&
+      'done' in r &&
+      r.effects.length === 1 &&
+      JSON.stringify(r.done?.outputs) === '["remix-image:1"]',
   },
   {
     name: 'interrupt',
@@ -109,7 +127,19 @@ export async function runRemixSelfTest(
   const checks: Record<string, boolean> = {};
   for (const t of REMIX_SELF_TESTS) {
     try {
-      const { results } = await evaluate({ source: t.source, image: REMIX_IMAGE, logs: t.logs });
+      const references =
+        t.references &&
+        RemixReplayRequest.shape.input.parse({
+          source: REMIX_IMAGE,
+          base: t.logs[0],
+          references: t.references,
+        }).references;
+      const { results } = await evaluate({
+        source: t.source,
+        image: REMIX_IMAGE,
+        logs: t.logs,
+        references,
+      });
       checks[t.name] = t.ok(results);
     } catch {
       checks[t.name] = false;

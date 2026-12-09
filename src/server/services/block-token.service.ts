@@ -399,15 +399,17 @@ export class BlockTokenService {
     if (typeof input.viewerBrowsingLevel === 'number') {
       claims.viewerBrowsingLevel = input.viewerBrowsingLevel;
     }
+    if (
+      typeof input.maxBrowsingLevel === 'number' &&
+      isAboveSfwLevel(input.maxBrowsingLevel) &&
+      input.domain !== 'red'
+    ) {
+      // Any token not on 'red' reads as 'com' for a doc-store origin stamp (writerOriginOf),
+      // which is only true while every such token is held to the SFW ceiling.
+      throw new Error('A block token above the SFW browsing ceiling must carry the red domain');
+    }
     if (input.domain != null) {
       claims.domain = input.domain;
-    } else if (
-      typeof input.maxBrowsingLevel === 'number' &&
-      isAboveSfwLevel(input.maxBrowsingLevel)
-    ) {
-      // A domain-less token reads as 'com' for a doc-store origin stamp (writerOriginOf), which
-      // is only true while every such token is held to the SFW ceiling.
-      throw new Error('A block token with no domain must carry the SFW browsing ceiling');
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type

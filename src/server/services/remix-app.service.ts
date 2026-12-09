@@ -44,7 +44,12 @@ import {
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
 import type { RemixApp, RemixImage, RemixWorkflowRequest } from '~/shared/remix-apps/define';
 import { firstAnswer } from '~/shared/remix-apps/mock-host';
-import { type RemixLogEntry, RemixReplayError, remixLogSize } from '~/shared/remix-apps/replay';
+import {
+  type RemixLogEntry,
+  RemixReplayError,
+  remixImageHandleOrdinal,
+  remixLogSize,
+} from '~/shared/remix-apps/replay';
 import { remixRunTags } from '~/shared/remix-apps/tags';
 import {
   getRemixSourceSize,
@@ -133,10 +138,31 @@ export function buildRemixAppRun({
   };
 }
 
-/** An upscale input at the size the host knows: the source's still, or the run's recorded output's. */
-function hostSized(url: string, image: RemixSourceImage, log: readonly RemixLogEntry[]) {
-  if (url === getRemixSourceUrl(image)) {
-    const size = getRemixSourceSize(image);
+/** A loaded reference as an app's step names it: its url, at a size the runner's log accepts. */
+export const remixReferenceImage = (row: RemixSourceImage): RemixImage => {
+  const { url, width, height } = runtimeSourceOf(row);
+  return { url, width, height };
+};
+
+/** An image an `image` ask was answered with, as the run loaded it. */
+export type RemixReferenceRow = RemixSourceImage & {
+  /** What a user app was handed for it (`remixImageHandle`); a team app is handed its url. */
+  handle?: string;
+};
+
+/**
+ * An upscale input at the size the host knows: the source's or a reference's still, or the run's
+ * recorded output's.
+ */
+function hostSized(
+  url: string,
+  image: RemixSourceImage,
+  log: readonly RemixLogEntry[],
+  references: readonly RemixReferenceRow[]
+) {
+  const row = [image, ...references].find((r) => getRemixSourceUrl(r) === url);
+  if (row) {
+    const size = getRemixSourceSize(row);
     if (!size) throw unsizedUpscale('user');
     return { url, ...size };
   }
@@ -170,6 +196,27 @@ function unsizedUpscale(app: 'built-in' | 'user') {
 }
 
 /**
+ * `request` with each image handle a user app was given swapped for the image it stands for, so
+ * everything after reads real urls. Throws on a handle the run has no loaded image for.
+ */
+function withReferenceUrls(
+  request: RemixWorkflowRequest,
+  references: readonly RemixReferenceRow[]
+): RemixWorkflowRequest {
+  const swap = (input: RemixImage): RemixImage => {
+    if (remixImageHandleOrdinal(input.url) === undefined) return input;
+    const row = references.find((r) => r.handle === input.url);
+    if (!row) throw new TRPCError({ code: 'FORBIDDEN', message: REMIX_REFERENCE_UNAVAILABLE });
+    return remixReferenceImage(row);
+  };
+  return request.kind === 'upscale'
+    ? { ...request, image: swap(request.image) }
+    : { ...request, images: request.images.map(swap) };
+}
+
+export const REMIX_REFERENCE_UNAVAILABLE = 'An image this run uses is no longer available';
+
+/**
  * The graph input for one workflow a runtime app asks for. Throws when the source may not reach
  * the app's engines, for an upscale too: the app's mature rule covers every step it runs.
  * A user app's claims are its author's: its upscale is sized from the source row or the outputs
@@ -178,7 +225,7 @@ function unsizedUpscale(app: 'built-in' | 'user') {
 export function buildRuntimeRequest({
   app,
   image,
-  request,
+  request: claimed,
   viewer,
   author,
   log,
@@ -187,13 +234,14 @@ export function buildRuntimeRequest({
   app: Pick<RemixApp, 'name' | 'engine'>;
   image: RemixSourceImage;
   /** Every image the run's `image` asks were answered with: they rate the run with the source. */
-  references?: readonly RemixSourceImage[];
+  references?: readonly RemixReferenceRow[];
   request: RemixWorkflowRequest;
   viewer: { isGreen: boolean; showNsfw: boolean };
   /** Required, so no caller can leave a user app's sizes to its claim. */
   author: RegisteredRemixApp['author'] | undefined;
   log: readonly RemixLogEntry[];
 }) {
+  const request = withReferenceUrls(claimed, references);
   const resolved = resolveRemixAppEngine(app, image, viewer, references);
   if ('refusal' in resolved) throw new TRPCError({ code: 'FORBIDDEN', message: resolved.refusal });
   const { tier, engine } = resolved;
@@ -205,7 +253,7 @@ export function buildRuntimeRequest({
 
   if (request.kind === 'upscale') {
     const input = author
-      ? hostSized(request.image.url, image, log)
+      ? hostSized(request.image.url, image, log, references)
       : builtInSized(request.image, image);
     return {
       tier,
