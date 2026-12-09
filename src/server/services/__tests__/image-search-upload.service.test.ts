@@ -882,27 +882,36 @@ describe('a refused upload with no source', () => {
     expect(await ownKept()).toEqual([]);
   });
 
-  describe('whose scan finished after the timeout', () => {
-    const lateScan = (flags?: Parameters<typeof scanned>[0]) => {
-      const late = scanned(flags);
-      (late.steps[0] as { completedAt: string }).completedAt = new Date(
-        Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 60_000
-      ).toISOString();
-      wf.getWorkflow.mockResolvedValue(late);
+  describe('refused timed-out', () => {
+    const sweep = (at = Date.now() + NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(at);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+    const pastTimeout = () =>
+      vi.useFakeTimers({
+        now: Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 1000,
+        toFake: ['Date'],
+      });
+    const running = () => wf.getWorkflow.mockResolvedValue({ status: 'processing', steps: [] });
+    const refusedTimedOut = async () => {
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      expect(store.get(`packed:caches:search-upload:${uploadId}:refused`)).toBe('timed-out');
     };
-    const LATE_FLAGS: [string, Parameters<typeof scanned>[0]][] = [
+    const FLAGS: [string, Parameters<typeof scanned>[0]][] = [
       ['minor', { jointAgeClassification: { ran: true, minorDetected: true, detections: [] } }],
       ['blocked', { blockedReason: 'refused' }],
     ];
 
-    it.each(LATE_FLAGS)(
-      'is refused timed-out and alerted once for its %s flag',
+    it.each(FLAGS)(
+      'with its scan still running is alerted once when the scan later shows %s',
       async (reason, flags) => {
-        lateScan(flags);
-        await expect(status()).resolves.toMatchObject({ status: 'refused' });
-        expect(store.get(`packed:caches:search-upload:${uploadId}:refused`)).toBe('timed-out');
-        await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
-        await status();
+        running();
+        pastTimeout();
+        await refusedTimedOut();
+        await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+        expect(alertBodies()).toEqual([]);
+        wf.getWorkflow.mockResolvedValue(scanned(flags));
+        await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+        await expect(sweep()).resolves.toMatchObject({ decided: 0 });
+        vi.useRealTimers();
         await barrier();
         expect(alertBodies()).toHaveLength(2);
         expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
@@ -910,14 +919,71 @@ describe('a refused upload with no source', () => {
       }
     );
 
-    it.each(LATE_FLAGS)('is alerted by the sweep for its %s flag', async (reason, flags) => {
-      lateScan(flags);
-      await expect(
-        sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS)
-      ).resolves.toMatchObject({ decided: 1, incomplete: 0 });
-      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+    it.each(FLAGS)(
+      'with a scan that finished late is alerted once by the sweep for %s',
+      async (reason, flags) => {
+        pastTimeout();
+        const late = scanned(flags);
+        (late.steps[0] as { completedAt: string }).completedAt = new Date().toISOString();
+        vi.useRealTimers();
+        wf.getWorkflow.mockResolvedValue(late);
+        pastTimeout();
+        await refusedTimedOut();
+        await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+        vi.useRealTimers();
+        await barrier();
+        expect(alertBodies()).toHaveLength(2);
+        expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      }
+    );
+
+    it('with a clean scan and the blob verdict still to come is alerted when the blob is blocked', async () => {
+      blob.readBlobState.mockResolvedValue({ verdict: 'pending' });
+      pastTimeout();
+      await refusedTimedOut();
+      await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+      TRIGGERS[2][1]();
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      vi.useRealTimers();
       await barrier();
-      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toEqual([{ userId: 5, reason: 'blob-blocked', workflowId: 'wf-1' }]);
+    });
+
+    it('whose scan never finishes is alerted scan-incomplete once at the deadline', async () => {
+      running();
+      pastTimeout();
+      await refusedTimedOut();
+      const deadline = Date.now() - SEARCH_UPLOAD_SCAN_TIMEOUT_MS + NO_SOURCE_SWEEP_DEADLINE_MS;
+      await expect(sweep()).resolves.toMatchObject({ waiting: 1 });
+      await expect(sweep(deadline)).resolves.toMatchObject({ incomplete: 1 });
+      await expect(sweep(deadline)).resolves.toMatchObject({ incomplete: 0 });
+      expect(await ownKept()).toEqual([
+        { userId: 5, reason: 'scan-incomplete', workflowId: 'wf-1' },
+      ]);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is not alerted when the late scan and blob verdict are both clean', async () => {
+      running();
+      blob.readBlobState.mockResolvedValue({ verdict: 'pending' });
+      pastTimeout();
+      await refusedTimedOut();
+      await expect(sweep()).resolves.toMatchObject({ waiting: 1 });
+      wf.getWorkflow.mockResolvedValue(scanned());
+      await expect(sweep()).resolves.toMatchObject({ waiting: 1 });
+      blob.readBlobState.mockResolvedValue({
+        verdict: 'rated',
+        nsfwLevel: 'pg',
+        blockedReason: null,
+        location: null,
+      });
+      await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+      vi.useRealTimers();
+      await barrier();
+      expect(alertBodies()).toHaveLength(1);
+      expect(await ownKept()).toEqual([]);
+      expect(queued()).toEqual([]);
     });
   });
 

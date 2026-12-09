@@ -26,7 +26,6 @@ import {
   readSearchUploadScan,
   searchUploadFaceAnimeMin,
   searchUploadVerdict,
-  type SearchUploadBlobState,
   type SearchUploadDecision,
   type SearchUploadRefusal,
   type SearchUploadScan,
@@ -417,24 +416,6 @@ export async function purgeNoSourceRefusalAlerts() {
   return Number(numDeletedRows);
 }
 
-function noSourceAlertReason(
-  reason: SearchUploadRefusal,
-  scan: SearchUploadScan,
-  blob: SearchUploadBlobState
-) {
-  const content =
-    reason === 'timed-out' && scan.state === 'done'
-      ? searchUploadVerdict(scan, blob, {
-          isModerator: true,
-          faceAnimeMin: undefined,
-          timedOut: true,
-        })
-      : { verdict: 'refused' as const, reason };
-  return content.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(content.reason)
-    ? content.reason
-    : undefined;
-}
-
 async function decide(uploadId: string, record: SearchUploadRecord, isModerator: boolean) {
   const kept = await redis.packed.get<SearchUploadRefusal>(refusedKey(uploadId));
   if (kept) return { scan: record.scan, decision: { verdict: 'refused' as const, reason: kept } };
@@ -457,10 +438,9 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
         EX: secondsLeft(record.createdAt),
         NX: true,
       })) !== null;
-    const alertReason = noSourceAlertReason(decision.reason, scan, blob);
-    if (first && record.source.kind === 'none' && alertReason)
+    if (first && record.source.kind === 'none' && NO_SOURCE_ALERT_REASONS.has(decision.reason))
       void alertNoSourceRefusal({
-        reason: alertReason,
+        reason: decision.reason,
         userId: record.userId,
         workflowId: record.workflowId,
         at: new Date().toISOString(),
@@ -477,6 +457,29 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
     });
   }
   return { scan, decision };
+}
+
+/**
+ * A timed-out upload's content verdict, read on past the timeout for the sweep: the alert reason,
+ * null when there is none, or undefined while the scan or the blob verdict is still to come.
+ */
+async function lateContent(
+  uploadId: string,
+  record: SearchUploadRecord
+): Promise<SearchUploadRefusal | null | undefined> {
+  const scan = await scanFor(uploadId, record);
+  if (scan.state === 'pending') return undefined;
+  const blob =
+    scan.state === 'done' ? await blobFor(uploadId, record) : { verdict: 'pending' as const };
+  const verdict = searchUploadVerdict(scan, blob, {
+    isModerator: true,
+    faceAnimeMin: undefined,
+    timedOut: false,
+  });
+  if (verdict.verdict === 'pending') return undefined;
+  return verdict.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(verdict.reason)
+    ? verdict.reason
+    : null;
 }
 
 const SWEEP_KEY = REDIS_SYS_KEYS.SYSTEM.SEARCH_UPLOAD_NO_SOURCE_SWEEP;
@@ -520,9 +523,9 @@ function parseSweepEntry(member: string): NoSourceSweepEntry | undefined {
 
 /**
  * Decides every no-source upload the uploader has not, so a refusal is kept and alerted without a
- * poll. Oldest first, at most one batch a run. A scan still pending past the scan timeout is refused
- * `timed-out` by decide(), which does not alert. `scan-incomplete` fires only when decide() is still
- * throwing at the deadline, or the record is gone; only the run that removes its entry alerts it.
+ * poll. Oldest first, at most one batch a run. A `timed-out` upload stays queued until its scan and
+ * blob verdicts are final, and is alerted on them. `scan-incomplete` fires when no final verdict has
+ * come by the deadline, or the record is gone; only the run that removes its entry alerts it.
  */
 export async function sweepNoSourceUploads(now = Date.now()) {
   const due = now - NO_SOURCE_SWEEP_GRACE_MS;
@@ -548,11 +551,19 @@ export async function sweepNoSourceUploads(now = Date.now()) {
     }
     let decided = false;
     let vanished = false;
+    let lateReason: SearchUploadRefusal | null = null;
     try {
       const record = await redis.packed.get<SearchUploadRecord>(recordKey(entry.uploadId));
       if (!record) vanished = true;
-      // The moderator view only skips the face rule, which never alerts.
-      else decided = (await decide(entry.uploadId, record, true)).decision.verdict !== 'pending';
+      else {
+        // The moderator view only skips the face rule, which never alerts.
+        const { decision } = await decide(entry.uploadId, record, true);
+        if (decision.verdict === 'refused' && decision.reason === 'timed-out') {
+          const late = await lateContent(entry.uploadId, record);
+          decided = late !== undefined;
+          lateReason = late ?? null;
+        } else decided = decision.verdict !== 'pending';
+      }
     } catch (error) {
       logToAxiom({
         type: 'error',
@@ -563,7 +574,13 @@ export async function sweepNoSourceUploads(now = Date.now()) {
       });
     }
     if (decided) {
-      await sysRedis.zRem(SWEEP_KEY, member);
+      if ((await sysRedis.zRem(SWEEP_KEY, member)) && lateReason)
+        await alertNoSourceRefusal({
+          reason: lateReason,
+          userId: entry.userId,
+          workflowId: entry.workflowId,
+          at: new Date(now).toISOString(),
+        });
       counts.decided++;
     } else if (vanished || now - entry.createdAt >= NO_SOURCE_SWEEP_DEADLINE_MS) {
       if (await sysRedis.zRem(SWEEP_KEY, member)) {
