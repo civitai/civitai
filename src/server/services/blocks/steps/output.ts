@@ -122,7 +122,8 @@ export function mediaSlotsFromBlobs(
 
 /**
  * A blob's media type — the one place it is read: its own `type`, else `'model3d'` when it
- * carries a `format`, else `'video'` when it carries a numeric `duration`, else null.
+ * carries a `format`, else `'video'` when it carries a numeric `duration` and a `width` or
+ * `height`, else null.
  *
  * 🔴 THE ORCHESTRATOR OMITS `type` ON A BLOB DECLARED AS ITS SUBTYPE. Measured on a live
  * `polyGen` output: `model` and `fbxModel` carry `format`, `id`, `available`, `url`,
@@ -136,17 +137,20 @@ export function mediaSlotsFromBlobs(
  */
 export function orchestratorBlobType(blob: unknown): string | null {
   if (blob === null || typeof blob !== 'object') return null;
-  const { type, format, duration } = blob as {
+  const { type, format, duration, width, height } = blob as {
     type?: unknown;
     format?: unknown;
     duration?: unknown;
+    width?: unknown;
+    height?: unknown;
   };
   if (typeof type === 'string') return type;
   if (typeof format === 'string' && format.length > 0) return MODEL3D_BLOB_TYPE;
-  // Likewise `duration`, declared by `VideoBlob` and `AudioBlob`. A typeless audio blob read as
-  // video is refused at publish unless its bytes are in an MP4 or WebM container; then it is
-  // stored as a video row and scanned like one.
-  return typeof duration === 'number' ? 'video' : null;
+  // Likewise `duration`, declared by `VideoBlob` and `AudioBlob`; of those two only `VideoBlob`
+  // declares `width` / `height`, so a typeless blob needs one of them too. Audio in an MP4 or WebM
+  // container passes publish's video sniff, so it must not be typed 'video' here.
+  const hasSize = typeof width === 'number' || typeof height === 'number';
+  return typeof duration === 'number' && hasSize ? 'video' : null;
 }
 
 /** A surfaceable entry as an output position (no blob type known — a registry entry's). */

@@ -1442,10 +1442,19 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType(null)).toBe(null);
   });
 
-  it('orchestratorBlobType: a duration with no type makes a video', () => {
-    expect(orchestratorBlobType({ duration: 6, available: true })).toBe('video');
-    expect(orchestratorBlobType({ type: 'image', duration: 6 })).toBe('image');
-    expect(orchestratorBlobType({ duration: null })).toBe(null);
+  it('orchestratorBlobType: a duration and a size with no type make a video', () => {
+    expect(orchestratorBlobType({ duration: 6, width: 704, available: true })).toBe('video');
+    expect(orchestratorBlobType({ duration: 6, height: 960, available: true })).toBe('video');
+    expect(orchestratorBlobType({ type: 'image', duration: 6, width: 704 })).toBe('image');
+    expect(orchestratorBlobType({ duration: null, width: 704 })).toBe(null);
+  });
+
+  it('🔴 orchestratorBlobType: a typeless AudioBlob shape (duration, no size) is not a video', () => {
+    // Audio in an MP4 container passes the container-only video sniff, so typing it 'video' would
+    // publish it as a video row. Untyped, publish reads it as an image and refuses the bytes.
+    expect(
+      orchestratorBlobType({ id: 'a', available: true, url: 'https://cdn/a.mp4', duration: 6 })
+    ).toBe(null);
   });
 });
 
@@ -1492,7 +1501,15 @@ describe('output positions carry the media type publish routes on', () => {
       'videoGen primary video',
       'videoGen',
       {
-        video: { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+        video: {
+          id: 'v',
+          available: true,
+          url: 'https://cdn/v.mp4',
+          nsfwLevel: 'pg',
+          duration: 6,
+          width: 704,
+          height: 960,
+        },
       },
     ],
     [
@@ -1500,7 +1517,15 @@ describe('output positions carry the media type publish routes on', () => {
       'videoGen',
       {
         additionalVideos: [
-          { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
         ],
       },
     ],
@@ -1509,7 +1534,15 @@ describe('output positions carry the media type publish routes on', () => {
       'comfy',
       {
         blobs: [
-          { id: 'v', available: true, url: 'https://cdn/v.mp4', nsfwLevel: 'pg', duration: 6 },
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
         ],
       },
     ],
