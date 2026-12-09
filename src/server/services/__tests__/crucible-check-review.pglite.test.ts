@@ -22,6 +22,7 @@ const {
   getFlaggedEntries,
   getReviewQueueRemovals,
   handBackUnreviewedFlags,
+  PROMPT_ECHO_WITHHELD,
   reviewFlaggedEntry,
   setEntryFlag,
 } = await import('~/server/services/crucible-check-review');
@@ -221,6 +222,26 @@ describe('getFlaggedEntries', () => {
       (i) => i.entryId === 11
     );
     expect(mods).toMatchObject({ entrantId: 42, entrantUsername: 'a' });
+  });
+
+  it('withholds from the owner a theme summary that names the entrant, and shows it to a moderator', async () => {
+    await h.prisma.$executeRaw`UPDATE "User" SET username = 'wildcat' WHERE id = 44`;
+    await h.prisma.$executeRaw`
+      UPDATE "CrucibleEntry"
+      SET "referenceDetail" = jsonb_set("referenceDetail", '{themeFlag,summary}', '"Wildcat drew no hat"')
+      WHERE id = 16`;
+    const summaryFor = async (userId: number, isModerator = false) =>
+      (await list(userId, { crucibleId: 7, isModerator })).items.find(
+        (i) => i.entryId === 16 && i.check === 'theme'
+      )?.themeSummary;
+    expect(await summaryFor(OWNER)).toBe(PROMPT_ECHO_WITHHELD);
+    expect(await summaryFor(MODERATOR, true)).toBe('Wildcat drew no hat');
+    // Control: a summary that only contains the name inside another word reaches the owner.
+    await h.prisma.$executeRaw`
+      UPDATE "CrucibleEntry"
+      SET "referenceDetail" = jsonb_set("referenceDetail", '{themeFlag,summary}', '"wildcats, no hat"')
+      WHERE id = 16`;
+    expect(await summaryFor(OWNER)).toBe('wildcats, no hat');
   });
 
   it('lists nothing for a crucible whose queue is off', async () => {

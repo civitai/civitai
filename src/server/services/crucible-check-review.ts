@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { escapeRegExp } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt, readFliptBoolean } from '~/server/flipt/client';
 import { getEffectiveBrowsingLevel } from '~/server/games/daily-challenge/challenge-visibility';
@@ -435,7 +436,11 @@ export async function getFlaggedEntries({
         removing: themeFlag.review?.state === 'removing',
         theme: themeFlag.theme,
         themeScore: themeFlag.score,
-        themeSummary: themeFlag.summary,
+        // The judge is told the entrant's name, so its summary may repeat it.
+        themeSummary:
+          entrantShown || !row.username || themeFlag.summary === undefined
+            ? themeFlag.summary
+            : withoutName(themeFlag.summary, row.username),
         startingImage: null,
       });
     }
@@ -483,6 +488,12 @@ export function withoutPromptEcho(text: string, prompts: string[]) {
       if (haystack.includes(prompt.slice(i, i + ECHO_WINDOW))) return PROMPT_ECHO_WITHHELD;
   return text;
 }
+
+/** The text, or the placeholder when it contains `name` as a whole word. */
+export const withoutName = (text: string, name: string) =>
+  new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeRegExp(name)}($|[^\\p{L}\\p{N}_])`, 'iu').test(text)
+    ? PROMPT_ECHO_WITHHELD
+    : text;
 
 const utcDate = (date = new Date()) => date.toISOString().slice(0, 10);
 
