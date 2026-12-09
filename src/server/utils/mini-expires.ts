@@ -28,7 +28,10 @@ export function miniResponseExpiresAt({
   if (alreadySet !== undefined && !isNaN(alreadySet)) candidates.push(alreadySet);
   if (moderation) candidates.push(hour);
   // A signed URL's term is capped at the hour, so the rest of the response (coverage, access, fees)
-  // is refreshed as often as the moderation block's, however long the URL is good for.
+  // is refreshed as often as the moderation block's, however long the URL is good for. A download
+  // link is NOT capped: the rest of a link-bearing response is refreshed at the link's own refresh
+  // point (about 4h10m out for a fresh link at the defaults), a longer refresh interval the
+  // orchestration owner agreed to. Access to the file itself is still checked on every fetch.
   const epochUsableUntil = epochUrl ? blobUrlUsableUntil(epochUrl) : undefined;
   if (epochUsableUntil !== undefined) candidates.push(Math.min(epochUsableUntil, hour));
   if (downloadLinkExpiresAt !== undefined)

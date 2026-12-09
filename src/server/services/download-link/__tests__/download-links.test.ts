@@ -1129,6 +1129,15 @@ describe('reuse', () => {
     expect(second.url).not.toBe(first.url);
   });
 
+  // Invariant guard: the provider floor (providerLinkMinReuseMs, at least 70 min) is for provider
+  // links only. A user link with 1h left is reused under a 10 min env floor, never re-minted.
+  it('reuses a user link down to DOWNLOAD_LINK_MIN_REUSE_SECONDS itself, under the provider floor', async () => {
+    setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: 600 });
+    const first = await mintOne(userItem(PUBLIC_VERSION, USER, { ttlSeconds: 3600 }));
+    const second = await mintOne(userItem(PUBLIC_VERSION));
+    expect(second).toMatchObject({ ok: true, reused: true, url: first.url, linkId: first.linkId });
+  });
+
   it('mints fresh after the secret rotates rather than returning a dead URL', async () => {
     const first = await mintOne(userItem(PUBLIC_VERSION));
     setEnv({ DOWNLOAD_LINK_SECRET: 'rotated-secret-abcdef0123456789abcdef' });
