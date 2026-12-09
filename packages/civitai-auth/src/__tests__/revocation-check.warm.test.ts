@@ -93,6 +93,22 @@ describe('createRevocationCheck warm', () => {
     expect(onOutcome).not.toHaveBeenCalled();
   });
 
+  it('keeps retrying a store that refuses every read until its cap, then gives up', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let reads = 0;
+    const refusing = () => {
+      reads++;
+      return Promise.reject(Object.assign(new Error('offline'), { name: 'ClientOfflineError' }));
+    };
+    const store = { hGet: refusing, get: refusing } as unknown as SessionRegistryRedis;
+    const check = createRevocationCheck({ redis: () => store });
+    const started = Date.now();
+    expect(await check.warm({ timeoutMs: 350 })).toBe('timeout');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(info.mock.calls[0][1]).toMatchObject({ lastError: 'ClientOfflineError' });
+  }, 2000);
+
   it('answers error, without throwing, when there is no store to open', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const check = createRevocationCheck({

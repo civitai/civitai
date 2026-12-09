@@ -163,8 +163,7 @@ function logCredentialAttribution(
 // the next Test sets page load instead of after the lease goes stale.
 export const init: ServerInit = async () => {
   // The server listens only after init settles, so the first signed-in request finds the session store
-  // already connected. Capped, so a store that is down delays startup by the cap and no more. Skipped while
-  // prerendering at build, which has no store.
+  // already connected.
   if (!building) await isRevoked.warm();
   // Every send this app makes is a send row in the main app's emailEvents, through its internal route.
   registerEmailSendRecorder();
