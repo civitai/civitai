@@ -14,6 +14,8 @@ export type DetailFetcherContext = {
    * level as it changes, so a fetcher may leave the level decision to it.
    */
   offSite?: boolean;
+  /** In the app, the most this domain may be sent (`requestDomainBrowsingLevelCap`); absent, no cap. */
+  domainCap?: number;
 };
 
 export function createDetailFetcher(fetcher: {

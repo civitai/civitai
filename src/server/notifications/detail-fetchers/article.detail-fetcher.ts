@@ -10,17 +10,31 @@ import { simpleUserSelect } from '~/server/selectors/user.selector';
 import { isDefined } from '~/utils/type-guards';
 
 /** The client receives `details`; rows written before the title left the row still carry it. */
-function hideArticle(n: BareNotification) {
+function dropTitle(n: BareNotification) {
   const { articleTitle: _title, ...details } = n.details;
-  n.details = { ...details, articleHidden: true };
+  n.details = details;
 }
+
+/** The article feed's gates, as the notification query applies them at send time. */
+const isListed = (article: {
+  status: string;
+  ingestion: string;
+  tosViolation: boolean;
+  unlisted: boolean;
+  availability: string;
+}) =>
+  article.status === 'Published' &&
+  article.ingestion === 'Scanned' &&
+  !article.tosViolation &&
+  !article.unlisted &&
+  article.availability !== 'Private';
 
 export const articleDetailFetcher = createDetailFetcher({
   types: [
     ...Object.keys(articleNotifications).filter((type) => !type.includes('milestone')),
     ...Object.keys(mentionNotifications),
   ],
-  fetcher: async (all, { db, browsingLevel, offSite }) => {
+  fetcher: async (all, { db, browsingLevel, offSite, domainCap }) => {
     const notifications = all.filter(
       (n) => !(n.type in mentionNotifications) || n.details.mentionedIn === 'article'
     );
@@ -35,6 +49,11 @@ export const articleDetailFetcher = createDetailFetcher({
         id: true,
         title: true,
         nsfwLevel: true,
+        status: true,
+        ingestion: true,
+        tosViolation: true,
+        unlisted: true,
+        availability: true,
         user: { select: simpleUserSelect },
       },
     });
@@ -46,12 +65,14 @@ export const articleDetailFetcher = createDetailFetcher({
       }
       if (n.type === NEW_ARTICLE_FROM_FOLLOWING_TYPE) {
         const nsfwLevel = article?.nsfwLevel ?? n.details.articleNsfwLevel;
-        // In the app the list decides from the viewer's current level (`withArticleVisibility`).
-        if (!offSite) {
-          if (article) n.details.articleTitle = article.title;
-          n.details.articleNsfwLevel = nsfwLevel;
-        } else if (!isArticleVisibleAtLevel(nsfwLevel, browsingLevel)) hideArticle(n);
-        else if (article) n.details.articleTitle = article.title;
+        dropTitle(n);
+        // In the app the list decides from the viewer's current level (`withArticleVisibility`),
+        // within what the domain may be sent.
+        const level = offSite ? browsingLevel : domainCap;
+        if (!offSite) n.details.articleNsfwLevel = nsfwLevel;
+        if (level !== undefined && !isArticleVisibleAtLevel(nsfwLevel, level)) {
+          n.details.articleHidden = true;
+        } else if (article && isListed(article)) n.details.articleTitle = article.title;
       }
     }
   },

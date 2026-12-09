@@ -7,6 +7,7 @@ import {
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { offSiteReader, populateNotificationDetails } from '~/server/notifications/detail-fetchers';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
+import { modelFaceReader } from '~/server/utils/browsing-level';
 
 const PG = 1;
 const R = 4;
@@ -15,10 +16,18 @@ const author = { id: 7, username: 'author' };
 const TITLE = 'A mature title';
 
 // What `Article` holds now: 11 is rated R, 12 is PG, 13 was rated PG when written and is R now.
-const articles = [
-  { id: 11, title: TITLE, nsfwLevel: R, user: author },
-  { id: 12, title: 'A PG title', nsfwLevel: PG, user: author },
-  { id: 13, title: TITLE, nsfwLevel: R, user: author },
+const listed = {
+  status: 'Published',
+  ingestion: 'Scanned',
+  tosViolation: false,
+  unlisted: false,
+  availability: 'Public',
+  user: author,
+};
+const articles: Record<string, unknown>[] = [
+  { ...listed, id: 11, title: TITLE, nsfwLevel: R },
+  { ...listed, id: 12, title: 'A PG title', nsfwLevel: PG },
+  { ...listed, id: 13, title: TITLE, nsfwLevel: R },
 ];
 
 /** As the job writes it now: no title. `legacy` is a row written before, which carries one. */
@@ -96,6 +105,66 @@ describe('new-article-from-following, read at the reader’s browsing level', ()
 
     it('fails closed: an article with no rating anywhere is hidden at every level', async () => {
       expect((await inApp(row(98)))(ALL)?.message).toBe(HIDDEN);
+    });
+
+    // A domain that caps what it may be sent never gets an above-cap title in the response body.
+    it('the SFW domain gets no title above its cap; the unrestricted domain does', async () => {
+      const user = { id: 1, showNsfw: true, browsingLevel: ALL } as never;
+      const req = { headers: { host: 'civitai.test' } };
+      const request = (canViewNsfw: boolean) =>
+        modelFaceReader({ features: { canViewNsfw } as never, user, req });
+
+      const sfw = row(11, R, { legacy: true });
+      await populateNotificationDetails([sfw], request(false));
+      expect(JSON.stringify(sfw.details)).not.toContain(TITLE);
+
+      const unrestricted = row(11, R);
+      await populateNotificationDetails([unrestricted], request(true));
+      expect(unrestricted.details.articleTitle).toBe(TITLE);
+    });
+  });
+
+  // The feed's article gates, as the notification query applies them at send time.
+  describe('an article no longer listed carries no title in any payload, at any level', () => {
+    const gated = [
+      ['blocked by its scan', { ingestion: 'Blocked' }],
+      ['waiting on review', { ingestion: 'Pending' }],
+      ['queued for a rescan', { ingestion: 'Rescan' }],
+      ['removed for a ToS violation', { tosViolation: true }],
+      ['unpublished', { status: 'Unpublished' }],
+      ['unpublished for a violation', { status: 'UnpublishedViolation' }],
+      ['unlisted', { unlisted: true }],
+      ['private', { availability: 'Private' }],
+    ] as const;
+
+    it.each(gated)('%s', async (_, change) => {
+      articles.push({ ...listed, id: 20, title: TITLE, nsfwLevel: PG, ...change });
+      try {
+        const readers = [
+          { ...IN_APP, browsingLevel: ALL },
+          offSiteReader({ ...settings, browsingLevel: ALL }),
+        ];
+        for (const r of readers) {
+          const n = row(20, PG, { legacy: true });
+          await populateNotificationDetails([n], r);
+          expect(JSON.stringify(n.details)).not.toContain(TITLE);
+          expect(getNotificationMessage(n)?.message).toBe('author published a new article.');
+        }
+      } finally {
+        articles.pop();
+      }
+    });
+
+    it('positive control: the same article listed carries its title', async () => {
+      const n = row(12, PG, { legacy: true });
+      await populateNotificationDetails([n], { ...IN_APP, browsingLevel: ALL });
+      expect(n.details.articleTitle).toBe('A PG title');
+    });
+
+    it('a deleted article’s stored title is dropped', async () => {
+      const n = row(99, PG, { legacy: true });
+      await populateNotificationDetails([n], { ...IN_APP, browsingLevel: ALL });
+      expect(JSON.stringify(n.details)).not.toContain(TITLE);
     });
   });
 
