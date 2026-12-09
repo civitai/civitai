@@ -5,11 +5,20 @@ import type { StartingImage } from '~/server/services/crucible-starting-image-ru
 
 const isFlipt = vi.fn();
 const getFliptVariant = vi.fn();
+const readFliptBoolean = vi.fn();
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt,
   getFliptVariant,
+  readFliptBoolean,
 }));
+// setup.ts stands in a stub client for every file; answer its createNotification here.
+const { notifications } = await import('~/server/notifications/client');
+const createNotification = vi.mocked(notifications.createNotification);
+const QUEUE_FLAG = 'crucible-check-review-queue';
+/** The check job's own flag on; the review queue on only when `queueOn`. */
+const flags = (queueOn: boolean) =>
+  isFlipt.mockImplementation(async (flag: string) => flag !== QUEUE_FLAG || queueOn);
 
 const {
   agreedVerdict,
@@ -17,9 +26,9 @@ const {
   pickStartingImageJudges,
   runCrucibleStartingImageReview,
   STARTING_IMAGE_JUDGE_PRESETS,
-  STARTING_IMAGE_REMOVAL_REASON,
   startingImageVerdict,
 } = await import('~/server/services/crucible-starting-image-review');
+const { STARTING_IMAGE_REMOVAL_REASON } = await import('~/server/services/crucible-check-review');
 const { MAX_UNSCORED_ATTEMPTS } = await import('~/server/services/crucible-theme-review-config');
 const { isUsableStartingImage, startingImagesNsfwLevel } = await import(
   '~/server/services/crucible-starting-image-rules'
@@ -50,6 +59,7 @@ const image = (id: number, overrides: Record<string, unknown> = {}) =>
 
 const crucible = (mode: string) => ({
   id: 7,
+  userId: 5,
   name: 'Edit the cat',
   nsfwLevel: PG | R | X,
   startingImageMode: mode,
@@ -79,6 +89,7 @@ function setUp({
   dbMock.dbRead.crucibleEntry.findMany.mockResolvedValue(entries);
   dbMock.dbRead.crucibleEntry.count.mockResolvedValue(0);
   dbMock.dbWrite.crucibleEntry.updateMany.mockResolvedValue({ count: 1 });
+  dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
 }
 
 const MISS = { verdict: 'does_not_qualify', matched: null };
@@ -128,12 +139,45 @@ const disputed = () =>
     agree: 'both' as const,
   }));
 
-const written = () => dbMock.dbWrite.crucibleEntry.updateMany.mock.calls.map(([args]) => args.data);
+const sqlOf = (strings: unknown) => (strings as string[]).join('?');
+/** Each write to an entry, in order: verdict writes (raw SQL) and the catch path's try count. */
+const written = () => {
+  const raw = dbMock.dbWrite.$executeRaw.mock;
+  const verdicts = raw.calls.flatMap(([strings, ...values], i) =>
+    sqlOf(strings).includes('"referenceVerdict" =')
+      ? [
+          {
+            order: raw.invocationCallOrder[i],
+            data: {
+              referenceVerdict: values[0],
+              referenceAttempts: values[1],
+              referenceDetail: JSON.parse(values[3] as string),
+            } as Record<string, unknown>,
+          },
+        ]
+      : []
+  );
+  const updates = dbMock.dbWrite.crucibleEntry.updateMany.mock;
+  const tries = updates.calls.map(([args], i) => ({
+    order: updates.invocationCallOrder[i],
+    data: args.data as Record<string, unknown>,
+  }));
+  return [...verdicts, ...tries].sort((a, b) => a.order - b.order).map((w) => w.data);
+};
+/** Flags set outside a verdict write (the catch path): [key, flag]. */
+const flagsSet = () =>
+  dbMock.dbWrite.$executeRaw.mock.calls
+    .filter(([strings]) => sqlOf(strings).includes('jsonb_build_object'))
+    .map(([, key, flag]) => [key, JSON.parse(flag as string)]);
+const noticeKeys = () => createNotification.mock.calls.map(([n]) => n.key);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  isFlipt.mockResolvedValue(true);
+  flags(false);
   getFliptVariant.mockResolvedValue(null);
+  // The hand-back's read of flagged entries: none.
+  dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+  createNotification.mockResolvedValue(undefined);
 });
 
 describe('startingImageVerdict', () => {
@@ -245,6 +289,61 @@ describe('runCrucibleStartingImageReview', () => {
     expect(dbMock.dbWrite.crucibleEntry.updateMany).not.toHaveBeenCalled();
   });
 
+  it('with the review queue on, flags a miss for the owner instead of reporting it', async () => {
+    flags(true);
+    setUp({ mode: 'flag' });
+    const report = vi.fn();
+    const result = await runCrucibleStartingImageReview({ check: answer(MISS), report });
+    expect(report).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ flagged: 1, reported: 0 });
+    expect(written()).toEqual([
+      expect.objectContaining({
+        referenceVerdict: 'fail',
+        referenceDetail: expect.objectContaining({
+          flag: expect.objectContaining({
+            verdict: 'fail',
+            mode: 'flag',
+            judges: [{ verdict: 'fail', reason: 'looks like it', matchedImageId: null }],
+          }),
+        }),
+      }),
+    ]);
+    expect(createNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 5, type: 'crucible-entries-flagged' })
+    );
+  });
+
+  it('with the review queue on, flags an entry out of tries with no verdict', async () => {
+    flags(true);
+    setUp({ mode: 'enforce', entries: [entry(1, MAX_UNSCORED_ATTEMPTS - 1)] });
+    const report = vi.fn();
+    const check = vi.fn().mockRejectedValue(new Error('judge down'));
+    // The check's own failure is caught as unscored; make the write throw to reach the catch path.
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (strings: unknown) => {
+      if (sqlOf(strings).includes('"referenceVerdict" =')) throw new Error('write failed');
+      return 1;
+    }) as never);
+    await runCrucibleStartingImageReview({ check, report });
+    expect(report).not.toHaveBeenCalled();
+    expect(flagsSet()).toEqual([
+      ['flag', expect.objectContaining({ verdict: 'unscored', mode: 'enforce', judges: [] })],
+    ]);
+  });
+
+  it("an owner's 'entries need a look' and 'no usable starting images' both deliver", async () => {
+    flags(true);
+    const dayBefore = new Date().toISOString().slice(0, 10);
+    setUp({ mode: 'flag' });
+    await runCrucibleStartingImageReview({ check: answer(MISS), report: vi.fn() });
+    setUp({ mode: 'flag', starting: [image(9, { tosViolation: true })] });
+    await runCrucibleStartingImageReview({ check: answer(MISS), report: vi.fn() });
+    const dayAfter = new Date().toISOString().slice(0, 10);
+    // A run across UTC midnight may use either day.
+    expect(
+      [dayBefore, dayAfter].map((day) => [`crucible-flagged:7:${day}`, 'crucible-no-usable:7'])
+    ).toContainEqual(noticeKeys());
+  });
+
   it('only records a miss in shadow mode', async () => {
     setUp({ mode: 'shadow' });
     const remove = vi.fn();
@@ -271,10 +370,10 @@ describe('runCrucibleStartingImageReview', () => {
     const remove = vi.fn(async () => {
       order.push('remove');
     }) as never;
-    dbMock.dbWrite.crucibleEntry.updateMany.mockImplementation(async () => {
+    dbMock.dbWrite.$executeRaw.mockImplementation((async () => {
       order.push('write');
-      return { count: 0 };
-    });
+      return 0;
+    }) as never);
     await runCrucibleStartingImageReview({ check: answer(MISS), remove, report: vi.fn() });
     expect(remove).toHaveBeenCalledWith({ entryId: 1, reasonText: STARTING_IMAGE_REMOVAL_REASON });
     expect(order).toEqual(['remove', 'write']);

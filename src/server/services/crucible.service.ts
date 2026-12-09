@@ -98,10 +98,12 @@ import {
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
   canChooseStartingImageMode,
   crucibleRankingsAreFinal,
+  seesEntrant,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
   STARTING_IMAGE_ENFORCE_MOD_ONLY,
+  type CrucibleReviewCheck,
 } from '~/shared/constants/crucible.constants';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import { asOrdinal, formatDuration } from '~/utils/number-helpers';
@@ -227,6 +229,7 @@ import {
   CRUCIBLE_OWNER_REMOVAL_CAP,
   getCrucibleOwnerRemovalReasonText,
   getCrucibleOwnerRemovalsLeft,
+  type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -259,7 +262,9 @@ import { removeTags } from '~/utils/string-helpers';
 
 const log = createLogger('crucible-service', 'cyan');
 
-const sendCrucibleNotification = (notification: Parameters<typeof createNotification>[0]) => {
+export const sendCrucibleNotification = (
+  notification: Parameters<typeof createNotification>[0]
+) => {
   createNotification(notification).catch((error) =>
     logToAxiom({
       type: 'error',
@@ -2199,7 +2204,13 @@ export const getCrucibleEntries = async ({
   const items: CrucibleDetailEntry[] = rows.map((entry) => {
     if (rankingsFinal || entry.userId === userId) return entry;
     const blind = { ...entry, score: null, position: null };
-    return seesEntrants ? blind : { ...blind, userId: null, user: null };
+    const shown = seesEntrant({
+      status: crucible.status,
+      entrantId: entry.userId,
+      viewerId: userId,
+      isModerator: seesEntrants,
+    });
+    return shown ? blind : { ...blind, userId: null, user: null };
   });
 
   // A podium winner can place far below the first page, so it comes with that page.
@@ -5587,9 +5598,18 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
   }
 }
 
+/** A removal from the check review queue, recorded in `CrucibleEntryRemoval`. */
+type QueueRemoval = { check: CrucibleReviewCheck; reasonText?: string };
+
 type EntryRemover =
-  | { role: 'moderator'; userId: number }
-  | { role: 'owner'; userId: number; reasonText: string }
+  | { role: 'moderator'; userId: number; fromQueue?: QueueRemoval }
+  | {
+      role: 'owner';
+      userId: number;
+      reasonText: string;
+      // A check flagged the entry: it doesn't use one of the owner's capped removals.
+      fromQueue?: QueueRemoval;
+    }
   | { role: 'review'; userId: number; reasonText: string };
 
 const OWNER_CAP_REACHED = `You've already removed ${CRUCIBLE_OWNER_REMOVAL_CAP} entries from this crucible, the most an owner can. Ask a moderator to remove any others.`;
@@ -5599,6 +5619,14 @@ export const removeCrucibleEntry = ({
   moderatorId,
 }: RemoveCrucibleEntrySchema & { moderatorId: number }) =>
   removeEntry(entryId, { role: 'moderator', userId: moderatorId });
+
+/** The entrant-facing text of an owner's removal reason; 'other' requires a note. */
+export function ownerRemovalReasonText(reason: CrucibleOwnerRemovalReason, note?: string) {
+  const cleanNote = note ? removeTags(note).trim() : '';
+  if (reason === 'other' && !cleanNote)
+    throw throwBadRequestError('A reason is required to remove an entry');
+  return getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote });
+}
 
 /**
  * The crucible's owner removes an entry, at most CRUCIBLE_OWNER_REMOVAL_CAP times per crucible.
@@ -5610,13 +5638,10 @@ export const removeCrucibleEntryAsOwner = async ({
   reason,
   note,
 }: OwnerRemoveCrucibleEntrySchema & { ownerId: number }) => {
-  const cleanNote = note ? removeTags(note).trim() : '';
-  if (reason === 'other' && !cleanNote)
-    throw throwBadRequestError('A reason is required to remove an entry');
   return removeEntry(entryId, {
     role: 'owner',
     userId: ownerId,
-    reasonText: getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote }),
+    reasonText: ownerRemovalReasonText(reason, note),
   });
 };
 
@@ -5629,8 +5654,33 @@ export const removeCrucibleEntryForThemeReview = ({
   reasonText: string;
 }) => removeEntry(entryId, { role: 'review', userId: constants.system.user.id, reasonText });
 
+/**
+ * Removes an entry a check flagged, from the crucible's review queue: the owner's removal (with no
+ * cap) when `isOwner`, otherwise a moderator's. Either is recorded in `CrucibleEntryRemoval`.
+ */
+export const removeCrucibleEntryFromReviewQueue = ({
+  entryId,
+  userId,
+  isOwner,
+  check,
+  reasonText,
+}: {
+  entryId: number;
+  userId: number;
+  isOwner: boolean;
+  check: CrucibleReviewCheck;
+  reasonText: string;
+}) =>
+  removeEntry(
+    entryId,
+    isOwner
+      ? { role: 'owner', userId, reasonText, fromQueue: { check } }
+      : { role: 'moderator', userId, fromQueue: { check, reasonText } }
+  );
+
 async function removeEntry(entryId: number, remover: EntryRemover) {
-  const isOwnerRemoval = remover.role === 'owner';
+  const fromQueue = remover.role === 'review' ? undefined : remover.fromQueue;
+  const isOwnerRemoval = remover.role === 'owner' && !fromQueue;
   const actor =
     remover.role === 'owner'
       ? { ownerId: remover.userId }
@@ -5661,7 +5711,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   });
   if (!entry) throw throwNotFoundError('Entry not found');
   const { crucible, crucibleId } = entry;
-  if (isOwnerRemoval && crucible.userId !== remover.userId)
+  if (remover.role === 'owner' && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
   if (entry.userId === moderatorId) throw throwBadRequestError("You can't remove your own entry");
   if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
@@ -5756,6 +5806,21 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         throw throwBadRequestError(NOT_RUNNING);
       }
       await tx.crucibleEntry.delete({ where: { id: entryId } });
+      if (fromQueue)
+        await tx.crucibleEntryRemoval.create({
+          data: {
+            crucibleId,
+            entryId,
+            entrantId: entry.userId,
+            removerId: remover.userId,
+            role: remover.role,
+            checkFlagged: true,
+            check: fromQueue.check,
+            reason: remover.role === 'owner' ? remover.reasonText : fromQueue.reasonText,
+            refundedAmount: fee,
+          },
+          select: { id: true },
+        });
     });
   } catch (error) {
     await releaseSlot();
@@ -5787,6 +5852,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
     entrantId: entry.userId,
     ...actor,
     refundedAmount: fee,
+    payload: fromQueue ? { checkFlagged: true, check: fromQueue.check } : undefined,
   });
   sendCrucibleNotification({
     userId: entry.userId,
@@ -5830,10 +5896,13 @@ export const withdrawCrucibleEntry = async ({
       FOR UPDATE
     `;
     if (!running.length) throw throwBadRequestError(NOT_RUNNING);
-    const { count } = await tx.crucibleEntry.updateMany({
-      where: { id: entryId, userId, imageId: { not: null } },
-      data: { imageId: null },
-    });
+    // Not while the review queue is removing it: that Remove refunds the fee a withdrawal forfeits.
+    const count = await tx.$executeRaw`
+      UPDATE "CrucibleEntry" SET "imageId" = NULL
+      WHERE id = ${entryId} AND "userId" = ${userId} AND "imageId" IS NOT NULL
+        AND "referenceDetail" -> 'flag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+        AND "referenceDetail" -> 'themeFlag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+    `;
     return count > 0;
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');

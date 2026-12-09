@@ -32,9 +32,6 @@ var ServerOwnedMetadataKeys = map[string]bool{
 	"keptHide":                            true,
 }
 
-// cosmeticSidebarBackground is CosmeticType.SidebarBackground: getCosmeticsForUsers leaves it out.
-const cosmeticSidebarBackground = "SidebarBackground"
-
 // CommentAuthor is what getCosmeticsAndProfilePicturesForUsers (src/server/services/user.service.ts)
 // adds to a comment's user, for one user: the commentv3 route's author.
 type CommentAuthor struct {
@@ -156,7 +153,7 @@ func (s *Sources) CommentAuthors(ctx context.Context, ids []int) (map[int]Commen
 			if !ok {
 				continue
 			}
-			if t, _ := rec.Get("type"); t == cosmeticSidebarBackground {
+			if isSidebarBackground(rec) {
 				continue
 			}
 			a.cosmetics = append(a.cosmetics, commentCosmetic{data: c.data, record: rec})

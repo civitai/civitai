@@ -64,6 +64,7 @@ import { CrucibleStartingImagesStrip } from '~/components/Crucible/CrucibleStart
 import { CrucibleDiscussion } from '~/components/Crucible/CrucibleDiscussion';
 import { CrucibleEventTagsPanel } from '~/components/Crucible/CrucibleEventTagsPanel';
 import { CrucibleTakeDownPanel } from '~/components/Crucible/CrucibleTakeDownPanel';
+import { CrucibleFlaggedEntriesPanel } from '~/components/Crucible/CrucibleFlaggedEntriesPanel';
 import { CrucibleEntryGrid, type CrucibleEntryData } from '~/components/Crucible/CrucibleEntryGrid';
 import { CruciblePodium } from '~/components/Crucible/CruciblePodium';
 import {
@@ -776,6 +777,13 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                   mode={crucible.startingImageMode as CrucibleStartingImageMode | null}
                   started={hasCrucibleStarted(crucible)}
                   isModerator={isModerator}
+                />
+              )}
+
+              {(isCreator || isModerator) && (
+                <CrucibleFlaggedEntriesPanel
+                  crucibleId={crucible.id}
+                  entryFee={crucible.entryFee}
                 />
               )}
 

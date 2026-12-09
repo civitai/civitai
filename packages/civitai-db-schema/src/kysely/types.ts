@@ -3055,6 +3055,19 @@ export type CrucibleEntry = {
   referenceCheckedAt: Timestamp | null;
   referenceDetail: unknown | null;
 };
+export type CrucibleEntryRemoval = {
+  id: Generated<number>;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: Generated<boolean>;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: Generated<number>;
+  createdAt: Generated<Timestamp>;
+};
 export type CrucibleReport = {
   crucibleId: number;
   reportId: number;
@@ -7553,6 +7566,7 @@ export type DB = {
   Crucible: Crucible;
   CrucibleEngagement: CrucibleEngagement;
   CrucibleEntry: CrucibleEntry;
+  CrucibleEntryRemoval: CrucibleEntryRemoval;
   CrucibleReport: CrucibleReport;
   CryptoDeposit: CryptoDeposit;
   CryptoTransaction: CryptoTransaction;

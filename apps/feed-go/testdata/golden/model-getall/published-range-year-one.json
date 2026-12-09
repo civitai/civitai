@@ -1,0 +1,68 @@
+{
+  "name": "published-range-year-one",
+  "description": "A range starting 0001-01-01 (time.Time’s zero in Go): publishedDateSchema and publishedRangeError pass it, so the bounds are bound as any others; no model is published then, an empty page.",
+  "now": "2026-06-15T12:00:00.000Z",
+  "config": {
+    "baseModelMetrics": true,
+    "modelImagesSlim": true,
+    "coverageNext": true,
+    "loadingOpenToAll": true,
+    "decorationEvents": [],
+    "servePublishedRange": true
+  },
+  "request": {
+    "input": "{\"json\":{\"publishedFrom\":\"0001-01-01\",\"publishedTo\":\"0001-01-05\",\"limit\":2,\"browsingLevel\":1}}",
+    "headers": {
+      "host": "green.example.test"
+    },
+    "session": null
+  },
+  "redis": {
+    "system:blocked-browsing-tags": {
+      "raw": "[{\"id\":703,\"name\":\"BlockedName\"}]"
+    }
+  },
+  "sysRedis": {
+    "system:browsing-setting-addons": {
+      "raw": "[{\"type\":\"some\",\"nsfwLevels\":[4,8,16],\"disableMinor\":true,\"excludedTagIds\":[9911]},{\"type\":\"some\",\"nsfwLevels\":[1,2,4,8,16],\"disablePoi\":true,\"excludedTagIds\":[9901]}]"
+    }
+  },
+  "db": {
+    "modelPages": [
+      {
+        "cursor": null,
+        "bound": null,
+        "rows": [],
+        "published": {
+          "gte": {
+            "$date": "0001-01-01T00:00:00.000Z"
+          },
+          "lt": {
+            "$date": "0001-01-06T00:00:00.000Z"
+          }
+        }
+      }
+    ],
+    "paidAccess": [],
+    "coverImages": [],
+    "tags": [],
+    "creators": []
+  },
+  "expect": {
+    "envelope": {
+      "json": {
+        "items": [],
+        "nextCursor": null
+      },
+      "meta": {
+        "values": {
+          "nextCursor": [
+            "undefined"
+          ]
+        },
+        "v": 1
+      }
+    },
+    "writes": {}
+  }
+}

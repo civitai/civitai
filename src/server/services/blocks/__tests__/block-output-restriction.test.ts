@@ -332,9 +332,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
       cost: 8,
       createdAt: '2026-11-14T00:00:00.000Z',
       outputs: [
-        { url: 'https://cdn/q0.png', nsfwLevel: 'pg' },
+        { url: 'https://cdn/q0.png', nsfwLevel: 'pg', kind: 'image' },
         { restricted: true, reason: 'pool' },
-        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13' },
+        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13', kind: 'image' },
       ],
     });
   });
@@ -354,7 +354,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
     expect(projected.images).toStrictEqual([
       { url: 'https://cdn/q1.png', width: 512, height: 768, nsfwLevel: 4 },
     ]);
-    expect(projected.outputs).toStrictEqual([{ url: 'https://cdn/q1.png', nsfwLevel: 'r' }]);
+    expect(projected.outputs).toStrictEqual([
+      { url: 'https://cdn/q1.png', nsfwLevel: 'r', kind: 'image' },
+    ]);
   });
 
   it('images is index-aligned with the snapshot imageUrls under the same ceiling', () => {

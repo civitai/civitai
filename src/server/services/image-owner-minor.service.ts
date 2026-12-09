@@ -21,7 +21,7 @@ import { afterImagesFlagWritten } from '~/server/services/image.service';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
-import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+import type { UsageLimitSubject } from '~/shared/constants/usage-limits';
 
 // An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
 // The owner can only tighten: nothing here clears `minor`.
@@ -48,16 +48,27 @@ const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
       AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
   )`;
 
+/** The owner's free daily budget (the review-request cap); `null` when it does not apply to them. */
+export type FreeReviewLimit = number | null;
+
+async function getFreeReviewLimit(subject: UsageLimitSubject): Promise<FreeReviewLimit> {
+  const resolved = await resolveUsageLimit('images.minor-review-requests', subject);
+  return resolved.applies ? resolved.limit : null;
+}
+
 /** Owner's queued flags and free review requests in the last day share one budget (the
  *  review-request cap); paid requests count only against the paid cap. Read under applyOwnerMinor's
  *  lock. */
-const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
+const ownerQueueBudgetLeftSql = (userId: number, freeLimit: FreeReviewLimit) =>
+  freeLimit === null
+    ? Prisma.sql`TRUE`
+    : Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
     WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR} AND q.details->>'queued' = 'true'
       AND q.activity IN (${OWNER_MINOR_FLAG_ACTIVITY}, ${OWNER_MINOR_REVIEW_ACTIVITY})
       AND NOT q.details ? 'fee'
       AND q."createdAt" > now() - interval '1 day'
-  ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
+  ) < ${freeLimit}`;
 
 /** A flagged image that is in no review queue and had no moderator ruling on the flag within the
  *  cooldown. */
@@ -65,8 +76,8 @@ const reviewableSql = Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL AND ${notRuledRecentlySql}`;
 /** `reviewableSql` plus the owner's free daily queue budget. Every failed condition gives the owner
  *  the same answer, so the refusal never says which one held. */
-const requestableSql = (userId: number) => Prisma.sql`
-  ${reviewableSql} AND ${ownerQueueBudgetLeftSql(userId)}`;
+const requestableSql = (userId: number, freeLimit: FreeReviewLimit) => Prisma.sql`
+  ${reviewableSql} AND ${ownerQueueBudgetLeftSql(userId, freeLimit)}`;
 
 /** The owner's paid review requests in the last day are under the paid cap. Authoritative only in
  *  the write (`writeOwnerMinor`, under the owner's lock); the precheck and state reads are advisory. */
@@ -79,8 +90,9 @@ const paidBudgetLeftSql = (userId: number, paidLimit: number) => Prisma.sql`(
 
 /** A paid request: requestable in every way except the free budget, which is spent, with room
  *  under the paid cap. Past the paid cap the owner gets the same generic refusal as anywhere else. */
-const paidRequestableSql = (userId: number, paidLimit: number) => Prisma.sql`
-  ${reviewableSql} AND NOT ${ownerQueueBudgetLeftSql(userId)}
+const paidRequestableSql = (userId: number, freeLimit: FreeReviewLimit, paidLimit: number) =>
+  Prisma.sql`
+  ${reviewableSql} AND NOT ${ownerQueueBudgetLeftSql(userId, freeLimit)}
   AND ${paidBudgetLeftSql(userId, paidLimit)}`;
 
 /**
@@ -91,19 +103,22 @@ const paidRequestableSql = (userId: number, paidLimit: number) => Prisma.sql`
 export function ownerMinorWrite(
   action: OwnerMinorAction,
   userId: number,
+  freeLimit: FreeReviewLimit,
   paid?: { paidLimit: number }
 ) {
   if (action === 'flag')
     return {
       where: Prisma.sql`NOT "Image".minor`,
       queues: Prisma.sql`"Image"."needsReview" IS NULL AND "Image"."nsfwLevel" > ${NsfwLevel.PG13}
-        AND ${notRuledRecentlySql} AND ${ownerQueueBudgetLeftSql(userId)}`,
+        AND ${notRuledRecentlySql} AND ${ownerQueueBudgetLeftSql(userId, freeLimit)}`,
       set: Prisma.sql`minor = TRUE, "needsReview" = CASE
         WHEN before.queues AND "needsReview" IS NULL THEN ${MINOR_REVIEW_QUEUE} ELSE "needsReview" END`,
       activity: OWNER_MINOR_FLAG_ACTIVITY,
     };
   return {
-    where: paid ? paidRequestableSql(userId, paid.paidLimit) : requestableSql(userId),
+    where: paid
+      ? paidRequestableSql(userId, freeLimit, paid.paidLimit)
+      : requestableSql(userId, freeLimit),
     queues: Prisma.sql`TRUE`,
     set: Prisma.sql`"needsReview" = ${MINOR_REVIEW_QUEUE}`,
     activity: OWNER_MINOR_REVIEW_ACTIVITY,
@@ -116,8 +131,13 @@ const OWNER_MINOR_BUDGET_LOCK_CLASS = 0x4f4d0001;
 
 type Written = { id: number; queued: boolean };
 
-async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId: number) {
-  const write = ownerMinorWrite(action, userId);
+async function applyOwnerMinor(
+  action: OwnerMinorAction,
+  imageId: number,
+  userId: number,
+  subject: UsageLimitSubject
+) {
+  const write = ownerMinorWrite(action, userId, await getFreeReviewLimit(subject));
   const row = await dbWrite.$transaction((tx) => writeOwnerMinor(tx, write, imageId, userId));
   if (!row) return null;
 
@@ -166,11 +186,14 @@ async function writeOwnerMinor(
 export async function ownerFlagImageMinor({
   imageId,
   userId,
+  limitSubject = { id: userId },
 }: {
   imageId: number;
   userId: number;
+  /** Who the free budget is resolved for: the session user. */
+  limitSubject?: UsageLimitSubject;
 }) {
-  const written = await applyOwnerMinor('flag', imageId, userId);
+  const written = await applyOwnerMinor('flag', imageId, userId, limitSubject);
   if (written) return { flagged: true, queued: written.queued };
 
   const [image] = await dbWrite.$queryRaw<{ minor: boolean }[]>`
@@ -184,11 +207,13 @@ export async function ownerFlagImageMinor({
 export async function requestImageMinorReview({
   imageId,
   userId,
+  limitSubject = { id: userId },
 }: {
   imageId: number;
   userId: number;
+  limitSubject?: UsageLimitSubject;
 }) {
-  const written = await applyOwnerMinor('requestReview', imageId, userId);
+  const written = await applyOwnerMinor('requestReview', imageId, userId, limitSubject);
   if (!written) throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
   return { requested: true };
 }
@@ -202,14 +227,27 @@ async function getPaidReviewLimit() {
 export const minorReviewFeePrefix = (userId: number, imageId: number, idempotencyKey: string) =>
   `appeal-k-${userId}-minor-review-${imageId}-${idempotencyKey}`;
 
-/** The Buzz side of a paid request: the appeal fee's keyed charge and its one-time refund. */
+/** What the owner is told when the ledger declines a paid request's fee. */
+export const MINOR_REVIEW_FEE_DECLINED =
+  "We couldn't charge the review fee. Check your Buzz balance and try again.";
+
+/** The Buzz side of a paid request: the appeal fee's keyed charge, its one-time refund, and whether
+ *  the ledger holds a charge under a prefix with a leg not yet refunded. */
 export type MinorReviewFeeLedger = {
   chargeAndRecord: typeof chargeAndRecordAppealFee;
   refundOnce: typeof refundAppealFeeOnce;
+  holdsUnrefundedCharge: (prefix: string, userId: number) => Promise<boolean>;
 };
 const appealFeeLedger: MinorReviewFeeLedger = {
   chargeAndRecord: chargeAndRecordAppealFee,
   refundOnce: refundAppealFeeOnce,
+  // A failed read is "may have gone through", not "unavailable": this retry may be the one that
+  // settles a charge.
+  holdsUnrefundedCharge: async (prefix, userId) => {
+    const { readPrefixRefundState } = await import('~/server/services/buzz-keyed-charge');
+    const state = await readPrefixRefundState(prefix, { userId, amount: APPEAL_FEE });
+    return state.missing.length > 0;
+  },
 };
 
 /**
@@ -224,34 +262,49 @@ export async function requestPaidImageMinorReview(
     userId,
     buzzType,
     idempotencyKey,
+    limitSubject = { id: userId },
   }: {
     imageId: number;
     userId: number;
     buzzType: BuzzSpendType;
     idempotencyKey: string;
+    limitSubject?: UsageLimitSubject;
   },
   ledger: MinorReviewFeeLedger = appealFeeLedger
 ) {
-  const paidLimit = await getPaidReviewLimit();
+  const [freeLimit, paidLimit] = await Promise.all([
+    getFreeReviewLimit(limitSubject),
+    getPaidReviewLimit(),
+  ]);
   const prefix = minorReviewFeePrefix(userId, imageId, idempotencyKey);
   // Checked before charging, so a request that cannot be recorded is not charged and refunded.
-  // A retry of a request already recorded skips this and is answered by the record.
+  // A retry of a request already recorded skips this and is answered by the record. So does a
+  // retry whose key already holds a charge with no refund (its record failed and its refund did
+  // not land, or the image stopped being requestable since): it records the charge or refunds it.
+  // The ledger is read only for the caller's own image, so a refusal costs no Buzz call otherwise.
   const [state] = await dbWrite.$queryRaw<{ paid: boolean; recorded: boolean }[]>`
-    SELECT (${paidRequestableSql(userId, paidLimit)}) AS paid,
+    SELECT (${ownerImageSql(imageId, userId)} AND ${paidRequestableSql(
+    userId,
+    freeLimit,
+    paidLimit
+  )}) AS paid,
       EXISTS (${recordedFeeSql(imageId, prefix)}) AS recorded
-    FROM "Image" WHERE ${ownerImageSql(imageId, userId)}
+    FROM "Image" WHERE "Image".id = ${imageId} AND "Image"."userId" = ${userId}
   `;
-  if (!state || !(state.paid || state.recorded))
+  if (
+    !state ||
+    (!state.paid && !state.recorded && !(await ledger.holdsUnrefundedCharge(prefix, userId)))
+  )
     throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
 
   const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import('~/server/services/buzz-charge-lock');
-  const write = ownerMinorWrite('requestReview', userId, { paidLimit });
-  let wrote = false;
+  const write = ownerMinorWrite('requestReview', userId, freeLimit, { paidLimit });
   const row = await ledger.chargeAndRecord({
     prefix,
     userId,
     buzzType,
     description: `Minor flag review fee for image ${imageId}`,
+    declinedMessage: MINOR_REVIEW_FEE_DECLINED,
     findRecorded: async (tx) => {
       const [found] = await tx.$queryRaw<Written[]>`
         SELECT "entityId" AS id, TRUE AS queued FROM (${recordedFeeSql(imageId, prefix)}) r`;
@@ -260,15 +313,16 @@ export async function requestPaidImageMinorReview(
     record: async (tx) => {
       const written = await writeOwnerMinor(tx, write, imageId, userId, prefix);
       if (!written) throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
-      wrote = true;
       return written;
     },
-    // A refusal here is routine and a retry is refused before the charge, so the refund is retried.
+    // A refused record is routine, and the client may never retry it, so this request retries the
+    // refund itself rather than leave it to a retry.
     refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   });
 
-  // A retry answered by the existing record wrote nothing, so it has nothing to propagate.
-  if (wrote) await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
+  // Also on a retry answered by the existing record: the first request may have failed after its
+  // record committed, before this ran.
+  await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
   return { requested: true };
 }
 
@@ -286,15 +340,22 @@ export async function getOwnerMinorReviewState({
   imageId,
   userId,
   paidEnabled = false,
+  limitSubject = { id: userId },
 }: {
   imageId: number;
   userId: number;
   paidEnabled?: boolean;
+  limitSubject?: UsageLimitSubject;
 }): Promise<{ canRequest: boolean; price?: number }> {
-  const paidLimit = paidEnabled ? await getPaidReviewLimit() : 0;
+  const [freeLimit, paidLimit] = await Promise.all([
+    getFreeReviewLimit(limitSubject),
+    paidEnabled ? getPaidReviewLimit() : 0,
+  ]);
   const [row] = await dbWrite.$queryRaw<{ free: boolean; paid: boolean }[]>`
-    SELECT (${requestableSql(userId)}) AS free,
-      (${paidEnabled ? paidRequestableSql(userId, paidLimit) : Prisma.sql`FALSE`}) AS paid
+    SELECT (${requestableSql(userId, freeLimit)}) AS free,
+      (${
+        paidEnabled ? paidRequestableSql(userId, freeLimit, paidLimit) : Prisma.sql`FALSE`
+      }) AS paid
     FROM "Image" WHERE ${ownerImageSql(imageId, userId)}
   `;
   if (row?.free === true) return { canRequest: true };

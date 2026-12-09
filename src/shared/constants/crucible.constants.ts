@@ -108,10 +108,14 @@ export const CRUCIBLE_MAX_ALLOWED_RESOURCES = 10;
 export const CRUCIBLE_MAX_STARTING_IMAGES = 4;
 /**
  * What the starting-image check does with an entry that edits none of them: shadow only records the
- * verdict, flag reports it to moderators and keeps it, enforce removes it.
+ * verdict, flag reports it (to moderators, or to the owner's review queue) and keeps it, enforce
+ * removes it.
  */
 export const CRUCIBLE_STARTING_IMAGE_MODES = ['shadow', 'flag', 'enforce'] as const;
 export type CrucibleStartingImageMode = (typeof CRUCIBLE_STARTING_IMAGE_MODES)[number];
+/** The checks whose flags land in a crucible owner's review queue. */
+export const CRUCIBLE_REVIEW_CHECKS = ['starting-image', 'theme'] as const;
+export type CrucibleReviewCheck = (typeof CRUCIBLE_REVIEW_CHECKS)[number];
 /**
  * Only moderators may switch a crucible to enforce until the judge has a track record; a crucible a
  * moderator already set to enforce stays so.
@@ -145,6 +149,22 @@ export const getMaxCrucibleStartAt = (from: Date = new Date()) =>
  */
 export const crucibleRankingsAreFinal = (status: CrucibleStatus) =>
   status === CrucibleStatus.Completed || status === CrucibleStatus.Cancelled;
+
+/**
+ * Whether a viewer may see who entered an entry. Until rankings are final, judging is blind to everyone,
+ * the crucible's owner included, but the entrant and moderators.
+ */
+export const seesEntrant = ({
+  status,
+  entrantId,
+  viewerId,
+  isModerator,
+}: {
+  status: CrucibleStatus;
+  entrantId: number;
+  viewerId?: number;
+  isModerator: boolean;
+}) => crucibleRankingsAreFinal(status) || isModerator || entrantId === viewerId;
 
 export { hasCrucibleStarted } from '@civitai/shared/crucible';
 

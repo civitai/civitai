@@ -6,6 +6,7 @@ import { moderatorById } from '../mod-actions/moderator';
 import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
+import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
@@ -132,17 +133,20 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     }
     return out;
   };
+  const storedText = showsStoredText(c.source, pii);
   const timeline = capped(events);
   const noticeRows = capped(notices);
 
   const detail = {
     ref: c.public_ref,
-    process: c.process_key,
+    process: storedText ? c.process_key : IMPORTED_TEXT.process,
     title: definition?.title ?? null,
-    state: {
-      id: c.state,
-      label: definition?.states.find((s) => s.id === c.state)?.label ?? c.state,
-    },
+    state: !storedText
+      ? { id: null, label: IMPORTED_TEXT.state }
+      : {
+          id: c.state,
+          label: definition?.states.find((s) => s.id === c.state)?.label ?? c.state,
+        },
     source: c.source,
     imported: c.import_batch_id !== null,
     receivedAt: iso(c.received_at),
@@ -171,20 +175,21 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
           }
     ),
     details: pii ? details : shownDetails(),
-    targets: targets.map((t) => ({
-      id: Number(t.id),
-      url: pii ? t.url : null,
-      entityType: t.entity_type,
-      entityId: t.entity_id,
-      state: t.state,
-      actedAt: iso(t.acted_at),
-      keptUntil: iso(t.kept_until),
-      // A strike names the uploader as surely as their id does.
-      ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
-    })),
+    targets: targets.map((t) => {
+      return {
+        id: Number(t.id),
+        url: pii ? t.url : null,
+        ...shownEntity(t.entity_type, t.entity_id, pii),
+        state: t.state,
+        actedAt: iso(t.acted_at),
+        keptUntil: iso(t.kept_until),
+        // A strike is the case's own enforcement record, not something a reader needs to see the item.
+        ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
+      };
+    }),
     notices: noticeRows.rows.map((n) => ({
       id: Number(n.id),
-      noticeId: n.notice_id,
+      noticeId: storedText ? n.notice_id : null,
       role: n.recipient_role,
       status: n.status,
       sentAt: iso(n.sent_at),

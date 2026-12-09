@@ -3,6 +3,7 @@ import { logToAxiom } from '../axiom';
 import { takePage } from '../keyset-page';
 import { NO_STORE } from '../request-meta';
 import { casesDb, type CasesDb } from './cases.db';
+import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
 import { createIntakeRateLimit, IntakeRateLimitedError } from './intake-rate-limit';
 
@@ -45,6 +46,16 @@ const selectCases = () => sql`
   FROM case_feed_v v
   LEFT JOIN case_record c ON c.id = v.id`;
 
+/**
+ * The feed's credential carries no `cases.pii`, so it reads as a reader without it: an imported case's
+ * state and process key as `IMPORTED_TEXT`, no target links, and only a known entity type.
+ */
+const FEED_PII = false;
+const shownCase = (r: FeedRow): FeedRow =>
+  showsStoredText(r.source, FEED_PII)
+    ? r
+    : { ...r, process_key: IMPORTED_TEXT.process, state: IMPORTED_TEXT.state };
+
 /** Cases changed at or after `since`, oldest first; `after` resumes inside one timestamp. */
 export async function caseFeed(q: FeedQuery, db: CasesDb = casesDb()) {
   const where = [sql`true`];
@@ -52,13 +63,18 @@ export async function caseFeed(q: FeedQuery, db: CasesDb = casesDb()) {
     where.push(sql`(v.updated_at, v.public_ref) > (${q.since}::timestamptz, ${q.after})`);
   else if (q.since) where.push(sql`v.updated_at >= ${q.since}::timestamptz`);
   if (q.undecided) where.push(sql`v.decided_at IS NULL`);
-  if (q.state) where.push(sql`v.state = ${q.state}`);
+  // Matches only states a reader without `cases.pii` sees as stored, so it can't probe an import's text.
+  if (q.state) where.push(sql`v.state = ${q.state} AND v.source <> 'import'`);
 
   const { rows } = await sql<FeedRow>`${selectCases()}
     WHERE ${sql.join(where, sql` AND `)}
     ORDER BY v.updated_at, v.public_ref
     LIMIT ${q.limit + 1}`.execute(db);
-  return takePage(rows, q.limit, (r): FeedCursor => ({ since: r.updated_at, after: r.public_ref }));
+  return takePage(
+    rows.map(shownCase),
+    q.limit,
+    (r): FeedCursor => ({ since: r.updated_at, after: r.public_ref })
+  );
 }
 
 /** One case with its targets, or null. */
@@ -66,19 +82,23 @@ export async function caseByRef(ref: string, db: CasesDb = casesDb()) {
   const { rows } = await sql<FeedRow>`${selectCases()} WHERE v.public_ref = ${ref}`.execute(db);
   if (!rows[0]) return null;
   const { rows: targets } = await sql<{
-    entity_type: string;
+    entity_type: string | null;
     entity_id: number | null;
     state: string;
     acted_at: Date | null;
-    url: string;
   }>`
-    SELECT tv.entity_type, tv.entity_id, tv.state, tv.acted_at, t.url
+    SELECT tv.entity_type, tv.entity_id, tv.state, tv.acted_at
     FROM case_target_feed_v tv
-    JOIN case_target t ON t.id = tv.id
     JOIN case_feed_v v ON v.id = tv.case_id
     WHERE v.public_ref = ${ref}
     ORDER BY tv.id`.execute(db);
-  return { ...rows[0], targets };
+  return {
+    ...shownCase(rows[0]),
+    targets: targets.map((t) => {
+      const { entityType, entityId } = shownEntity(t.entity_type, t.entity_id, FEED_PII);
+      return { ...t, entity_type: entityType, entity_id: entityId };
+    }),
+  };
 }
 
 // Per process, keyed on the one credential that reaches this route.
