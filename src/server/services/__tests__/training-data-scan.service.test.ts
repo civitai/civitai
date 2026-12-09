@@ -12,13 +12,17 @@ const h = vi.hoisted(() => ({
   fetch: vi.fn(),
 }));
 
-vi.mock('@civitai/orchestration-client', () => ({ submitWorkflow: h.submitWorkflow }));
+vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  submitWorkflow: h.submitWorkflow,
+}));
 vi.mock('~/server/services/orchestrator/client', () => ({ internalOrchestratorClient: {} }));
 vi.mock('~/utils/delivery-worker', () => ({
   resolveDownloadUrl: h.resolveDownloadUrl,
   isDefiniteNotFound: h.isDefiniteNotFound,
 }));
 
+import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
 import {
   TRAINING_DATA_SCAN_GAVE_UP,
   TrainingDataSourceUnreadable,
@@ -49,14 +53,14 @@ const source = (
     },
   });
 
-/** Answers the zip read, then the blob upload. */
-function orchestratorAnswers({ upload = { id: 'BLOB1' } as object, uploadStatus = 200 } = {}) {
-  h.fetch.mockImplementation(async (input: string) => {
-    if (input.endsWith('/v2/consumer/blobs'))
-      return new Response(JSON.stringify(upload), { status: uploadStatus });
-    return source();
-  });
-}
+const VERSION = { baseModel: 'SDXL 1.0', model: { id: 3, type: 'LORA' } };
+const AIR = modelFileScanAir({
+  fileId: 56,
+  modelVersionId: 7,
+  modelId: 3,
+  modelType: 'LORA',
+  baseModel: 'SDXL 1.0',
+});
 
 beforeEach(() => {
   vi.stubGlobal('fetch', h.fetch);
@@ -71,7 +75,8 @@ beforeEach(() => {
   h.resolveDownloadUrl.mockReset().mockResolvedValue({ url: 'https://signed/data.zip' });
   h.isDefiniteNotFound.mockReset().mockReturnValue(false);
   dbMock.dbWrite.modelFile.update.mockReset().mockResolvedValue({});
-  orchestratorAnswers();
+  dbMock.dbRead.modelVersion.findUnique.mockReset().mockResolvedValue(VERSION as never);
+  h.fetch.mockImplementation(async () => source());
 });
 
 afterEach(() => {
@@ -80,7 +85,7 @@ afterEach(() => {
 });
 
 describe('submitTrainingDataScan', () => {
-  it('copies the zip to the orchestrator and runs a virus scan on the blob', async () => {
+  it('runs a virus scan on the zip by its model-file AIR, reading one byte of it', async () => {
     await submitTrainingDataScan(TARGET);
 
     // Stamped first, so a submit that fails is still one the self-heal can find.
@@ -97,12 +102,10 @@ describe('submitTrainingDataScan', () => {
       caller: 'training-data',
       actor: 'internal',
     });
-    const [uploadUrl, upload] = h.fetch.mock.calls[1];
-    expect(uploadUrl).toBe('https://orch.example/v2/consumer/blobs');
-    expect(upload.headers).toMatchObject({
-      Authorization: 'Bearer svc-token',
-      'Content-Length': String(ZIP_BYTES),
-    });
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    const [probeUrl, probe] = h.fetch.mock.calls[0];
+    expect(probeUrl).toBe('https://signed/data.zip');
+    expect(probe.headers).toEqual({ Range: 'bytes=0-0' });
 
     const { body } = h.submitWorkflow.mock.calls[0][0];
     const metadata = {
@@ -119,13 +122,13 @@ describe('submitTrainingDataScan', () => {
         $type: 'modelClamScan',
         name: 'clamScan',
         metadata,
-        input: { model: 'urn:air:other:other:orchestrator:blob@BLOB1' },
+        input: { model: AIR },
       },
       // The webhook checks the scan against the zip's entries, and rates an uploaded zip from them.
       {
         $type: 'archiveExtraction',
         name: 'extract',
-        input: { sourceUrl: 'urn:air:other:other:orchestrator:blob@BLOB1', maxEntries: 2000 },
+        input: { sourceUrl: AIR, maxEntries: 2000 },
       },
     ]);
     expect(body.callbacks).toEqual([
@@ -136,11 +139,7 @@ describe('submitTrainingDataScan', () => {
   });
 
   it('scans a B2 zip, which has no ETag, by its B2 file id', async () => {
-    h.fetch.mockImplementation(async (input: string) =>
-      input.endsWith('/v2/consumer/blobs')
-        ? new Response(JSON.stringify({ id: 'BLOB1' }))
-        : source({ etag: null, b2FileId: B2_FILE_ID })
-    );
+    h.fetch.mockImplementation(async () => source({ etag: null, b2FileId: B2_FILE_ID }));
 
     expect(await submitTrainingDataScan(TARGET)).toBe(true);
 
@@ -149,7 +148,7 @@ describe('submitTrainingDataScan', () => {
     expect(metadata).not.toHaveProperty('etag');
   });
 
-  it('refuses a zip with neither an ETag nor a B2 file id, and copies nothing', async () => {
+  it('refuses a zip with neither an ETag nor a B2 file id', async () => {
     h.fetch.mockImplementation(async () => source({ etag: null }));
 
     await expect(submitTrainingDataScan(TARGET)).rejects.toBeInstanceOf(
@@ -159,8 +158,16 @@ describe('submitTrainingDataScan', () => {
     expect(h.submitWorkflow).not.toHaveBeenCalled();
   });
 
-  it('leaves a zip too large to copy in time Pending, and copies nothing', async () => {
+  it('submits a zip of several GiB', async () => {
     h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    expect(await submitTrainingDataScan(TARGET)).toBe(true);
+
+    expect(h.submitWorkflow.mock.calls[0][0].body.metadata).toMatchObject({ size: 5 * 1024 ** 3 });
+  });
+
+  it('leaves a zip over the largest submitted Pending, and submits nothing', async () => {
+    h.fetch.mockImplementation(async () => source({ length: String(33 * 1024 ** 3) }));
 
     expect(await submitTrainingDataScan(TARGET)).toBe(false);
 
@@ -171,7 +178,7 @@ describe('submitTrainingDataScan', () => {
       expect.objectContaining({
         name: 'training-data-scan-too-large',
         fileId: 56,
-        payload: { size: 5 * 1024 ** 3 },
+        payload: { size: 33 * 1024 ** 3 },
       })
     );
   });
@@ -194,8 +201,10 @@ describe('submitTrainingDataScan', () => {
     ['the zip has no length', () => h.fetch.mockResolvedValueOnce(source({ length: null }))],
     ['the zip is empty', () => h.fetch.mockResolvedValueOnce(source({ length: '0' }))],
     ['the zip has no ETag', () => h.fetch.mockResolvedValueOnce(source({ etag: null }))],
-    ['the upload is refused', () => orchestratorAnswers({ uploadStatus: 500 })],
-    ['the upload names no blob', () => orchestratorAnswers({ upload: {} })],
+    [
+      "the zip's version is gone",
+      () => dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(null as never),
+    ],
   ])('throws, and submits no scan of nothing, when %s', async (_, fail) => {
     fail();
 
@@ -209,7 +218,7 @@ describe('submitTrainingDataScan', () => {
     await expect(submitTrainingDataScan(TARGET)).rejects.toThrow('not accepted for file 56');
   });
 
-  it('releases the zip read when the copy cannot go ahead', async () => {
+  it('releases the zip read when the source refuses it', async () => {
     const cancel = vi.fn(async () => undefined);
     h.fetch.mockResolvedValueOnce({
       ok: false,
@@ -552,9 +561,9 @@ describe('healStalledTrainingDataScans', () => {
     });
   });
 
-  it('leaves a zip too large to copy Pending, uncounted, and not logged as a failed resubmit', async () => {
+  it('leaves a zip over the largest submitted Pending, uncounted, and not logged as a failed resubmit', async () => {
     loggingMock.logToAxiom.mockClear();
-    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+    h.fetch.mockImplementation(async () => source({ length: String(33 * 1024 ** 3) }));
 
     const result = await healStalledTrainingDataScans();
 
@@ -863,12 +872,11 @@ describe('Training Data scan requeues', () => {
       .mockReset()
       .mockImplementation(((...a: never[]) =>
         (prisma.$queryRaw as (...b: never[]) => unknown)(...a)) as never);
-    h.fetch.mockReset().mockImplementation(async (input: string) =>
-      input.endsWith('/v2/consumer/blobs')
-        ? new Response(JSON.stringify({ id: 'BLOB1' }))
-        : new Response('zipbytes', {
-            headers: { 'content-length': String(REQUEUE_ZIP_BYTES), etag: '"e1"' },
-          })
+    h.fetch.mockReset().mockImplementation(
+      async () =>
+        new Response('zipbytes', {
+          headers: { 'content-length': String(REQUEUE_ZIP_BYTES), etag: '"e1"' },
+        })
     );
     redisMock.redis.del.mockClear();
     await db.pg.exec(`TRUNCATE "ModelFile"`);
@@ -1044,9 +1052,9 @@ describe('Training Data scan requeues', () => {
       expect(submittedIds()).toEqual([3]);
     });
 
-    it('pages without skipping a row, and counts the zips too large to copy', async () => {
+    it('pages without skipping a row, and counts the zips too large to submit', async () => {
       await insert(1, 'Success', { raw: HOLLOW });
-      await insert(2, 'Success', { raw: HOLLOW, sizeKB: 5 * 1024 ** 2 });
+      await insert(2, 'Success', { raw: HOLLOW, sizeKB: 33 * 1024 ** 2 });
       pageRead([await read(1), await read(2)]);
 
       const first = await reverifyTrainingDataScans({ limit: 1, dryRun: true });
