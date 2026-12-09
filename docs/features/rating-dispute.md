@@ -76,6 +76,13 @@ The basis comes from the shared derivation (`computeRatedEntityDerivedNsfwLevel`
 
 After commit: search-index sync for Article, Bounty and Model; for a Model, `/api/v1/model-versions/bust-cache` for its versions, since resource data carries `Model.nsfw`; the owner notification; a `ModActivity` row; and, for Article only, the `articleRatingReviewsResolved` ClickHouse event.
 
+### What sets an article's rating
+
+An Article dispute's detail opens with "What sets this rating" (`article-rating-inputs.ts`, `ArticleRatingInputs.svelte`). It computes the level as the main app's `updateArticleNsfwLevels` does: the highest of the author's level, the counted cover, banner and body images, and the moderation floor. A cover or banner counts when Scanned or Blocked, a body image when Scanned, and none counts once a kept delete hid it. The card lists each image at that level (body images first, then cover, then banner) by id and level, and says whether the text scan, an XGuard flag or actioned NSFW report, or the author's own rating sets it, with counts of the images below it and of those that do not count. A moderator pin on the article is shown beside the derived level.
+
+- **Who sees what.** An input withheld from moderators without the CSAM grant shows only its id and level, to every moderator, grant holders included, and cannot be re-rated here. A minor-flagged input (`Image.minor`, or `needsReview = 'minor'`) is shown to any moderator; each load that sends one records a `minorFlaggedMedia:view` `ModActivity` row per review, with the image ids.
+- **Re-rate.** The `rateInput` action (`rating-dispute-rate-input.ts`) takes the review, the image and a level, refuses an image that is not a counted image of that article, and rates through `rateImages` (`image-rate.ts`), the image queues' own writer, with the reason `Rating dispute #<review id>`. That sets and locks the image's level and records a `setNsfwLevel` row. The image's nsfw-level trigger queues `JobQueue(Image, UpdateNsfwLevel)`, and the main app's `update-nsfw-levels` cron re-derives the article from it, within about a minute. A moderator pin still wins over the re-derived level; ruling the dispute stays the resolve action above.
+
 ## Notifications
 
 `rating-review-approved` and `rating-review-rejected`, `NotificationCategory.System`, built by `buildRatingReviewNotification` and linking to the entity page. Auto-approvals use the approved type. `article-rating-review-*` stays registered only to render historical notifications.
