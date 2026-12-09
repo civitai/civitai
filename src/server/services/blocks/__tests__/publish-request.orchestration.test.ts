@@ -2474,6 +2474,31 @@ describe('approveRequest', () => {
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
   });
 
+  it('sends the build callback to the internal base URL and keeps the push webhook on the public one', async () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
+    try {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+
+      await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+      expect(mockForgejo.ensurePushWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callbackUrl: 'https://example.test/api/internal/blocks/git-push',
+        })
+      );
+      expect(mockTriggerBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callbackUrl: 'http://web.internal.example:3000/api/internal/blocks/build-callback',
+        })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // approveRequest resets the request's deploy state (clearing its detail) before it tears the
   // preview down, so the teardown must use the detail read before that write: the preview's sha
   // and serving mode. The DB fake below clears the detail once the 'building' write lands, as the
