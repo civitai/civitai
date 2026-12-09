@@ -31,7 +31,7 @@ export const WATERMARK_LEAD =
 export const WATERMARK_COVERAGE_NOTE = [
   'Our invisible watermark goes on the images, video and audio made with the Civitai generator, with the exceptions below.',
   "We don't add it on top of results from partner models: we leave the partner's image, video or audio as they made it. Those carry Content Credentials where available, plus any watermark the partner applies.",
-  "Background removal results keep their transparent background and aren't watermarked.",
+  "Background removal doesn't add our watermark. A cutout of an image that already had it usually keeps it; a cutout of your own photo won't have one.",
   "Image-to-SVG and 3D model results aren't watermarked either: those formats can't carry our watermark yet.",
   "In those cases, a missing Civitai watermark doesn't mean the file wasn't made on Civitai.",
 ] as const;
