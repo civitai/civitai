@@ -187,7 +187,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
         state: t.state,
         actedAt: iso(t.acted_at),
         keptUntil: iso(t.kept_until),
-        // Keeps case-internal enforcement detail out of the view without `pii`.
+        // A strike is the case's own enforcement record, not something a reader needs to see the item.
         ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
       };
     }),

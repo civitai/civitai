@@ -294,9 +294,13 @@ export type BatchCount = {
 
 /**
  * Sent, failed, pending and sending per notice id, against the batch's stated expected counts. A notice
- * id with no expected count, or with rows but no expectation, is never done.
+ * id with no expected count, or with rows but no expectation, is never done. Without `pii` the ids show as
+ * `Notice 1`, `Notice 2`, ...: an import file's notice ids are free text and can carry names.
  */
-export async function batchCounts(batchId: string, { db = casesDb() }: { db?: CasesDb } = {}) {
+export async function batchCounts(
+  batchId: string,
+  { pii, db = casesDb() }: { pii: boolean; db?: CasesDb }
+) {
   const def = await db
     .selectFrom('process_definition as d')
     .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
@@ -318,7 +322,7 @@ export async function batchCounts(batchId: string, { db = casesDb() }: { db?: Ca
     .execute();
 
   const ids = new Set([...Object.keys(expected), ...rows.map((r) => r.notice_id)]);
-  return [...ids].sort().map((noticeId): BatchCount => {
+  return [...ids].sort().map((noticeId, i): BatchCount => {
     const of = (status: string) =>
       rows.find((r) => r.notice_id === noticeId && r.status === status)?.n ?? 0;
     const exp = expected[noticeId] ?? null;
@@ -330,7 +334,7 @@ export async function batchCounts(batchId: string, { db = casesDb() }: { db?: Ca
       dropped: of('dropped'),
     };
     return {
-      noticeId,
+      noticeId: pii ? noticeId : `Notice ${i + 1}`,
       expected: exp,
       ...c,
       done: !!exp && c.sent === exp - c.dropped && c.failed + c.pending + c.sending === 0,

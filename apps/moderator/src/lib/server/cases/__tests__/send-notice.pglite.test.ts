@@ -409,7 +409,7 @@ describe('the batch', () => {
     ).not.toContain(t4[0].id);
     await importSentJsonl('backlog-test', '', { actorId: 1, db });
     await sendBatch('backlog-test', deps());
-    const counts = await batchCounts('backlog-test', { db });
+    const counts = await batchCounts('backlog-test', { pii: true, db });
     expect(counts.find((c) => c.noticeId === 'T4')).toMatchObject({
       expected: 2,
       sent: 1,
@@ -504,25 +504,33 @@ describe('the batch', () => {
   });
 
   it('counts against the stated expected numbers, and a type with no expected count is never done', async () => {
-    let counts = await batchCounts('backlog-test', { db });
+    let counts = await batchCounts('backlog-test', { pii: true, db });
     expect(counts.map((c) => [c.noticeId, c.expected, c.pending, c.done])).toEqual([
       ['C1', 1, 1, false],
       ['T4', 2, 2, false],
     ]);
     await sendBatch('backlog-test', deps());
-    counts = await batchCounts('backlog-test', { db });
+    counts = await batchCounts('backlog-test', { pii: true, db });
     expect(counts.every((c) => c.done)).toBe(true);
 
     await db
       .updateTable('process_definition_version')
       .set({ definition: JSON.stringify({ expected: { T4: 2 } }) })
       .execute();
-    counts = await batchCounts('backlog-test', { db });
+    counts = await batchCounts('backlog-test', { pii: true, db });
     expect(counts.find((c) => c.noticeId === 'C1')).toMatchObject({ expected: null, done: false });
   });
 
+  it("shows the import file's notice ids only with cases.pii", async () => {
+    const counts = await batchCounts('backlog-test', { pii: false, db });
+    expect(counts.map((c) => [c.noticeId, c.expected, c.pending])).toEqual([
+      ['Notice 1', 1, 1],
+      ['Notice 2', 2, 2],
+    ]);
+  });
+
   it('reads 0 of N, not done, for a batch that was never imported', async () => {
-    expect(await batchCounts('never-imported', { db })).toEqual([]);
+    expect(await batchCounts('never-imported', { pii: true, db })).toEqual([]);
   });
 
   it('undoes an unsent batch completely, and refuses once anything has been sent', async () => {
@@ -652,7 +660,7 @@ describe('the batch', () => {
     expect(await reads()).toEqual(before);
     const [kept] = await db.selectFrom('case_record').selectAll().execute();
     expect(kept).toMatchObject({ state: 'Undone', import_batch_id: null, submitter: {} });
-    expect(await batchCounts('backlog-test', { db })).toEqual([]);
+    expect(await batchCounts('backlog-test', { pii: true, db })).toEqual([]);
   });
 
   it('exports unsent rows without addresses, and takes back only those the fallback sent', async () => {
