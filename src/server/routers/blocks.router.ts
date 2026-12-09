@@ -6247,9 +6247,9 @@ export const blocksRouter = router({
         }
       );
       // G6 — mirror an observed TERMINAL status into the durable read-model.
-      // Nothing else writes a terminal status (there is no orchestrator
-      // completion callback), so `block_workflows` rows otherwise stay `pending`
-      // forever. Page apps already poll this proc to terminal, so the queue that
+      // There is no orchestrator completion callback, so without an observed
+      // terminal status `block_workflows` rows can stay `pending`. Page apps
+      // already poll this proc to terminal, so the queue that
       // `listMyWorkflows` rebuilds on reload converges as a side effect of the
       // poll. Fires ~once (only on a terminal status, not on 2s intermediate
       // polls), page-shape-agnostic (keyed on workflowId), and BEST-EFFORT: a

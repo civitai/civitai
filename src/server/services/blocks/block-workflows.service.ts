@@ -108,8 +108,8 @@ export async function upsertBlockWorkflowOnSubmit(input: {
 }
 
 /**
- * Update the queue row's status + updated_at when a terminal status is observed
- * by `blocks.pollWorkflow` on every terminal poll. Best-effort + FAIL-SAFE: wrapped
+ * Update the queue row's status + updated_at when a terminal status is observed.
+ * Best-effort + FAIL-SAFE: wrapped
  * in try/catch and returns the affected-row count (0 when no row exists — e.g.
  * the submit-time write was lost or this is a non-block workflow — and 0 when
  * the row already holds this status), NEVER throws. A missed update degrades to a

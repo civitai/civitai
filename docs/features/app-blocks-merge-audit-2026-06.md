@@ -106,7 +106,7 @@ the role list is only a Flipt-down fallback. The flag description itself documen
 - Dead deps: `@civitai/app-sdk`, `@civitai/blocks-react` declared but never imported
   (comment references only) — no bundle impact; confirm intentional.
 - Smaller: `git-push` `sha` lacks hex-shape validation; `workflow-completed` returns 200
-  on a Redis error (drops a completion; scaffold; the route has since been removed); Paddle attribution path unvalidated
+  on a Redis error (drops a completion; scaffold); Paddle attribution path unvalidated
   (dead today); provider fee defaults to 0 (publisher marginally overpaid); webhooks lack
   replay/timestamp protection (idempotency-mitigated); `internalAppOwnerUserIds` empty +
   rate-card percentages are placeholders — **do not wire the payout job until sign-off**;
@@ -156,7 +156,7 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
 
 ### Reachable while dark
 - **`build-callback` had no flag gate + no replay protection — FIXED in this change.**
-  Unlike its siblings (`git-push`, and `workflow-completed`, since removed), `build-callback.ts` never checked
+  Unlike its siblings (`git-push`, `workflow-completed`), `build-callback.ts` never checked
   the flag, so the k8s apply/deploy path could run independent of the kill switch; and the
   timestamp/nonce-less payload meant a captured signed callback could be replayed to
   re-trigger applies. Added: `isFlipt('app-blocks-enabled')` 503 gate + an `(appBlockId, sha)`
@@ -175,8 +175,8 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
   pod-restart). 15 handler-level tests cover the gate, replay, fail-open, trigger-throw-clear,
   and clear-on-failure/timeout/success. Durable cross-window replay protection still needs a
   caller-supplied signed timestamp/nonce from the Tekton finally task — **infra follow-up**.
-  **Follow-up (closed):** the sibling `workflow-completed.ts`, which used the non-atomic
-  `incrBy`+`expire` dedup, has since been removed.
+  **Follow-up:** sibling `workflow-completed.ts` still uses the non-atomic `incrBy`+`expire`
+  dedup this PR replaced — same wedge risk; align it for convention consistency.
 - **INFO — H2 gate divergence confirmed** (fails safe; mod canary can't exercise the flow
   server-side until context is threaded into the server gate — fix by threading, NOT a
   global enable).
