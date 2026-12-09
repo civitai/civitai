@@ -1223,7 +1223,7 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(sent()).toEqual([]);
     });
 
-    it('previews a holding this listing already stamped on its stored terms, as the real run pays it', async () => {
+    it('refuses a top-up this listing already stamped on other clawback terms, in the dry run and the real run', async () => {
       // The job froze it without clawback; this call asks for clawback.
       await db.query(
         `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
@@ -1241,13 +1241,27 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
         ]
       );
 
+      const refused = { uses: 0, error: 'a refund already began with clawback false' };
       const planned = await manual({ includeTopUps: true, dryRun: true });
-      expect(planned.results[0].topUp).toEqual({
-        uses: 3,
-        legs: [expect.objectContaining({ id: `sticker-topup-refund:${P}-yellow`, amount: 60 })],
+      expect(planned.results[0].topUp).toEqual(refused);
+
+      const result = await manual({ includeTopUps: true });
+      expect(result.results[0].topUp).toEqual(refused);
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({
+        remaining: 0,
+        data: { topUpRefund: expect.objectContaining({ clawback: false, unspent: 3 }) },
       });
 
-      await manual({ includeTopUps: true });
+      // On the stamp's own terms it is paid as stamped: the buyer refund, no reversal.
+      await refundShopPurchases({
+        buzzTransactionIds: ['p-1'],
+        clawback: false,
+        dryRun: false,
+        reason: 'chargeback',
+        moderatorId: MOD,
+        includeTopUps: true,
+      });
       expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
     });
 

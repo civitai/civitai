@@ -500,8 +500,8 @@ async function runWithdrawnRefund(shopItemId: number, limit?: number) {
     : owedByMarker && !stopped && (await markerStands(shopItemId, owedByMarker.at))
     ? owedByMarker
     : undefined;
-  // Still sold through a pack: only a buyer left with nothing but the top-up is owed, as when the
-  // refund above took their purchase back.
+  // Still sold by another listing: only a buyer left with nothing but the top-up is owed, as when
+  // the refund above took their purchase back.
   const stillSold = !!freezeWith && !meta.takedown && (await topUpsStillSold(item.cosmeticId));
   const topUps = await settleStickerTopUps({
     shopItemId,
@@ -933,14 +933,12 @@ async function planTopUp(
   // A real run settles only this listing's stamps; another's is settled by that listing's run.
   if (holding.frozenBy != null && holding.frozenBy !== shopItemId)
     return { uses: 0, error: `frozen by listing ${holding.frozenBy}; its refund settles it` };
-  // A stamped holding is paid on its stored terms and plan, whatever this call asks.
+  // A stamped holding is paid on its stored terms; as with a purchase, a call on other terms is
+  // refused rather than finished on terms it did not ask for.
+  if (holding.stampedClawback != null && holding.stampedClawback !== clawback)
+    return { uses: 0, error: `a refund already began with clawback ${holding.stampedClawback}` };
   if (holding.plan) return { uses, legs: holding.plan.legs };
-  const planned = await planHoldingRefund(
-    userId,
-    cosmeticId,
-    uses,
-    holding.stampedClawback ?? clawback
-  );
+  const planned = await planHoldingRefund(userId, cosmeticId, uses, clawback);
   return 'error' in planned ? { uses, error: planned.error } : { uses, legs: planned.plan.legs };
 }
 
@@ -1009,6 +1007,12 @@ async function settleBuyerTopUp(
     };
   } catch (error) {
     await restoreUnplannedTopUp(userId, cosmeticId).catch(() => undefined);
+    await logRefund(
+      'error',
+      'Top-up refund failed',
+      { shopItemId, userId, error: messageOf(error) },
+      PURCHASE_REFUND_LOG
+    ).catch(() => undefined);
     return { result: { uses: 0, error: messageOf(error) }, payoutFailures: [] };
   }
 }
