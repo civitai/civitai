@@ -30,7 +30,6 @@ export function searchUploadErrorKind(error: unknown): SearchUploadErrorKind {
 
 type SearchUploadState = { upload: SearchUpload | null };
 
-/** The calls an upload makes: the real ones in the app, fakes in tests. */
 export type SearchUploadDeps = {
   uploadBlob: (file: File) => Promise<{ url?: string | null }>;
   prepare: (input: {
