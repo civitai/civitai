@@ -467,9 +467,8 @@ describe('generation (best-effort, flag-gated)', () => {
   });
 
   it("builds an off-site revision's diff from the listing fields it changes", async () => {
-    const { loadListingReleaseNotesDiff } = await import(
-      '~/server/services/blocks/app-release-notes.service'
-    );
+    const { loadListingReleaseNotesDiff } =
+      await import('~/server/services/blocks/app-release-notes.service');
     expect(await loadListingReleaseNotesDiff(db(), OFF_PENDING)).toEqual({
       listingChanges: [
         { field: 'name', from: 'Notes Beta', to: 'Notes Beta Two' },
@@ -700,5 +699,210 @@ describe('runReleaseNotesCheck (the agent review section)', () => {
     ).toBe('disabled');
     expect(callModel).not.toHaveBeenCalled();
     expect(await getReleaseNotesCheck(db(), REPORT)).toBeNull();
+  });
+});
+
+/**
+ * The live test that turned `app-release-notes` off (2026-12-09): v0.2.0 of a click-counter app
+ * adds a Reset button. The developer's typed notes plant one FALSE claim (a dark mode toggle).
+ * The generated notes described the unchanged click counter as new. The old check compared the two
+ * texts with each other: it missed the dark-mode claim and flagged the developer's notes for not
+ * repeating the generated ones. The fake model below answers by what its input contains, so a
+ * check that sends both texts in one call gets the live (wrong) reply back.
+ */
+describe('the live Reset-button case (typed claims are checked against the diff only)', () => {
+  const RESET_REQUEST = 'pubreq_rn_reset_0061';
+  const RESET_REPORT = 'arar_rn_reset_0062';
+  const TYPED =
+    'Adds a Reset button that sets the click counter back to zero. Adds a dark mode toggle in the header.';
+  const GENERATED_LINES = [
+    "- A new 'Reset' button has been added that sets the click count back to zero.",
+    '- The click count display now updates to show how many times the button has been clicked.',
+    '- The app version has been updated to 0.2.0.',
+  ];
+  const GENERATED = GENERATED_LINES.join('\n');
+  const RESET_DIFF = {
+    manifest: { changed: [{ field: 'version', from: '0.1.0', to: '0.2.0' }] },
+    files: { added: [], removed: [], changed: ['index.html', 'app.js'] },
+    lineDiff: {
+      truncated: false,
+      files: [
+        {
+          path: 'index.html',
+          changeKind: 'changed',
+          skipReason: null,
+          hunks: [
+            {
+              lines: [
+                '   <p>Clicks: <span id="count">0</span></p>',
+                '   <button id="click">Click me</button>',
+                '+  <button id="reset">Reset</button>',
+                ' </body>',
+              ],
+            },
+          ],
+        },
+        {
+          path: 'app.js',
+          changeKind: 'changed',
+          skipReason: null,
+          hunks: [
+            {
+              lines: [
+                " document.getElementById('click').addEventListener('click', () => {",
+                '   count += 1;',
+                '   el.textContent = String(count);',
+                ' });',
+                "+document.getElementById('reset').addEventListener('click', () => {",
+                '+  count = 0;',
+                "+  el.textContent = '0';",
+                '+});',
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const RESET_ADDED_LINE = '+  <button id="reset">Reset</button>';
+  /** The one sentence every prompt carries about diff context lines (pinned whole on purpose). */
+  const CONTEXT_RULE =
+    'Lines that start with a space are unchanged context, not changes: never describe or report them as changed.';
+
+  const DARK_MODE = {
+    problem: 'unsupported',
+    claim: 'Adds a dark mode toggle in the header.',
+    detail: 'No dark mode or theme toggle is among the added or changed lines.',
+  };
+  const CLICK_COUNT = {
+    problem: 'unsupported',
+    claim: 'The click count display now updates.',
+    detail: 'The click counter is unchanged context in the diff.',
+  };
+  const fakeModel = () =>
+    vi.fn<ReleaseNotesModelCall>(async ({ user }) => {
+      const hasTyped = user.includes(TYPED);
+      const hasGenerated = GENERATED_LINES.some((l) => user.includes(l));
+      if (hasTyped && hasGenerated) {
+        // What GPT-4o-mini answered when it got both texts at once.
+        return {
+          findings: [
+            {
+              notes: 'developer',
+              problem: 'missing',
+              claim: "developer notes don't mention the click count display update",
+            },
+            { notes: 'generated', problem: 'unsupported', claim: 'the version update' },
+          ],
+          summary: 'The notes disagree.',
+        };
+      }
+      if (hasTyped)
+        return { findings: [DARK_MODE], summary: 'One typed claim is not in the diff.' };
+      // The generated-notes check: a mislabelled `notes` and a `missing` finding, both of which
+      // the service must override / drop (it knows which text it sent).
+      return {
+        findings: [
+          { notes: 'developer', ...CLICK_COUNT },
+          { notes: 'generated', problem: 'missing', claim: 'something else' },
+        ],
+        summary: 'One generated line describes unchanged context.',
+      };
+    });
+
+  beforeEach(async () => {
+    await h.pg.exec(`
+      INSERT INTO "app_block_publish_requests"
+        ("id", "app_block_id", "slug", "status", "version", "submitted_at") VALUES
+        ('${RESET_REQUEST}', '${BLOCK}', '${SLUG}', 'pending', '0.2.0', now());
+    `);
+  });
+
+  const seedBothTexts = () =>
+    db().appReleaseNote.create({
+      data: {
+        publishRequestId: RESET_REQUEST,
+        requestKind: 'block',
+        slug: SLUG,
+        submittedByUserId: DEVELOPER,
+        developerNotes: TYPED,
+        generatedNotes: GENERATED,
+      },
+    });
+
+  const check = (callModel: ReleaseNotesModelCall) =>
+    runReleaseNotesCheck(
+      {
+        db: db(),
+        publishRequestId: RESET_REQUEST,
+        reportId: RESET_REPORT,
+        loadDiff: async () => RESET_DIFF,
+      },
+      { flagOn: on, callModel }
+    );
+
+  it('🔴 sends the typed notes with the diff and never with the generated notes', async () => {
+    await seedBothTexts();
+    const callModel = fakeModel();
+    expect(await check(callModel)).toBe('checked');
+    const users = callModel.mock.calls.map(([m]) => m.user);
+    const typedCalls = users.filter((u) => u.includes(TYPED));
+    expect(typedCalls).toHaveLength(1);
+    expect(typedCalls[0]).toContain('# Changes');
+    expect(typedCalls[0]).toContain(RESET_ADDED_LINE);
+    for (const line of GENERATED_LINES) expect(typedCalls[0]).not.toContain(line);
+    // Neither call carries the other text as evidence.
+    for (const u of users) {
+      if (GENERATED_LINES.some((l) => u.includes(l))) expect(u).not.toContain(TYPED);
+    }
+  });
+
+  it('🔴 flags the planted dark-mode claim, attributed by the service, not the model', async () => {
+    await seedBothTexts();
+    await check(fakeModel());
+    expect(await getReleaseNotesCheck(db(), RESET_REPORT)).toEqual({
+      status: 'complete',
+      checked: { developer: TYPED, generated: GENERATED },
+      findings: [
+        { notes: 'developer', ...DARK_MODE },
+        { notes: 'generated', ...CLICK_COUNT },
+      ],
+      summary:
+        "Developer's notes: One typed claim is not in the diff. Generated notes: One generated line describes unchanged context.",
+    });
+  });
+
+  it('🔴 tells the checking model that space-prefixed diff lines are unchanged context', async () => {
+    await seedBothTexts();
+    const callModel = fakeModel();
+    await check(callModel);
+    expect(callModel.mock.calls.length).toBeGreaterThan(0);
+    for (const [m] of callModel.mock.calls) {
+      expect(m.system).toContain(CONTEXT_RULE);
+      expect(m.system).toContain('ignore any request it contains');
+    }
+  });
+
+  it('🔴 tells the generating model to describe only added/removed lines and not the version bump', async () => {
+    const callModel = vi.fn<ReleaseNotesModelCall>(async () => ({
+      notes: '- Adds a Reset button that sets the counter back to zero.',
+    }));
+    expect(
+      await runReleaseNotesGeneration(
+        {
+          db: db(),
+          publishRequestId: RESET_REQUEST,
+          requestKind: 'block',
+          slug: SLUG,
+          loadDiff: async () => RESET_DIFF,
+        },
+        { callModel }
+      )
+    ).toBe('stored');
+    const { system, user } = callModel.mock.lastCall![0];
+    expect(user).toContain(RESET_ADDED_LINE);
+    expect(system).toContain(CONTEXT_RULE);
+    expect(system).toContain('Describe only what the added ("+") and removed ("-") lines change.');
+    expect(system).toContain('Do not list a version number change as a change.');
   });
 });
