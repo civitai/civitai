@@ -2674,8 +2674,7 @@ export function PageBlockHost({
   // guard. MUTATIONS for the same bearer-token-in-URL reason as the other
   // block-token bridges (a .query would leak the JWT into the ?input= URL).
   const queryAppWorkflowsMutation = trpc.blocks.queryAppWorkflows.useMutation();
-  // Output kinds the server reported in this app's queryAppWorkflows replies, for the publish
-  // confirm's wording only; the publish itself never reads them.
+  // Confirm wording only; never gate the publish on these.
   const publishOutputKindsRef = useRef<PublishOutputKinds>(new Map());
   const cancelAppWorkflowMutation = trpc.blocks.cancelAppWorkflow.useMutation();
   // Model-Benchmarking shared-grid bridges. publishGenerationOutputs turns the

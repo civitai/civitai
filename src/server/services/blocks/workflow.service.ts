@@ -365,7 +365,6 @@ function classifyOutputs(
   });
 }
 
-/** An available output carries its media `kind` when the orchestrator declared image or video. */
 function withOutputKind(output: BlockWorkflowOutput, type: string | null): BlockWorkflowOutput {
   if (!isUnrestrictedOutput(output) || (type !== 'image' && type !== 'video')) return output;
   return { ...output, kind: type };
