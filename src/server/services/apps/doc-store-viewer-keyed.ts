@@ -1,7 +1,8 @@
 // VIEWER-KEYED DOCUMENTS (`docs/app-storage-generic-core.md`, "Viewer-keyed documents"): a shared
 // `write: "own"` collection declaring `keyedBy` has its document keys derived by the server from
-// the verified viewer, plus a parent key the client names under `parent+viewer`. The REST layer
-// (`doc-store-api.ts`) serves them at `/:c/@me[/:parent]` and turns each into the ordinary get,
+// the verified viewer, plus a parent key the client names under `parent+viewer`, or a key it names
+// under `author`. The REST layer (`doc-store-api.ts`) serves them at `/:c/@me[/:parent]` (`:parent`
+// is that key under `author`) and turns each into the ordinary get,
 // put or delete at the derived key, so every platform policy applies as to any shared document.
 //
 // THE KEY. `d` = the first 128 bits of HMAC-SHA256, under the server-held derivation secret, over
@@ -11,8 +12,7 @@
 // grammar. The parent grammar has no `:`, so `keyPrefix=<parent>:` lists exactly one parent's.
 // Under `author` the tuple leaves the collection out (and the parent is ""), so `d` is the
 // viewer's namespace across all of the app's `author` collections, and the key is `<d>:<key>` for a
-// key the client names: `keyPrefix=<d>:` lists one author's documents, and a reader who holds a key
-// knows its author's namespace. Only that author's `@me` writes ever land under it.
+// key the client names: `keyPrefix=<d>:` lists one author's documents.
 // Keyed, not a plain hash: user ids are small integers, so an unkeyed hash of one is reversed by
 // hashing every id. What the secret protects is unlinkability only: authorization never depends
 // on it (the viewer comes from the verified token, and raw-key writes here are refused).
@@ -25,7 +25,12 @@ import { env } from '~/env/server';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { PUBLISHED_NS, refuseViewerKeyed } from '~/server/services/apps/doc-store';
 import type { DocCollection, DocStoreContext } from '~/server/services/apps/doc-store.types';
-import { DocStoreError, isViewerKeyParent } from '~/server/services/apps/doc-store.types';
+import {
+  AUTHOR_KEY_MAX,
+  DocStoreError,
+  isAuthorKeySuffix,
+  isViewerKeyParent,
+} from '~/server/services/apps/doc-store.types';
 import { base32Encode } from '~/server/utils/base32';
 import type { AppStorageKeyedBy } from '~/shared/constants/block-storage.constants';
 
@@ -41,15 +46,6 @@ export type ViewerKeyedRefusal =
   | 'not_viewer_keyed'
   | 'key_required'
   | 'invalid_key';
-
-/** The longest key a client may name under `author`: the store's 128 less `<26-char ns>:`. */
-export const AUTHOR_KEY_MAX = 101;
-const AUTHOR_KEY_RE = new RegExp(`^[A-Za-z0-9._:-]{1,${AUTHOR_KEY_MAX}}$`);
-
-/** Whether `key` may follow an author's namespace: the store's key grammar, within its length. */
-function isAuthorKeySuffix(key: string): boolean {
-  return AUTHOR_KEY_RE.test(key) && !/^\.+$/.test(key);
-}
 
 const refuse = (reason: ViewerKeyedRefusal, message: string, collection: string) =>
   new DocStoreError('invalid_request', message, { reason, collection });

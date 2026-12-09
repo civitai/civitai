@@ -5736,6 +5736,12 @@ describe('viewer-keyed documents', () => {
         'invalid_request',
         'viewer_keyed'
       );
+      await vkRefused(
+        vkCall(t2, 'DELETE', ['clips', a.key]),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
 
       // Viewer 2 (and anyone) reads viewer 1's document by its full key, and lists by namespace.
       expect(((await vkOk(vkCall(t2, 'GET', ['clips', a.key]))).body as VkDoc).data).toEqual({

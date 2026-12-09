@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AUTHOR_KEY_MAX, deriveViewerKey } from '~/server/services/apps/doc-store-viewer-keyed';
-import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
+import { deriveViewerKey } from '~/server/services/apps/doc-store-viewer-keyed';
+import { AUTHOR_KEY_MAX, DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
 
 /**
  * GOLDEN VECTORS for the viewer-keyed document key (docs/app-storage-generic-core.md, "Key
