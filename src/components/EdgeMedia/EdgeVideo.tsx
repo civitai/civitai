@@ -1,4 +1,5 @@
 import { ThemeIcon } from '@mantine/core';
+import { claimPlayback } from '~/components/Audio/exclusive-playback';
 import { HoverCard } from '~/components/MantineOverlays';
 import {
   IconMaximize,
@@ -123,6 +124,11 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     const [showPlayIndicator, setShowPlayIndicator] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
     const [autoplayFailed, setAutoplayFailed] = useState(false);
+
+    // A video with sound takes its turn with the song players; a muted preview never interrupts a song.
+    useEffect(() => {
+      if (isPlaying && !muted && ref.current) claimPlayback(ref.current);
+    }, [isPlaying, muted]);
     // The overlay marks a video that came up paused; once the viewer has toggled playback
     // themselves, the control bar is the indicator.
     const [userToggled, setUserToggled] = useState(false);

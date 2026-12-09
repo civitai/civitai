@@ -447,6 +447,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
   const isSong = isSongDetail(image, features);
+  const songTitle =
+    isSong && image.metadata && 'title' in image.metadata
+      ? (image.metadata.title as string | undefined)
+      : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen
@@ -716,7 +720,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                                 </TextSlideMenu>
                               </>
                             ) : (
-                              <DownloadImage src={image.url} type={image.type} name={image.name}>
+                              <DownloadImage
+                                src={image.url}
+                                type={image.type}
+                                name={image.name}
+                                title={songTitle}
+                              >
                                 {({ onClick: download, isLoading: downloading, progress }) => (
                                   <>
                                     {/* `url` is null when the media is withheld from this viewer. */}
