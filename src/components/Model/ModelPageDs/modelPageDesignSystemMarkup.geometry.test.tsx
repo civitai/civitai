@@ -271,6 +271,23 @@ async function renderPage({
   if (document.documentElement.getAttribute('data-mantine-color-scheme') !== scheme)
     throw new Error(`colour scheme did not stick at ${scheme}`);
   await parkPointer();
+  await descriptionClampSettled();
+}
+
+/** The description's clamp follows the sidebar through a ResizeObserver, so it lands frames after the sidebar does. */
+async function descriptionClampSettled() {
+  const top = () =>
+    [...region().querySelectorAll('button')]
+      .find((b) => b.textContent === 'Show More')
+      ?.getBoundingClientRect().top;
+  let stable = 0;
+  for (let last = top(), frames = 0; stable < 5 && frames < 120; frames++) {
+    await nextLayout();
+    const now = top();
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+  }
+  if (stable < 5) throw new Error('description clamp did not settle');
 }
 
 const SELECTOR = [

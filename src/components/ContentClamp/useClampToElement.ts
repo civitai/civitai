@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useIsomorphicEffect } from '@mantine/hooks';
+import { useRef, useState } from 'react';
 
 // Room the Spoiler's "Show More" control needs below the clamped content.
 const CONTROL_HEIGHT = 28;
@@ -21,7 +22,7 @@ export function useClampToElement<T extends HTMLElement>({
   const targetRef = useRef<T | null>(null);
   const [height, setHeight] = useState(minHeight);
 
-  useEffect(() => {
+  useIsomorphicEffect(() => {
     const target = targetRef.current;
     const reference = referenceRef.current;
     if (!enabled || !target || !reference) {
@@ -31,10 +32,10 @@ export function useClampToElement<T extends HTMLElement>({
 
     // Only the target's top edge and the reference's bottom edge are read, so the clamp never feeds back.
     const measure = () => {
-      const available =
-        reference.getBoundingClientRect().bottom -
-        target.getBoundingClientRect().top -
-        CONTROL_HEIGHT;
+      // The column's own box includes grid gutter padding that differs between the two markups.
+      const contentEnd = reference.lastElementChild ?? reference;
+      const referenceBottom = contentEnd.getBoundingClientRect().bottom;
+      const available = referenceBottom - target.getBoundingClientRect().top - CONTROL_HEIGHT;
       setHeight(Math.max(minHeight, Math.round(available)));
     };
 
