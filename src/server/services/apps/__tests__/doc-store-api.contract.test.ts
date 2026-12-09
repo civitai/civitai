@@ -3617,11 +3617,45 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     ['red', 'red'],
     ['green', 'com'],
     [undefined, 'com'],
-  ] as const)('🔴 a token minted on domain %s writes as origin %s', async (domain, origin) => {
-    const { C } = importApps();
-    const claims = { ...hubClaims(C, VIEWER_IDS.v1), ...(domain ? { domain } : {}) };
-    const access = await resolveStorageAccess(claims, { consentUnavailable: false });
-    expect(access.ctx.writerOrigin).toBe(origin);
+  ] as const)(
+    '🔴 a signed token minted on domain %s writes as origin %s',
+    async (domain, origin) => {
+      const { C } = importApps();
+      const claims = {
+        ...hubClaims(C, VIEWER_IDS.v1),
+        jti: '0123456789abcdef0123456789abcdef',
+        ...(domain ? { domain } : {}),
+      };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('app');
+      expect(access.ctx.writerOrigin).toBe(origin);
+    }
+  );
+
+  it.each(['red', 'green', undefined] as const)(
+    '🔴 a hub token whatever its domain (%s) writes as origin red',
+    async (domain) => {
+      const { C } = importApps();
+      const claims = { ...hubClaims(C, VIEWER_IDS.v1), ...(domain ? { domain } : {}) };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('hub');
+      expect(access.ctx.writerOrigin).toBe('red');
+    }
+  );
+
+  it('🔴 a hub token whose request named the green site imports as origin red', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    const own = await resolveStorageAccess(
+      { ...hubClaims(C, VIEWER_IDS.v1), domain: 'green' },
+      { consentUnavailable: false }
+    );
+    const access = await resolveImportAccess(own, {
+      from: S.blockId,
+      collection: 'notes',
+      op: 'author',
+    });
+    expect(access.ctx).toMatchObject({ appId: S.id, writerOrigin: 'red' });
   });
 
   it("🔴 a write through an import keeps the importing token's origin", async () => {

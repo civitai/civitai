@@ -138,8 +138,12 @@ async function assertRunEnabled(uid: number): Promise<void> {
   }
 }
 
-const writerOriginOf = (claims: Pick<BlockTokenClaims, 'domain'>): 'com' | 'red' =>
-  claims.domain === 'red' ? 'red' : 'com';
+/**
+ * `domain` is bound at mint only on a signed block token. A hub bearer's is read from each
+ * request, so its writes stamp `'red'`, the value a client may always choose.
+ */
+const writerOriginOf = (claims: Pick<BlockTokenClaims, 'domain' | 'jti'>): 'com' | 'red' =>
+  isHubTokenClaims(claims) || claims.domain === 'red' ? 'red' : 'com';
 
 export async function resolveStorageAccess(
   claims: BlockTokenClaims,

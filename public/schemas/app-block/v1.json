@@ -493,7 +493,7 @@
                 "stampOrigin": {
                   "type": "string",
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
-                  "description": "A top-level document field the host sets on every write: \"red\" when the writer is on civitai.red or the client sent \"red\", else \"com\". The client can only narrow it to \"red\". Documents in the collection must be objects."
+                  "description": "A top-level document field the host sets on every write: \"red\" when the writer's token was issued on civitai.red, when the token does not carry its site (an OAuth bearer), or when the client sent \"red\"; else \"com\". The client can only narrow it to \"red\". Documents in the collection must be objects."
                 },
                 "ttlSeconds": {
                   "type": "integer",

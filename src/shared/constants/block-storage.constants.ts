@@ -697,8 +697,8 @@ export type DeclaredStorageCollection = {
   showAuthor: boolean;
   /**
    * A top-level document field the host sets on every write: `'red'` when the writer's token was
-   * minted on civitai.red or the client sent `'red'`, else `'com'`, so a client can move it to
-   * `'red'` but never off it.
+   * minted on civitai.red, when the token does not carry its site (a hub OAuth bearer), or when
+   * the client sent `'red'`; else `'com'`. A client can move it to `'red'` but never off it.
    */
   stampOrigin?: string;
   ttlSeconds?: number;
