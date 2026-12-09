@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { fail } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { setReportStatus, updateReportNotes } from './reports.service';
@@ -34,7 +35,7 @@ export const reportStatusActions = ({ rulingsOnly = false } = {}) => ({
       id,
       status,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
       liftScanHide: true,
     });
     if (!result.ok && 'held' in result) return fail(409, { error: result.error });
