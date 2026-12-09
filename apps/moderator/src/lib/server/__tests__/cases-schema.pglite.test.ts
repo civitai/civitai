@@ -403,6 +403,7 @@ describe('cases/schema.sql', () => {
     it('show a target item by the same rule as shownEntity', async () => {
       const caseId = await seedCase();
       // 'İmage': a locale-aware lower() folds it onto 'image'; toLowerCase() and COLLATE "C" don't.
+      // PGlite runs in the C locale, so this row alone can't catch a lost COLLATE "C": checked below.
       const types = ['Model', 'image', 'POST', 'Article', 'Civitai', 'İmage', '', null];
       for (const [i, type] of types.entries())
         await db.query(
@@ -422,6 +423,10 @@ describe('cases/schema.sql', () => {
           return [entityType, entityId];
         })
       );
+      const { rows: def } = await db.query<{ d: string }>(
+        `SELECT pg_get_viewdef('case_target_feed_v'::regclass) AS d`
+      );
+      expect(def[0].d.match(/COLLATE "C"/g)).toHaveLength(2);
     });
 
     it('the mask read-back counts no unmasked row, with imported cases present', async () => {
@@ -482,9 +487,12 @@ describe('cases/schema.sql', () => {
         `CREATE ROLE feedreaders; GRANT SELECT ON case_feed_v TO feedreaders;
          GRANT feedreaders TO internal_tools_ro WITH INHERIT FALSE`,
       ],
-    ])('the views read-back reports a read grant on either view made %s', async (_, grant) => {
+    ])('a read grant on either view made %s is reported by every check', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
       await db.exec(grant);
       expect(await viewsReadBack()).toEqual([true, 0]);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
     });
 
     it('stop a re-run, naming the view, when another role owns one', async () => {

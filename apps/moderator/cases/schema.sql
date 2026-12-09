@@ -33,7 +33,6 @@
 --             (t IN ('case_feed_v', 'case_target_feed_v', 'case_legal_dmca_notice_v') AND to_regclass(t) IS NULL) OR (
 --             CASE WHEN t IN ('process_definition', 'process_definition_version')
 --               THEN COALESCE(has_table_privilege(r.oid, to_regclass(t), 'SELECT'), false)
---               WHEN t IN ('case_feed_v', 'case_target_feed_v') THEN true
 --               ELSE COALESCE(NOT has_any_column_privilege(r.oid, to_regclass(t), 'SELECT'), false)
 --                 AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER')
 --                   AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT'))
@@ -52,7 +51,7 @@
 --   WHERE n.nspname = 'public' AND c.relname IN ('process_definition', 'process_definition_version',
 --     'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_import_batch');
 -- Before the apply it prints 0 | 0 | 0 | f | 0. `ro_ok` is t only when the read-only role can read the
--- two definition tables, can't read any of the other six or the Legal view, and can't write any of the
+-- two definition tables, can't read any of the other six or any view, and can't write any of the
 -- eight or any view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
 -- f after a re-run means a grant this file can't revoke (a role membership, PUBLIC from another owner,
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
@@ -67,9 +66,9 @@
 --   FROM pg_roles r, unnest(ARRAY['case_feed_v', 'case_target_feed_v']) v
 --   WHERE r.rolname = 'internal_tools_ro';
 -- `readable` is t if the read-only role can read either view, directly or through a role it can SET ROLE
--- to (a direct grant a re-run removes; a membership it can't, so ask an infra owner); that it can't
--- write them is part of `ro_ok` above. `owned` below 2
--- means another login created a view; a re-run then stops, naming it, before the grants.
+-- to (a direct grant a re-run removes; a membership it can't, so ask an infra owner); `ro_ok` above is
+-- then f too. `owned` below 2 means another login created a view; a re-run then stops, naming it,
+-- before the grants.
 --
 -- Read back the mask, as the application role (one row). Expected: 0 | 0 | the number of imported cases
 --   SELECT (SELECT count(*) FROM case_feed_v

@@ -4,7 +4,7 @@ import { CASE_CLOSED_TABLES } from './cases-tables';
 /** The read-only login agents use on the moderator database. */
 export const CASES_RO_ROLE = 'internal_tools_ro';
 const DEFINITION_TABLES = ['process_definition', 'process_definition_version'] as const;
-/** Granted to no role, but only write grants are checked here; one not created yet is not a failure. */
+/** Granted to no role: closed like the case tables, but one not created yet is not a failure. */
 const FEED_VIEWS = ['case_feed_v', 'case_target_feed_v'] as const;
 /** Closed to the role like the case tables, but one not created yet is not a failure. */
 const LEGAL_VIEWS = ['case_legal_dmca_notice_v'] as const;
@@ -18,7 +18,7 @@ export type PiiLockdown = 'ok' | 'open' | 'no-role';
  * in `cases/schema.sql`, run by the app, because a grant made after the apply (`GRANT SELECT ON ALL
  * TABLES`, a role membership) reopens them and nothing else would notice.
  *
- * `open`: it can read a closed table or the Legal view, or write any case table or view (both feed views
+ * `open`: it can read a closed table or any case view, or write any case table or view (both feed views
  * are auto-updatable, so a write on one is a write on a closed table), directly, through PUBLIC, or
  * through a role it can SET ROLE to; or it can't read the definitions it is meant to. A view that
  * doesn't exist yet passes, so a deploy that lands before the schema re-run doesn't block case data.
@@ -34,7 +34,6 @@ export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown>
       (t = ANY(${[...FEED_VIEWS, ...LEGAL_VIEWS]}::text[]) AND to_regclass(t) IS NULL) OR (
       CASE WHEN t = ANY(${[...DEFINITION_TABLES]}::text[])
         THEN COALESCE(has_table_privilege(r.oid, to_regclass(t), 'SELECT'), false)
-        WHEN t = ANY(${[...FEED_VIEWS]}::text[]) THEN true
         ELSE COALESCE(NOT has_any_column_privilege(r.oid, to_regclass(t), 'SELECT'), false)
           AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid <> r.oid AND pg_has_role(r.oid, g.oid, 'MEMBER')
             AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT'))
