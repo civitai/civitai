@@ -356,6 +356,16 @@ describe('refreshTreeFarmBoards gates', () => {
     expect((await getTreeFarmGoal()).pace).toEqual({ trees: 30, hours: 3, asOf: now });
   });
 
+  it('reads a goal record written before the pace existed as no pace', async () => {
+    await redisMock.redis.set(
+      boardKeys().goal,
+      JSON.stringify({ treesShipped: 50, updatedAt: AFTER_START.toISOString() })
+    );
+    const goal = await getTreeFarmGoal();
+    expect(goal.treesShipped).toBe(50);
+    expect(goal.pace).toBeNull();
+  });
+
   it('measures the pace over only the time since the start, in the first hours', async () => {
     // All 50 shipped in the first 90 minutes: 50 over 1.5 h, not over a 3 h window.
     const now = new Date(START.getTime() + 90 * 60 * 1000);

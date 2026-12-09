@@ -210,6 +210,13 @@ describe('goalEta', () => {
     expect(goalEta(25, undefined)).toBeNull();
     expect(goalEta(25, { ...pace, trees: 0 })).toBeNull();
   });
+
+  it('has no ETA at or after the end, when trees stop shipping', () => {
+    const pace = { trees: 30, hours: 3, asOf };
+    // 2.5 h after asOf is 21:30.
+    expect(goalEta(25, pace, new Date('2026-12-09T21:30:00Z'))).toBeNull();
+    expect(goalEta(25, pace, new Date('2026-12-09T21:31:00Z'))?.hours).toBe(2.5);
+  });
 });
 
 describe('formatEtaDuration', () => {

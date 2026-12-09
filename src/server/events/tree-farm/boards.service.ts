@@ -199,14 +199,12 @@ export const treesShippedSql = (preview: boolean) => Prisma.sql`
   WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
 `;
 
-/** The goal's ETA reads the pace over this many trailing hours. */
 export const GOAL_ETA_PACE_HOURS = 3;
-const HOUR_MS = 60 * 60 * 1000;
 
-export const recentShipsSql = (preview: boolean, since: Date) => Prisma.sql`
-  SELECT count(*)::int AS recent FROM "EventTree" t
+const treesShippedPaceSql = (windowStart: Date, preview = false) => Prisma.sql`
+  SELECT count(*)::int AS shipped, count(*) FILTER (WHERE t."shippedAt" >= ${windowStart})::int AS recent
+  FROM "EventTree" t
   WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(preview)}
-    AND t."shippedAt" >= ${since}
 `;
 
 /**
@@ -282,17 +280,18 @@ async function readCounts(preview: boolean, now: Date) {
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
-      const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql(preview));
       // Outside the preview only ships since the start count, so the window is no longer than that.
       const hours = preview
         ? GOAL_ETA_PACE_HOURS
-        : Math.min(GOAL_ETA_PACE_HOURS, (now.getTime() - START.getTime()) / HOUR_MS);
-      const since = new Date(now.getTime() - hours * HOUR_MS);
-      const [recent] = await tx.$queryRaw<{ recent: number }[]>(recentShipsSql(preview, since));
+        : Math.min(GOAL_ETA_PACE_HOURS, hoursSinceTreeFarmStart(now));
+      const since = new Date(now.getTime() - hours * 60 * 60_000);
+      const [count] = await tx.$queryRaw<{ shipped: number; recent: number }[]>(
+        treesShippedPaceSql(since, preview)
+      );
       const keptOff = await keptOffOrnamentIds(tx);
       const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(keptOff, preview));
-      const pace = { trees: recent?.recent ?? 0, hours };
-      return { treesShipped: goal?.shipped ?? 0, pace, rows };
+      const pace = { trees: count?.recent ?? 0, hours };
+      return { treesShipped: count?.shipped ?? 0, pace, rows };
     },
     { timeout: 60_000 }
   );
@@ -353,11 +352,6 @@ async function writeBoards(
   await redis.set(keys.goal, JSON.stringify(record), { EX: BOARD_TTL_S });
 }
 
-/**
- * The goal record the job writes beside the boards, or null. `stale` once the start has passed on
- * a run the preview wrote: until the job's first run after the start, every board still holds
- * tester play, so the boards, roster, ranks and goal read as not yet written.
- */
 type GoalPace = { trees: number; hours: number };
 
 type GoalRecord = {
@@ -368,6 +362,11 @@ type GoalRecord = {
   preview?: boolean;
 };
 
+/**
+ * The goal record the job writes beside the boards, or null. `stale` once the start has passed on
+ * a run the preview wrote: until the job's first run after the start, every board still holds
+ * tester play, so the boards, roster, ranks and goal read as not yet written.
+ */
 async function readGoalRecord(now = new Date()) {
   const raw = await redis.get(boardKeys().goal);
   if (!raw) return null;
@@ -645,12 +644,6 @@ async function paceNextTarget(snapshot: Rung[], openedIds: number[], now: Date) 
   }
   return false;
 }
-
-const treesShippedPaceSql = (windowStart: Date) => Prisma.sql`
-  SELECT count(*)::int AS shipped, count(*) FILTER (WHERE t."shippedAt" >= ${windowStart})::int AS recent
-  FROM "EventTree" t
-  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND ${countedShipSql(false)}
-`;
 
 /**
  * The one write path for a target, with its guards: only the next unopened rung, above the last
@@ -1182,7 +1175,6 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
-    /** Ships over the trailing window, as of the board run that counted them. */
     pace:
       record?.pace && record.pace.hours > 0
         ? { ...record.pace, asOf: new Date(record.updatedAt) }

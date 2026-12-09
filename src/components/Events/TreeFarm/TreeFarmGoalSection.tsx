@@ -6,7 +6,6 @@ import { HEXAGON } from '~/components/CreatorJourney/tier-badge';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useIsClient } from '~/providers/IsClientProvider';
-import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
@@ -93,8 +92,7 @@ export function TreeFarmGoalSection({
 function GoalEta({ remaining, pace }: { remaining: number | null; pace: TreeFarmGoal['pace'] }) {
   const isClient = useIsClient();
   const eta = goalEta(remaining, pace);
-  // Trees stop shipping at the end, so a later ETA promises an unlock that cannot happen.
-  if (!isClient || !eta || eta.at >= TREE_FARM_2026_ENDS_AT) return null;
+  if (!isClient || !eta) return null;
   const when =
     eta.hours >= 48
       ? formatDate(eta.at, 'MMM D')
