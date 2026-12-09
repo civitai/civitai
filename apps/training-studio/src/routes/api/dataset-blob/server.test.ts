@@ -179,6 +179,14 @@ describe('GET /api/dataset-blob', () => {
     expect(getWorkflow).toHaveBeenCalledTimes(1);
   });
 
+  it('serves a sample from an epoch that landed after the cached read of the run', async () => {
+    const before = { ...trainingRun, steps: [{ ...trainingRun.steps[0], output: { epochs: [] } }] };
+    getWorkflow.mockResolvedValueOnce({ data: before });
+    expect(await (await get('air=ds-1.png&workflowId=wf-1', 907)).text()).toBe('bytes');
+    const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
+    expect(await (await get(`air=${air}&workflowId=wf-1`, 907)).text()).toBe('bytes');
+  });
+
   it('reads the run again after a failed read', async () => {
     getWorkflow.mockResolvedValueOnce({ data: undefined, error: { status: 503 } });
     expect(await status(() => get('air=ds-1.png&workflowId=wf-1', 904))).toBe(502);
@@ -186,7 +194,10 @@ describe('GET /api/dataset-blob', () => {
   });
 
   it('reads the run again after an empty answer', async () => {
-    getWorkflow.mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } });
+    // Empty for the cached read and for the miss's fresh read.
+    getWorkflow
+      .mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } })
+      .mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } });
     expect(await status(() => get('air=ds-1.png&workflowId=wf-1', 905))).toBe(404);
     expect(await (await get('air=ds-1.png&workflowId=wf-1', 905)).text()).toBe('bytes');
   });

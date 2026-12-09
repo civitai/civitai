@@ -3,7 +3,7 @@
   import { IconMusic } from '@tabler/icons-svelte';
   import { untrack } from 'svelte';
   import { sameBlob } from '$lib/stable-src';
-  import { useSampleRefresh } from '$lib/run-media.svelte';
+  import { useSignedUrls } from '$lib/run-media.svelte';
 
   let {
     url,
@@ -45,21 +45,30 @@
       }
     });
   });
-  const refresh = useSampleRefresh();
+  const signed = useSignedUrls();
+  let retrying = false;
   async function retry() {
+    // A <video>/<audio> can fire error more than once for one load; one retry at a time.
+    if (retrying) return;
     if (retries >= MAX_RETRIES) {
       failed = true;
       return;
     }
     retries += 1;
+    retrying = true;
     const held = src;
-    if (url === base) await refresh?.();
-    // The re-read may have swapped the blob, which the $effect.pre above has already handled.
+    try {
+      if ((signed?.fresh(url) ?? url) === base) await signed?.refresh();
+    } finally {
+      retrying = false;
+    }
+    // The run may have moved on to another blob meanwhile, which the $effect.pre above has handled.
     if (src !== held || !url) return;
+    const next = signed?.fresh(url) ?? url;
     // Same URL after the re-read: an extra param makes the browser request it anew. The signature
     // covers only the path (see namedDownloadUrl).
-    src = url !== base ? url : `${url}${url.includes('?') ? '&' : '?'}retry=${retries}`;
-    base = url;
+    src = next !== base ? next : `${next}${next.includes('?') ? '&' : '?'}retry=${retries}`;
+    base = next;
   }
 
   const tileClass = 'aspect-square w-full rounded object-cover ring-1 ring-inset ring-dark-4/60';

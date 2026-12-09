@@ -55,7 +55,7 @@
   import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
   import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
-  import { fetchRunBlob, provideSampleRefresh, samplesZip } from '$lib/run-media.svelte';
+  import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -68,7 +68,13 @@
     type TrainingDetailEpoch,
   } from '$lib/data/trainingRows';
   import { mediaCount } from '$lib/data/trainingModels';
-  import { directDatasetUrl, handoffReuse, isPairDataset, toReuseItems } from '$lib/reuse';
+  import {
+    directDatasetUrl,
+    fetchRunBlob,
+    handoffReuse,
+    isPairDataset,
+    toReuseItems,
+  } from '$lib/reuse';
   import { extOfAir } from '$lib/media';
   import { buildDatasetZip, runZipTrigger, saveBlob } from '$lib/dataset-zip';
   import { plural } from './trainingFlow';
@@ -90,10 +96,7 @@
     onRefresh: () => void | Promise<void>;
   } = $props();
   const d = $derived(detail);
-  provideSampleRefresh(
-    () => onRefresh(),
-    () => d.epochs.flatMap((e) => [...e.samples, e.modelUrl])
-  );
+  const signed = provideSignedUrls(() => d);
 
   // Overall, monotonic training progress. The orchestrator's estimatedProgressRate is PER-EPOCH — it runs
   // 0→1 for the current epoch's job and restarts each epoch — so folding it into the count of finished
@@ -354,7 +357,6 @@
   // blob the archive could include.
   const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
   const samples = samplesZip(() => d);
-  const hasSamples = $derived(d.epochs.some((e) => e.samples.some((s) => s !== null)));
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -388,7 +390,10 @@
   const maxEpoch = $derived(Math.max(0, ...d.epochs.map((e) => e.number)));
   const weightsHref = (e: TrainingDetailEpoch) =>
     e.modelUrl
-      ? namedDownloadUrl(e.modelUrl, epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey))
+      ? namedDownloadUrl(
+          signed.fresh(e.modelUrl),
+          epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey)
+        )
       : undefined;
 
   function downloadSettings() {
@@ -811,7 +816,7 @@
             : `All ${archivableEpochs} checkpoint${archivableEpochs === 1 ? '' : 's'} (.zip)`}
         </Button>
       {/if}
-      {#if hasSamples}
+      {#if samples.available}
         <Button size="sm" variant="ghost" disabled={samples.zipping}
           onclick={() => samples.run()}
           title="Every checkpoint's sample images, each with its prompt as a .txt">

@@ -56,9 +56,9 @@ describe('elementBackend paid helpers go through the Studio server', () => {
     },
     {
       name: 'epochArchive',
-      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'samples'),
+      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'weights'),
       reply: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
-      path: '/api/epoch-archive?id=wf+1&kind=samples',
+      path: '/api/epoch-archive?id=wf+1&kind=weights',
       body: {},
       result: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
     },

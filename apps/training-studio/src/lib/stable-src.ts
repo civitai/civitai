@@ -1,14 +1,17 @@
-/** Whether two URLs name the same blob. Sample URLs are presigned, and the orchestrator re-mints the
- *  signature query on every read of the run — so only origin + path identify the file. */
-export function sameBlob(a: string, b: string): boolean {
-  if (a === b) return true;
+/** A presigned URL's blob identity: origin + path. The orchestrator re-mints the signature query on
+ *  every read of the run, so the query never identifies the file. Unparseable input is its own key. */
+export function signedPath(url: string): string {
   try {
-    const x = new URL(a);
-    const y = new URL(b);
-    return x.origin === y.origin && x.pathname === y.pathname;
+    const u = new URL(url);
+    return u.origin + u.pathname;
   } catch {
-    return false;
+    return url;
   }
+}
+
+/** Whether two URLs name the same blob (see signedPath). */
+export function sameBlob(a: string, b: string): boolean {
+  return a === b || signedPath(a) === signedPath(b);
 }
 
 /** Re-read this long before a signature expires, so nothing on the page is ever handed an expired URL. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resignDelayMs } from './stable-src';
+import { resignDelayMs, sameBlob } from './stable-src';
 
 const at = (iso: string) => new Date(iso).getTime();
 const signed = (exp: string) =>
@@ -24,5 +24,17 @@ describe('resignDelayMs', () => {
 
   it('ignores URLs with no readable expiry', () => {
     expect(resignDelayMs(['https://x/a.png', 'not a url', signed('garbage')], now)).toBeNull();
+  });
+});
+
+describe('sameBlob', () => {
+  it('matches a re-signed or retried URL to the blob it was first read as', () => {
+    const a = 'https://orch.example/v2/consumer/blobs/K.png?sig=1&exp=2026-12-09T12:00:00Z';
+    expect(
+      sameBlob(a, 'https://orch.example/v2/consumer/blobs/K.png?sig=2&exp=2026-12-10T12:00:00Z')
+    ).toBe(true);
+    expect(sameBlob(a, `${a}&retry=1`)).toBe(true);
+    expect(sameBlob(a, 'https://orch.example/v2/consumer/blobs/L.png?sig=1')).toBe(false);
+    expect(sameBlob('not a url', 'not a url?x=1')).toBe(false);
   });
 });

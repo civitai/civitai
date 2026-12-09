@@ -97,24 +97,15 @@ const bigRun = (epochCount: number, samplesPerEpoch: number) =>
   });
 
 describe('epochArchiveParts', () => {
-  it('puts weights and samples in separate archives, ascending by epoch, skipping unavailable blobs', () => {
+  it('archives the weights ascending by epoch, skipping unavailable blobs', () => {
     const stem = runFileStem('My Char!', workflowToDetail(workflow())!.base);
     expect(stem).not.toBe('my-char');
-    expect(epochArchiveParts(workflow(), 'weights')).toEqual([
+    expect(epochArchiveParts(workflow())).toEqual([
       {
         archiveName: `${stem}-checkpoints.zip`,
         entries: [
           { blobId: 'M1.safetensors', fileName: `${stem}-epoch-01.safetensors` },
           { blobId: 'M2.safetensors', fileName: `${stem}-epoch-02.safetensors` },
-        ],
-      },
-    ]);
-    expect(epochArchiveParts(workflow(), 'samples')).toEqual([
-      {
-        archiveName: `${stem}-samples.zip`,
-        entries: [
-          { blobId: 'S1a.png', fileName: `${stem}-epoch-01-sample-1.png` },
-          { blobId: 'S2a.png', fileName: `${stem}-epoch-02-sample-1.png` },
         ],
       },
     ]);
@@ -125,7 +116,7 @@ describe('epochArchiveParts', () => {
     const epochs = (w.steps![0] as unknown as { output: { epochs: { model: { id: string } }[] } })
       .output.epochs;
     epochs[1]!.model.id = epochs[0]!.model.id;
-    const ids = epochArchiveParts(w, 'weights').flatMap((p) => p.entries.map((e) => e.blobId));
+    const ids = epochArchiveParts(w).flatMap((p) => p.entries.map((e) => e.blobId));
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -158,31 +149,19 @@ describe('epochArchiveParts', () => {
   ])(
     'keeps every archive of %s under the URL budget without dropping an entry',
     (_, epochs, samples) => {
-      const w = bigRun(epochs, samples);
-      for (const [kind, expected] of [
-        ['weights', epochs],
-        ['samples', epochs * samples],
-      ] as const) {
-        const parts = epochArchiveParts(w, kind);
-        for (const part of parts) {
-          expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
-          expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
-        }
-        const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
-        expect(all).toHaveLength(expected);
-        expect(new Set(all).size).toBe(expected);
+      const parts = epochArchiveParts(bigRun(epochs, samples));
+      for (const part of parts) {
+        expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
+        expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
       }
+      const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
+      expect(all).toHaveLength(epochs);
+      expect(new Set(all).size).toBe(epochs);
     }
   );
 
-  it('keeps the reported run weights in one archive and numbers split sample parts', () => {
-    const w = bigRun(10, 6);
-    expect(epochArchiveParts(w, 'weights')).toHaveLength(1);
-    const parts = epochArchiveParts(w, 'samples');
-    expect(parts.length).toBeGreaterThan(1);
-    parts.forEach((p, i) =>
-      expect(p.archiveName.endsWith(`-samples-${i + 1}-of-${parts.length}.zip`)).toBe(true)
-    );
+  it('keeps the reported run weights in one archive', () => {
+    expect(epochArchiveParts(bigRun(10, 6))).toHaveLength(1);
   });
 
   it('has nothing for a legacy run whose epochs carry only signed URLs', () => {
@@ -195,8 +174,7 @@ describe('epochArchiveParts', () => {
         },
       ],
     });
-    expect(epochArchiveParts(legacy, 'weights')).toEqual([]);
-    expect(epochArchiveParts(legacy, 'samples')).toEqual([]);
+    expect(epochArchiveParts(legacy)).toEqual([]);
   });
 });
 

@@ -22,15 +22,19 @@ export const GET: RequestHandler = async ({ locals, request, url, fetch }) => {
   const token = await requireToken(locals, 'Dataset is unavailable right now.');
   if (!env.ORCHESTRATOR_ENDPOINT) error(502, 'Orchestrator not configured.');
 
+  const blobId = blobIdFromAir(air);
+  const asker = askerOf({ locals, request });
   let keys: Set<string>;
   try {
-    keys = await runDatasetKeys(token, askerOf({ locals, request }), workflowId);
+    keys = await runDatasetKeys(token, asker, workflowId);
+    // A sample from an epoch that landed after the cached read: read the run once more.
+    if (!keys.has(blobId)) keys = await runDatasetKeys(token, asker, workflowId, { fresh: true });
   } catch (err) {
     if (err instanceof RunWithheldError) error(403, err.message);
     console.warn('[training-studio] dataset blob run read failed', err);
     error(502, 'Dataset image unavailable.');
   }
-  if (!keys.has(blobIdFromAir(air))) error(404, 'Dataset image not found.');
+  if (!keys.has(blobId)) error(404, 'Dataset image not found.');
 
   const target = consumerBlobUrl(env.ORCHESTRATOR_ENDPOINT, air, workflowId);
 

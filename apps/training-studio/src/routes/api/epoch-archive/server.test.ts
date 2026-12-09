@@ -23,7 +23,7 @@ const archive = (kind: string) =>
   } as unknown as Parameters<typeof POST>[0]);
 
 describe('POST /api/epoch-archive', () => {
-  it.each(['weights', 'samples'])('refuses a withheld run its %s', async (kind) => {
+  it.each(['weights'])('refuses a withheld run its %s', async (kind) => {
     createEpochArchive.mockClear();
     assertNotWithheld.mockRejectedValueOnce(new RunWithheldError());
     await expect(archive(kind)).rejects.toMatchObject({ status: 403 });
