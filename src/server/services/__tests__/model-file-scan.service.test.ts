@@ -1362,25 +1362,13 @@ describe('model-file-scan.service', () => {
       };
 
       it.each([
-        ['encrypted', { status: 'encrypted', exitCode: 1 }, ScanResultCode.Error],
-        ['limitsExceeded', { status: 'limitsExceeded', exitCode: 2 }, ScanResultCode.Error],
-        ['limitsExceeded, exit 0', { status: 'limitsExceeded', exitCode: 0 }, ScanResultCode.Error],
+        // undefined: nothing written, the stored verdict stands.
+        ['encrypted', { status: 'encrypted', exitCode: 1 }, undefined],
+        ['limitsExceeded', { status: 'limitsExceeded', exitCode: 2 }, undefined],
         ['clean', { status: 'clean', exitCode: 0 }, ScanResultCode.Success],
         ['infected', { status: 'infected', infected: true, exitCode: 1 }, ScanResultCode.Danger],
       ])('status %s is stored as %s', async (_, output, expected) => {
         expect(await virusVerdict(output)).toBe(expected);
-      });
-
-      it('stores a model file the scan stopped at a limit as an Error too', async () => {
-        mockDbWrite.modelFile.findUnique.mockResolvedValue({
-          id: 1,
-          type: 'Model',
-          modelVersionId: 100,
-          modelVersion: { modelId: 200 },
-        });
-        expect(await virusVerdict({ status: 'limitsExceeded', exitCode: 0 })).toBe(
-          ScanResultCode.Error
-        );
       });
 
       it.each([
@@ -1388,7 +1376,7 @@ describe('model-file-scan.service', () => {
           'an encrypted alert',
           0,
           '/m/a.zip: OK\nzip-precheck: Heuristics.Encrypted.ZipPreCheck FOUND\n',
-          ScanResultCode.Error,
+          undefined,
         ],
         [
           'an encrypted alert with exit 1',
@@ -1406,19 +1394,19 @@ describe('model-file-scan.service', () => {
           'a size limit',
           2,
           '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n/m/a.zip: Virus(es) detected ERROR\n',
-          ScanResultCode.Error,
+          undefined,
         ],
         [
           'a pre-check limit after an OK',
           0,
           '/m/a.zip: OK\nzip-precheck: Heuristics.Limits.Exceeded.ZipPreCheck.PrependedData FOUND\n',
-          ScanResultCode.Error,
+          undefined,
         ],
         [
           'an encrypted alert in CRLF output',
           0,
           '/m/a.zip: OK\r\nzip-precheck: Heuristics.Encrypted.ZipPreCheck FOUND\r\n',
-          ScanResultCode.Error,
+          undefined,
         ],
         [
           'a real signature beside an encrypted alert',
@@ -1439,6 +1427,126 @@ describe('model-file-scan.service', () => {
           expect(await virusVerdict({ status: null, exitCode, output })).toBe(expected);
         }
       );
+    });
+
+    describe('an unverified virus scan of a model file', () => {
+      const scanned = (
+        clam: Record<string, unknown>,
+        pickle = true,
+        stored: ScanResultCode = ScanResultCode.Success
+      ) => {
+        mockDbWrite.modelFile.findUnique.mockResolvedValue({
+          id: 1,
+          name: 'a.safetensors',
+          type: 'Model',
+          pickleScanResult: ScanResultCode.Success,
+          virusScanResult: stored,
+          modelVersionId: 100,
+          modelVersion: { modelId: 200, baseModel: 'SDXL 1.0', model: { type: 'LORA' } },
+        });
+        // The row as written: what the update set, else what the file already held.
+        type Written = { pickleScanResult?: ScanResultCode; virusScanResult?: ScanResultCode };
+        mockDbWrite.modelFile.update.mockImplementation((async ({ data }: { data: Written }) => ({
+          pickleScanResult: data.pickleScanResult ?? ScanResultCode.Success,
+          virusScanResult: data.virusScanResult ?? stored,
+        })) as never);
+        mockDbWrite.modelVersion.findUnique.mockResolvedValue({
+          status: 'Published',
+          meta: {},
+          modelId: 200,
+        });
+        mockDbWrite.modelVersion.count.mockResolvedValue(1);
+        mockGetWorkflow.mockResolvedValue({
+          data: {
+            metadata: { fileId: 1 },
+            steps: [
+              { $type: 'modelClamScan', output: clam },
+              ...(pickle
+                ? [{ $type: 'modelPickleScan', output: { status: 'skippedSafetensors' } }]
+                : []),
+            ],
+          },
+        });
+        return processModelFileScanResult(
+          makeReq({ workflowId: 'wf-1', type: 'workflow', status: 'succeeded' })
+        );
+      };
+      const written = () => mockDbWrite.modelFile.update.mock.calls[0][0].data;
+
+      it.each([
+        ['status limitsExceeded', { status: 'limitsExceeded', exitCode: 0 }],
+        ['status limitsExceeded, exit 2', { status: 'limitsExceeded', exitCode: 2 }],
+        ['status encrypted', { status: 'encrypted', exitCode: 1 }],
+        [
+          'a legacy limit alert',
+          {
+            status: null,
+            exitCode: 0,
+            output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n',
+          },
+        ],
+        [
+          'a legacy encrypted alert',
+          { status: null, exitCode: 2, output: '/m/a.zip: Heuristics.Encrypted.Zip FOUND\n' },
+        ],
+      ])('keeps the stored verdict and coverage for %s', async (_, clam) => {
+        await scanned(clam);
+
+        expect(written()).not.toHaveProperty('virusScanResult');
+        expect(written()).not.toHaveProperty('virusScanMessage');
+        expect(written().pickleScanResult).toBe(ScanResultCode.Success);
+        expect(mockBustOrchestratorScannedFileCache).not.toHaveBeenCalled();
+        expect(mockUnpublishModelById).not.toHaveBeenCalled();
+        expect(mockUnpublishModelVersionById).not.toHaveBeenCalled();
+      });
+
+      it('does not mark the file scanned on the virus result alone', async () => {
+        await scanned({ status: 'limitsExceeded', exitCode: 0 }, false);
+
+        expect(written()).not.toHaveProperty('virusScanResult');
+        expect(written()).not.toHaveProperty('scannedAt');
+      });
+
+      it('leaves a file with no verdict yet unscanned, so it stays out of coverage', async () => {
+        await scanned({ status: 'limitsExceeded', exitCode: 0 }, true, ScanResultCode.Pending);
+
+        expect(written()).not.toHaveProperty('virusScanResult');
+        expect(written()).not.toHaveProperty('scannedAt');
+        expect(written().pickleScanResult).toBe(ScanResultCode.Success);
+      });
+
+      it('marks a file with a verdict scanned by its pickle result', async () => {
+        await scanned({ status: 'limitsExceeded', exitCode: 0 });
+
+        expect(written().scannedAt).toBeInstanceOf(Date);
+      });
+
+      it.each([
+        ['infected', { status: 'limitsExceeded', infected: true, exitCode: 1 }],
+        [
+          'a status limitsExceeded names a real signature',
+          {
+            status: 'limitsExceeded',
+            infected: false,
+            exitCode: 0,
+            output:
+              '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
+          },
+        ],
+        [
+          'a real signature beside a limit alert',
+          {
+            status: null,
+            exitCode: 2,
+            output:
+              '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
+          },
+        ],
+      ])('is still Danger when %s', async (_, clam) => {
+        await scanned(clam);
+
+        expect(written().virusScanResult).toBe(ScanResultCode.Danger);
+      });
     });
 
     describe('a Training Data zip scanned as a blob', () => {
@@ -1760,9 +1868,41 @@ describe('model-file-scan.service', () => {
       it.each([
         ['encrypted', '/m/a.zip: Heuristics.Encrypted.Zip FOUND\n'],
         ['limitsExceeded', '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n'],
-      ])('stores the %s verdict as an Error with its output', async (status, output) => {
+      ])('stores the %s verdict as Pending with its output', async (status, output) => {
         scanned({ status, output, scannedFileCount: 1 });
-        expect(await verdict()).toEqual({ result: ScanResultCode.Error, message: output });
+        expect(await verdict()).toEqual({ result: ScanResultCode.Pending, message: output });
+      });
+
+      it('stores a legacy limit alert as Pending', async () => {
+        const output = '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n';
+        scanned({ status: null, exitCode: 0, output, scannedFileCount: 1 });
+        expect((await verdict()).result).toBe(ScanResultCode.Pending);
+      });
+
+      it('stores Danger when an unverified status names a real signature', async () => {
+        const output =
+          '/m/a.zip: Heuristics.Encrypted.Zip FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n';
+        scanned({ status: 'encrypted', output, scannedFileCount: 1 });
+        expect((await verdict()).result).toBe(ScanResultCode.Danger);
+      });
+
+      it('keeps a Danger verdict over a later unverified one', async () => {
+        mockDbWrite.modelFile.findUnique.mockResolvedValue({
+          id: 1,
+          type: 'Training Data',
+          url: ZIP,
+          virusScanResult: ScanResultCode.Danger,
+          modelVersionId: 100,
+          modelVersion: { modelId: 200 },
+        });
+        scanned({
+          status: 'limitsExceeded',
+          output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n',
+        });
+
+        await deliver();
+
+        expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
       });
 
       it.each([
