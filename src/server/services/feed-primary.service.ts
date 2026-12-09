@@ -230,12 +230,12 @@ export function feedHydrateQuery<
   return { ...rest, ids, limit: ids.length, period: 'AllTime', throwOnStatementTimeout: true };
 }
 
-/** What a refused Hot request was scoped to: a counter label, so keep it a fixed set (`types` is enum-validated by the callers). */
+/** What a refused Hot request was scoped to: a counter label, so keep it a fixed set. */
 function hotRequestShape(input: CapturableSearchInput) {
   if (input.hubId) return 'hub';
   if (input.followed) return 'followed';
   if (input.newCreators) return 'newCreators';
-  if (input.ids?.length) return 'ids';
+  if (Array.isArray(input.ids) && input.ids.length) return 'ids';
   if (input.postId || input.postIds?.length) return 'post';
   if (input.modelVersionId || input.modelId) return 'version';
   if (input.userId) return 'creator';
