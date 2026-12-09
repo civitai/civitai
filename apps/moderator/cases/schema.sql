@@ -9,10 +9,11 @@
 --
 --   psql "$MODERATOR_DATABASE_URL" -f apps/moderator/cases/schema.sql
 --
--- Access: the definition tables hold no personal data. The other five do, or point at people who are
+-- Access: the definition tables hold no personal data. Five others do, or point at people who are
 -- party to a claim: names, emails, phone numbers, postal addresses, organisations, the accounts a claim
--- names, and the messages sent to them. `internal_tools_ro`, the read-only login agents use, gets SELECT
--- on the two definition tables and nothing on the other five. Two views, `case_feed_v` and
+-- names, and the messages sent to them; `case_import_batch` holds an import's expected counts per notice
+-- id. `internal_tools_ro`, the read-only login agents use, gets SELECT on the two definition tables and
+-- nothing on the other six. Two views, `case_feed_v` and
 -- `case_target_feed_v`, carry only state, dates and the item a target points at, with an imported case's
 -- process key and state masked; they run with their owner's rights. This file grants them to no one: the
 -- read-only role and PUBLIC get nothing on them. Granting them to a role needs a named consumer, Legal's

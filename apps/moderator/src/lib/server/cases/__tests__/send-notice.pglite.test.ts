@@ -152,19 +152,28 @@ describe('importBatch', () => {
   });
 
   it.each([
-    ['an expected key', { expected: { 'Jane-Doe': 1 } }],
-    ['a notice id', {}],
-  ])('refuses %s that is not T1.. or C1.., failing closed, without echoing it', async (_, over) => {
-    const raw = { ...input(), ...over };
-    if (_ === 'a notice id') raw.cases[0].notices[0].noticeId = 'Jane-Doe';
-    let thrown: unknown;
-    await importBatch(raw, { actorId: 1, db }).catch((e) => (thrown = e));
-    const failure = caseActionFailure('import', thrown);
-    expect(failure.status).toBe(400);
-    expect(JSON.stringify(failure.data)).not.toContain('Jane');
-    expect(await db.selectFrom('case_record').selectAll().execute()).toEqual([]);
-    expect(await db.selectFrom('case_import_batch').selectAll().execute()).toEqual([]);
-  });
+    [
+      'an expected key',
+      (raw: ReturnType<typeof input>) => void (raw.expected = { 'Jane-Doe': 1 } as never),
+    ],
+    [
+      'a notice id',
+      (raw: ReturnType<typeof input>) => void (raw.cases[0].notices[0].noticeId = 'Jane-Doe'),
+    ],
+  ])(
+    'refuses %s that is not T1.. or C1.., failing closed, without echoing it',
+    async (_, corrupt) => {
+      const raw = input();
+      corrupt(raw);
+      let thrown: unknown;
+      await importBatch(raw, { actorId: 1, db }).catch((e) => (thrown = e));
+      const failure = caseActionFailure('import', thrown);
+      expect(failure.status).toBe(400);
+      expect(JSON.stringify(failure.data)).not.toContain('Jane');
+      expect(await db.selectFrom('case_record').selectAll().execute()).toEqual([]);
+      expect(await db.selectFrom('case_import_batch').selectAll().execute()).toEqual([]);
+    }
+  );
 
   it('refuses a second import of the same batch and leaves the first as it was', async () => {
     await importBatch(input(), { actorId: 1, db });

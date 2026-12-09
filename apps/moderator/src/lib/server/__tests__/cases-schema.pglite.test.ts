@@ -738,7 +738,7 @@ describe('cases/schema.sql', () => {
     await db.exec(`CREATE ROLE internal_tools_ro`);
     expect(await headerReadBack()).toEqual([0, 0, 0, false, 0]);
     await db.exec(DDL);
-    // PGlite connects as postgres, so the owner column reads 0 here and 7 under internal_tools.
+    // PGlite connects as postgres, so the owner column reads 0 here and 8 under internal_tools.
     expect(await headerReadBack()).toEqual([8, 0, 2, true, 88]);
     expect(await lockdown()).toBe('ok');
   });
