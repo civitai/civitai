@@ -17,8 +17,7 @@ import { EMBED_FORWARDED_PATHS, mainAppAllowsEmbed } from '$lib/server/main-app-
 const DEV_LOGIN = dev && process.env.TRAINING_STUDIO_DEV_LOGIN !== '0';
 const DEV_USER = { id: 0, username: 'dev-preview' } as unknown as SessionUser;
 
-// The server listens only after init settles, so the first signed-in request finds the session store
-// already connected. Capped; skipped at build and under the dev login, which never reads the store.
+// The dev login never reads the session store.
 export const init: ServerInit = async () => {
   if (!building && !DEV_LOGIN) await isRevoked.warm();
 };

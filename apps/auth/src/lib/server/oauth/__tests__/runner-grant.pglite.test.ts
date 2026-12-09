@@ -152,7 +152,7 @@ let pg: PGlite;
 function pgliteDialect(db: PGlite, poolSize?: number): Dialect {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
-      // A Date goes as the hub's pg pool sends it: process-local time with an offset.
+      // A Date goes through pg's default binding: process-local time with an offset.
       const params = compiled.parameters.map((p) => (p instanceof Date ? prepareValue(p) : p));
       const result = await db.query(compiled.sql, params);
       const hook = h.afterAuthorizationRead;
