@@ -155,7 +155,8 @@ An `image` ask's logged answer is handed to the app as: `''` → `null` (a skip)
 `{ url, width, height }`; an id listed in `references` → that reference's `{ url, width, height }`;
 any other id → the replay stops at that ask, unanswered, so the caller can load it and call again.
 A `Reference` is `{ imageId, url, width, height }`, at most 4, and its `url` must be a handle
-`remix-image:<n>`, never an image's address. Each ask's spec is copied once when the app makes the
+`remix-image:<n>`, never an image's address. The host hands the source's `url` as the handle
+`remix-image:0` too; the runner passes it through unchecked. Each ask's spec is copied once when the app makes the
 call, and that copy is both what the app is answered by and what the result carries.
 A choice's first option value is the app's own: unless it is a string of at most 1000 characters or
 a non-negative safe integer, the replay is the app's `invalid_result`.
