@@ -93,6 +93,9 @@ vi.mock('~/server/utils/request-bulkhead', () => ({
   HEAVY_REQUEST_CONCURRENCY: 10,
 }));
 
+const flags = vi.hoisted(() => ({ imageHotSort: false }));
+vi.mock('~/server/services/feature-flags.service', () => ({ getFeatureFlags: () => flags }));
+
 /**
  * A minted token carries BOTH maturity claims. Unless a test names the viewer's
  * own level, the viewer sits at the full domain ceiling, so a case about the
@@ -268,6 +271,21 @@ describe('/api/v1/blocks/images — authoritative clamp wiring', () => {
     expect(input.data.modelId).toBe(123);
     expect(input.data.postId).toBe(456);
     expect(input.data.username).toBe('someone');
+  });
+
+  it('serves sort=Hot as Most Reactions while imageHotSort is off, and as Hot once it is on', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag });
+    flags.imageHotSort = false;
+    await invoke({ sort: 'Hot' });
+    expect(mockRunImageSearch.mock.calls[0][0].data.sort).toBe('Most Reactions');
+
+    flags.imageHotSort = true;
+    try {
+      await invoke({ sort: 'Hot' });
+      expect(mockRunImageSearch.mock.calls[1][0].data.sort).toBe('Hot');
+    } finally {
+      flags.imageHotSort = false;
+    }
   });
 
   it('429s when paging past the offset cap (guard mirrors public endpoint)', async () => {

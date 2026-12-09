@@ -230,7 +230,7 @@ export function feedHydrateQuery<
   return { ...rest, ids, limit: ids.length, period: 'AllTime', throwOnStatementTimeout: true };
 }
 
-/** What a refused Hot request was scoped to, for the re-ask counter. A fixed set. */
+/** What a refused Hot request was scoped to: a counter label, so keep it a fixed set (`types` is enum-validated by the callers). */
 function hotRequestShape(input: CapturableSearchInput) {
   if (input.hubId) return 'hub';
   if (input.followed) return 'followed';
@@ -247,11 +247,9 @@ function hotRequestShape(input: CapturableSearchInput) {
 }
 
 /**
- * Serves the page from the feed. A Hot request the feed refuses (a scope it has no Hot order for,
- * or Hot switched off) is asked once more as Most Reactions rather than answered with an error or
- * an empty page, and the page says so in `servedSort`. The re-ask starts from the first page,
- * unless the request already carries a Most Reactions cursor: that is a scroll an earlier re-ask
- * started, and restarting it would serve its first page again on every load.
+ * A Hot request the feed answers with a 4xx is asked once more as Most Reactions, and the page
+ * says so in `servedSort`. The re-ask keeps a sortless feed cursor: that is the scroll an
+ * earlier re-ask started, and restarting it would serve its first page on every load.
  */
 export async function serveFromFeed<T extends { id: number }>(
   input: CapturableSearchInput,

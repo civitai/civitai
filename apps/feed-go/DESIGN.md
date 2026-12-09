@@ -45,7 +45,8 @@ handler `getImagesAsPostsInfiniteHandler` (`src/server/controllers/image.control
 `serveFromFeed`) picks and orders a page of image ids for a query built by
 `mapSearchInputToFeedQuery`, and the Postgres query of step 3 below, run with `ids` and without the
 model scope, paging or period (`feedHydrateQuery`), supplies the rows. Its cursor is the feed's own
-keyset, sent to clients as `feed:<a>:<b>`. With the flag off, every page is the Postgres path:
+keyset, sent to clients as `feed:<a>:<b>`, or `feed:hot:<a>:<b>` under the Hot sort (a cursor read under a sort
+other than the one that issued it restarts at the first page). With the flag off, every page is the Postgres path:
 
 1. **Middleware** clamps the input's browsing level to the domain cap before the schema default
    applies (`applyDomainFeature`): signed out → PG; signed in where NSFW is not viewable (SFW host,
@@ -2085,7 +2086,7 @@ compared at `POST /internal/shadow/api/v1/images`. The public route exists but c
    on the legacy path. Then `withoutHeldImages`: an image above its post's held model level is left
    out, whatever the request named.
 8. **Body.** `res.json({ items, metadata })`, plain JSON (not superjson): `metadata` holds `nextCursor`
-   (the feed's `feed:<a>:<b>`), `currentPage` / `pageSize` when paging, and `nextPage`, the request's
+   (the feed's `feed:<a>:<b>`, `feed:hot:<a>:<b>` under Hot), `currentPage` / `pageSize` when paging, and `nextPage`, the request's
    own URL with `cursor` (or `page`) set, on `https://<host>` in production.
 
 ### 13.2 What is ported, and what falls back

@@ -317,8 +317,7 @@ export function MediaFiltersDropdown({
   // Both are served by the database hydrate, which has no period or remix filter. Expired hats have
   // no rank, so a Hat Turf sort (and its team chips) does not apply to them.
   const turfHydrated = hatSorted || myHats;
-  // Hot is always all time. The control says so and is locked; the stored period is left as it
-  // is, for the sort the viewer goes back to.
+  // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
   const { hotSort } = useSortAvailability();
   const hotSorted =
     !!hotSort && !hatSorted && 'sort' in mergedFilters && mergedFilters.sort === ImageSort.Hot;

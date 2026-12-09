@@ -273,7 +273,6 @@ function ImagesFeed({
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;
-  // Asked for Hot and answered in another sort: the sort menu says so.
   const firstPage = feed.data?.pages[0];
   const refusedHot =
     !searching &&

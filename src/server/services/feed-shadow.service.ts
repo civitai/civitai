@@ -175,8 +175,8 @@ export function mapSearchInputToFeedQuery(
   let offset = 0;
   let before: number | undefined;
   const cursor = input.cursor;
-  // A feed cursor issued under another sort (Hot's under any other, or the reverse) is not a
-  // place in this one: the request starts again from the first page.
+  // A Hot cursor under another sort (or the reverse) is not a place in this one: start from the
+  // first page.
   const feedCursor = parseFeedCursor(cursor, sort);
   if (isFeedCursor(cursor)) {
     if (mode !== 'primary') return skip('cursor:feed');
@@ -240,7 +240,7 @@ export function mapSearchInputToFeedQuery(
   if (visibility) params.set('visibility', visibility);
   params.set('sort', sort);
   const days = PERIOD_DAYS[period];
-  // Hot is always all time: its score already favours the last few days.
+  // Hot is always all time: its score already decays with age.
   if (days && sort !== HOT_FEED_SORT) params.set('periodDays', String(days));
   const limit =
     typeof input.limit === 'number' && input.limit > 0 ? Math.min(input.limit, 200) : 100;

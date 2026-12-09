@@ -110,7 +110,6 @@ function DumbSortFilter({
   options,
   ...props
 }: DumbProps) {
-  // Hot has no order for some feeds (followed, new creators...); the store says which this is.
   const withoutHot = useFiltersContext((state) =>
     isFeedWithoutHot((state as Record<string, object | undefined>)[type] ?? {})
   );
