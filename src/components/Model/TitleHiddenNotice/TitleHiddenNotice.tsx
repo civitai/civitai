@@ -12,7 +12,6 @@ export function TitleHiddenPill() {
   );
 }
 
-/** `titleHidden` is `model.getById`'s flag; it is false on .com. */
 export function TitleHiddenNotice({
   titleHidden,
   signedIn,
