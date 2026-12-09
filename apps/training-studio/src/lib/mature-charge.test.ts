@@ -109,13 +109,13 @@ describe('chargeSplit', () => {
     });
   });
 
-  it('has no split to show when the balance is unknown', () => {
+  it('has no split to show when Blue spends first and the balance is unknown', () => {
     expect(chargeSplit({ ...args, price: 3260, blue: undefined })).toBeNull();
   });
 });
 
 describe('chargeSplits', () => {
-  it('gives null for a missing price, and for every run when the balance is unknown', () => {
+  it('gives null for a missing price, and for every run when the balance is unknown with Blue first on', () => {
     const a = { mode: 'yellow' as const, mature: false, blueFirst: true };
     expect(chargeSplits([1000, null], { ...a, blue: 5000 })[1]).toBeNull();
     expect(chargeSplits([1000, 500], { ...a, blue: undefined })).toEqual([null, null]);

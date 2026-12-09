@@ -4,7 +4,7 @@
 
   // A price drawn as the Buzz actually charged: a blue bolt for the Blue part, then the paid account's
   // colour for the rest; a run Blue no longer reaches is all paid colour. Without a split it is one amount in
-  // the theme's `buzz` colour, as before.
+  // the theme's `buzz` colour.
   let {
     amount,
     split = null,

@@ -55,7 +55,7 @@ export function nonBlueSpend(
   });
 }
 
-/** The Blue/paid split a price is shown as, against the live Blue balance. Null = balance unknown. */
+/** The Blue/paid split a price is shown as, against the live Blue balance. Null = Blue first on and the balance unknown. */
 export function priceSplit(
   price: number,
   mode: 'yellow' | 'green',

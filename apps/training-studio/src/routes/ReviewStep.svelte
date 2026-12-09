@@ -332,7 +332,6 @@
   });
   const total = $derived(runTotal);
   const spend = $derived(nonBlueSpend(total, buzzMode.value, { mature }));
-  // What each price is drawn as: the Blue part and the remainder in the paid account (display only).
   const totalSplit = $derived(total == null ? null : priceSplit(total, buzzMode.value, { mature }));
   const runSplitList = $derived(
     runSplits(

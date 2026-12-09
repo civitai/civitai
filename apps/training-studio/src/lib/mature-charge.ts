@@ -64,7 +64,7 @@ export function chargeSplit(args: {
 }
 
 /** `chargeSplit` for several runs charged together: Blue is used up in run order, so the parts add up to
- *  the split of the total. A missing price gives null, and so does an unknown balance. */
+ *  the split of the total. A missing price gives null, and so does an unknown balance with Blue first on. */
 export function chargeSplits(
   prices: (number | null)[],
   args: { blue: number | undefined; mode: SpendCurrency; mature: boolean; blueFirst: boolean }
