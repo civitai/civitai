@@ -1488,7 +1488,7 @@ async function auditScanResults(args: {
   };
 }
 
-async function getAssociatedEntities(imageId: number) {
+export async function getAssociatedEntities(imageId: number) {
   const [result] = await dbWrite.$queryRaw<
     { poi: boolean; minor: boolean; hasResource: boolean }[]
   >`
@@ -1522,6 +1522,15 @@ async function getAssociatedEntities(imageId: number) {
       JOIN "ImageConnection" ic ON ic."imageId" = i.id
       JOIN "BountyEntry" be ON ic."entityType" = 'BountyEntry' AND be.id = ic."entityId"
       JOIN "Bounty" b ON b.id = be."bountyId"
+      WHERE ic."imageId" = ${imageId}
+      UNION
+      -- Check based on the model whose description holds the image
+      SELECT
+        SUM(IIF(m.poi, 1, 0)) > 0 "poi",
+        SUM(IIF(m.minor, 1, 0)) > 0 "minor",
+        false "hasResource"
+      FROM "ImageConnection" ic
+      JOIN "Model" m ON ic."entityType" IN ('Model', 'ModelSfw') AND m.id = ic."entityId"
       WHERE ic."imageId" = ${imageId}
     )
     SELECT bool_or(poi) "poi", bool_or(minor) "minor", bool_or("hasResource") "hasResource" FROM to_check;
