@@ -125,6 +125,10 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+
+/** queryAppWorkflows / cancelAppWorkflow also name an available output's kind (all images here). */
+const withImageKind = (outputs: readonly object[]) =>
+  outputs.map((output) => ('url' in output ? { ...output, kind: 'image' } : output));
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 
 redisMock.redis.set.mockImplementation(async () => undefined);
@@ -311,7 +315,7 @@ describe.each(CASES)('restricted outputs never reach %s', (_label, maxBrowsingLe
     const canceled = (await READS.cancelAppWorkflow()).workflow;
     for (const workflow of [listed, canceled]) {
       expect(workflow.images.map((i) => i.url)).toStrictEqual([OK_A, OK_B]);
-      expect(workflow.outputs).toStrictEqual(EXPECTED_OUTPUTS);
+      expect(workflow.outputs).toStrictEqual(withImageKind(EXPECTED_OUTPUTS));
     }
   });
 
@@ -568,7 +572,7 @@ describe("🔴 every read and publish judges outputs at the viewer's own level",
       const listed = (await READS.queryAppWorkflows()).workflows[0];
       const canceled = (await READS.cancelAppWorkflow()).workflow;
       for (const workflow of [listed, canceled]) {
-        expect(workflow.outputs).toStrictEqual(expected);
+        expect(workflow.outputs).toStrictEqual(withImageKind(expected));
         expect(workflow.images.map((i) => i.url)).toStrictEqual(urls);
       }
     });

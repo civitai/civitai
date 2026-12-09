@@ -1752,6 +1752,8 @@ export type BlockWorkflowOutput =
        * `GET_WORKFLOW_MEDIA`; opaque.
        */
       mediaRef?: string;
+      /** `AppWorkflow.outputs` only: the media kind, when the orchestrator declared one. */
+      kind?: 'image' | 'video';
     }
   /**
    * `'unrated'`: no rating will ever arrive, and one could restrict it (fail closed).
