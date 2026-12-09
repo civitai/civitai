@@ -3118,7 +3118,7 @@
   "src/tests/api/download/key-endpoint.test.ts": 2,
   "src/tests/api/health.runHealthChecks.test.ts": 3,
   "src/tests/api/internal/beacon-go-shadow-wiring.test.ts": 2,
-  "src/tests/api/internal/blocks/agent-report-callback.test.ts": 4,
+  "src/tests/api/internal/blocks/agent-report-callback.test.ts": 3,
   "src/tests/api/internal/blocks/build-callback.test.ts": 4,
   "src/tests/api/internal/blocks/dev-tunnel-gate.test.ts": 1,
   "src/tests/api/internal/blocks/git-push.approve-commit.test.ts": 5,

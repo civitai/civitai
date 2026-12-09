@@ -333,6 +333,18 @@ describe('a song in the post editor', () => {
     await expect.element(page.getByText('Lyrics', { exact: true })).not.toBeInTheDocument();
   });
 
+  test("shows a song's style when it was made from a style and lyrics", async () => {
+    await renderCard(song({ meta: { musicDescription: 'Death metal, screams, dark', seed: 1 } }));
+    await expect.element(page.getByText('Style', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText('Death metal, screams, dark')).toBeInTheDocument();
+  });
+
+  test("shows a song's prompt when it was made from a single prompt", async () => {
+    await renderCard(song());
+    await expect.element(page.getByText('synthwave, neon arcade')).toBeInTheDocument();
+    await expect.element(page.getByText('Style', { exact: true })).not.toBeInTheDocument();
+  });
+
   test('has one Hide prompt control, with the song description, that saves hideMeta', async () => {
     await renderCard(song({ meta: { seed: 1 } }));
     const hide = page.getByRole('button', { name: /hide prompt/i });

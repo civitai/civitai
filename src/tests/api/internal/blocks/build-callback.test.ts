@@ -151,11 +151,8 @@ vi.mock('~/server/services/blocks/live-unpublish.service', () => ({
   afterLiveDeploy: (slug: string) => mockAfterDeploy(slug),
 }));
 
-import {
-  checkCallbackTimestamp,
-  expectedImageRef,
-  verifySignature,
-} from '~/pages/api/internal/blocks/build-callback';
+import { expectedImageRef, verifySignature } from '~/pages/api/internal/blocks/build-callback';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 import { isFlipt } from '~/server/flipt/client';
 
 const mockedIsFlipt = vi.mocked(isFlipt);
@@ -255,40 +252,49 @@ describe('build-callback verifySignature dual-secret window (F6)', () => {
 
 /**
  * F5 — callback `ts` replay-freshness window (pure helper). The signer stamps an
- * integer unix-epoch-seconds `ts` inside the HMAC-signed body; this check is
- * enforce-if-present (absent → allow for rollout) and rejects a stale/future or
- * non-finite ts. HMAC-bound defence-in-depth on top of the #2510 redis dedup,
- * which fails OPEN and is single-window only.
+ * integer unix-epoch-seconds `ts` inside the HMAC-signed body; the check requires
+ * it and rejects an absent, stale/future or non-finite ts.
  */
 describe('checkCallbackTimestamp (F5)', () => {
   const NOW = 1_700_000_000; // fixed reference now (unix seconds)
 
-  it('allows an absent ts (enforce-if-present rollout tolerance)', () => {
-    expect(checkCallbackTimestamp(undefined, NOW)).toEqual({ ok: true });
-    expect(checkCallbackTimestamp(null, NOW)).toEqual({ ok: true });
+  it('rejects an absent or null ts', () => {
+    expect(checkCallbackTimestamp(undefined, { nowSec: NOW }).ok).toBe(false);
+    expect(checkCallbackTimestamp(null, { nowSec: NOW }).ok).toBe(false);
+  });
+
+  it('allows an absent or null ts only when the caller opts in (allowMissing)', () => {
+    expect(checkCallbackTimestamp(undefined, { nowSec: NOW, allowMissing: true })).toEqual({
+      ok: true,
+    });
+    expect(checkCallbackTimestamp(null, { nowSec: NOW, allowMissing: true })).toEqual({
+      ok: true,
+    });
+    // allowMissing never loosens the window for a ts that IS present.
+    expect(checkCallbackTimestamp(NOW - 301, { nowSec: NOW, allowMissing: true }).ok).toBe(false);
   });
 
   it('allows a fresh ts within ±300s', () => {
-    expect(checkCallbackTimestamp(NOW, NOW)).toEqual({ ok: true });
-    expect(checkCallbackTimestamp(NOW - 299, NOW)).toEqual({ ok: true });
-    expect(checkCallbackTimestamp(NOW + 299, NOW)).toEqual({ ok: true });
-    expect(checkCallbackTimestamp(NOW - 300, NOW)).toEqual({ ok: true });
+    expect(checkCallbackTimestamp(NOW, { nowSec: NOW })).toEqual({ ok: true });
+    expect(checkCallbackTimestamp(NOW - 299, { nowSec: NOW })).toEqual({ ok: true });
+    expect(checkCallbackTimestamp(NOW + 299, { nowSec: NOW })).toEqual({ ok: true });
+    expect(checkCallbackTimestamp(NOW - 300, { nowSec: NOW })).toEqual({ ok: true });
   });
 
   it('rejects a stale ts beyond -300s (the replay case)', () => {
-    const r = checkCallbackTimestamp(NOW - 301, NOW);
+    const r = checkCallbackTimestamp(NOW - 301, { nowSec: NOW });
     expect(r.ok).toBe(false);
   });
 
   it('rejects a future ts beyond +300s', () => {
-    const r = checkCallbackTimestamp(NOW + 301, NOW);
+    const r = checkCallbackTimestamp(NOW + 301, { nowSec: NOW });
     expect(r.ok).toBe(false);
   });
 
   it('rejects a present-but-non-finite ts', () => {
-    expect(checkCallbackTimestamp('1700000000', NOW).ok).toBe(false);
-    expect(checkCallbackTimestamp(NaN, NOW).ok).toBe(false);
-    expect(checkCallbackTimestamp(Infinity, NOW).ok).toBe(false);
+    expect(checkCallbackTimestamp('1700000000', { nowSec: NOW }).ok).toBe(false);
+    expect(checkCallbackTimestamp(NaN, { nowSec: NOW }).ok).toBe(false);
+    expect(checkCallbackTimestamp(Infinity, { nowSec: NOW }).ok).toBe(false);
   });
 });
 
@@ -335,6 +341,7 @@ const validSuccessBody = () => ({
   appBlockId: APB,
   imageRef: `ghcr.io/civitai/app-block-${SLUG}:${SHA}`,
   status: 'Succeeded',
+  ts: Math.floor(Date.now() / 1000),
 });
 
 async function invoke(req: NextApiRequest, res: NextApiResponse) {
@@ -561,13 +568,21 @@ describe('build-callback handler — flag gate + replay guard', () => {
     expect(mockSetNx).not.toHaveBeenCalled();
   });
 
-  it('applies when ts is absent (enforce-if-present rollout tolerance)', async () => {
+  it('401s a signed body with no ts and never reaches the apply path', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { ts, ...noTs } = validSuccessBody();
     const res = makeRes();
-    // validSuccessBody() carries no ts at all.
-    await invoke(signedReq(validSuccessBody()), res);
-    expect(res._status).toBe(200);
-    expect(res._body).toMatchObject({ applied: true });
-    expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+    await invoke(signedReq(noTs), res);
+    expect(res._status).toBe(401);
+    expect(mockTriggerApply).not.toHaveBeenCalled();
+    expect(mockSetNx).not.toHaveBeenCalled();
+  });
+
+  it('401s a signed body with a null ts', async () => {
+    const res = makeRes();
+    await invoke(signedReq({ ...validSuccessBody(), ts: null }), res);
+    expect(res._status).toBe(401);
+    expect(mockTriggerApply).not.toHaveBeenCalled();
   });
 
   it('401s a present-but-non-finite ts', async () => {
