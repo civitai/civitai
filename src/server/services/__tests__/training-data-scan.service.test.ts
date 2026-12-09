@@ -753,7 +753,7 @@ describe('Training Data scan requeues', () => {
   const submittedIds = () =>
     h.submitWorkflow.mock.calls.map(([{ body }]) => body.metadata.fileId as number);
   /** What the page read returns: the rows as they were when the page was read. */
-  const pageRead = (rows: object[]) =>
+  const pageRead = (rows: unknown[]) =>
     dbMock.dbRead.modelFile.findMany.mockReset().mockResolvedValue(rows as never);
 
   describe('givenUp', () => {
