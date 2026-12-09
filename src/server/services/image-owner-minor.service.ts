@@ -294,11 +294,7 @@ export async function requestPaidImageMinorReview(
       EXISTS (${recordedFeeSql(imageId, prefix)}) AS recorded
     FROM "Image" WHERE ${ownerImageSql(imageId, userId)}
   `;
-  if (
-    !state?.paid &&
-    !state?.recorded &&
-    !(await ledger.holdsUnrefundedCharge(prefix, userId))
-  )
+  if (!state?.paid && !state?.recorded && !(await ledger.holdsUnrefundedCharge(prefix, userId)))
     throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
 
   const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import('~/server/services/buzz-charge-lock');

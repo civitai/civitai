@@ -524,7 +524,9 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
-    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })
+    ),
   requestMinorReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
