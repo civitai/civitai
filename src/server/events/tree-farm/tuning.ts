@@ -8,17 +8,19 @@ import {
   TREE_LINE_SLOTS,
   TREE_LINE_SLOTS_KEY,
   TREE_LINE_SLOTS_MAX,
+  TREE_LOAD_IN_SECONDS,
+  TREE_LOAD_IN_SECONDS_KEY,
+  TREE_LOAD_IN_SECONDS_MAX,
 } from '~/shared/constants/treefarm2026.constants';
 
-/** The row is hand-editable JSON: anything but a whole number in range falls back to the default. */
-export function resolveLineSlots(value: unknown) {
-  return typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= TREE_LINE_SLOTS_MAX
+/** A row is hand-editable JSON: anything but a whole number in 1..max falls back to the default. */
+const wholeInRange = (value: unknown, max: number, fallback: number) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max
     ? value
-    : TREE_LINE_SLOTS;
-}
+    : fallback;
+
+export const resolveLineSlots = (value: unknown) =>
+  wholeInRange(value, TREE_LINE_SLOTS_MAX, TREE_LINE_SLOTS);
 
 // Per pod for a minute: staging runs every minute from the job and up to every 3 s from page polling.
 const lineSlotsMemo = createTtlMemo(
@@ -28,6 +30,19 @@ const lineSlotsMemo = createTtlMemo(
 
 /** Falls back to the compiled size so a failed config read never stops staging. */
 export const getLineSlots = () => lineSlotsMemo().catch(() => TREE_LINE_SLOTS);
+
+const resolveLoadInSeconds = (value: unknown) =>
+  wholeInRange(value, TREE_LOAD_IN_SECONDS_MAX, TREE_LOAD_IN_SECONDS);
+
+// Per pod for a minute, like the line size: shipping runs every minute and on page polls.
+const loadInMemo = createTtlMemo(
+  async () => resolveLoadInSeconds(await dbKV.get<unknown>(TREE_LOAD_IN_SECONDS_KEY)),
+  60_000
+);
+
+/** How long a full tree waits before it ships, in ms. A failed config read falls back to the default. */
+export const getLoadInMs = async () =>
+  (await loadInMemo().catch(() => TREE_LOAD_IN_SECONDS)) * 1000;
 
 export const PACE_KNOBS_KEY = `${TREE_FARM_2026_EVENT}:pace-knobs`;
 
@@ -76,6 +91,7 @@ export const getPaceKnobs = () => paceKnobsMemo().catch(() => DEFAULT_PACE_KNOBS
 export function __clearTuningMemosForTests() {
   lineSlotsMemo.clear();
   paceKnobsMemo.clear();
+  loadInMemo.clear();
 }
 
 /**
@@ -84,10 +100,13 @@ export function __clearTuningMemosForTests() {
  */
 export async function setTreeFarmTuning({
   lineSlots,
+  loadInSeconds,
   pace,
   moderatorId,
 }: {
   lineSlots?: number;
+  /** A tree already full ships on the new wait, counted from when it filled, once each pod's memo expires (≤60 s). */
+  loadInSeconds?: number;
   pace?: Partial<PaceKnobs>;
   moderatorId: number;
 }) {
@@ -99,6 +118,16 @@ export async function setTreeFarmTuning({
       type: 'info',
       name: 'tree-farm-tuning-set',
       payload: { key: TREE_LINE_SLOTS_KEY, value: lineSlots, previous, moderatorId },
+    });
+  }
+  if (loadInSeconds !== undefined) {
+    const previous = resolveLoadInSeconds(await dbKV.get<unknown>(TREE_LOAD_IN_SECONDS_KEY));
+    await dbKV.set(TREE_LOAD_IN_SECONDS_KEY, loadInSeconds);
+    loadInMemo.clear();
+    logToAxiom({
+      type: 'info',
+      name: 'tree-farm-tuning-set',
+      payload: { key: TREE_LOAD_IN_SECONDS_KEY, value: loadInSeconds, previous, moderatorId },
     });
   }
   if (pace && Object.keys(pace).length > 0) {
@@ -114,5 +143,9 @@ export async function setTreeFarmTuning({
       payload: { key: PACE_KNOBS_KEY, value, previous, moderatorId },
     });
   }
-  return { lineSlots: await getLineSlots(), pace: await getPaceKnobs() };
+  return {
+    lineSlots: await getLineSlots(),
+    loadInSeconds: (await getLoadInMs()) / 1000,
+    pace: await getPaceKnobs(),
+  };
 }

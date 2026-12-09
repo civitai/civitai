@@ -21,9 +21,6 @@ vi.mock('~/components/Tool/ToolMultiSelect', () => ({ ToolMultiSelect: () => nul
 vi.mock('~/components/Technique/TechniqueMultiSelect', () => ({
   TechniqueMultiSelect: () => null,
 }));
-vi.mock('~/components/SfwOnlyBadge/BaseModelFilterSelect', () => ({
-  BaseModelFilterSelect: () => null,
-}));
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useIsMobile: () => false,
@@ -69,5 +66,52 @@ describe('the Audio media type chip', () => {
     await expect.element(chip('Image')).toBeInTheDocument();
     await expect.element(chip('Video')).toBeInTheDocument();
     expect(chip('Audio').query()).toBeNull();
+  });
+});
+
+type FilterType = Parameters<typeof MediaFiltersDropdown>[0]['filterType'];
+const renderFeed = (filterType: FilterType) =>
+  renderWithProviders(
+    <FiltersProvider>
+      <MediaFiltersDropdown filterType={filterType} query={{}} onChange={onChange} hideMediaTypes />
+    </FiltersProvider>
+  );
+const heading = (name: string) => page.getByText(name, { exact: true });
+const baseModelOptions = async () => {
+  await page.getByPlaceholder('All Base Models').click();
+  await expect.element(page.getByRole('option').first()).toBeInTheDocument();
+  return page
+    .getByRole('option')
+    .elements()
+    .map((option) => option.textContent?.trim());
+};
+
+describe('the filters on a music feed', () => {
+  beforeEach(() => {
+    features.music = true;
+  });
+
+  test('offer no tools or techniques, which a song cannot have', async () => {
+    renderFeed('music');
+    await openFilters();
+    await expect.element(heading('Base model')).toBeInTheDocument();
+    expect(heading('Tools').query()).toBeNull();
+    expect(heading('Techniques').query()).toBeNull();
+  });
+
+  test('offer only the music base models', async () => {
+    renderFeed('music');
+    await openFilters();
+    const options = await baseModelOptions();
+    expect(options).toEqual(expect.arrayContaining(['ACE Audio', 'MiniMax Music 3', 'Seed Audio']));
+    expect(options).not.toContain('SDXL 1.0');
+  });
+
+  test('an image feed still offers tools, techniques and the image base models', async () => {
+    renderFeed('images');
+    await openFilters();
+    await expect.element(heading('Tools')).toBeInTheDocument();
+    await expect.element(heading('Techniques')).toBeInTheDocument();
+    expect(await baseModelOptions()).toContain('SDXL 1.0');
   });
 });
