@@ -10,7 +10,6 @@ vi.mock('~/server/email/client', () => ({ sendEmail: vi.fn() }));
 
 const mockSendEmail = vi.mocked(sendEmail);
 
-// The site's own page: the old support-site host sends signed-out visitors to a login wall.
 const SUPPORT_PAGE = 'https://civitai.com/support';
 const OLD_SUPPORT_HOST = 'support.civitai.com';
 const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
@@ -59,7 +58,10 @@ const cases: Array<{
   },
 ];
 
-const baseData = (kind: ModerationActionKind, reason?: string): ModerationActionEmailData => ({
+const baseData = (
+  kind: ModerationActionKind,
+  reason?: string
+): ModerationActionEmailData => ({
   to: 'user@example.com',
   username: 'TestUser',
   kind,
@@ -94,10 +96,13 @@ describe('moderationActionEmail', () => {
     }
   );
 
-  it.each(cases)('omits reason block when reason absent for $kind', ({ kind }) => {
-    const html = moderationActionEmail.getHtml(baseData(kind));
-    expect(html).not.toContain('Reason:');
-  });
+  it.each(cases)(
+    'omits reason block when reason absent for $kind',
+    ({ kind }) => {
+      const html = moderationActionEmail.getHtml(baseData(kind));
+      expect(html).not.toContain('Reason:');
+    }
+  );
 
   it.each(cases)(
     'links Contact Support to the site support page only for negative kinds ($kind)',

@@ -26,8 +26,7 @@ export type ModerationActionEmailData = {
   items?: { url?: string; label: string }[];
 };
 
-// A fixed public address, not getBaseUrl(): an email can render on a host or env where the base is
-// not the public site, and the support site behind support.civitai.com sends signed-out visitors to a login.
+// Fixed public address, not getBaseUrl(): an email can render where the base is not the public site.
 export const SUPPORT_URL = 'https://civitai.com/support';
 
 type ModerationActionConfig = {
