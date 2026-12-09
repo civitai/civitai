@@ -510,8 +510,8 @@ export async function scanEntity({
     );
   }
   // Never on the web-search-only pass. A main-pass retry resends it because the first submit may have
-  // died before the call. A skipped scan re-asks only when the category text changed: media markers
-  // are outside the scan's hash, and the scan itself is not re-run for them.
+  // died before the call. A scan skipped as unchanged or in flight re-asks only when the category
+  // text changed: media markers are outside the scan's hash, and the scan is not re-run for them.
   const scanSkipped =
     result.status === 'skipped' && (result.reason === 'unchanged' || result.reason === 'in-flight');
   if (
