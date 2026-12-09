@@ -294,7 +294,7 @@ export type ReleaseNotesModelClient = {
     model: string;
     temperature: number;
     maxTokens: number;
-    signal: AbortSignal;
+    signal?: AbortSignal;
     messages: Array<{ role: 'system' | 'user'; content: string }>;
   }) => Promise<{ content: string; finishReason: string | null }>;
 };
@@ -311,12 +311,13 @@ export async function callReleaseNotesModelWith(
   { system, user }: { system: string; user: string }
 ): Promise<unknown> {
   const { AI_MODELS } = await import('~/server/services/ai/openrouter');
+  const { fetchTimeoutSignal } = await import('~/server/utils/fetch-timeout');
   // A text completion, parsed here: the JSON-mode helper refuses a fenced or prose-wrapped object.
   const { content, finishReason } = await client.getTextCompletion({
     model: AI_MODELS.CLAUDE_HAIKU,
     temperature: 0,
     maxTokens: 2048,
-    signal: AbortSignal.timeout(RELEASE_NOTES_MODEL_TIMEOUT_MS),
+    signal: fetchTimeoutSignal(RELEASE_NOTES_MODEL_TIMEOUT_MS),
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
