@@ -34,6 +34,14 @@ import type { SessionUser } from '~/types/session';
  * each group and scope it names replaces that group and scope of CALLER_RATE_LIMITS. No
  * attachment, or one that is malformed in any part, leaves every limit at CALLER_RATE_LIMITS: a
  * bad attachment never lifts a limit and never throws. The mode never depends on the attachment.
+ *
+ * Two limits of a site or group rule, by design:
+ * - The COUNTERS are per caller and per account, not per site or rule: a rule changes the ceiling a
+ *   call is checked against, never which counter it adds to. A key calling two sites fills one
+ *   counter, and a site with a lower ceiling refuses it on calls the other site made.
+ * - The site is the request's host, which the caller chooses. A site staged more leniently (log, or
+ *   higher limits) is open to any caller who points at that host, so it is a rollback or staging
+ *   lever, not an exemption that keeps the other sites protected from that caller.
  * Either way, the first call over a limit in a window writes one `trpc-caller-rate-limit` log line
  * with the user id and the key id (never the key), so the account behind a script can be found.
  *

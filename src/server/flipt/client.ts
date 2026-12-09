@@ -684,6 +684,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // caller's user id and context = `buildFliptContext(user, host)`, so a rule may pick a site
   // (`domain-red`, `domain-green`), a group (any context segment) or a percentage of users. Read
   // by src/server/trpc/caller-rate-limit.ts. Turning it off takes an `off` variant, not disabling.
+  // A site rule changes the ceiling, not the counters (they are per caller and account across
+  // sites), and the caller picks the site by host: see the module comment there.
   TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
