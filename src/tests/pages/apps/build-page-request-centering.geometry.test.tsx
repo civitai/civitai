@@ -4,51 +4,25 @@
  *
  * The defect: on a wide screen, a viewer with no store flag (so no rail beside the content)
  * saw the "Build" title and the 960px pitch flush against the left edge of the column, with
- * the rest of the row empty. The page now passes the layout's own `measure` + `align="center"`,
- * so the title and the pitch centre together.
+ * the rest of the row empty. `AppsBuildRequestLayout` (what the page's request branch renders)
+ * passes the layout's own `measure` + `align="center"`, so the title and the pitch centre
+ * together.
  *
- * In the `geometry` tier because the claim is about pixels: the real app cascade and an
- * explicit viewport come from `test/geometry-setup.tsx`. Unlike
- * `build-page-views.browser.test.tsx`, the layout is NOT stubbed: the real `AppsPageLayout`
- * and the real pitch render. Only the Request access panel (its own tRPC queries) is a
- * stand-in.
+ * In the `geometry` tier because the claim is about pixels: the real app cascade comes from
+ * `test/geometry-setup.tsx`. No module is mocked: the component renders under the app's real
+ * providers and tRPC client (`renderWithTrpcWire`); only the network is scripted.
  */
-import type { ReactNode } from 'react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import { cleanup } from 'vitest-browser-react';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { box, cascadeEvidence, renderAtViewport } from '../../../../test/geometry-setup';
-import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
-import type * as TrpcMod from '~/utils/trpc';
-
-// A signed-in member with NO store flag: no rail, so nothing for the content to line up with.
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 12, username: 'member', isModerator: false }),
-}));
-vi.mock('~/providers/FeatureFlagsProvider', () => ({ useFeatureFlags: () => ({}) }));
-vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
-vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
-// Server-only: the page module's `getServerSideProps` is not under test here.
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
-}));
-vi.mock('~/components/AppLayout/AppLayout', () => ({
-  AppLayout: ({ children }: { children: ReactNode }) => children,
-  useCollapseSubnavWhenHidden: () => undefined,
-}));
-vi.mock('~/components/Apps/AppAssistant/AppAssistantWorkspace', () => ({
-  AppAssistantWorkspace: () => null,
-}));
-vi.mock('~/components/Apps/AppAccessRequest/AppAccessRequestPanel', () => ({
-  AppAccessRequestPanel: () => <div style={{ height: 160 }}>Request access</div>,
-}));
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcMod>()),
-  trpc: makeTrpcProxy({ 'blocks.getNavSummary': { useQuery: () => ({ data: undefined }) } }),
-}));
-
-const { default: AppsBuildPage } = await import('~/pages/apps/build');
+import {
+  box,
+  cascadeEvidence,
+  nextLayout,
+  observedViewport,
+} from '../../../../test/geometry-setup';
+import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
+import { AppsBuildRequestLayout } from '~/components/Apps/AppsBuildRequestLayout';
 
 /** The pitch's cap, as a literal: the contract, not a value read back from the code. */
 const PITCH_MAX = 960;
@@ -62,9 +36,27 @@ const VIEWPORTS = [
   { width: 1440, height: 900 },
 ] as const;
 
+let wire: ReturnType<typeof installTrpcWire> | undefined;
+afterEach(() => {
+  wire?.restore();
+  wire = undefined;
+});
+
 async function renderAndMeasure(viewport: (typeof VIEWPORTS)[number]) {
-  const { observed } = await renderAtViewport(<AppsBuildPage mode="request" />, viewport);
+  await page.viewport(viewport.width, viewport.height);
+  wire = installTrpcWire({
+    // The panel asks for the viewer's own request; they have none yet.
+    'appAccessRequest.getMine': () => null,
+    // `AppProvider`'s own background query.
+    'event.getNavBanners': () => [],
+  });
+  // A signed-in member with NO store flag: no rail, so nothing for the content to line up with.
+  renderWithTrpcWire(<AppsBuildRequestLayout />, {
+    viewer: { id: 12, username: 'member' },
+    flags: {},
+  });
   await expect.element(page.getByTestId('apps-build-pitch')).toBeInTheDocument();
+  await nextLayout();
 
   const column = document.querySelector('[data-apps-chrome="body-column"]') as HTMLElement;
   const pitch = document.querySelector('[data-testid="apps-build-pitch"]') as HTMLElement;
@@ -72,8 +64,8 @@ async function renderAndMeasure(viewport: (typeof VIEWPORTS)[number]) {
   const c = box(column);
   const p = box(pitch);
   const t = box(title);
-  const g = {
-    observed,
+  return {
+    observed: observedViewport(),
     // Positive control on the cascade: Tailwind's utilities resolve only when the real
     // stylesheet loaded, so a pass here cannot be a measurement of an unstyled tree.
     cascadeLoaded: cascadeEvidence().tailwindFlexUtilityResolves,
@@ -85,15 +77,13 @@ async function renderAndMeasure(viewport: (typeof VIEWPORTS)[number]) {
     pitchLeft: p.left,
     titleLeft: t.left,
   };
-  return g;
 }
-
-afterEach(cleanup);
 
 describe.each(VIEWPORTS)('/apps/build request mode @$width', (viewport) => {
   test('🔴 the pitch is centred in the body column and capped at the pitch measure', async () => {
     const g = await renderAndMeasure(viewport);
     expect(g.observed).toEqual({ width: viewport.width, height: viewport.height });
+    expect(wire?.unscripted).toEqual([]);
     expect(g.cascadeLoaded, 'the app cascade did not load').toBe(true);
     // The case the operator reported: no rail beside the content.
     expect(g.hasRail).toBe(false);

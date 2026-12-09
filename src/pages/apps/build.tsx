@@ -7,8 +7,8 @@ import { AppLayout, useCollapseSubnavWhenHidden } from '~/components/AppLayout/A
 import { Page } from '~/components/AppLayout/Page';
 import { AppAssistantWorkspaceSkeleton } from '~/components/Apps/AppAssistant/AppAssistantWorkspaceSkeleton';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
-import { AppsBuildBody, AppsBuildRequestView } from '~/components/Apps/AppsBuildBody';
-import { APPS_PITCH_MEASURE } from '~/components/Apps/appsPageWidths';
+import { AppsBuildBody } from '~/components/Apps/AppsBuildBody';
+import { AppsBuildRequestLayout } from '~/components/Apps/AppsBuildRequestLayout';
 import { resolveBuildPageAccess } from '~/components/Apps/resolveBuildPageAccess';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -143,17 +143,12 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
     // access) gets only the store rows it can use, never Build. Decided from the SSR props, so the
     // first paint is already this view.
     //
-    // CENTRED, unlike the other modes: this is a recruiting pitch, often shown with no rail
-    // beside it, so a left-aligned 960px column left most of a wide screen empty. It centres
-    // the way the listing detail page does — the layout's declared `measure` + `align="center"`,
-    // which bounds the title and the pitch together. Not the full-measure note below: that is
-    // the workbench and assistant modes.
+    // CENTRED, unlike the other modes (see `AppsBuildRequestLayout`). Not the full-measure note
+    // below: that is the workbench and assistant modes.
     return (
       <>
         <Meta title="Build on Civitai" deIndex />
-        <AppsPageLayout title="Build" measure={APPS_PITCH_MEASURE} align="center">
-          <AppsBuildRequestView />
-        </AppsPageLayout>
+        <AppsBuildRequestLayout />
       </>
     );
   }
