@@ -118,14 +118,25 @@ describe('Discussion with a Liked by tab (the owner, flag on)', () => {
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
     await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
   });
+
+  test('a comment link while Liked by is shown brings the card back to Comments', async () => {
+    const screen = await render({ likedBy: true, linkedTo: 1 });
+    await tab('Liked by').click();
+    await expect.element(tab('Liked by')).toHaveAttribute('aria-selected', 'true');
+
+    await screen.rerender(<Card likedBy linkedTo={2} />);
+    await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
+  });
 });
 
 describe("everyone else: today's Discussion card", () => {
   test('the comments, with no tabs and no read of who reacted', async () => {
     render({ likedBy: false });
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
-    // A positive check that the card's body rendered: the comment section's own wrapper.
-    await expect.poll(() => document.body.textContent).toContain('Discussion');
+    // The body rendered: the comment section's own panel element.
+    await expect
+      .poll(() => !!document.querySelector('.mantine-Card-root > div:last-child *'))
+      .toBe(true);
     expect(page.getByRole('tablist').query()).toBeNull();
     expect(page.getByRole('tab', { name: 'Liked by' }).query()).toBeNull();
     expect(reactorReads()).toHaveLength(0);

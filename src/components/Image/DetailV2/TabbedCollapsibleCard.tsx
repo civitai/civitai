@@ -49,16 +49,18 @@ export function TabbedCollapsibleCard({
     key: `image-detail-tab:${storageKey}`,
     defaultValue: null,
   });
-  // This page's pick, which a tab that is not remembered still needs.
-  const [picked, setPicked] = useState<string | null>(null);
+  // This page's pick, which a tab that is not remembered still needs. A link into the card
+  // (`expandFor`) drops it, so the link lands on the default tab.
+  const [picked, setPicked] = useState<{ tab: string; for?: number } | null>(null);
 
   const shown = tabs.filter((tab) => !tab.hidden);
   if (!shown.length) return null;
 
   const isShown = (value: string | null | undefined) =>
     !!value && shown.some((tab) => tab.value === value);
-  const active = isShown(picked)
-    ? (picked as string)
+  const pickedTab = picked && picked.for === expandFor ? picked.tab : null;
+  const active = isShown(pickedTab)
+    ? (pickedTab as string)
     : isShown(storedTab)
     ? (storedTab as string)
     : isShown(defaultTab)
@@ -80,7 +82,7 @@ export function TabbedCollapsibleCard({
         keepMounted={false}
         onChange={(value) => {
           if (!value) return;
-          setPicked(value);
+          setPicked({ tab: value, for: expandFor });
           if (shown.find((tab) => tab.value === value)?.remember !== false) setStoredTab(value);
           onTabChange?.(value);
         }}

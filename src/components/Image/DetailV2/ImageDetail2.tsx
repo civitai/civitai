@@ -1158,10 +1158,11 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             <ImageGenerationData imageId={image.id} collapsible />
                           )}
                           {features.imageDetailExplore && (
-                            <ImageExploreCard imageId={image.id} isSong={isSong} />
+                            <ImageExploreCard key={image.id} imageId={image.id} isSong={isSong} />
                           )}
                           <div ref={comments ? setDiscussion : undefined}>
                             <ImageDiscussionCard
+                              key={image.id}
                               imageId={image.id}
                               userId={image.user.id}
                               song={isSong ? image : undefined}

@@ -274,7 +274,6 @@ describe('image detail on a phone', () => {
     }
   );
 
-  // Liked by (sidebar 6/7) inside the real sheet: the owner gets the tabs, everyone else none.
   test.each([
     ['the owner', image.user, true],
     ['another viewer', { id: 77, username: 'other' }, false],
