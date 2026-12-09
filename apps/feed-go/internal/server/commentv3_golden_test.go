@@ -54,7 +54,6 @@ type commentRouteCase struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
 	Music   bool                 `json:"music"`
-	Masking string               `json:"masking"`
 	Error   string               `json:"error"`
 	Queries []commentRouteQuery  `json:"queries"`
 	Prisma  []commentRoutePrisma `json:"prisma"`
@@ -105,7 +104,7 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 	}
 	// Positive control: the file holds the cases this test is written against, served and refused, on
 	// both surfaces, masking off and on.
-	served, refused, masked := 0, 0, 0
+	served, refused := 0, 0
 	for _, c := range g.Cases {
 		if c.Error != "" {
 			refused++
@@ -119,12 +118,9 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 			continue
 		}
 		served++
-		if c.Masking == "on-clean" {
-			masked++
-		}
 	}
-	if served < 7 || refused < 7 || masked < 2 {
-		t.Fatalf("%d served, %d handed back, %d masked cases; want at least 7, 7 and 2", served, refused, masked)
+	if served < 7 || refused < 7 {
+		t.Fatalf("%d served, %d handed back cases; want at least 7 and 7", served, refused)
 	}
 	return g
 }
@@ -212,15 +208,6 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 	if err != nil {
 		t.Fatal(err)
 	}
-	var flag searchFlag
-	switch c.Masking {
-	case "off":
-		flag.off = true
-	case "on-clean":
-		flag.on = true
-	default:
-		t.Fatalf("masking %q", c.Masking)
-	}
 	db := &commentRouteDB{t: t, g: g, c: c, used: make([]int, len(c.Queries))}
 	replica := &testkit.DB{Routes: []testkit.Route{db.route()}}
 	up := &proxyRecorder{}
@@ -238,7 +225,7 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 			Authors: commentv3.HydrateAuthors{Sources: &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica}},
 		},
 		Music: &stubUserFlag{on: c.Music},
-		CommentProfanity: &profanity.Checker{Data: data, Flag: flag, Redis: searchRows{
+		CommentProfanity: &profanity.Checker{Data: data, Redis: searchRows{
 			profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
 			profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
 		}},

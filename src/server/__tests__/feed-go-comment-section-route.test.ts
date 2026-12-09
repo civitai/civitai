@@ -10,9 +10,8 @@
  * comment-section seed; the image visibility read (loadKyselyDb) answers with the case's recorded rows
  * after its text and arguments are checked; Prisma (the model and image reads) answers from the case's
  * recorded calls; the cache cluster (the shared redis mock) holds the case's entries, the same ones
- * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads its flag
- * from Flipt (mocked) and, when on, the block lists from the cache cluster (empty rows: the shipped
- * lists).
+ * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads the block lists
+ * from the cache cluster (empty rows: the shipped lists).
  */
 import { PGlite } from '@electric-sql/pglite';
 import { ltree } from '@electric-sql/pglite/contrib/ltree';
@@ -23,7 +22,6 @@ import superjson from 'superjson';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import type * as FliptClient from '~/server/flipt/client';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import { goldenSeed } from '~/server/services/commentv3/__tests__/feed-go-section-golden';
 
@@ -35,7 +33,6 @@ type GoldenCase = {
   input: string;
   viewer: { id: number };
   music: boolean;
-  masking: 'off' | 'on-clean';
   prefs: { hidden: number[]; blockedBy: number[]; blocked: number[] };
   error?: string;
   queries: Query[];
@@ -104,18 +101,6 @@ vi.mock('~/server/db/kyselyDb.lazy', async () =>
   (await import('~/test-utils/kysely-raw-fake')).fakeKyselyDbLazy(kysely.read, kysely.write)
 );
 
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? state.current?.masking === 'on-clean'
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
-});
-
 const { getCommentSectionHandler } = await import('~/server/controllers/commentv3.controller');
 
 /** A fixture value as Node holds it: `{ $date }` a Date, `cachedAt` now (no entry is stale). */
@@ -160,7 +145,7 @@ beforeEach(() => {
     if (!list || hashKey !== state.current.redis.hiddenPrefs.key) return null;
     return state.current.prefs[list].map((id) => ({ id, username: `user${id}` }));
   });
-  // The block lists masking reads when on: empty rows, so the shipped lists.
+  // The block lists masking reads: empty rows, so the shipped lists.
   redisMock.redis.get.mockImplementation(async (key: string) => {
     if (key.endsWith(':ProfanityWord')) return JSON.stringify({ type: 'ProfanityWord', data: [] });
     if (key.endsWith(':ProfanityBenignWord'))
@@ -208,7 +193,6 @@ describe('feed-go comment-section route golden: the real handler over each case'
     const served = golden.cases.filter((c) => !c.error);
     expect(served.length).toBeGreaterThanOrEqual(7);
     expect(golden.cases.filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
-    expect(served.some((c) => c.masking === 'on-clean')).toBe(true);
     expect(served.some((c) => !c.music)).toBe(true);
   });
 

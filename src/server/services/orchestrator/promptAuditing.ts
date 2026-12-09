@@ -1,6 +1,5 @@
 import { randomUUID } from 'crypto';
 import { getProfanityFilter } from '~/libs/profanity-simple';
-import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { constants } from '~/server/common/constants';
 import { env } from '~/env/server';
 import { BlocklistType } from '~/server/common/enums';
@@ -373,7 +372,7 @@ export interface PromptClassification {
 export interface ClassifyPromptOptions {
   prompt: string;
   negativePrompt?: string;
-  /** Applies the green-only blocklist. See `auditPromptServer` for what GREEN means. */
+  /** Which domain classified it, so a handed-in classification is reused only on the same one. */
   isGreen: boolean;
   moderationSource?: ExternalModerationSource;
 }
@@ -403,7 +402,7 @@ export interface ClassifyPromptOptions {
 export async function classifyPromptServer(
   options: ClassifyPromptOptions
 ): Promise<PromptClassification> {
-  const { prompt, negativePrompt, isGreen, moderationSource } = options;
+  const { prompt, negativePrompt, moderationSource } = options;
 
   // Mirrors `auditPromptServer`'s own early return: when the prompt AND the negative prompt are
   // both empty there is nothing to audit, so the honest answer to "what would the audit do" is
@@ -436,17 +435,6 @@ export async function classifyPromptServer(
     externalError,
   });
 
-  // 🔴 The green blocklist (`blocked-words.json`) is the ONLY list in this audit that
-  // varies by domain, and it is not profanity in the ordinary sense — "breasts" blocks
-  // on .com and passes on .red. Everything else below runs identically everywhere.
-  //
-  // With `profanity-managed-list` on, the gate stops running the profanity list and the
-  // orchestrator's rating decides. Off, the gate checks the shipped list; the flag is the rollback.
-  const profanity =
-    isGreen && !(await isFlipt(FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST))
-      ? getProfanityFilter()
-      : undefined;
-
   // Moderator-managed benign phrases (proper nouns / technical terms that
   // coincidentally contain a detection token) are blanked before auditing, so the
   // generation gate and the post-generation scan audit agree on what's benign.
@@ -467,7 +455,7 @@ export async function classifyPromptServer(
     triggers,
     success,
     blockedFor: regexBlockedFor,
-  } = auditPromptEnriched(auditedPrompt ?? prompt, auditedNegativePrompt, profanity);
+  } = auditPromptEnriched(auditedPrompt ?? prompt, auditedNegativePrompt);
 
   let softRegexTriggers: PromptTrigger[] | null = null;
 
@@ -570,8 +558,7 @@ export async function classifyPromptExternally(
  * 🔴 GREEN IS `civitai.com` in our deploys — the colour names a domain config
  * (`SERVER_DOMAIN_GREEN`), not a `civitai.green` host.
  *
- * `isGreen` pulls both ways: it applies an ADDITIONAL blocklist on .com, and on a hard
- * block it redirects to .red INSTEAD of recording the block. So .com refuses more and
+ * `isGreen`: on a hard block .com redirects to .red INSTEAD of recording the block, so .com
  * punishes less.
  * - Tracks blocked attempts and escalates warnings based on user's violation count
  */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { auditPromptEnriched, isSoftBlock } from '~/utils/metadata/audit';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server uses with `profanity-managed-list` off. */
+/** The shipped lists, as the server falls back to them. */
 const SHIPPED = createProfanityFilter();
 
 /**

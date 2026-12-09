@@ -4,7 +4,7 @@ import { TEAM_REMIX_PROMPT, teamRemixApp } from '~/shared/constants/remix-apps.c
 import { auditPrompt } from '~/utils/metadata/audit';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server uses with `profanity-managed-list` off. */
+/** The shipped lists, as the server falls back to them. */
 const SHIPPED = createProfanityFilter();
 
 // `checkProfanity` is on for civitai.com (green) and off for .red; the prompt must pass both.

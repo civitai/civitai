@@ -203,51 +203,16 @@ func dedicatedMetricsReader(cfg *config.Config, tracer chread.Tracer) (hydrate.C
 	return c, nil
 }
 
-// searchProfanityFlag is the Flipt flag profaneSearchCheck reads (FLIPT_FEATURE_FLAGS
-// .PROFANITY_MANAGED_LIST): on, the moderators' managed block list; off, the shipped one.
-const searchProfanityFlag = "profanity-managed-list"
-
-// searchProfanityFlagMaxStale bounds how long the flag's last good read stands through failed reads.
-const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
-
 // searchProfanityChecker is the site-search profanity check (internal/profanity): the lists Node
-// reads, from the same cache-cluster keys, and the flag read in the background like the other
-// switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
-// back (`unproven`/`unconfigured`), as before the check was ported.
-func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+// reads, from the same cache-cluster keys.
+func searchProfanityChecker(cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer) (*profanity.Checker, error) {
 	data, err := profanity.Shipped()
 	if err != nil {
 		return nil, err
 	}
 	// FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too, rather than hand it back.
-	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
-		Unicode: sc.ProfanityUnicode}
-	if cfg.FliptURL == "" {
-		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
-		return c, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
-	if err != nil {
-		return nil, err
-	}
-	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, searchProfanityFlag) })
-	var lastLog time.Time
-	sw.OnError = func(err error) {
-		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
-			lastLog = now
-			log.Warn("flag read failed; the last good value holds", "flag", searchProfanityFlag, "err", err)
-		}
-	}
-	sw.OnStale = func(age time.Duration) {
-		log.Error("flag unread past its staleness bound; SFW-site search text is handed back", "flag", searchProfanityFlag,
-			"since_last_good", age.Round(time.Second).String())
-	}
-	// Past three missed refreshes the last good value is no longer taken as Node's: the flag picks the
-	// lists, so an unconfirmed state hands back (unproven) rather than enforce lists Node may have left.
-	sw.MaxStale = searchProfanityFlagMaxStale
-	sw.Start(ctx)
-	c.Flag = sw
-	return c, nil
+	return &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
+		Unicode: sc.ProfanityUnicode}, nil
 }
 
 // searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passed a response through
@@ -1348,7 +1313,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
-	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
+	searchProfanity, err := searchProfanityChecker(cfg, sc, cache, reg)
 	if err != nil {
 		return err
 	}
@@ -1493,8 +1458,7 @@ func run(log *slog.Logger) error {
 			Authors: commentv3.HydrateAuthors{Sources: sources},
 		},
 		ServeCommentSection: cfg.ServeCommentSection,
-		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
-		// switch, the ones maskProfanityInHtml reads.
+		// The comment masking filter: the site-search check's lists, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},

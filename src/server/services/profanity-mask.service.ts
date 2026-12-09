@@ -1,5 +1,4 @@
 import { maskHtmlWith } from '~/components/RenderHtml/mask-profanity';
-import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
   getServerProfanityFilter,
   type ServerProfanityFilter,
@@ -10,20 +9,9 @@ import { stripStickerTokens } from '~/shared/utils/sticker-token';
  * The masked copy of user text that a viewer with profanity masking on is shown in its place:
  * a string when masking changed it, `null` when it is clean. Computed for every text whatever the
  * viewer's settings, so a settings toggle needs no refetch, and at any length: long text is masked
- * in full, never blurred. `undefined` (or absent) when it was not computed: the flag is off, or
- * masking failed.
+ * in full, never blurred. `undefined` (or absent) when it was not computed: masking failed.
  */
 export type MaskedText = string | null;
-
-/**
- * The filter masking runs with, or `null` with `profanity-managed-list` off: then every reader
- * returns its input untouched, without building a filter or scanning a text, so the flag-off read
- * path costs and answers what it did before masking moved to the server.
- */
-async function maskingFilter(): Promise<ServerProfanityFilter | null> {
-  if (!(await isFlipt(FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST))) return null;
-  return getServerProfanityFilter();
-}
 
 function maskHtml(html: string, profanity: ServerProfanityFilter): MaskedText {
   const masked = maskHtmlWith(html, profanity.filter);
@@ -43,8 +31,8 @@ function maskChat(content: string, profanity: ServerProfanityFilter): MaskedText
 /** Rich-text HTML: only the visible text is masked; tags and mentions are left as they are. */
 export async function maskProfanityInHtml(htmls: string[]): Promise<(MaskedText | undefined)[]> {
   if (!htmls.length) return [];
-  const profanity = await maskingFilter();
-  return htmls.map((html) => (profanity ? maskHtml(html, profanity) : undefined));
+  const profanity = await getServerProfanityFilter();
+  return htmls.map((html) => maskHtml(html, profanity));
 }
 
 /**
@@ -54,21 +42,19 @@ export async function maskProfanityInHtml(htmls: string[]): Promise<(MaskedText 
  */
 export async function maskProfanityInChat(contents: string[]): Promise<(MaskedText | undefined)[]> {
   if (!contents.length) return [];
-  const profanity = await maskingFilter();
-  return contents.map((content) => (profanity ? maskChat(content, profanity) : undefined));
+  const profanity = await getServerProfanityFilter();
+  return contents.map((content) => maskChat(content, profanity));
 }
 
 /**
- * Reviews, each with `maskedDetails` beside its rich-text `details`; the input itself with the
- * flag off. Optional in the type for that, and because the browser writes reviews into its own
- * cache before the server answers.
+ * Reviews, each with `maskedDetails` beside its rich-text `details`. Optional in the type because
+ * the browser writes reviews into its own cache before the server answers.
  */
 export async function withMaskedDetails<T extends { details?: string | null }>(
   reviews: T[]
 ): Promise<(T & { maskedDetails?: MaskedText })[]> {
   if (!reviews.length) return reviews;
-  const profanity = await maskingFilter();
-  if (!profanity) return reviews;
+  const profanity = await getServerProfanityFilter();
   return reviews.map((review) => ({
     ...review,
     maskedDetails: maskHtml(review.details ?? '', profanity),
@@ -90,8 +76,7 @@ export async function withMaskedChatContent<
   T extends { content: string; referenceMessage?: { content: string } | null }
 >(messages: T[]): Promise<MaskedChatMessage<T>[]> {
   if (!messages.length) return messages as MaskedChatMessage<T>[];
-  const profanity = await maskingFilter();
-  if (!profanity) return messages as MaskedChatMessage<T>[];
+  const profanity = await getServerProfanityFilter();
   // A quoted reply is shown too, so it carries its own copy.
   return messages.map((message) => ({
     ...message,

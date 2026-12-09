@@ -63,39 +63,35 @@ func (c *countingCache) Get(_ context.Context, key string) *redis.StringCmd {
 	return redis.NewStringResult("", redis.Nil)
 }
 
-// One read of the rows serves ShareInterval, as Node shares one; a flip of the flag reads the rows
-// that state names; a failed read is Unproven, never the shipped list.
+// One read of the rows (two keys) serves ShareInterval, as Node shares one; a failed read is Unproven,
+// never the shipped list.
 func TestCheckerReads(t *testing.T) {
 	d, err := Shipped()
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_000_000, 0)
-	cache := &countingCache{rows: map[string]string{KeyPrefix + TypeBenign: `{"data":[]}`}}
-	flag := &fakeFlag{off: true}
-	ck := &Checker{Data: d, Redis: cache, Flag: flag, Now: func() time.Time { return now }}
+	cache := &countingCache{rows: map[string]string{KeyPrefix + TypeBenign: `{"data":[]}`, KeyPrefix + TypeBlocked: `{"data":[]}`}}
+	ck := &Checker{Data: d, Redis: cache, Now: func() time.Time { return now }}
 	check := func(q string) Result { return ck.Check(context.Background(), []string{q}) }
 
-	if r := check("cat"); r.Verdict != Clean || cache.reads != 1 {
+	if r := check("cat"); r.Verdict != Clean || cache.reads != 2 {
 		t.Fatalf("first: %+v after %d reads", r, cache.reads)
 	}
-	if r := check("ass"); r.Verdict != Profane || cache.reads != 1 {
+	if r := check("ass"); r.Verdict != Profane || cache.reads != 2 {
 		t.Fatalf("shared: %+v after %d reads, want no second read", r, cache.reads)
 	}
 	now = now.Add(ShareInterval)
-	if r := check("cat"); r.Verdict != Clean || cache.reads != 2 {
+	if r := check("cat"); r.Verdict != Clean || cache.reads != 4 {
 		t.Fatalf("after the share: %+v after %d reads", r, cache.reads)
 	}
-	// Flag on: both rows; the ProfanityWord key is absent, which Node would read from the database.
-	*flag = fakeFlag{on: true}
+	// The ProfanityWord key absent, which Node would read from the database.
+	delete(cache.rows, KeyPrefix+TypeBlocked)
+	now = now.Add(ShareInterval)
 	if r := check("cat"); r.Verdict != Unproven || r.Reason != ReasonListMiss {
-		t.Fatalf("flag on, no ProfanityWord key: %+v", r)
+		t.Fatalf("no ProfanityWord key: %+v", r)
 	}
-	*flag = fakeFlag{}
-	if r := check("cat"); r.Verdict != Unproven || r.Reason != ReasonFlag {
-		t.Fatalf("flag unknown: %+v", r)
-	}
-	*flag = fakeFlag{off: true}
+	cache.rows[KeyPrefix+TypeBlocked] = `{"data":[]}`
 	now = now.Add(ShareInterval)
 	cache.err = errors.New("cache down")
 	if r := check("cat"); r.Verdict != Unproven || r.Reason != ReasonListRead {

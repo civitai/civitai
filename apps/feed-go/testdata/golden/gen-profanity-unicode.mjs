@@ -19,7 +19,7 @@
 //      (confusables, full-width and astral letters, combining marks, emoji, zero-width and Unicode
 //      spaces, Turkish, Greek and Kelvin case forms, mixed scripts), with the REAL filter's
 //      `analyze(text).isProfane` under three list configurations.
-//    - `checks`: whole requests in the parity fixture's case format (flag, cached rows, queries).
+//    - `checks`: whole requests in the parity fixture's case format (cached rows, queries).
 //      `node` is profaneSearchCheck's verdict, computed here as that function computes it (the queries
 //      `trim()` leaves text in, each through the filter the rows select); the Node test
 //      src/server/__tests__/feed-go-site-search-profanity.test.ts runs the REAL profaneSearchCheck
@@ -241,16 +241,15 @@ const verdicts = Object.fromEntries(
 
 // --- 3. the checks -------------------------------------------------------------------------------
 
-const benignNoRow = { ProfanityBenignWord: { data: [] } };
+// No ProfanityWord entries: below the managed list's floor, so the shipped block list.
+const benignNoRow = { ProfanityBenignWord: { data: [] }, ProfanityWord: { data: [] } };
 const configs = {
-  shipped: { flag: 'off', rows: benignNoRow, filter: filters.shipped },
+  shipped: { rows: benignNoRow, filter: filters.shipped },
   emptyAllow: {
-    flag: 'off',
-    rows: { ProfanityBenignWord: { id: 1, data: [] } },
+    rows: { ProfanityBenignWord: { id: 1, data: [] }, ProfanityWord: { data: [] } },
     filter: filters.emptyAllow,
   },
   managedShipped: {
-    flag: 'on',
     rows: { ...benignNoRow, ProfanityWord: { id: 1, data: managed.usable } },
     filter: filters.managedShipped,
   },
@@ -259,8 +258,7 @@ const configs = {
 // non-ASCII text, so feed-go hands such text back (list-unicode); ASCII text it still answers.
 const unicodeAllow = [...whitelistWords, 'café', 'naïve', 'ｃｌａｓｓ', '\u212aitten'];
 configs.unicodeAllow = {
-  flag: 'off',
-  rows: { ProfanityBenignWord: { id: 1, data: unicodeAllow } },
+  rows: { ProfanityBenignWord: { id: 1, data: unicodeAllow }, ProfanityWord: { data: [] } },
   filter: lib.createProfanityFilter({ moderatorWhitelist: unicodeAllow }),
   allowNonASCII: true,
 };
@@ -288,7 +286,7 @@ function check(name, config, queries) {
         break;
       }
     }
-  return { name, flag: cfg.flag, rows: cfg.rows, queries, node, go, goUnicode };
+  return { name, rows: cfg.rows, queries, node, go, goUnicode };
 }
 const checks = [
   check('ideographic space only: no text', 'shipped', ['\u3000']),

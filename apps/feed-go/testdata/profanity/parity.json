@@ -2,9 +2,11 @@
   "cases": [
     {
       "name": "clean word",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -14,9 +16,11 @@
     },
     {
       "name": "clean phrase",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -26,9 +30,11 @@
     },
     {
       "name": "empty query",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -38,9 +44,11 @@
     },
     {
       "name": "whitespace-only query is no text (Node trims)",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -50,9 +58,11 @@
     },
     {
       "name": "profane",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -62,9 +72,11 @@
     },
     {
       "name": "case-insensitive",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -74,9 +86,11 @@
     },
     {
       "name": "leetspeak digit",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -86,9 +100,11 @@
     },
     {
       "name": "leetspeak digits",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -98,9 +114,11 @@
     },
     {
       "name": "repeated letters collapse",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -110,9 +128,11 @@
     },
     {
       "name": "o keeps a pair, so a triple is two",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -122,9 +142,11 @@
     },
     {
       "name": "separators are not skipped",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -134,9 +156,11 @@
     },
     {
       "name": "symbol leetspeak",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -146,9 +170,11 @@
     },
     {
       "name": "confusable | is l",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -158,9 +184,11 @@
     },
     {
       "name": "lower-casing comes before collapsing",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -170,9 +198,11 @@
     },
     {
       "name": "start boundary: inside a word is not it",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -182,9 +212,11 @@
     },
     {
       "name": "start boundary at the start",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -194,9 +226,11 @@
     },
     {
       "name": "whitelisted term (obscenity)",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -206,9 +240,11 @@
     },
     {
       "name": "whitelisted spaced term",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -218,9 +254,11 @@
     },
     {
       "name": "whitelisted term containing the match",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -230,9 +268,11 @@
     },
     {
       "name": "shipped allow word",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -242,9 +282,11 @@
     },
     {
       "name": "LIBRARY_OVERMATCH fu alone",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -254,9 +296,11 @@
     },
     {
       "name": "LIBRARY_OVERMATCH fu in a tag",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -266,9 +310,11 @@
     },
     {
       "name": "kung fu",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -278,9 +324,11 @@
     },
     {
       "name": "fu is excused only as the whole word",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -290,9 +338,11 @@
     },
     {
       "name": "match inside a longer text",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -302,9 +352,11 @@
     },
     {
       "name": "control characters around a match",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -314,9 +366,11 @@
     },
     {
       "name": "a match ending on a leet symbol",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -326,9 +380,11 @@
     },
     {
       "name": "multi-search: any profane query refuses",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -338,9 +394,11 @@
     },
     {
       "name": "multi-search: all clean",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -350,9 +408,11 @@
     },
     {
       "name": "multi-search: only whitespace",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -362,9 +422,11 @@
     },
     {
       "name": "non-ASCII clean text: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -375,9 +437,11 @@
     },
     {
       "name": "non-ASCII confusable: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -388,9 +452,11 @@
     },
     {
       "name": "fullwidth letters: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -401,9 +467,11 @@
     },
     {
       "name": "non-ASCII in one query of several: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -414,9 +482,11 @@
     },
     {
       "name": "a query past MaxQueryBytes: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -428,10 +498,12 @@
     },
     {
       "name": "emptied benign row is honoured",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
+          "data": []
+        },
+        "ProfanityWord": {
           "data": []
         }
       },
@@ -441,11 +513,13 @@
     },
     {
       "name": "benign row replaces the shipped allow list",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["cat"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["pegasus"],
@@ -454,11 +528,13 @@
     },
     {
       "name": "benign row excuses its words",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["pegasus"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["pegasus"],
@@ -467,11 +543,13 @@
     },
     {
       "name": "benign entry equal to a blocked word excuses nothing",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["porn"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["porn"],
@@ -480,11 +558,13 @@
     },
     {
       "name": "benign entry JavaScript lower-cases to ASCII (Kelvin sign): Go drops it, refusing more",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["fuKu"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["fuku"],
@@ -494,11 +574,13 @@
     },
     {
       "name": "benign entry JavaScript lower-cases to a blocked word (Kelvin sign): still refused",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
-          "data": ["dar\u212aie"]
+          "data": ["darKie"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["darkie"],
@@ -508,11 +590,13 @@
     },
     {
       "name": "benign row: a shipped allow word the row lacks",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["cat"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["fuku"],
@@ -521,11 +605,13 @@
     },
     {
       "name": "benign row: a shipped allow word the row has",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
           "data": ["fuku"]
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["fuku"],
@@ -533,24 +619,7 @@
       "node": "clean"
     },
     {
-      "name": "flag off reads no ProfanityWord row",
-      "flag": "off",
-      "rows": {
-        "ProfanityBenignWord": {
-          "data": []
-        },
-        "ProfanityWord": {
-          "id": 1,
-          "synthetic": 192
-        }
-      },
-      "queries": ["zqvoxh"],
-      "go": "clean",
-      "node": "clean"
-    },
-    {
       "name": "managed list replaces the shipped one (a managed word)",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -566,7 +635,6 @@
     },
     {
       "name": "managed list replaces the shipped one (no English dataset)",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -582,7 +650,6 @@
     },
     {
       "name": "managed list with its allow row",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "id": 1,
@@ -599,7 +666,6 @@
     },
     {
       "name": "managed list below the floor: the shipped list",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -615,7 +681,6 @@
     },
     {
       "name": "managed list below the floor: not the managed word",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -631,7 +696,6 @@
     },
     {
       "name": "managed list: unusable entries do not count toward the floor",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -648,7 +712,6 @@
     },
     {
       "name": "flag on, no ProfanityWord row: the shipped list",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -663,7 +726,6 @@
     },
     {
       "name": "managed boundary entry",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -680,7 +742,6 @@
     },
     {
       "name": "managed boundary entry inside a word",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -696,28 +757,7 @@
       "node": "clean"
     },
     {
-      "name": "flag state unknown: Go hands back",
-      "flag": "unknown",
-      "rows": {
-        "ProfanityBenignWord": {
-          "data": []
-        }
-      },
-      "queries": ["cat"],
-      "node": null,
-      "go": "handback"
-    },
-    {
-      "name": "flag state unknown, no text: clean without reading anything",
-      "flag": "unknown",
-      "rows": {},
-      "queries": ["  "],
-      "node": null,
-      "go": "clean"
-    },
-    {
       "name": "benign row not cached: Go hands back (Node reads the database)",
-      "flag": "off",
       "rows": {},
       "queries": ["cat"],
       "go": "handback",
@@ -725,7 +765,6 @@
     },
     {
       "name": "ProfanityWord row not cached, flag on: Go hands back",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -737,10 +776,12 @@
     },
     {
       "name": "benign row not JSON: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "raw": "{\"id\":1,"
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["cat"],
@@ -749,10 +790,12 @@
     },
     {
       "name": "benign row data not strings: Go hands back",
-      "flag": "off",
       "rows": {
         "ProfanityBenignWord": {
           "raw": "{\"id\":1,\"type\":\"ProfanityBenignWord\",\"data\":[1]}"
+        },
+        "ProfanityWord": {
+          "data": []
         }
       },
       "queries": ["cat"],
@@ -761,7 +804,6 @@
     },
     {
       "name": "managed row with a non-ASCII entry: Go hands back",
-      "flag": "on",
       "rows": {
         "ProfanityBenignWord": {
           "data": []

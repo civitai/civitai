@@ -591,8 +591,7 @@ type Server struct {
 	// Node app) before anything is computed or a serve slot taken.
 	ServeCommentSection bool
 	// CommentProfanity is the masking filter of the comment section's `maskedContent`
-	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
-	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// (profanity.Checker.Masking): the lists maskProfanityInHtml reads. nil = every comment-section request is the
 	// `comment-mask-unconfigured` fallback.
 	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every

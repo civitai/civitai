@@ -59,8 +59,8 @@ func (s *Server) ServeCommentSectionHTTP(w http.ResponseWriter, r *http.Request)
 // The X-Feed-Go-No-Handback header changes none of these.
 //
 // The viewer's `music` flag (ctx.features.music) is read from Flipt per viewer as Node's feature flags
-// read it; the masking filter is the one site search checks with (the same lists and the same
-// `profanity-managed-list` flag maskProfanityInHtml reads).
+// read it; the masking filter is the one site search checks with (the same lists
+// maskProfanityInHtml reads).
 //
 // A session's answer is never cached (createContext leaves a signed-in request uncacheable), so the
 // answer carries no TTL.
@@ -103,8 +103,8 @@ func (s *Server) computeCommentSection(ctx context.Context, r *http.Request) (*c
 	if err != nil {
 		return nil, fallback.Wrap(ReasonCommentMusicUnknown, err)
 	}
-	mask, off, reason := s.CommentProfanity.Masking(ctx)
-	if mask == nil && !off {
+	mask, reason := s.CommentProfanity.Masking(ctx)
+	if mask == nil {
 		return nil, fallback.New("comment-mask-" + reason)
 	}
 	v, err := commentv3.Serve(ctx, s.CommentSection, commentv3.Request{

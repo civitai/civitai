@@ -15,7 +15,6 @@ import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import type * as FliptClient from '~/server/flipt/client';
 import {
   GOLDEN_CASES,
   GOLDEN_DIR,
@@ -25,19 +24,6 @@ import {
 } from '~/server/services/commentv3/__tests__/feed-go-section-golden';
 
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
-
-// Masking off, as the generator runs it: no `maskedContent` on any comment.
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? false
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
-});
 
 const dir = join(process.cwd(), GOLDEN_DIR);
 const seed = readFileSync(join(dir, 'seed.sql'), 'utf8');
