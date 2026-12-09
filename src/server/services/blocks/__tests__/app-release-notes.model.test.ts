@@ -34,6 +34,12 @@ describe('parseReleaseNotesModelReply', () => {
     ['a ```json fence', '```json\n' + JSON_TEXT + '\n```'],
     ['a bare ``` fence', '```\n' + JSON_TEXT + '\n```'],
     ['prose before and after', `Here is the check:\n${JSON_TEXT}\nLet me know if you need more.`],
+    [
+      'prose with braces before and after',
+      `I read the notes {both of them}:\n${JSON_TEXT}\nThe claim {dark mode} is the only one.`,
+    ],
+    ['a stray closing brace after', `${JSON_TEXT} }`],
+    ['a non-JSON brace pair before', `Result {draft}: ${JSON_TEXT}`],
     ['prose around a fence', `Sure.\n\n\`\`\`json\n${JSON_TEXT}\n\`\`\`\n\nDone.`],
     ['leading whitespace', `\n\n  ${JSON_TEXT}  \n`],
   ])('reads %s', (_label, text) => {
