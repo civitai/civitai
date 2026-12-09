@@ -182,6 +182,7 @@ describe('who entered, on the grid of a running crucible', () => {
       ).items.map(({ id, userId }) => [id, userId])
     );
 
+  // Pins docs/features/crucible.md § "Judging is blind while a crucible runs".
   it("hides every entrant from the crucible's owner while judging is blind", async () => {
     expect(await entrants({ userId: 999 })).toEqual({ 1: null, 2: null, 4: null });
   });
