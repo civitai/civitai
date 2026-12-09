@@ -9,8 +9,8 @@
 -- paid contest save while the table is missing. Then run the ChallengeEntryFee backfill once
 -- after the migration and once more after the rollout ends. The pool does not depend on it; the
 -- reconcile's withdrawal verdicts do.
-CREATE TABLE "ChallengeEntryFee" (
-  "challengeId" INTEGER NOT NULL REFERENCES "Challenge"("id") ON DELETE CASCADE,
+CREATE TABLE public."ChallengeEntryFee" (
+  "challengeId" INTEGER NOT NULL REFERENCES public."Challenge"("id") ON DELETE CASCADE,
   "imageId" INTEGER NOT NULL,
   "collectionId" INTEGER NOT NULL,
   "userId" INTEGER NOT NULL,
@@ -20,7 +20,7 @@ CREATE TABLE "ChallengeEntryFee" (
   "backfilled" BOOLEAN NOT NULL DEFAULT false,
   PRIMARY KEY ("challengeId", "imageId")
 );
-CREATE INDEX "ChallengeEntryFee_collectionId_imageId_idx" ON "ChallengeEntryFee" ("collectionId", "imageId");
+CREATE INDEX "ChallengeEntryFee_collectionId_imageId_idx" ON public."ChallengeEntryFee" ("collectionId", "imageId");
 
 -- Statement-level, so a bulk delete or an image-delete cascade on CollectionItem costs one join
 -- against the deleted rows per statement, not a lookup per row. Rows outside paid contests match
@@ -39,8 +39,9 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+REVOKE EXECUTE ON FUNCTION public.challenge_entry_fee_mark_removed() FROM PUBLIC;
 
 CREATE TRIGGER challenge_entry_fee_mark_removed
-  AFTER DELETE ON "CollectionItem"
+  AFTER DELETE ON public."CollectionItem"
   REFERENCING OLD TABLE AS removed
   FOR EACH STATEMENT EXECUTE FUNCTION public.challenge_entry_fee_mark_removed();

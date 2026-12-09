@@ -29,6 +29,7 @@ beforeAll(async () => {
   await db.pg.exec(`
     CREATE ROLE collection_item_deleter;
     GRANT SELECT, DELETE ON "CollectionItem" TO collection_item_deleter;
+    CREATE ROLE no_grants;
   `);
 });
 
@@ -38,10 +39,10 @@ beforeEach(async () => {
     DELETE FROM "ChallengeEntryFee";
     DELETE FROM "CollectionItem";
     DELETE FROM "Challenge";
-    INSERT INTO "Challenge" (id) VALUES (7);
-    INSERT INTO "CollectionItem" ("collectionId", "imageId") VALUES (70, 1), (70, 2);
+    INSERT INTO "Challenge" (id) VALUES (7), (8);
+    INSERT INTO "CollectionItem" ("collectionId", "imageId") VALUES (70, 1), (70, 2), (80, 1);
     INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId")
-      VALUES (7, 1, 70, 42);
+      VALUES (7, 1, 70, 42), (8, 1, 80, 42);
   `);
 });
 
@@ -49,11 +50,11 @@ afterEach(async () => {
   await db.pg.exec(`RESET ROLE`);
 });
 
-const removedAt = async (imageId: number) =>
+const removedAt = async (imageId: number, collectionId = 70) =>
   (
     await db.pg.query<{ entryRemovedAt: Date | null }>(
-      `SELECT "entryRemovedAt" FROM "ChallengeEntryFee" WHERE "imageId" = $1`,
-      [imageId]
+      `SELECT "entryRemovedAt" FROM "ChallengeEntryFee" WHERE "imageId" = $1 AND "collectionId" = $2`,
+      [imageId, collectionId]
     )
   ).rows[0]?.entryRemovedAt ?? null;
 
@@ -72,8 +73,28 @@ describe('ChallengeEntryFee removal trigger, deleting as a role with no rights o
 
   it('still stamps entryRemovedAt when that role deletes a paid entry', async () => {
     await db.pg.exec(`SET ROLE collection_item_deleter`);
-    await db.pg.exec(`DELETE FROM "CollectionItem" WHERE "imageId" = 1`);
+    await db.pg.exec(`DELETE FROM "CollectionItem" WHERE "collectionId" = 70 AND "imageId" = 1`);
     await db.pg.exec(`RESET ROLE`);
     expect(await removedAt(1)).toBeInstanceOf(Date);
+    expect(await removedAt(1, 80)).toBeNull();
+  });
+});
+
+describe('ChallengeEntryFee removal trigger function', () => {
+  it('runs as its owner with a pinned search_path, and no other role may call it', async () => {
+    const { rows } = await db.pg.query<{
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      canExecute: boolean;
+    }>(`
+      SELECT p.prosecdef, p.proconfig,
+        has_function_privilege('no_grants', p.oid, 'EXECUTE') AS "canExecute"
+      FROM pg_proc p WHERE p.oid = 'public.challenge_entry_fee_mark_removed()'::regprocedure
+    `);
+    expect(rows[0]).toEqual({
+      prosecdef: true,
+      proconfig: ['search_path=public, pg_temp'],
+      canExecute: false,
+    });
   });
 });
