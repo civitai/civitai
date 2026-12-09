@@ -769,6 +769,38 @@ fx('detail-not-found', detail(5099), baseWorld());
   });
   fx('list-tag-blocked', list('tag=blocked%20THING&page=2&limit=5'), w);
 }
+// 14b. `tagname` (FEED_GO_V1_MODELS_SERVE_TAGNAME): modelFeedTagNames' `tagname !== undefined ?
+// [tagname] : tag` (src/shared/utils/model-feed-tags.ts), so a present `tagname` replaces `tag`, an
+// empty one included (its name is dropped as falsy: no filter at all). Each world is fixture 14's.
+for (const [name, query] of [
+  ['list-tagname-filter', 'tagname=character&limit=5'],
+  ['list-tagname-over-tag', 'tag=nosuch&tagname=character&limit=5'],
+  ['list-tagname-empty-over-tag', 'tagname=&tag=character&limit=5'],
+]) {
+  const w = baseWorld();
+  w.tagIdsByName = { character: 11 };
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+  fx(name, list(query), w);
+}
+{
+  const w = baseWorld();
+  w.tagIdsByName = { character: 11 };
+  addModel(w, modelRow(5811, { cursorId: '1|1|5811' }), [version(6811)], {
+    files: { 6811: [file(7811, 6811)] },
+  });
+  fx('list-tagname-unknown', list('tagname=nosuch&limit=5'), w);
+}
+{
+  const w = baseWorld();
+  w.tagIdsByName = { 'Blocked Thing': 14 };
+  w.blockedTags = [{ id: 14, name: 'Blocked Thing' }];
+  addModel(w, modelRow(5821, { cursorId: '1|1|5821' }), [version(6821)], {
+    files: { 6821: [file(7821, 6821)] },
+  });
+  fx('list-tagname-blocked', list('tagname=blocked%20THING&page=2&limit=5'), w);
+}
 
 // 15. Training Data files in the list: the listing reads every version listing one (a Private dataset
 // and an archived model's included), lists a clean one (no metadata, its download by discriminators),
