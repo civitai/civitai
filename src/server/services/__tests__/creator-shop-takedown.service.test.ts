@@ -105,7 +105,7 @@ import {
   refundShopPurchases,
   refundWithdrawnShopItem,
 } from '../creator-shop-withdrawn-refund.service';
-import { settleStickerTopUps } from '../sticker-topup-refund.service';
+import { freezeStickerTopUps, settleStickerTopUps } from '../sticker-topup-refund.service';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -1797,6 +1797,23 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
 
     expect(await holding(101)).toBeUndefined();
     expect(landed).toHaveLength(2);
+  });
+
+  it("freezes orphan top-ups for a pack with more purchases than Postgres's bind-parameter limit", async () => {
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    const revoking = Array.from({ length: 70_000 }, (_, i) => `pack-${i + 1}`);
+
+    const frozen = await freezeStickerTopUps({
+      shopItemId: 42,
+      cosmeticId: COSMETIC,
+      creatorId: CREATOR,
+      terms: { trigger: 'reject', clawback: true, userId: MOD, at: '2026-11-01T00:00:00.000Z' },
+      scope: { orphansOnly: true, revoking },
+    });
+
+    expect(frozen).toBe(1);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
   });
 
   it('leaves a pack top-up it could not settle to the refund job, which pays it once', async () => {

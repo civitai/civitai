@@ -400,7 +400,8 @@ export const orphanTopUpSql = (revoking?: string[]) => Prisma.sql`NOT EXISTS (
     AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
     ${
       revoking?.length
-        ? Prisma.sql`AND o."claimKey" NOT IN (${Prisma.join(revoking)})`
+        ? // One array parameter: a pack's purchases can outnumber the bind-parameter limit.
+          Prisma.sql`AND o."claimKey" <> ALL(${revoking}::text[])`
         : Prisma.empty
     }
 )`;
