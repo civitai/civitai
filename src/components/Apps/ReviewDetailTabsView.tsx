@@ -294,8 +294,8 @@ function ReviewDetailTabsViewInner({
                 submission has no agentic review" is.
               */
               <Text size="xs" c="dimmed" fs="italic" data-testid="apps-review-agent-empty">
-                No agentic review on this submission. It runs on pending or approved on-site
-                submissions only, and only for reviewers it has been enabled for.
+                No agentic review on this submission. It runs on a pending or approved bundle only,
+                and only for reviewers it has been enabled for.
               </Text>
             }
           />

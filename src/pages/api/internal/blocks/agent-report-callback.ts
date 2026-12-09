@@ -263,6 +263,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     select: { status: true },
   });
   if (request && request.status !== 'pending') {
+    // primary: a run started moments ago must be seen, or the teardown takes it down too.
     const newerRun = await dbWrite.appReviewAgentReport.findFirst({
       where: { publishRequestId: body.publishRequestId, status: 'running' },
       select: { id: true },
