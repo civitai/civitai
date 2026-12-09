@@ -10,6 +10,7 @@ import {
   clearHold,
   getOpenHoldCountsBySlug,
   hadLateHold,
+  lockAppAndReadApproveRunning,
   markReplacedBy,
   placeHold,
   PublishRequestHeldError,
@@ -416,6 +417,17 @@ describe('approve claim (on-site approves past their hold check)', () => {
     await expect(
       claim({ agentReview: { overrideReason: '  Reviewed the code by hand instead ' } })
     ).resolves.toMatchObject({ agentReviewOverrideReason: 'Reviewed the code by hand instead' });
+  });
+
+  // What an agent-review start reads before inserting its running row.
+  it('🔴 lockAppAndReadApproveRunning sees a live claim on the same app only, until released', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
+    const taken = await claim();
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(true);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-b'))).resolves.toBe(false);
+    await releaseApproveClaim(raw, taken);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
   });
 });
 

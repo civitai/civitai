@@ -7,8 +7,8 @@ function isAlreadyRunningError(e: { message?: string; data?: { code?: string } |
 
 /**
  * The agent review start/re-run mutation, shared by the review panel and the approve gate. Both
- * run lists are refetched whatever the outcome. A CONFLICT (a run already in flight, or a start or
- * teardown of this request under way) is not an error: the request was dropped, and the warning
+ * run lists are refetched whatever the outcome. A CONFLICT (the server refused: a run, start,
+ * teardown or approve is in progress) is not an error: the request was dropped, and the warning
  * says so rather than a green toast that reads as "re-run done".
  */
 export function useStartAgentReview(
