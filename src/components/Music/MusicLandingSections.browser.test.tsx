@@ -19,7 +19,7 @@ const server = vi.hoisted(() => ({
   spotlightReads: [] as { enabled?: boolean }[],
   // What the image feed serves: a song left out stands for one the viewer may not see.
   catalog: [] as unknown[],
-  imageReads: [] as { filters: { ids?: number[]; tags?: number[] }; enabled?: boolean }[],
+  imageReads: [] as { filters: { ids?: number[] }; enabled?: boolean }[],
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -45,20 +45,17 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   // One answer per (catalog, filters), so a re-render gets the same page back as React Query would.
   const pages = new WeakMap<unknown[], Map<string, { items: unknown[] }>>();
   const getInfinite = {
-    useQuery: (filters: { ids?: number[]; tags?: number[] }, options?: { enabled?: boolean }) => {
+    useQuery: (filters: { ids?: number[] }, options?: { enabled?: boolean }) => {
       server.imageReads.push({ filters, enabled: options?.enabled });
       if (options?.enabled === false) return { data: undefined, isLoading: false };
       const byFilters = pages.get(server.catalog) ?? new Map<string, { items: unknown[] }>();
       pages.set(server.catalog, byFilters);
-      const key = JSON.stringify([filters.ids, filters.tags]);
+      const key = JSON.stringify(filters.ids);
       if (!byFilters.has(key))
         byFilters.set(key, {
           // In id order, as the database returns them, not in the order asked.
-          items: (server.catalog as { id: number; tagIds: number[] }[])
+          items: (server.catalog as { id: number }[])
             .filter((image) => filters.ids?.includes(image.id))
-            .filter(
-              (image) => !filters.tags?.length || filters.tags.some((t) => image.tagIds.includes(t))
-            )
             .sort((a, b) => a.id - b.id),
         });
       return { data: byFilters.get(key), isLoading: false };
@@ -106,18 +103,16 @@ import { songTrack } from '~/components/MusicPlayer/PostSong';
 import type { MusicList } from '~/store/music-player.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
 
-const SYNTHWAVE = 29;
-const song = (id: number, tagIds: number[] = []) =>
+const song = (id: number) =>
   ({
     id,
     url: `song-${id}.mp3`,
     type: 'audio',
-    tagIds,
     metadata: { title: `Song ${id}`, duration: 185 },
     user: { id: 100 + id, username: `artist${id}` },
     stats: { likeCountAllTime: 0, commentCountAllTime: 0 },
   } as unknown as ImagesInfiniteModel);
-const catalog = Array.from({ length: 40 }, (_, i) => song(i + 1, i % 2 ? [SYNTHWAVE] : []));
+const catalog = Array.from({ length: 40 }, (_, i) => song(i + 1));
 const byId = (id: number) => catalog[id - 1];
 
 const renderSections = (ui: ReactNode) =>
@@ -174,27 +169,11 @@ describe('Rising this week', () => {
     ]);
   });
 
-  test('with a genre picked, lists that genre only', async () => {
-    server.rising = [4, 1, 2, 3];
-    await renderSections(<RisingSection tags={[SYNTHWAVE]} />);
-
-    await expect.element(heading('Rising this week')).toBeVisible();
-    expect(titles()).toEqual(['Song 4', 'Song 2']);
-  });
-
-  test('without a genre reads only the top 25 ids', async () => {
+  test('reads only the top 25 ids', async () => {
     server.rising = Array.from({ length: 40 }, (_, i) => 40 - i);
     await renderSections(<RisingSection />);
     await expect.element(heading('Rising this week')).toBeVisible();
     expect(server.imageReads.at(-1)?.filters.ids).toEqual(server.rising.slice(0, 25));
-  });
-
-  test('with a genre picked reads every id, since the genre filters after', async () => {
-    server.rising = Array.from({ length: 40 }, (_, i) => 40 - i);
-    await renderSections(<RisingSection tags={[SYNTHWAVE]} />);
-    await expect.element(heading('Rising this week')).toBeVisible();
-    expect(server.imageReads.at(-1)?.filters.ids).toEqual(server.rising);
-    expect(titles()).toHaveLength(7);
   });
 
   test('is hidden when no song was played this week', async () => {

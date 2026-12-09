@@ -691,8 +691,8 @@ async function shipOnRead() {
 
 /**
  * The line as the event page polls it. Also ships what is due (fire-and-forget, at most once per
- * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~its load-in (getLoadInMs) after it
- * fills rather than at the next job tick. Never generates: only the job submits.
+ * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships within seconds of its load-in
+ * (getLoadInMs) ending rather than at the next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
   if (isTreeLineOn() && Date.now() < TREE_FARM_2026_ENDS_AT.getTime())

@@ -64,6 +64,20 @@ export const useOptionalFeatureFlags = () => useContext(FeatureFlagsCtx);
  */
 export const useFeatureFlagsReady = () => useContext(FeatureFlagsReadyCtx);
 
+/** Fixed flags with no per-user overlay, for harnesses (component tests). The app mounts
+ * `FeatureFlagsProvider`. */
+export function FixedFeatureFlagsProvider({
+  flags,
+  children,
+}: {
+  flags: Partial<FeatureAccess>;
+  children: React.ReactNode;
+}) {
+  return (
+    <FeatureFlagsCtx.Provider value={flags as FeatureAccess}>{children}</FeatureFlagsCtx.Provider>
+  );
+}
+
 /** The viewer's flags when they arrive after mount (a shell page's page data). */
 export type FeatureFlagsSeed = { flags: FeatureAccess };
 

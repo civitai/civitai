@@ -704,7 +704,6 @@ const treeFarmGates = {
   launched: isTreeFarmLaunched,
 };
 
-/** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
 async function openRungs(
   treesShipped: number,
   now: Date,
@@ -712,6 +711,7 @@ async function openRungs(
   send: typeof sendLineChanged
 ) {
   // Never on a preview count: a rung makes cosmetics claimable, and the preview reset cannot un-claim them.
+  // Launched means treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment.
   if (isTreeFarmPreview(now) || !(await launched())) return [];
   let paced = false;
   const opened = await openReachedRungs(treesShipped, now, () => (paced = true));
@@ -724,9 +724,8 @@ async function openRungs(
 }
 
 /**
- * After a ship: opens the rung the live count has reached, so it unlocks with the tree that reaches
- * it rather than on the next boards run. The cached view gates it, so a ship short of the next target
- * costs no query; the boards job stays the backstop.
+ * Opens the rung a ship's count has reached. Reads the cached rungs, so a count short of the next
+ * target costs no query.
  */
 export async function openRungsIfReached(
   treesShipped: number,

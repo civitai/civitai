@@ -10,7 +10,7 @@ import {
   type RemixWorkflowRequest,
   type RemixWorkflowResult,
 } from '~/shared/remix-apps/define';
-import { REMIX_ASPECT_RATIOS } from '~/shared/remix-apps/row.schema';
+import { REMIX_ASPECT_RATIOS, REMIX_STEP_MAX_REFERENCES } from '~/shared/remix-apps/row.schema';
 
 export type RemixEffect =
   | { type: 'workflow'; request: RemixWorkflowRequest }
@@ -24,8 +24,23 @@ export type RemixReplayOutcome =
   | { status: 'effect'; index: number; effect: RemixEffect }
   | { status: 'done'; outputs: RemixImage[] };
 
-/** The images `image` asks were answered with, by id, as the host loaded and checked them. */
+/**
+ * The images `image` asks were answered with, by id, as the host loaded and checked them. A user
+ * app's are handles (`remixImageHandle`), never the image's url: it can write any string it is
+ * given into a prompt, which reaches the post's public metadata.
+ */
 export type RemixReferences = ReadonlyMap<number, RemixImage>;
+
+const REMIX_IMAGE_HANDLE = /^remix-image:([1-9]\d{0,2})$/;
+
+/** What a user app is given for the run's `n`th reference (1-based): the host swaps in the image at submit. */
+export const remixImageHandle = (n: number) => `remix-image:${n}`;
+
+/** The reference's 1-based order in the run, when `url` is a handle. */
+export function remixImageHandleOrdinal(url: string): number | undefined {
+  const match = REMIX_IMAGE_HANDLE.exec(url);
+  return match ? Number(match[1]) : undefined;
+}
 
 /** Replays an app over a run's log: in-process for a system app, the sandbox for a user app. */
 export type RemixReplayer = (
@@ -55,6 +70,10 @@ export const REMIX_RUN_LIMITS = {
   textMaxLength: 500,
   choiceOptions: 12,
   pickImages: 4,
+  /** As a team app's spec allows (`row.schema.ts`), counted before any answer is loaded. */
+  imageAsks: 4,
+  /** The input, then as many references as a team app's step takes. */
+  workflowImages: 1 + REMIX_STEP_MAX_REFERENCES,
   /** The widest or tallest image the runner's log accepts. */
   imageDimension: 100_000,
   /** The longest text answer the runner's log accepts. */
@@ -79,7 +98,7 @@ const effectSchema = z.discriminatedUnion('type', [
       z.strictObject({
         kind: z.literal('image'),
         prompt: z.string(),
-        images: z.array(image),
+        images: z.array(image).max(REMIX_RUN_LIMITS.workflowImages),
         aspectRatio: z.enum(['source', ...REMIX_ASPECT_RATIOS]),
         quantity: z.union([z.literal(1), z.literal(2), z.literal(4)]),
       }),
@@ -135,6 +154,22 @@ function imagesOf(effect: RemixEffect): RemixImage[] {
   return effect.spec.kind === 'choice' && effect.spec.image ? [effect.spec.image] : [];
 }
 
+/**
+ * What an `image` answer stands for: `null` for a skip, the source for the stand-in, else the
+ * loaded reference, or `missing` when the host has not loaded it yet. The runner keeps a copy of
+ * this rule; both run the table in `__goldens__/image-answers.json`.
+ */
+export function remixImageAnswer(
+  answer: RemixAnswer,
+  source: RemixAppSource,
+  references: RemixReferences | undefined
+): RemixImage | null | { missing: number } {
+  if (answer === '') return null;
+  if (answer === REMIX_IMAGE_STAND_IN)
+    return { url: source.url, width: source.width, height: source.height };
+  return references?.get(answer as number) ?? { missing: answer as number };
+}
+
 class Suspend {
   constructor(readonly index: number, readonly effect: RemixEffect) {}
 }
@@ -151,6 +186,7 @@ export function remixReplayChecks(
   references?: RemixReferences
 ) {
   let next = 0;
+  let imageAsks = 0;
   const made = new Set<string>();
   // Inputs a step may name, never outputs the run may return.
   const referenced = new Set<string>();
@@ -167,6 +203,14 @@ export function remixReplayChecks(
         );
       // The checked copy, so nothing after this reads an effect other than the one checked.
       effect = parsed.data;
+      if (
+        effect.type === 'ask' &&
+        effect.spec.kind === 'image' &&
+        ++imageAsks > REMIX_RUN_LIMITS.imageAsks
+      )
+        throw new RemixReplayError(
+          `${slug} asked for more than ${REMIX_RUN_LIMITS.imageAsks} images, at step ${index}`
+        );
       if (
         imagesOf(effect).some(
           ({ url }) => url !== source.url && !made.has(url) && !referenced.has(url)
@@ -190,13 +234,10 @@ export function remixReplayChecks(
       const refusal = remixAnswerRefusal(spec, entry.answer);
       if (refusal) throw new RemixReplayError(`step ${index} has an answer that does not fit`);
       if (spec.kind !== 'image') return entry.answer;
-      if (entry.answer === '') return null;
-      if (entry.answer === REMIX_IMAGE_STAND_IN)
-        return { url: source.url, width: source.width, height: source.height };
-      const reference = references?.get(entry.answer as number);
-      if (!reference) throw new RemixMissingReference(entry.answer as number);
-      referenced.add(reference.url);
-      return reference;
+      const answered = remixImageAnswer(entry.answer, source, references);
+      if (answered && 'missing' in answered) throw new RemixMissingReference(answered.missing);
+      if (answered && entry.answer !== REMIX_IMAGE_STAND_IN) referenced.add(answered.url);
+      return answered;
     },
     finish(outputs: RemixImage[]) {
       if (next < log.length)
@@ -231,23 +272,23 @@ export function checkRemixReplay(
   claimed: RemixClaimedReplay,
   {
     autoAnswer,
+    references,
   }: {
     /** The answer the runner must have given each ask past the log; none may be given without it. */
     autoAnswer?: (spec: RemixAsk) => RemixAnswer;
+    /** As the runner was sent them. */
+    references?: RemixReferences;
   } = {}
 ): { outcome: RemixReplayOutcome; answered: RemixAnswer[] } {
   const extended = [...log];
   const answered: RemixAnswer[] = [];
-  const checks = remixReplayChecks(slug, source, extended);
+  const checks = remixReplayChecks(slug, source, extended, references);
   const { effects } = claimed;
   for (let index = 0; index < effects.length; index++) {
     const raw = effects[index];
     if (typeof raw !== 'object' || raw === null)
       throw new RemixReplayError(`${slug} reported a step that is not one, at step ${index}`);
     const { answer, ...effect } = raw as { answer?: unknown };
-    // Its answer is an image the sandbox would have to be handed; not built for user apps yet.
-    if ((effect as { spec?: { kind?: unknown } }).spec?.kind === 'image')
-      throw new RemixReplayError(`${slug} asked for an image, which user apps cannot yet`);
     if (answer !== undefined) {
       if (!autoAnswer || index < extended.length || (effect as { type?: unknown }).type !== 'ask')
         throw new RemixReplayError(`${slug} answered a step itself, at step ${index}`);
