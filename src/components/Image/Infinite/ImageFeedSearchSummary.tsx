@@ -271,9 +271,8 @@ function SearchUploadMessage({
   return (
     <Alert color={error === 'refused' ? 'red' : 'yellow'} p="xs">
       <Text size="sm">
-        {error === 'refused'
-          ? (upload.step === 'error' && upload.message) || SEARCH_UPLOAD_REFUSED_MESSAGE
-          : SEARCH_UPLOAD_ERROR_MESSAGES[error]}
+        {/* A fixed line, never the server's text: a refusal must not give its reason. */}
+        {error === 'refused' ? SEARCH_UPLOAD_REFUSED_MESSAGE : SEARCH_UPLOAD_ERROR_MESSAGES[error]}
       </Text>
     </Alert>
   );

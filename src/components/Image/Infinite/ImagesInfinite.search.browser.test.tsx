@@ -495,11 +495,12 @@ describe('ImagesInfinite with an image dropped to search', () => {
     expect(document.body.textContent).not.toContain('No images match this search');
   });
 
-  test("a refused check shows the server's one line", async () => {
-    dropped({ ...base, step: 'error', error: 'refused', message: 'Not this one.' });
+  test("a refused check shows the one-line refusal, never the server's text", async () => {
+    dropped({ ...base, step: 'error', error: 'refused', message: 'Reason: flagged as X' });
     renderFeed();
 
-    await expect.element(page.getByText('Not this one.')).toBeVisible();
+    await expect.element(page.getByText("This image can't be used for search.")).toBeVisible();
+    expect(document.body.textContent).not.toContain('flagged as X');
     expect(uploadSearches()).toEqual([]);
   });
 });
