@@ -34,7 +34,7 @@ export const getLineSlots = () => lineSlotsMemo().catch(() => TREE_LINE_SLOTS);
 const resolveLoadInSeconds = (value: unknown) =>
   wholeInRange(value, TREE_LOAD_IN_SECONDS_MAX, TREE_LOAD_IN_SECONDS);
 
-// Read on the same paths as the line size, so cached the same way.
+// Per pod for a minute: shipping runs every minute from the job and up to every 3 s from page polling.
 const loadInMemo = createTtlMemo(
   async () => resolveLoadInSeconds(await dbKV.get<unknown>(TREE_LOAD_IN_SECONDS_KEY)),
   60_000
