@@ -53,6 +53,12 @@ export function TreeCardBatchProvider({
   return <TreeCardBatchContext.Provider value={cards}>{children}</TreeCardBatchContext.Provider>;
 }
 
+/** Whether this feed holds a shipped tree: its cards draw their ornaments for everyone. */
+export function useHasTreeCards() {
+  const cards = useContext(TreeCardBatchContext);
+  return !!cards && Object.keys(cards).length > 0;
+}
+
 /** The image's dressed tree card, or null when it is not a shipped tree (or not loaded yet). */
 export function useTreeCard(imageId: number) {
   return useContext(TreeCardBatchContext)?.[imageId] ?? null;

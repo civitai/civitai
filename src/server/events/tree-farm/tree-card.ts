@@ -46,12 +46,14 @@ export async function readTreeCards(db: Pick<typeof dbRead, '$queryRaw'>, ids: n
 }
 
 // A shipped tree is full, so its ornaments change only when a moderator takes one down: the TTL
-// is that refresh. Images that are not shipped trees get no entry.
+// is that refresh. An image that is not a shipped tree is remembered for less, so a tree that ships
+// after its image was looked up gets its card soon, and ids a caller invents expire soon.
 const treeCardCache = createCachedObject<TreeCardLookup>({
   key: REDIS_KEYS.CACHES.TREE_FARM_TREE_CARD,
   idKey: 'imageId',
   staleWhileRevalidate: false,
   ttl: CacheTTL.hour,
+  notFoundTtl: CacheTTL.md,
   lookupFn: async (ids, fromWrite) => readTreeCards(fromWrite ? dbWrite : dbRead, ids),
 });
 
