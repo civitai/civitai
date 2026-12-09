@@ -1223,11 +1223,15 @@ export async function chargeAndRecordAppealFee<T>({
     findRecorded,
     isRefunded: () => prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ),
     record,
-    refund: () =>
-      refundAllLegsByPrefix(
+    refund: async () => {
+      const { refundedLegs, alreadyRefundedLegs } = await refundAllLegsByPrefix(
         { externalTransactionIdPrefix: prefix, description: `Refund ${lowerFirst(description)}` },
         { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
-      ),
+      );
+      // The charge just succeeded, so a prefix listing no legs is a lagging ledger, not a settled fee.
+      if (refundedLegs + alreadyRefundedLegs === 0)
+        throw new Error(`No appeal fee charge is listed under ${prefix}`);
+    },
     recordFailed,
     refundAttempts,
   });

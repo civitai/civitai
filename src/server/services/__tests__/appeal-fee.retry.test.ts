@@ -1,3 +1,4 @@
+import { BuzzApiError } from '@civitai/buzz';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BuzzService from '~/server/services/buzz.service';
@@ -334,6 +335,19 @@ describe('an appeal fee across an unknown outcome', () => {
     expect(buzz.refundMultiAccountTransaction).toHaveBeenCalledTimes(3);
     expect(ledger.refunds()).toHaveLength(0);
     expect(appeals).toHaveLength(0);
+  });
+
+  it('a refund the ledger answers 404 after a refused record is "may have gone through", not refunded', async () => {
+    dbMock.dbWrite.$executeRaw.mockResolvedValueOnce(0 as never);
+    buzz.refundMultiAccountTransaction.mockRejectedValue(new BuzzApiError(404, 'Not Found'));
+
+    await expect(appeal(KEY)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: PAYMENT_OUTCOME_UNKNOWN_MESSAGE,
+    });
+
+    expect(buzz.refundMultiAccountTransaction).toHaveBeenCalledTimes(3);
+    expect(ledger.refunds()).toHaveLength(0);
   });
 
   // Both refusals are routine, and a retry of the appeal is refused by the handler before it
