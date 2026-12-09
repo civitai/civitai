@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -4355,6 +4356,30 @@ export type KnightsYesNoReference = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type Leaderboard = {
   id: string;
   index: number;
@@ -7678,6 +7703,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;

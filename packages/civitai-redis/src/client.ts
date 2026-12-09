@@ -3539,6 +3539,9 @@ const REDIS_KEYS_UNPREFIXED = {
     PERSONAL_HOT_LEAD: 'packed:caches:personal-hot-lead',
     // Global: models with a recent new version, the lead's candidates.
     PERSONAL_HOT_LEAD_CANDIDATES: 'packed:caches:personal-hot-lead-candidates',
+    // Per domain and browsing level: the /models landing's Hot row, as a signed-out viewer sees it.
+    MODELS_LANDING_HOT: 'packed:caches:models-landing-hot',
+    LANDING_SPOTLIGHT: 'packed:caches:landing-spotlight',
     HOME_BLOCKS_PERMANENT: 'packed:caches:home-blocks-permanent',
     HOME_BLOCKS_SYSTEM: 'packed:caches:home-blocks-system',
     IMAGE_META: 'packed:caches:image-meta',
@@ -3679,6 +3682,16 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<apiKeyId>` — set-if-absent marker that lets one request per key per hour write
     // `ApiKey.lastUsedAt`. Plain string value.
     API_KEY_LAST_USED: 'caches:api-key-last-used',
+    // `<prefix>:<window>:<client address>` -> hash of accountId -> the first API key id that account
+    // presented from that address in the window. One fixed window per key, with a TTL; see
+    // src/server/auth/api-key-client-accounts.ts.
+    API_KEY_CLIENT_ACCOUNTS: 'caches:api-key-client-accounts',
+    // `<prefix>:<window>:<client address>` -> count of privileged-route refusals the app issued to
+    // that address in the window, with a TTL; see src/server/auth/privileged-route-rejections.ts.
+    PRIVILEGED_ROUTE_REJECTIONS: 'caches:privileged-route-rejections',
+    // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
+    // a key from an address once per window. Plain string value, with a TTL.
+    API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

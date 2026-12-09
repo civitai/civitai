@@ -403,6 +403,7 @@ enum RewardsEligibility {
 
 model User {
   id                      Int                    @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   name                    String?
   username                String?                @unique @db.Citext
   email                   String?                @unique @db.Citext
@@ -1331,6 +1332,7 @@ model ModelVersionMonetization {
 
 model ModelVersion {
   id                   Int               @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   index                Int?
   name                 String
   description          String?
@@ -2217,6 +2219,7 @@ enum MediaType {
 
 model Image {
   id                Int                     @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   pHash             BigInt?
   name              String?
   url               String
@@ -7068,6 +7071,7 @@ enum ArticleIngestionStatus {
 
 model Article {
   id               Int           @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   createdAt        DateTime?     @default(now())
   updatedAt        DateTime?     @updatedAt
   nsfw             Boolean       @default(false)
@@ -13245,4 +13249,39 @@ model RecipeRunSeq {
   seq       Decimal  @db.Decimal(40, 0)
   rev       String
   updatedAt DateTime @default(now())
+}
+
+enum LandingSpotlightSurface {
+  Models
+  Music
+}
+
+/// Hand-picked items at the top of a landing page (the Models hero; Music and others later), managed by
+/// moderators and their agents through api-routes/mod/landing-spotlight.
+model LandingSpotlight {
+  id             Int                     @id @default(autoincrement())
+  surface        LandingSpotlightSurface @default(Models)
+  position       Int
+  title          String
+  hook           String?
+  coverImageId   Int?
+  coverImage     Image?                  @relation(fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// What the row features: a Model now; Image (songs, videos), Article and the rest as their
+  /// landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+  entityType     EntityType
+  entityId       Int
+  /// Only for entityType Model.
+  modelVersionId Int?
+  modelVersion   ModelVersion?           @relation(fields: [modelVersionId], references: [id], onDelete: SetNull)
+  articleId      Int?
+  article        Article?                @relation(fields: [articleId], references: [id], onDelete: SetNull)
+  isLaunch       Boolean                 @default(false)
+  enabled        Boolean                 @default(false)
+  createdById    Int?
+  createdBy      User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@index([surface, position])
+  @@index([entityType, entityId])
 }

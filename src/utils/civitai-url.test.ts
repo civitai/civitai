@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isCivitaiSiteUrl, parseCivitaiImageId, parseCivitaiUrlSafe } from '~/utils/civitai-url';
+import {
+  isCivitaiSiteUrl,
+  parseCivitaiArticleId,
+  parseCivitaiImageId,
+  parseCivitaiUrlSafe,
+} from '~/utils/civitai-url';
 
 describe('parseCivitaiUrlSafe', () => {
   it('reads a model id and ignores the slug', () => {
@@ -242,5 +247,20 @@ describe('parseCivitaiImageId', () => {
     expect(parseCivitaiImageId('https://image.civitai.com/images/123')).toBeUndefined();
     expect(parseCivitaiImageId('https://civitai.com/images?tags=5')).toBeUndefined();
     expect(parseCivitaiImageId('https://civitai.com/models/123')).toBeUndefined();
+  });
+});
+
+describe('parseCivitaiArticleId', () => {
+  it('reads the article of an article link on a site host, or a relative one, slug or not', () => {
+    expect(parseCivitaiArticleId('https://civitai.com/articles/901')).toBe(901);
+    expect(parseCivitaiArticleId('https://civitai.green/articles/901/the-launch')).toBe(901);
+    expect(parseCivitaiArticleId('/articles/901')).toBe(901);
+  });
+
+  it('refuses another host, the image CDN, a non-id and another route', () => {
+    expect(parseCivitaiArticleId('https://example.com/articles/901')).toBeUndefined();
+    expect(parseCivitaiArticleId('https://image.civitai.com/articles/901')).toBeUndefined();
+    expect(parseCivitaiArticleId('https://civitai.com/articles/create')).toBeUndefined();
+    expect(parseCivitaiArticleId('https://civitai.com/models/901')).toBeUndefined();
   });
 });
