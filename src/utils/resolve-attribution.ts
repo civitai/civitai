@@ -13,7 +13,6 @@ export const RESOLVE_CALLERS = [
   'download-route',
   'vault',
   'link',
-  'internal-presigned',
   'orchestrator-preflight',
   'training-data',
   'model3d',

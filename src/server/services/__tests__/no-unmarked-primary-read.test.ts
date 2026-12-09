@@ -51,7 +51,6 @@ const BASELINE: Counts = {
   'src/server/api-routes/mod/user/reactions.ts': 1,
   'src/server/api-routes/mod/user/remove-reactions.ts': 1,
   'src/server/api-routes/mod/user/update-identity.ts': 1,
-  'src/pages/api/testing/blocks.ts': 1,
   'src/pages/api/testing/gift-membership.ts': 1,
   'src/pages/api/testing/referrals.ts': 2,
   'src/pages/api/training-studio/model-status.ts': 1,

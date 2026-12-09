@@ -136,8 +136,6 @@ migrations to hand-apply.**
 - HPA `FailedGetResourceMetric`: node pressure on a search-pool node (over the 110-pod cap) and
   Tekton completed-pod bloat on a build node; the `pipelinerun-pruner` was recently un-broken —
   confirm it's draining the backlog.
-- `workflow-completed.ts` still uses the non-atomic `incrBy`+`expire` dedup (the same wedge class
-  fixed in `build-callback`) — align it to `setNxKeepTtlWithEx`.
 - `build-callback` durable cross-window replay protection needs a Tekton-side signed
   timestamp/nonce (the in-handler guard is a short-window backstop).
 
@@ -188,7 +186,7 @@ migrations to hand-apply.**
   (`buildFliptContext`), `enforceAppBlocksFlag` in `blocks.router.ts` / `apps.router.ts`.
 - **Showcase:** `src/server/services/blocks/showcase.service.ts`.
 - **Iframe payload:** `src/components/AppBlocks/IframeHost.tsx`, `projectBlockInit.ts`.
-- **Publish/build pipeline:** `src/pages/api/internal/blocks/{git-push,build-callback,workflow-completed}.ts`,
+- **Publish/build pipeline:** `src/pages/api/internal/blocks/{git-push,build-callback}.ts`,
   `src/server/services/blocks/{publish-request,apps-pipeline,forgejo}.service.ts`.
 - **Bundle upload + CSRF:** `src/pages/api/blocks/submit-version.ts`, `src/server/utils/origin-helpers.ts`
   (shared same-origin allowlist, used by `createContext` and the route).

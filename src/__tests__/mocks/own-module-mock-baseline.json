@@ -3136,7 +3136,6 @@
   "src/tests/api/og.model.test.ts": 1,
   "src/tests/api/og.visibility.test.ts": 4,
   "src/tests/api/rest-envelope-consolidation.test.ts": 7,
-  "src/tests/api/testing/blocks.set-buzz-budget.test.ts": 1,
   "src/tests/api/testing/model3d-seed.token.test.ts": 1,
   "src/tests/api/tier1-public-route-disclosure.test.ts": 10,
   "src/tests/api/track/batch.test.ts": 1,
