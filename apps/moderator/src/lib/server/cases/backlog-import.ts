@@ -92,8 +92,6 @@ export class ImportRefusedError extends Error {
   readonly status = 409;
 }
 
-const batchDefinitionKey = (batchId: string) => `import:${batchId}`;
-
 /** Import every case, target and notice of one batch in one transaction, or none of them. */
 export async function importBatch(
   raw: unknown,
@@ -252,24 +250,6 @@ export async function undoImport(
       .executeTakeFirst();
 
     await tx.deleteFrom('case_import_batch').where('batch_id', '=', batchId).execute();
-    // A batch imported before case_import_batch kept its counts on a disabled definition.
-    const def = await tx
-      .selectFrom('process_definition')
-      .select('id')
-      .where('key', '=', batchDefinitionKey(batchId))
-      .executeTakeFirst();
-    if (def) {
-      await tx
-        .updateTable('process_definition')
-        .set({ current_version_id: null })
-        .where('id', '=', def.id)
-        .execute();
-      await tx
-        .deleteFrom('process_definition_version')
-        .where('definition_id', '=', def.id)
-        .execute();
-      await tx.deleteFrom('process_definition').where('id', '=', def.id).execute();
-    }
     return { cases: Number(undone.numUpdatedRows) };
   });
 }
@@ -304,18 +284,7 @@ export async function batchCounts(
     .select('expected')
     .where('batch_id', '=', batchId)
     .executeTakeFirst();
-  // A batch imported before case_import_batch existed has its counts on a disabled definition.
-  const legacy = batch
-    ? undefined
-    : await db
-        .selectFrom('process_definition as d')
-        .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
-        .select('v.definition')
-        .where('d.key', '=', batchDefinitionKey(batchId))
-        .executeTakeFirst();
-  const expected = (batch?.expected ??
-    (legacy?.definition as { expected?: Record<string, number> } | undefined)?.expected ??
-    {}) as Record<string, number>;
+  const expected = (batch?.expected ?? {}) as Record<string, number>;
 
   const rows = await noticesOfBatch(db, batchId)
     .select([

@@ -19,10 +19,11 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { seesEntrant, type CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
+import type { CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import {
+  canSeeCrucibleEntryDetails,
   crucibleOwnerRemovalReasons,
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
@@ -251,7 +252,7 @@ export type FlaggedEntry = {
   crucibleName: string;
   endAt: Date | null;
   entryId: number;
-  /** Null while judging is blind to this viewer (`seesEntrant`). */
+  /** Null while judging is blind to this viewer (`canSeeCrucibleEntryDetails`). */
   entrantId: number | null;
   entrantUsername: string | null;
   check: CrucibleReviewCheck;
@@ -395,11 +396,10 @@ export async function getFlaggedEntries({
 
   const items: FlaggedEntry[] = [];
   for (const row of page) {
-    const entrantShown = seesEntrant({
+    const entrantShown = canSeeCrucibleEntryDetails({
       status: row.crucibleStatus,
-      entrantId: row.entrantId,
-      viewerId: userId,
       isModerator,
+      isOwnEntry: row.entrantId === userId,
     });
     const base = {
       crucibleId: row.crucibleId,

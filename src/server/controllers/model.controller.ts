@@ -123,6 +123,13 @@ import type {
   GetModelByIdSchema,
 } from '~/server/schema/model.schema';
 import { getAllModelsSchema } from '~/server/schema/model.schema';
+import type { ModelsLandingShelfInput, RecentModelsShelfInput } from '~/server/schema/model.schema';
+import { getLandingSpotlight } from '~/server/services/landing-spotlight.service';
+import {
+  getForYouShelf,
+  getLandingHot,
+  getRecentShelf,
+} from '~/server/services/model-landing.service';
 import { modelsSearchIndex } from '~/server/search-index';
 import {
   associatedResourceSelect,
@@ -902,6 +909,54 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     else throw throwDbError(error);
   }
 }
+
+export const getModelsLandingHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ModelsLandingShelfInput;
+  ctx: Context;
+}) => {
+  if (!ctx.features.modelsLanding) return { spotlight: [], hot: [] };
+  const domain = getRequestBoardDomainColor(ctx.req);
+  const [spotlight, hot] = await Promise.all([
+    getLandingSpotlight({ domain }),
+    getLandingHot({ browsingLevel: input.browsingLevel, domain }),
+  ]);
+  return { spotlight, hot };
+};
+
+export const getForYouShelfHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ModelsLandingShelfInput;
+  ctx: Context;
+}) => {
+  if (ctx.cache) ctx.cache.canCache = false;
+  if (!ctx.features.modelsLanding) return [];
+  return getForYouShelf({
+    user: ctx.user,
+    fullCredential: isSessionOrFullUserKey(ctx),
+    browsingLevel: input.browsingLevel,
+    options: await modelFeedQueryOptions(ctx),
+  });
+};
+
+export const getRecentShelfHandler = async ({
+  input,
+  ctx,
+}: {
+  input: RecentModelsShelfInput;
+  ctx: Context;
+}) => {
+  if (!ctx.features.modelsLanding) return [];
+  return getRecentShelf({
+    ids: input.ids,
+    browsingLevel: input.browsingLevel,
+    options: await modelFeedQueryOptions(ctx),
+  });
+};
 
 export const getModelsPagedSimpleHandler = async ({
   input,

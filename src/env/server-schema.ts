@@ -30,6 +30,13 @@ const HOSTNAME_PATTERN =
  * Specify your server-side environment variables schema here.
  * This way you can ensure the app isn't built with invalid env vars.
  */
+/** A positive integer of at least 2, or undefined when unset or empty. No default. */
+const optionalSignalThreshold = () =>
+  z.preprocess(
+    (value) => (value === '' || value === null ? undefined : value),
+    z.coerce.number().int().min(2).optional()
+  );
+
 export const serverSchema = z
   .object({
     DATABASE_IS_PROD: zc.booleanString.default(isProd),
@@ -148,6 +155,11 @@ export const serverSchema = z
     REDIS_SYS_READ_BREAKER_ENABLED: zc.booleanString.default(false),
     REDIS_SYS_READ_BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5),
     REDIS_SYS_READ_BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(5000),
+    // Thresholds of the API-key client detection signals (src/server/auth/api-key-client-accounts.ts,
+    // src/server/auth/privileged-route-rejections.ts). Unset or empty turns that signal off: it records
+    // nothing and makes no Redis call.
+    API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
+    API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),

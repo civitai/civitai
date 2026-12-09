@@ -54,6 +54,7 @@ const {
   mockSubmitVersion,
   mockIsFlipt,
   mockRedis,
+  mockCacheRedis,
   mockMultiIncr,
   mockWithSysReadDeadline,
   sysDeadline,
@@ -109,6 +110,8 @@ const {
     mockSubmitVersion: vi.fn(),
     mockIsFlipt: vi.fn(),
     mockRedis: { multi: vi.fn(multiFactory), ttl: vi.fn().mockResolvedValue(60) },
+    // The cache cluster, for the API-key client signals the route runs after its key lookup.
+    mockCacheRedis: { get: vi.fn().mockResolvedValue(null), multi: vi.fn() },
     mockMultiIncr,
     mockWithSysReadDeadline,
     sysDeadline,
@@ -130,12 +133,18 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
 vi.mock('~/server/redis/client', async () => ({
   ...(await import('@civitai/redis/client')),
   sysRedis: mockRedis,
+  redis: mockCacheRedis,
   withSysReadDeadline: mockWithSysReadDeadline,
 }));
 // The route dynamically imports env + the service; mock both so the heavy
 // dependency tree never loads in the unit test.
 vi.mock('~/env/server', () => ({
-  env: { BUNDLE_S3_ENDPOINT: 'https://s3.example', BUNDLE_S3_BUCKET: 'bundles' },
+  env: {
+    BUNDLE_S3_ENDPOINT: 'https://s3.example',
+    BUNDLE_S3_BUCKET: 'bundles',
+    // A fixture threshold for the API-key client signal the route runs (off while unset).
+    API_KEY_REJECTED_CLIENT_THRESHOLD: 7,
+  },
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   submitVersion: mockSubmitVersion,
@@ -230,6 +239,27 @@ beforeEach(() => {
 });
 
 describe('POST /api/v1/blocks/submit-version (token auth)', () => {
+  // The route resolves the key itself, so it runs the API-key client signals
+  // (src/server/auth/api-key-client-signals.ts) after that lookup.
+  it('runs the API-key client signals for the personal key it resolved', async () => {
+    mockCacheRedis.get.mockClear();
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: {
+        authorization: 'Bearer good-key',
+        'cf-connecting-ip': '203.0.113.21',
+        'cf-ray': 'test-ray',
+      },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    await vi.waitFor(() =>
+      expect(mockCacheRedis.get).toHaveBeenCalledWith(
+        expect.stringMatching(/^caches:privileged-route-rejections:\d+:203\.0\.113\.21$/)
+      )
+    );
+  });
+
   it('405 for non-POST', async () => {
     const { req, res } = createMocks({ method: 'GET' });
     await handler(req as never, res as never);
