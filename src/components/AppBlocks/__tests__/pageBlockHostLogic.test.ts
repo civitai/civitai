@@ -2457,9 +2457,10 @@ describe('describePublishSelection: what the confirm says is published', () => {
     const known: PublishOutputKinds = new Map();
     rememberOutputKinds(known, {
       workflows: [
-        { workflowId: 'img', outputs: [{ url: 'u', kind: 'image' }] },
+        { workflowId: 'img', status: 'succeeded', outputs: [{ url: 'u', kind: 'image' }] },
         {
           workflowId: 'clips',
+          status: 'succeeded',
           outputs: [
             { url: 'a', kind: 'video' },
             { url: 'b', kind: 'video' },
@@ -2493,9 +2494,25 @@ describe('describePublishSelection: what the confirm says is published', () => {
   it('a later reply replaces what an earlier one reported for the same workflow', () => {
     const known = kinds();
     rememberOutputKinds(known, {
-      workflows: [{ workflowId: 'img', outputs: [{ pending: true }] }],
+      workflows: [{ workflowId: 'img', status: 'succeeded', outputs: [{ pending: true }] }],
     });
     expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+  });
+
+  it('a workflow still running is not remembered, and forgets what an earlier reply said', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', status: 'processing', outputs: [{ url: 'u', kind: 'image' }] },
+        { workflowId: 'new', status: 'processing', outputs: [{ url: 'v', kind: 'video' }] },
+      ],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+    expect(describePublishSelection([{ workflowId: 'new', imageIndexes: [0] }], known)).toBe(
       '1 result'
     );
   });

@@ -647,15 +647,20 @@ export type PublishOutputKinds = Map<string, (PublishOutputKind | undefined)[]>;
 
 /**
  * Remember the server-reported `kind` of every output position in a queryAppWorkflows result,
- * so the publish confirm can say what it publishes. Anything malformed is skipped.
+ * so the publish confirm can say what it publishes. Only a succeeded workflow is remembered: a
+ * running one can still gain outputs ahead of a position. Anything malformed is skipped.
  */
 export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown): void {
   const workflows = (result as { workflows?: unknown } | null)?.workflows;
   if (!Array.isArray(workflows)) return;
   for (const workflow of workflows) {
-    const { workflowId, outputs } = (workflow ?? {}) as { workflowId?: unknown; outputs?: unknown };
+    const { workflowId, status, outputs } = (workflow ?? {}) as {
+      workflowId?: unknown;
+      status?: unknown;
+      outputs?: unknown;
+    };
     if (typeof workflowId !== 'string' || workflowId.length === 0) continue;
-    if (!Array.isArray(outputs)) {
+    if (status !== 'succeeded' || !Array.isArray(outputs)) {
       kinds.delete(workflowId);
       continue;
     }
