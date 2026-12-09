@@ -84,6 +84,16 @@ describe('classifyRows', () => {
     expect(hitIds).toEqual([2]);
   });
 
+  it('holds a stored intent detection nobody overturned, lock or not', () => {
+    const rows = [
+      { id: 1, name: 'Detected', meta: { comFaceIntent: { detected: true } } },
+      { id: 2, name: 'Overturned', meta: { comFaceIntent: { detected: true, overturnedAt: 'x' } } },
+    ];
+    const { counts, stamp } = classifyRows(rows, 'models', hits);
+    expect(counts.alreadyHeld).toBe(1);
+    expect(stamp.map((row) => row.id)).toEqual([2]);
+  });
+
   it('does not read a version as held for its own meta', () => {
     const rows = [{ id: 1, name: 'v1', meta: { profanityMatches: ['x'] } }];
     expect(classifyRows(rows, 'versions', hits).counts.clean).toBe(1);

@@ -48,6 +48,7 @@ type TextCheck = (text: string) => boolean;
 export function isTitleHeld(meta: unknown): boolean {
   const m = meta as {
     systemNsfwLock?: { source?: unknown; fields?: unknown } | null;
+    comFaceIntent?: { detected?: unknown; overturnedAt?: unknown } | null;
     profanityMatches?: unknown;
     comFaceRemoved?: unknown;
   } | null;
@@ -57,6 +58,7 @@ export function isTitleHeld(meta: unknown): boolean {
     if (marker.source === COM_FACE_INTENT_LOCK_SOURCE) return true;
     if (Array.isArray(marker.fields) && marker.fields.includes('name')) return true;
   }
+  if (m.comFaceIntent?.detected === true && !m.comFaceIntent.overturnedAt) return true;
   if (Array.isArray(m.profanityMatches) ? m.profanityMatches.length > 0 : !!m.profanityMatches)
     return true;
   return !!m.comFaceRemoved;
