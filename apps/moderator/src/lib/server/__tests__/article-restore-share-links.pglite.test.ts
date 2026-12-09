@@ -115,9 +115,12 @@ describe("a moderator's article restore", () => {
         `INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata) VALUES (900, $1, 'Blocked', $2::jsonb)`,
         [X, cover.metadata && JSON.stringify(cover.metadata)]
       );
-      await db.exec(`UPDATE "Article" SET "coverId" = 900, metadata = '{"unpublishedBy":1}'
-        WHERE id = ${ARTICLE}`);
-      await moderateArticle({ action: 'restore', articleId: ARTICLE, userId: 1 });
+      // A starting level neither case expects, so an unwritten restore fails both.
+      await db.exec(`UPDATE "Article" SET "coverId" = 900, "nsfwLevel" = 2,
+        metadata = '{"unpublishedBy":1}' WHERE id = ${ARTICLE}`);
+      expect(await moderateArticle({ action: 'restore', articleId: ARTICLE, userId: 1 })).toEqual({
+        ok: true,
+      });
       return (
         await db.query<{ nsfwLevel: number }>(
           `SELECT "nsfwLevel" FROM "Article" WHERE id = ${ARTICLE}`

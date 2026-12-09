@@ -50,6 +50,11 @@ const BODIES: ImageState[][] = [
     { nsfwLevel: 1, ingestion: 'Scanned' },
   ],
   [{ nsfwLevel: 16, ingestion: 'Blocked', keptHidden: true }],
+  // Two counted body images: max() gives 4, where bit_or would give 5.
+  [
+    { nsfwLevel: 1, ingestion: 'Scanned' },
+    { nsfwLevel: 4, ingestion: 'Scanned' },
+  ],
 ];
 
 let db: PGlite;
@@ -88,6 +93,11 @@ beforeAll(async () => {
           );
         articleIds.push(a.id);
       }
+  // Another entity's image on an article's id must not count.
+  await db.query(
+    `INSERT INTO "ImageConnection" ("imageId", "entityType", "entityId") VALUES ($1, 'Post', $2)`,
+    [await image({ nsfwLevel: 16, ingestion: 'Scanned' }), articleIds[0]]
+  );
 });
 
 afterAll(async () => {
