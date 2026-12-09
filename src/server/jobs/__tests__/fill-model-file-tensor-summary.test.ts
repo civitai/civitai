@@ -294,12 +294,15 @@ describe('fillTensorSummary', () => {
 
   it("leaves an upscaler's torch pickle due for the fill job instead of reading it", async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    await fillTensorSummary(
-      file(1, { name: '4x.pt', modelType: 'Upscaler', metadata: { format: 'PickleTensor' } })
-    );
-    expect(writes()).toEqual([{ id: 1, tensorSummary: retryMarker('not read yet', 0) }]);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    try {
+      await fillTensorSummary(
+        file(1, { name: '4x.pt', modelType: 'Upscaler', metadata: { format: 'PickleTensor' } })
+      );
+      expect(writes()).toEqual([{ id: 1, tensorSummary: retryMarker('not read yet', 0) }]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('leaves a file already filled, or changed since, alone', async () => {

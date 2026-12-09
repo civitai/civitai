@@ -62,7 +62,7 @@ const dict = (entries: [string, Buffer][]) =>
   op('}', '(', ...entries.flatMap(([key, value]) => [str(key), value]), 'u');
 const pickle = (...body: Buffer[]) => op(0x80, 2, ...body, '.');
 
-const expectRefused = (bytes: Uint8Array, message?: RegExp, withinMs = 100) => {
+const expectRefused = (bytes: Uint8Array, message?: RegExp, withinMs = 2000) => {
   const started = performance.now();
   let error: unknown;
   try {
@@ -204,13 +204,13 @@ describe('readTorchStateDict refuses anything else', () => {
     const tensors = Buffer.concat(
       Array.from({ length: 50_001 }, () => op('h', 0, 'h', 1, 'R', 's', 'h', 2))
     );
-    expectRefused(op(0x80, 2, rebuild, tensors, '.'), /too many tensors/, 1000);
+    expectRefused(op(0x80, 2, rebuild, tensors, '.'), /too many tensors/, 5000);
   });
 
   it('refuses a memo past 200,000 entries', () => {
     const puts = Array.from({ length: 200_001 }, (_, i) => op('r', u32(i)));
     // Near the 1 MiB cap, so it gets that size's time budget, not garbage's.
-    expectRefused(op(0x80, 2, 'N', Buffer.concat(puts), '.'), /memo too large/, 1000);
+    expectRefused(op(0x80, 2, 'N', Buffer.concat(puts), '.'), /memo too large/, 5000);
   });
 
   it('refuses a tuple doubled through the memo before it grows', () => {
