@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -673,13 +674,21 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
-	// publishedRangeBounds: the start day's midnight, and the midnight after the end day (both or
-	// neither: ParseWith refuses one end).
-	if !in.PublishedFrom.IsZero() && !in.PublishedTo.IsZero() {
-		q.PublishedGte, q.PublishedLt = in.PublishedFrom, in.PublishedTo.AddDate(0, 0, 1)
+	// publishedRangeBounds: the start day's midnight, and the midnight after the end day, each by its
+	// end's flag (both or neither: ParseWith refuses one end). 0001-01-01 is a bound like any other.
+	if in.HasPublishedFrom {
+		q.PublishedGte, q.HasPublishedGte = in.PublishedFrom, true
+	}
+	if in.HasPublishedTo {
+		q.PublishedLt, q.HasPublishedLt = in.PublishedTo.AddDate(0, 0, 1), true
 	}
 	stmt, err := q.Build()
 	if err != nil {
+		return nil, err
+	}
+	// Where Node sends its page query: after every early return above and after Build, whose cursor
+	// refusals (getCursorClauses' parseCursor 400) Node also throws before the query is sent.
+	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
 	pgRows, err := d.DB.Query(ctx, stmt.Text, stmt.Args...)
@@ -1782,6 +1791,49 @@ func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
 	if d.ObservePersonalLeadCompute != nil {
 		d.ObservePersonalLeadCompute(outcome, took)
 	}
+}
+
+// publishedBoundRefused is the page query's answer to a published bound Postgres refuses as Node
+// binds it, nil for any other. getModelsRaw binds each bound through pgDbRead.cancellableQuery, which
+// sends a Date as its toISOString (formatSqlParam, packages/civitai-db/src/db-helpers.ts), an untyped
+// parameter Postgres reads as the column's timestamp(3) and refuses at bind, on the first such
+// parameter in statement order:
+//
+//   - a gte in year 0 (`0000-…T00:00:00.000Z`): 22008 `date/time field value out of range`;
+//   - an lt in year 10000, the midnight after publishedTo 9999-12-31 (`+010000-01-01T00:00:00.000Z`,
+//     JS's expanded year): 22009 `time zone displacement out of range`.
+//
+// The gte is the earlier bound, so a year-0 range is refused on it and a year-10000 lt only when the
+// gte is readable. getModelsFeed's throwDbError makes either a 500 INTERNAL_SERVER_ERROR, which
+// errorFormatter writes client-safe (trpc.WriteAppError). The statement is never sent from here: pgx
+// encodes a Go year 0 as 1 BC and year 10000 in binary, both of which Postgres accepts.
+// nodeanswer.GetAllPublishedBoundRefused, written with the published-range port on (the only state a
+// published day is parsed in).
+func publishedBoundRefused(q PageQuery) error {
+	refused := func(t time.Time, msg string) error {
+		v := jsISOString(t)
+		return nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "bound-refused", "a published bound Postgres refuses as Node binds it: %s", v),
+			nodeanswer.Answer{Kind: nodeanswer.GetAllPublishedBoundRefused, Status: http.StatusInternalServerError,
+				TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: msg + `: "` + v + `"`})
+	}
+	if q.HasPublishedGte && q.PublishedGte.Year() <= 0 {
+		return refused(q.PublishedGte, "date/time field value out of range")
+	}
+	if q.HasPublishedLt && q.PublishedLt.Year() > 9999 {
+		return refused(q.PublishedLt, "time zone displacement out of range")
+	}
+	return nil
+}
+
+// jsISOString is Date.prototype.toISOString for a UTC midnight in years 0..999999: a four-digit year,
+// or past 9999 the expanded `+YYYYYY` form.
+func jsISOString(t time.Time) string {
+	t = t.UTC()
+	rest := t.Format("-01-02T15:04:05.000Z")
+	if y := t.Year(); y > 9999 {
+		return fmt.Sprintf("+%06d%s", y, rest)
+	}
+	return fmt.Sprintf("%04d%s", t.Year(), rest)
 }
 
 // userNotFound is getModelsRaw's 404 to a creator name neither database has a user for

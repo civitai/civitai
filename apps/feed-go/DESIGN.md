@@ -3762,8 +3762,20 @@ the `input-newCreators` fallback, as before. On:
   `YYYY-MM-DD` (ASCII digits) naming a real UTC calendar day; anything else, null and `""` included,
   is the schema's 400 (`input-invalid`). Then `publishedRangeError`, thrown by `getModelsRaw` before
   any read: one end only, an end before the start, or more than 31 days between them is Node's 400
-  (`input-published-range`, seeded: the request alone decides it). A day in year 0 (Postgres has none)
-  or 0001-01-01 (this port's zero time) falls back the same way.
+  (`input-published-range`, seeded: the request alone decides it). Nothing else is checked: year 0,
+  year 1 and 9999-12-31 are computed. Whether a day was sent is `Input.HasPublishedFrom` / `HasPublishedTo` (and
+  `PageQuery.HasPublishedGte` / `HasPublishedLt`), never the time: 0001-01-01 is `time.Time`'s zero.
+- **Year 0 and year 10000.** `getModelsRaw` binds each bound as its `toISOString()`
+  (`formatSqlParam`, `packages/civitai-db/src/db-helpers.ts`), an untyped parameter Postgres reads as
+  `timestamp(3)` and refuses at bind: a year-0 gte `0000-…` (`22008 date/time field value out of
+  range`), and the lt after publishedTo 9999-12-31, `+010000-01-01T00:00:00.000Z` (`22009 time zone
+  displacement out of range`). `getModelsFeed`'s `throwDbError` makes either a 500
+  INTERNAL_SERVER_ERROR, which `errorFormatter` writes client-safe (the generic message and an
+  `errorRef`). pgx would send a Go year 0 as `0001 BC` and year 10000 in binary, both of which
+  Postgres accepts, so the page query is not sent: where it would be, after every early return and
+  after the cursor is parsed (its 400 comes first), the answer is that 500 (`nodeanswer.GetAllPublishedBoundRefused`, written by `trpc.WriteAppError`,
+  outcome `fixed_answer`; no switch of its own, it is marked only with this one on). A year-1 range
+  runs the page query as any other (an empty page: no model is published in year 1).
 - **SQL.** `publishedRangeBounds`: `[from 00:00Z, to + 1 day 00:00Z)`, as `m."publishedAt" >= $n AND
   m."publishedAt" < $n` after the period clause and before the status one, and the `ranged` CTE that
   leads both query shapes (the single branch and the split-cursor UNION ALL):
