@@ -427,8 +427,22 @@ describe('cases/schema.sql', () => {
          VALUES ($1, 'https://elsewhere.test/x', 'gallery', 5, 2, 'ph')`,
         [caseId]
       );
-      const { rows } = await db.query<Record<string, bigint | number>>(MASK_QUERY);
-      expect(Object.values(rows[0]).map(Number)).toEqual([0, 0, 1]);
+      const counts = async () =>
+        Object.values((await db.query<Record<string, bigint | number>>(MASK_QUERY)).rows[0]).map(
+          Number
+        );
+      expect(await counts()).toEqual([0, 0, 1]);
+
+      // The same views unmasked, as an older copy of this file made them: the read-back must see both.
+      await db.exec(`
+        CREATE OR REPLACE VIEW case_feed_v AS
+          SELECT id, public_ref, process_key, state, is_test, source,
+                 (import_batch_id IS NOT NULL) AS imported, minor_flag, received_at, warn_at, due_at,
+                 decided_at, restore_earliest_at, restore_latest_at, updated_at
+          FROM case_record;
+        CREATE OR REPLACE VIEW case_target_feed_v AS
+          SELECT id, case_id, entity_type, entity_id, state, acted_at FROM case_target;`);
+      expect(await counts()).toEqual([1, 1, 1]);
     });
 
     it('lose a grant made after the apply on a re-run', async () => {

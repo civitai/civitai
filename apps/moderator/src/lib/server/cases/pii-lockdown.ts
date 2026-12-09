@@ -4,7 +4,7 @@ import { CASE_CLOSED_TABLES } from './cases-tables';
 /** The read-only login agents use on the moderator database. */
 export const CASES_RO_ROLE = 'internal_tools_ro';
 const DEFINITION_TABLES = ['process_definition', 'process_definition_version'] as const;
-/** Readable by the role; only write grants are checked, and one not created yet is not a failure. */
+/** Granted to no role, but only write grants are checked here; one not created yet is not a failure. */
 const FEED_VIEWS = ['case_feed_v', 'case_target_feed_v'] as const;
 /** Closed to the role like the case tables, but one not created yet is not a failure. */
 const LEGAL_VIEWS = ['case_legal_dmca_notice_v'] as const;
