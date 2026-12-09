@@ -62,6 +62,18 @@ export const siteUsageLimitDefs = [
     message: 'Too many attempts. Please wait a few minutes and try again.',
   },
   {
+    // `user.getUsageLimits` and `GET /api/v1/me/limits` share this bucket. Product, so the
+    // `usage-limits` row can disable it; hidden, since its row would sit on the page it limits.
+    id: 'account.usage-limit-reads',
+    area: 'account',
+    kind: 'product',
+    label: 'Usage limit reads per minute',
+    window: rolling(60),
+    base: 60,
+    bucketKey: 'user:getUsageLimits',
+    display: 'hidden',
+  },
+  {
     id: 'account.hidden-model-search',
     area: 'account',
     kind: 'abuse',
