@@ -973,7 +973,8 @@ function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (output.infected === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
   if (status) {
-    // A FOUND line outranks the status: a real signature is Danger, an unverified alert is Error.
+    // A clean status with FOUND lines takes their verdict: a real signature is Danger, an
+    // unverified alert is Error.
     if (status === 'clean') return clamSignatureResult(output.output) ?? ScanResultCode.Success;
     if (status.includes('infect') || status.includes('danger')) return ScanResultCode.Danger;
     if (UNVERIFIED_CLAM_STATUSES.has(status))

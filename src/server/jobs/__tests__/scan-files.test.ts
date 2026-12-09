@@ -74,7 +74,7 @@ async function runJob<T extends { run: (ctx: any) => { result: Promise<unknown> 
 }
 
 /** Makes `rows` the run's batch: due in the database, and what the shaping query returns. */
-async function pending(rows: Array<{ id: number }>) {
+async function pending<T extends { id: number }>(rows: T[]) {
   for (const { id } of rows)
     await holder.pg.query('INSERT INTO "ModelFile" (id) VALUES ($1)', [id]);
   mockDbWrite.modelFile.findMany.mockResolvedValue(rows);
@@ -495,6 +495,11 @@ describe('scanFilesFallbackJob batch selection', () => {
   };
 
   /** The file ids a run over `rows` submits, in submission order. */
+  let beforeRun: (() => Promise<unknown>) | undefined;
+  beforeEach(() => {
+    beforeRun = undefined;
+  });
+
   async function submittedFrom(...rows: Row[]) {
     for (const r of rows) {
       await holder.pg.query(
@@ -511,15 +516,27 @@ describe('scanFilesFallbackJob batch selection', () => {
       );
     }
     // Shapes the rows asked for by id, reversed: the submission order must come from the selection.
+    // A virusScanResult clause is answered from the rows as they stand now.
     mockDbWrite.modelFile.findMany.mockImplementation((async (args: {
-      where?: { id?: { in?: number[] } };
-    }) =>
-      [...(args.where?.id?.in ?? rows.map((r) => r.id))].reverse().map((id) => ({
-        id,
-        url: `s3://bucket/${id}`,
-        modelVersion: { id: id * 10, baseModel: 'SDXL', model: { id: id * 100, type: 'LORA' } },
-      }))) as never);
+      where?: { id?: { in?: number[] }; virusScanResult?: string };
+    }) => {
+      const { rows: now } = await holder.pg.query<{ id: number; virusScanResult: string }>(
+        'SELECT id, "virusScanResult" FROM "ModelFile"'
+      );
+      const verdict = new Map(now.map((r) => [r.id, r.virusScanResult]));
+      return [...(args.where?.id?.in ?? rows.map((r) => r.id))]
+        .reverse()
+        .filter(
+          (id) => !args.where?.virusScanResult || verdict.get(id) === args.where.virusScanResult
+        )
+        .map((id) => ({
+          id,
+          url: `s3://bucket/${id}`,
+          modelVersion: { id: id * 10, baseModel: 'SDXL', model: { id: id * 100, type: 'LORA' } },
+        }));
+    }) as never);
     mockCreateModelFileScanRequest.mockResolvedValue(undefined);
+    await beforeRun?.();
 
     await runJob(scanFilesFallbackJob);
     return mockCreateModelFileScanRequest.mock.calls.map(([input]) => input.fileId);
@@ -589,5 +606,19 @@ describe('scanFilesFallbackJob batch selection', () => {
     );
 
     expect(submitted).toEqual([3, 5, 2, 4, 1]);
+  });
+
+  it('does not submit a file whose verdict landed after it was selected', async () => {
+    // The webhook settles file 2 between the selection query and the read that shapes the batch.
+    beforeRun = async () => {
+      const shape = mockDbWrite.modelFile.findMany.getMockImplementation()!;
+      mockDbWrite.modelFile.findMany.mockImplementation((async (args: unknown) => {
+        await holder.pg.query(`UPDATE "ModelFile" SET "virusScanResult" = 'Success' WHERE id = 2`);
+        return shape(args as never);
+      }) as never);
+    };
+    const submitted = await submittedFrom({ id: 1 }, { id: 2 }, { id: 3 });
+
+    expect(submitted).toEqual([1, 3]);
   });
 });

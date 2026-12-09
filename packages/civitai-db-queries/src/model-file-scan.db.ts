@@ -24,9 +24,7 @@ export async function modelFileIdsDueForScan(
       eb.or([eb('scanRequestedAt', 'is', null), eb('scanRequestedAt', '<', requestedBefore)])
     )
     // A file whose last virus scan came back unverified keeps its Pending verdict, and resubmitting
-    // it gives the same answer, so it waits for a rescan instead. Status case is not trusted, as
-    // everywhere else the site reads it. A row without a stored steps array (a new upload has none)
-    // yields no elements and stays eligible.
+    // it gives the same answer, so it waits for a rescan instead. Status case is not trusted.
     .where(
       sql<boolean>`NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(
@@ -37,9 +35,8 @@ export async function modelFileIdsDueForScan(
           AND lower(step -> 'output' ->> 'status') IN (${sql.join(UNVERIFIED_CLAM_STATUSES)})
       )`
     )
-    // Fairness: without an explicit order a failing population larger than `limit` can fill every
-    // batch and starve new uploads. NULLS FIRST is not Postgres's ASC default, and `id` breaks the
-    // ties the batch's shared scanRequestedAt stamp creates, so the order is total.
+    // NULLS FIRST is not Postgres's ASC default; `id` breaks the ties the batch's shared
+    // scanRequestedAt stamp creates.
     .orderBy('scanRequestedAt', (ob) => ob.asc().nullsFirst())
     .orderBy('id', 'asc')
     .limit(limit)
