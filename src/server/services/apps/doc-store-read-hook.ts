@@ -262,7 +262,10 @@ export type ReadHookArgs = {
    * batch get answers a missing key). Nulls are passed through and never sent.
    */
   docs: readonly (DocRecord | null)[];
-  /** A viewer-keyed `@me` read: its parent (null under `keyedBy: "viewer"`). Absent otherwise. */
+  /**
+   * A viewer-keyed `@me` read: its parent, the key under `"author"` (null under `keyedBy:
+   * "viewer"`). Absent otherwise.
+   */
   parent?: string | null;
   /** Test seam: the HTTP client. */
   fetchImpl?: typeof fetch;
