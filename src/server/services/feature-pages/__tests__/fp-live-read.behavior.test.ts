@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as LiveRead from '~/server/services/feature-pages/live-read';
 import {
   connKey,
@@ -292,16 +293,46 @@ describe('listLiveComments', () => {
     });
   });
 
-  it('refuses a body that is not a comment, and comment id 0', async () => {
-    const a = await seedComment();
-    const bad = signedComment(key, a, { subject: FEATURE });
-    answer = [{ ...bad, body: { ...bad.body, authorName: undefined } }];
-    // Re-signed without authorName, so only the body check can refuse it.
+  it('drops a verified comment civitai cannot read and keeps the rest, logging the drift', async () => {
     const { connSigning } = await import('~/server/services/feature-pages/__tests__/conn-relay');
-    const { meta: _, ...unsigned } = answer[0] as typeof bad;
-    answer = [{ ...unsigned, meta: { signing: connSigning(unsigned, key) } }];
-    await expect(list()).rejects.toMatchObject({ reason: 'comment_body' });
+    // Re-signed with the author as an object, so only the body check can drop it.
+    const misshape = (id: number) => {
+      const { meta: _, ...e } = signedComment(key, id, { subject: FEATURE });
+      const unsigned = { ...e, body: { ...e.body, author: { h1: 'x' } } };
+      return { ...unsigned, meta: { signing: connSigning(unsigned, key) } };
+    };
+    const [held, control] = [await seedComment(), await seedComment()];
+    const unheld = held + 1000;
+    answer = [misshape(held), signedComment(key, control, { subject: FEATURE }), misshape(unheld)];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    const drift = loggingMock.logToAxiom.mock.calls
+      .map(([line]) => line as { type: string; payload: Record<string, unknown> })
+      .filter((line) => line.payload?.reason === 'comment_body');
+    expect(drift).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        payload: expect.objectContaining({
+          dropped: 2,
+          issues: 'author: invalid_type',
+          commentIds: [held],
+        }),
+      }),
+    ]);
+
+    expirePage();
+    answer = [misshape(unheld), signedComment(key, control, { subject: FEATURE })];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        payload: expect.objectContaining({ reason: 'comment_body' }),
+      })
+    );
+
     answer = [signedComment(key, 0, { subject: FEATURE })];
+    expirePage();
     await expect(list()).rejects.toMatchObject({ reason: 'comment_urn' });
   });
 
