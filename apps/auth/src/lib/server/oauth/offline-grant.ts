@@ -26,7 +26,7 @@ import {
   REFRESH_TOMBSTONE_TTL,
 } from './constants';
 import { offlineAllowedForClient } from './listing-offline';
-import { offlineDb, type ChainOrigin, type MintOrigin } from './offline-columns';
+import { offlineDb, utcTimestamp, type ChainOrigin, type MintOrigin } from './offline-columns';
 import { scopeToColumn } from './scope';
 import { readDelegateAdmission, readRunnerAdmission } from './runner-client';
 
@@ -238,7 +238,7 @@ export async function grantOffline(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: utcTimestamp(now),
       ...capColumn,
     })
     .onConflict((oc) =>
@@ -246,7 +246,10 @@ export async function grantOffline(opts: {
         // An unbroken grant keeps its start: the runner mint refuses authorizations made before it,
         // so a re-approval must not read as a new grant. In the statement, so a decline that lands
         // after the read above is not undone. Only a decline clears it.
-        offlineGrantedAt: eb.fn.coalesce('OauthConsent.offlineGrantedAt', eb.val(now)),
+        offlineGrantedAt: eb.fn.coalesce(
+          'OauthConsent.offlineGrantedAt',
+          eb.val(utcTimestamp(now))
+        ),
         ...capColumn,
         updatedAt: now,
         ...(opts.rememberScope && { scope: scopeToColumn(opts.scope) }),
@@ -278,9 +281,11 @@ export async function grantOfflineImplied(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: utcTimestamp(now),
     })
-    .onConflict((oc) => oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: now }))
+    .onConflict((oc) =>
+      oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: utcTimestamp(now) })
+    )
     .execute();
 }
 

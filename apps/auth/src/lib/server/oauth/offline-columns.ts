@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import type { ColumnType, Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { db } from '$lib/server/db/db';
 
@@ -23,7 +23,8 @@ export type ChainOrigin = Extract<MintOrigin, 'auth_code' | 'device_code'>;
 type OfflineDB = Omit<DB, 'ApiKey' | 'OauthConsent'> & {
   ApiKey: DB['ApiKey'] & { mintOrigin: MintOrigin | null; refreshFamilyId: string | null };
   OauthConsent: DB['OauthConsent'] & {
-    offlineGrantedAt: Date | null;
+    // Written only as `utcTimestamp` text: see there.
+    offlineGrantedAt: ColumnType<Date | null, string | null, string | null>;
     offlineBuzzLimit: number | null;
     offlineBuzzPeriod: string | null;
   };
@@ -34,4 +35,12 @@ export type OfflineExecutor = Kysely<OfflineDB>;
 /** The hub's database, typed with the offline-grant columns. Flag-on code only. */
 export function offlineDb(executor: Kysely<DB> = db as unknown as Kysely<DB>): OfflineExecutor {
   return executor as unknown as OfflineExecutor;
+}
+
+/**
+ * `at` as the UTC wall-clock text a zone-less timestamp column stores. `offlineGrantedAt` holds UTC,
+ * as the main app and the runner reads take it; a Date would go through pg as process-local time.
+ */
+export function utcTimestamp(at: Date): string {
+  return at.toISOString().replace('T', ' ').replace('Z', '');
 }
