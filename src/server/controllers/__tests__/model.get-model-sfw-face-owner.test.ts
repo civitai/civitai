@@ -345,6 +345,39 @@ describe('model.getById face by host, signed out', () => {
     expect(shown.name).toBe(RED_TITLE);
   });
 
+  describe('titleHidden (the model page tells the viewer why the title is neutral)', () => {
+    const sfwViewer = { ...stranger, showNsfw: false, browsingLevel: 1 };
+
+    it.each([
+      ['signed out', undefined],
+      ['signed in with mature content off', sfwViewer],
+    ])('is true on civitai.red when a %s viewer is served the neutral name', async (_, user) => {
+      const shown = await getByHost(matureNoComText, 'civitai.red', RED, user);
+      expect(shown.servedFace).toBe('neutral');
+      expect(shown.titleHidden).toBe(true);
+    });
+
+    it.each([
+      ['the .com face', matureListed, undefined],
+      ['the own face (viewer browses mature)', matureListed, matureViewer],
+      ['the own face of a non-mature model', base, undefined],
+    ])('is false on civitai.red when the viewer is served %s', async (_, model, user) => {
+      const shown = await getByHost(model, 'civitai.red', RED, user);
+      expect(shown.titleHidden).toBe(false);
+    });
+
+    it("is false on the owner's editor read", async () => {
+      const shown = await getByHost(matureNoComText, 'civitai.red', RED, owner, true);
+      expect(shown.titleHidden).toBe(false);
+    });
+
+    it('is false on civitai.com, which also serves the neutral name', async () => {
+      const shown = await getByHost(matureNoCover, 'civitai.com', COM);
+      expect(shown.servedFace).toBe('neutral');
+      expect(shown.titleHidden).toBe(false);
+    });
+  });
+
   it('civitai.com link previews never get the .red pair', async () => {
     for (const model of [matureNoCover, matureListed, matureRemoved, matureNoComText]) {
       const shown = await getByHost(model, 'civitai.com', COM);

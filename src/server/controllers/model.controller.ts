@@ -693,6 +693,8 @@ export const getModelHandler = async ({
       ...resolveModelFace(model, withSfwFace),
       ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
+      // Only .red tells a viewer why: its viewer can turn on a mature level, a .com one cannot.
+      titleHidden: servedFace === 'neutral' && site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),

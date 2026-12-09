@@ -138,6 +138,10 @@ import { TrackView } from '~/components/TrackView/TrackView';
 import { env } from '~/env/client';
 import { moderatorModelLookupPath } from '~/shared/constants/moderator-app';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
+import {
+  TitleHiddenNotice,
+  TitleHiddenPill,
+} from '~/components/Model/TitleHiddenNotice/TitleHiddenNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import useIsClient from '~/hooks/useIsClient';
@@ -1072,6 +1076,7 @@ export default function ModelDetailsV2({
                       <ModelTitle ds={ds} className={classes.title}>
                         {model?.name}
                       </ModelTitle>
+                      {model.titleHidden && <TitleHiddenPill />}
                       <StatHoverCard
                         label="Unique Reviews"
                         value={model.rank?.thumbsUpCountAllTime ?? 0}
@@ -1572,6 +1577,11 @@ export default function ModelDetailsV2({
                       </Menu>
                     </PageGroup>
                   </PageGroup>
+                  <TitleHiddenNotice
+                    titleHidden={model.titleHidden}
+                    signedIn={!!currentUser}
+                    returnUrl={router.asPath}
+                  />
                   <PageGroup ds={ds} gap={4}>
                     <UpdatedText ds={ds}>Updated: {formatDate(model.updatedAt)}</UpdatedText>
                     {category && (
