@@ -269,14 +269,20 @@ const isModel3DReachableById = async (id: number) =>
     select: { id: true },
   }));
 
-/** Whether reads keyed by a 3D model's id may answer this viewer: its owner and a moderator always. */
+/** Whether reads keyed by a 3D model's id answer this viewer, as its page (getModel3DById) would load. */
 export const canServeModel3DById = async (
   id: number,
   { userId, isModerator }: { userId?: number; isModerator?: boolean }
 ) =>
   !!isModerator ||
   !!(await dbRead.model3D.findFirst({
-    where: { id, OR: [...(userId ? [{ userId }] : []), model3dReachableByIdWhere] },
+    where: {
+      id,
+      OR: [
+        ...(userId ? [{ userId }] : []),
+        { status: Model3DStatus.Published, deletedAt: null, ...model3dReachableByIdWhere },
+      ],
+    },
     select: { id: true },
   }));
 
