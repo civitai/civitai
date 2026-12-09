@@ -30,7 +30,11 @@ const trainingRun = {
       },
       output: {
         epochs: [
-          { epochNumber: 1, model: { id: 'weights-key', url: 'https://x/m', available: true } },
+          {
+            epochNumber: 1,
+            model: { id: 'weights-key', url: 'https://x/m', available: true },
+            samples: [{ id: 'smp-1.png', url: `${BLOB}smp-1.png?sig=1`, available: true }],
+          },
         ],
       },
     },
@@ -108,6 +112,11 @@ describe('GET /api/dataset-blob', () => {
     expect((await get('air=ds-1.png&workflowId=wf-1')).headers.get('x-nsfw-level')).toBe('x');
   });
 
+  it("serves one of the run's own sample images, for the samples zip", async () => {
+    const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
+    expect(await (await get(`air=${air}&workflowId=wf-1`)).text()).toBe('bytes');
+  });
+
   it("serves an image edit's starting image, for the edit-pair picker", async () => {
     const air = encodeURIComponent(`${BLOB}start-1.png?sig=1`);
     expect(await (await get(`air=${air}&workflowId=gen-1`)).text()).toBe('bytes');
@@ -123,6 +132,15 @@ describe('GET /api/dataset-blob', () => {
       `air=${encodeURIComponent(`${BLOB}weights-key.safetensors`)}&workflowId=gen-1`,
     ],
     ['a run the caller cannot read', 'air=ds-1.png&workflowId=someone-else'],
+    [
+      "a sample of a run the caller cannot read (another user's run)",
+      `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=someone-else`,
+    ],
+    ['a sample blob that is not in the named run', `air=${encodeURIComponent(`${BLOB}smp-9.png`)}&workflowId=wf-1`],
+    [
+      "another run's sample named against an image edit",
+      `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=gen-1`,
+    ],
     [
       "an input of a workflow that isn't an image edit",
       `air=${encodeURIComponent(`${BLOB}start-1.png?sig=1`)}&workflowId=gen-2`,

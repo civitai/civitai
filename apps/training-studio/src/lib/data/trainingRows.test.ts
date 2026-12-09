@@ -10,6 +10,7 @@ import {
   namedDownloadUrl,
   queueLines,
   runFileStem,
+  sampleZipEntries,
   workflowToDetail,
   workflowToRow,
 } from './trainingRows';
@@ -674,5 +675,55 @@ describe('a run waiting for a trainer', () => {
     expect(future.title).toBe('Getting the base model ready');
     expect(future.details).toHaveLength(1);
     expect(future.details[0]).toMatch(/^Estimated start: /);
+  });
+});
+
+describe('sampleZipEntries', () => {
+  const sample = (e: number, s: number) =>
+    `https://orch.example/v2/consumer/blobs/E${e}S${s}.jpeg?sig=1&exp=2026-12-01T00:00:00Z`;
+
+  it('puts every epoch\'s samples in one list, ascending, named by epoch and prompt slot', () => {
+    // The tester's run: 10 epochs x 6 samples, which the server archive split into two zips.
+    const d = workflowToDetail(bigRun(10, 6))!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'],
+      epochs: d.epochs.map((e) => ({ ...e, samples: e.samples.map((_, s) => sample(e.number, s)) })),
+    });
+    const stem = runFileStem(d.name, d.base);
+    expect(entries).toHaveLength(60);
+    expect(new Set(entries.map((e) => e.base)).size).toBe(60);
+    expect(entries[0]).toEqual({
+      base: `${stem}-epoch-01-sample-1`,
+      ext: 'jpeg',
+      caption: 'p1',
+      url: sample(1, 0),
+    });
+    expect(entries[59]!.base).toBe(`${stem}-epoch-10-sample-6`);
+    expect(entries[59]!.caption).toBe('p6');
+  });
+
+  it('skips missing samples but keeps the slot number, so a name always means the same prompt', () => {
+    const d = workflowToDetail(workflow())!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: ['a', 'b'],
+      epochs: [{ id: '2-0', number: 2, samples: [null, 'https://x/blobs/S2b.png?sig=1'] }],
+    });
+    expect(entries.map((e) => [e.base.split('-epoch-')[1], e.caption])).toEqual([
+      ['02-sample-2', 'b'],
+    ]);
+  });
+
+  it('works for a legacy run whose samples have no blob id, only a signed URL', () => {
+    const d = workflowToDetail(workflow())!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: [],
+      epochs: [{ id: '1-0', number: 1, samples: ['https://storage.example/legacy/a.png?X-Sig=1'] }],
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.ext).toBe('png');
+    expect(entries[0]!.caption).toBe('');
   });
 });
