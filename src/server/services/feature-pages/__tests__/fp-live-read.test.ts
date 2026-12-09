@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { serverSchema } from '~/env/server-schema';
 import { parseSubscribeStream, readSubscribe } from '~/server/registry-client/subscribe-read';
 import type { RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
@@ -344,6 +346,23 @@ describe('over a local relay', () => {
   // One subject each: reads of one subject share a single relay call.
   const subjects = (n: number, from = 0) =>
     Array.from({ length: n }, (_, i) => `${SUBJECT}-${from + i}`);
+
+  it('refuses as busy when another pod holds the refresh lock through every retry', async () => {
+    const relay = await serve((q, res) =>
+      sendStream(res, viewAnswer([signedCount(key, subjectOf(q), 1)]))
+    );
+    const cacheKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ}:count:${SUBJECT}`;
+    await redisMock.redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${cacheKey}`, '1', 600);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const read = refusal(countLiveComments({ subject: SUBJECT }));
+      await vi.runAllTimersAsync();
+      expect(await read).toBe('upstream: busy');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(relay.seen).toHaveLength(0);
+  });
 
   it('refuses the 17th read in flight as busy, and frees every slot after the reads end', async () => {
     const held: Array<() => void> = [];

@@ -53,7 +53,6 @@ const MAX_AHEAD_MS = 2 * 60_000;
 const CACHE_TTL_S = 30;
 // A pod that finds another pod refreshing, with nothing cached, waits half this per retry.
 const CACHE_LOCK_TTL_S = 4;
-/** The most comments a signed-out read gets per page. */
 const SIGNED_OUT_LIMIT_MAX = 20;
 
 export type FpLiveReadCode = 'not_configured' | 'upstream' | 'refused';
@@ -136,10 +135,7 @@ async function fetchConnView(
 
 const cacheFlight = createSingleFlight();
 
-/**
- * A verified answer, read once per key per pod at a time and cached across pods. Only answers are
- * cached; a failure is not, so the next read asks the relay again.
- */
+/** A verified answer, read once per key per pod at a time and cached across pods. */
 function cachedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
   const cacheKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ}:${key}` as const;
   return cacheFlight(cacheKey, async () => {
@@ -271,7 +267,6 @@ async function moderate(page: LivePage) {
   return { entities, authors, topicId, next: page.next, missing };
 }
 
-/** Whether civitai holds a comment topic for the subject: no other subject has a comment it shows. */
 const isKnownSubject = (subject: string) =>
   cachedRead(`topic:${subject}`, () => fpTopicExists(kyselyRead, subject));
 

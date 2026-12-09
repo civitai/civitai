@@ -324,3 +324,29 @@ describe('listLiveComments', () => {
     }
   });
 });
+
+describe('featurePages.comments.list', () => {
+  const callAs = async (user: { id: number } | null) => {
+    const { createCallerFactory } = await import('~/server/trpc');
+    const { featurePagesRouter } = await import('~/server/routers/feature-pages.router');
+    const { TokenScope } = await import('~/shared/constants/token-scope.constants');
+    return createCallerFactory(featurePagesRouter)({
+      acceptableOrigin: true,
+      tokenScope: TokenScope.Full,
+      user: user ? { ...user, isModerator: false } : undefined,
+      features: { trpcFlagGuardPerRequest: true, featurePages: true, featurePagesLiveRead: true },
+      track: new Proxy({}, { get: () => async () => undefined }),
+      ip: '127.0.0.1',
+      cache: {},
+      req: { headers: {} },
+      res: undefined,
+    } as never);
+  };
+
+  it('reads as the signed-in viewer: the signed-out cap of 20 does not apply', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await (await callAs(null)).comments.list({ subject: FEATURE, limit: 50 });
+    await (await callAs({ id: VIEWER })).comments.list({ subject: FEATURE, limit: 50 });
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
+  });
+});
