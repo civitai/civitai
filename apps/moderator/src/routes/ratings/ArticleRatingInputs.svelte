@@ -12,10 +12,13 @@
     inputs,
     reviewId,
     actionHref,
+    canRate,
   }: {
     inputs: ArticleRatingInputs;
     reviewId: number;
     actionHref: (action: string) => string;
+    /** The server takes a re-rate only while the dispute is Pending. */
+    canRate: boolean;
   } = $props();
 
   const label = (level: number) => getBrowsingLevelLabel(level);
@@ -42,7 +45,6 @@
       return async ({ result, update }) => {
         if (result.type === 'failure')
           refusal = { imageId, error: String(result.data?.error ?? 'Could not set that rating.') };
-        // `update` applies the result (`applyAction`) and reloads the inputs.
         try {
           await update({ reset: false });
         } finally {
@@ -95,7 +97,7 @@
               <span class="font-semibold text-white">{label(s.nsfwLevel)}</span>
               {#if s.minor}· <span class="text-rose-300">minor-flagged</span>{/if}
             </p>
-            {#if !s.withheld}
+            {#if canRate && !s.withheld}
               <form
                 method="POST"
                 action={actionHref('rateInput')}
@@ -160,8 +162,10 @@
       </li>
     {/if}
   </ul>
+  {#if canRate}
   <p class="m-0 mt-2 text-xs text-dark-2">
     A re-rate updates the image now; an unpinned article follows within a minute. Ruling the
     dispute pins the article at the level applied.
   </p>
+  {/if}
 </TriageCard>

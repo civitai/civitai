@@ -67,15 +67,15 @@ export type ModActivityCount = { activity: string; entityType: string; count: nu
 /** A purge whose answer was lost: sent, and it may or may not have run. Never a confirmed purge. */
 export const PURGE_UNCONFIRMED_ACTIVITY = 'purgeAllContentUnconfirmed';
 
-/** A dispute card sent the media of a minor-flagged image that sets an article's rating. */
-export const MINOR_FLAGGED_VIEW_ACTIVITY = 'minorFlaggedMedia:view';
+/** A rating dispute item sent minor-flagged media: a preview, cover or rating-input url. */
+export const MINOR_FLAGGED_SENT_ACTIVITY = 'minorFlaggedMedia:sent';
 
 /** Activities whose recorded name would mislead, or read as a bare code, in a list. */
 const ACTIVITY_LABELS: Record<string, string> = {
   [PURGE_UNCONFIRMED_ACTIVITY]: 'Purge sent, not confirmed',
   [RETRACTED_SERVED_ACTIVITY]: 'Viewed retracted media',
   [HELD_SERVED_ACTIVITY]: 'Viewed held media',
-  [MINOR_FLAGGED_VIEW_ACTIVITY]: 'Viewed minor-flagged media',
+  [MINOR_FLAGGED_SENT_ACTIVITY]: 'Sent minor-flagged media',
 };
 
 /** Camel-cased enum values read as identifiers in a list a moderator scans. */

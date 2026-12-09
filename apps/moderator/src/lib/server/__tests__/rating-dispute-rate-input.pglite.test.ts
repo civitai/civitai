@@ -106,7 +106,7 @@ async function disputedArticle() {
      VALUES ('Article', $1, $2, ${R}, ${PG}, 'Pending') RETURNING "id"`,
     [articleId, owner]
   );
-  return { reviewId: r.id, raiser };
+  return { reviewId: r.id, raiser, articleId, owner };
 }
 
 const rate = (fields: Record<string, number>) => {
@@ -151,6 +151,36 @@ describe('rateDisputeInputAction', () => {
       status: 409,
     });
     expect(await levelOf(foreign)).toBe(R);
+  });
+
+  it('refuses a dispute that is no longer Pending', async () => {
+    const { reviewId, raiser } = await disputedArticle();
+    for (const status of ['Actioned', 'Unactioned']) {
+      await db.query(`UPDATE "RatingReview" SET status = $1::"ReportStatus" WHERE id = $2`, [
+        status,
+        reviewId,
+      ]);
+
+      expect(await rate({ reviewId, imageId: raiser, nsfwLevel: PG })).toMatchObject({
+        status: 409,
+      });
+    }
+    expect(await levelOf(raiser)).toBe(R);
+  });
+
+  it("refuses another type's dispute whose entity id is the article's", async () => {
+    const { raiser, articleId, owner } = await disputedArticle();
+    const [post] = await rows<{ id: number }>(
+      db,
+      `INSERT INTO "RatingReview" ("entityType", "entityId", "userId", "currentLevel", "suggestedLevel", "status")
+       VALUES ('Post', $1, $2, ${R}, ${PG}, 'Pending') RETURNING "id"`,
+      [articleId, owner]
+    );
+
+    expect(await rate({ reviewId: post.id, imageId: raiser, nsfwLevel: PG })).toMatchObject({
+      status: 400,
+    });
+    expect(await levelOf(raiser)).toBe(R);
   });
 
   it('refuses a level the card does not offer, such as Blocked', async () => {

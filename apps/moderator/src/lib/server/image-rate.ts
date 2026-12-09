@@ -11,8 +11,7 @@ import { withheldRefusal } from '$lib/server/retracted-media';
 
 const parseIds = (v: unknown): number[] => parseIdList(String(v ?? ''));
 
-/** `setRating`: the posted `imageIds` rated `nsfwLevel`, one at a time, each failure named. Also
- *  Audio review's Set rating and a rating dispute's re-rate, which records its own `reason`. */
+/** `setRating`: the posted `imageIds` rated `nsfwLevel`, one at a time, each failure named. */
 export async function rateImages(
   form: FormData,
   locals: App.Locals,

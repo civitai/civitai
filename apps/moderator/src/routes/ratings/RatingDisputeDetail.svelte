@@ -169,7 +169,12 @@
       {/if}
       {#if row.ratingInputs}
         {#key row.id}
-          <ArticleRatingInputs inputs={row.ratingInputs} reviewId={row.id} {actionHref} />
+          <ArticleRatingInputs
+            inputs={row.ratingInputs}
+            reviewId={row.id}
+            {actionHref}
+            canRate={pending}
+          />
         {/key}
       {/if}
       <section aria-label="Images" class="space-y-2">

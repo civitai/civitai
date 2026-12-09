@@ -819,7 +819,7 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
   const viewRows = () =>
     rows<{ userId: number; entityId: number; details: { imageIds: number[] } }>(
       db,
-      `SELECT "userId", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:view'`
+      `SELECT "userId", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:sent'`
     );
 
   it('withholds a CSAM-marked input from every moderator, the grant holder included', async () => {
@@ -846,12 +846,72 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     ]);
   });
 
-  it('sends no inputs when the view of a minor-flagged one cannot be logged', async () => {
-    const { reviewId } = await disputedArticle();
+  it('logs a minor-flagged preview image of any entity type, cover included', async () => {
+    const postId = await seedEntity(db, 'Post', { userId: alice });
+    const minor = await seedImage({ url: 'post-minor-key', postId, index: 0 });
+    await seedImage({ url: 'post-plain-key', postId, index: 1 });
+    await db.query(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = $1`, [minor]);
+    const reviewId = await fileReview({ entityType: 'Post', entityId: postId });
+
+    const item = (await load('', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+
+    expect(item.entity?.coverUrl).toBe('post-minor-key');
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityId: reviewId, details: { imageIds: [minor] } },
+    ]);
+  });
+
+  async function minorEverywhere() {
+    const { reviewId, held } = await disputedArticle();
+    const [{ entityId }] = await rows<{ entityId: number }>(
+      db,
+      `SELECT "entityId" FROM "RatingReview" WHERE id = $1`,
+      [reviewId]
+    );
+    const cover = await seedImage({ url: 'cover-minor-key', nsfwLevel: 1 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [cover]);
+    await db.query(`UPDATE "Article" SET "coverId" = $1 WHERE id = $2`, [cover, entityId]);
+    const postId = await seedEntity(db, 'Post', { userId: alice });
+    const postMinor = await seedImage({ url: 'post-minor-key', postId, index: 0 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [postMinor]);
+    const postReview = await fileReview({ entityType: 'Post', entityId: postId });
+    return { reviewId, postReview, held };
+  }
+
+  it('sends no minor-flagged url anywhere in an item whose send cannot be logged', async () => {
+    const { reviewId, postReview } = await minorEverywhere();
     await db.exec('DROP TABLE "ModActivity"');
 
-    const item = (await load('?tab=articles')).items.find((i) => i.id === reviewId)!;
+    const article = (await load('?tab=articles', WITHOUT_GRANT)).items.find(
+      (i) => i.id === reviewId
+    )!;
+    const post = (await load('', WITHOUT_GRANT)).items.find((i) => i.id === postReview)!;
 
-    expect(item.ratingInputs).toBeNull();
+    expect(article.ratingInputs).toBeNull();
+    expect(JSON.stringify(article)).not.toMatch(/minor-key/);
+    expect(JSON.stringify(post)).not.toMatch(/minor-key/);
+    expect(article.entity).toMatchObject({ coverUrl: null, coverRestricted: true });
+    expect(post.preview.images[0]).toMatchObject({ url: '', restricted: true });
+    expect(JSON.stringify(article)).toContain('plain-key');
+  });
+
+  it('sends no minor-flagged url, and logs nothing, with no viewer', async () => {
+    const { reviewId, postReview } = await minorEverywhere();
+
+    const noViewer = async (query: string, id: number) => {
+      const { items } = await queue.ratingDisputeTriageLoad(
+        new URL(`http://x/ratings${query}`),
+        undefined
+      );
+      return JSON.stringify(items.find((i) => i.id === id)!) ?? '';
+    };
+    const article = await noViewer('?tab=articles', reviewId);
+    const post = await noViewer('', postReview);
+
+    expect(article).toContain('plain-key');
+    expect(post).toContain(`"id":${postReview}`);
+    expect(article).not.toMatch(/minor-key/);
+    expect(post).not.toMatch(/minor-key/);
+    expect(await viewRows()).toEqual([]);
   });
 });

@@ -131,6 +131,20 @@ describe('getArticleRatingInputs', () => {
     expect(inputs.derivedLevel).toBe(await mainAppDerived(articleId));
   });
 
+  it('does not count a Blocked body image, but counts it as a Blocked cover', async () => {
+    const blockedBody = await image(X, { ingestion: 'Blocked' });
+    const both = await image(PG13, { ingestion: 'Blocked' });
+    const articleId = await seedArticle(db, { userNsfwLevel: PG, coverId: both });
+    await body(articleId, blockedBody);
+    await body(articleId, both);
+
+    const inputs = await inputsOf(articleId);
+
+    expect(inputs).toMatchObject({ derivedLevel: PG13, uncountedCount: 1, belowCount: 0 });
+    expect(inputs.setters.map((s) => [s.id, s.role])).toEqual([[both, 'cover']]);
+    expect(inputs.derivedLevel).toBe(await mainAppDerived(articleId));
+  });
+
   it('lists no image when the text scan or the author sets the level, and reports the pin', async () => {
     const articleId = await seedArticle(db, { userNsfwLevel: PG, moderatorNsfwLevel: PG });
     await body(articleId, await image(PG13));

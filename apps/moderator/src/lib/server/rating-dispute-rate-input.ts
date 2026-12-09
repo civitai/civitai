@@ -14,8 +14,8 @@ const rateInputSchema = z.object({
 });
 
 /**
- * `rateInput`: re-rate one image of a disputed article through the queues' own `rateImages`. Only
- * the article's counted images are taken, and never one withheld from moderators without the CSAM
+ * `rateInput`: re-rate one image of a disputed article through the queues' own `rateImages`, while
+ * the dispute is Pending. Only the article's counted images are taken, and never one withheld from moderators without the CSAM
  * grant, whoever asks. The article re-derives from the rating through the image's nsfw-level job.
  */
 export const rateDisputeInputAction: Action = async ({ request, locals }) => {
@@ -27,10 +27,11 @@ export const rateDisputeInputAction: Action = async ({ request, locals }) => {
 
   const review = await dbRead
     .selectFrom('RatingReview')
-    .select(['entityType', 'entityId'])
+    .select(['entityType', 'entityId', 'status'])
     .where('id', '=', reviewId)
     .executeTakeFirst();
   if (review?.entityType !== 'Article') return refuse(400, 'Not an article dispute.');
+  if (review.status !== 'Pending') return refuse(409, 'This dispute is resolved. Reload.');
   if (!(await isCountedArticleImage(dbRead, review.entityId, imageId)))
     return refuse(409, "That image doesn't count toward this article's rating. Reload.");
   const withheld = await listWithheldIds([imageId], { csamReview: false }, 'rating-dispute-rate');

@@ -12,7 +12,7 @@ export type ArticleRatingInputImage = {
   nsfwLevel: number;
   url: string;
   type: string;
-  /** Flagged minor or in the minor queue: any moderator may see it, and its view is logged. */
+  /** Per `minorFlaggedSqlText`. */
   minor: boolean;
   /** Withheld from moderators without the CSAM grant; never shown on this card, for anyone. */
   withheld?: true;
@@ -36,9 +36,13 @@ export type ArticleRatingInputs = {
   setterTotal: number;
   /** Counted images below the derived level. */
   belowCount: number;
-  /** Images that do not count yet: unscanned, failed, or hidden by a kept delete. */
+  /** Images that count in no role yet: unscanned, failed, or hidden by a kept delete. */
   uncountedCount: number;
 };
+
+/** Flagged minor or in the minor queue: any moderator may see it, and sending it is logged. */
+export const minorFlaggedSqlText = (alias: string) =>
+  `(COALESCE(${alias}.minor, false) OR COALESCE(${alias}."needsReview" = 'minor', false))`;
 
 /** The most setter images one article sends; `setterTotal` carries the rest as a count. */
 const SETTER_CAP = 24;
@@ -55,7 +59,7 @@ const articleImagesSql = (articleIds: number[]) => sql<{
   counted: boolean;
 }>`
   SELECT x."articleId", i.id, x.role, i."nsfwLevel", i.url, i.type::text AS type,
-    (COALESCE(i.minor, false) OR COALESCE(i."needsReview" = 'minor', false)) AS minor,
+    ${sql.raw(minorFlaggedSqlText('i'))} AS minor,
     (CASE WHEN x.role = 'body' THEN i.ingestion::text = 'Scanned'
       ELSE i.ingestion::text IN ('Scanned', 'Blocked') END
       AND NOT ${sql.raw(keptHiddenSqlText('i'))}) AS counted
@@ -98,6 +102,7 @@ export async function getArticleRatingInputs(
   for (const a of articles.rows) {
     const own = images.rows.filter((i) => i.articleId === a.id);
     const counted = own.filter((i) => i.counted);
+    const countedIds = new Set(counted.map((i) => i.id));
     const imageLevel = Math.max(0, ...counted.map((i) => i.nsfwLevel));
     const derivedLevel = Math.max(a.userNsfwLevel, imageLevel, a.floor);
     // An image that is both cover and body is listed once, under its first role.
@@ -124,7 +129,7 @@ export async function getArticleRatingInputs(
       setters: setters.slice(0, SETTER_CAP),
       setterTotal: setters.length,
       belowCount: new Set(counted.filter((i) => i.nsfwLevel < derivedLevel).map((i) => i.id)).size,
-      uncountedCount: new Set(own.filter((i) => !i.counted).map((i) => i.id)).size,
+      uncountedCount: new Set(own.filter((i) => !countedIds.has(i.id)).map((i) => i.id)).size,
     });
   }
   return out;
