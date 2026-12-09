@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, type KeyObject } from 'crypto';
-import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { SignJWT } from 'jose';
 import { env } from '~/env/server';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -403,7 +403,7 @@ export class BlockTokenService {
       claims.domain = input.domain;
     } else if (
       typeof input.maxBrowsingLevel === 'number' &&
-      (input.maxBrowsingLevel & ~sfwBrowsingLevelsFlag) !== 0
+      isAboveSfwLevel(input.maxBrowsingLevel)
     ) {
       // A domain-less token reads as 'com' for a doc-store origin stamp (writerOriginOf), which
       // is only true while every such token is held to the SFW ceiling.

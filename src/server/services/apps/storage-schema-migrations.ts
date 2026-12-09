@@ -577,31 +577,12 @@ export function keyedByChangeErrors(
   now: ReadonlyMap<string, DeclaredStorageCollection>,
   approved: readonly unknown[]
 ): string[] {
-  const declared = new Map<string, Set<string | null>>();
-  for (const manifest of approved) {
-    const raw = (manifest as { storage?: { collections?: unknown } } | null)?.storage?.collections;
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    for (const [name, decl] of Object.entries(raw as Record<string, unknown>)) {
-      const keyedBy = (decl as { keyedBy?: unknown } | null)?.keyedBy;
-      let seen = declared.get(name);
-      if (!seen) declared.set(name, (seen = new Set()));
-      seen.add(typeof keyedBy === 'string' ? keyedBy : null);
-    }
-  }
-  const errors: string[] = [];
-  for (const [name, collection] of now) {
-    const want = collection.keyedBy ?? null;
-    const was = [...(declared.get(name) ?? [])].find((k) => k !== want);
-    if (was === undefined) continue;
-    const label = (k: string | null) =>
-      k === null ? 'no keyedBy' : `keyedBy ${JSON.stringify(k)}`;
-    errors.push(
-      `storage.collections.${name}: an approved version declared it with ${label(
-        was
-      )}, and keyedBy cannot be added, removed or changed on a collection once approved (it changes what every stored key means) — declare a new collection instead`
-    );
-  }
-  return errors;
+  return fixedOnceApprovedErrors(
+    'keyedBy',
+    now,
+    approved,
+    'it changes what every stored key means'
+  );
 }
 
 /**
@@ -615,28 +596,46 @@ export function stampOriginChangeErrors(
   now: ReadonlyMap<string, DeclaredStorageCollection>,
   approved: readonly unknown[]
 ): string[] {
+  return fixedOnceApprovedErrors(
+    'stampOrigin',
+    now,
+    approved,
+    'documents stored before it would carry a client-written value in that field'
+  );
+}
+
+/**
+ * A collection field that may not be added, removed or changed once ANY approved manifest declared
+ * the collection, read from each manifest's RAW declaration.
+ */
+function fixedOnceApprovedErrors(
+  field: 'keyedBy' | 'stampOrigin',
+  now: ReadonlyMap<string, DeclaredStorageCollection>,
+  approved: readonly unknown[],
+  why: string
+): string[] {
   const declared = new Map<string, Set<string | null>>();
   for (const manifest of approved) {
     const raw = (manifest as { storage?: { collections?: unknown } } | null)?.storage?.collections;
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue;
     for (const [name, decl] of Object.entries(raw as Record<string, unknown>)) {
-      const field = (decl as { stampOrigin?: unknown } | null)?.stampOrigin;
+      const value = (decl as Record<string, unknown> | null)?.[field];
       let seen = declared.get(name);
       if (!seen) declared.set(name, (seen = new Set()));
-      seen.add(typeof field === 'string' ? field : null);
+      seen.add(typeof value === 'string' ? value : null);
     }
   }
   const errors: string[] = [];
   for (const [name, collection] of now) {
-    const want = collection.stampOrigin ?? null;
+    const want = collection[field] ?? null;
     const was = [...(declared.get(name) ?? [])].find((k) => k !== want);
     if (was === undefined) continue;
     const label = (k: string | null) =>
-      k === null ? 'no stampOrigin' : `stampOrigin ${JSON.stringify(k)}`;
+      k === null ? `no ${field}` : `${field} ${JSON.stringify(k)}`;
     errors.push(
       `storage.collections.${name}: an approved version declared it with ${label(
         was
-      )}, and stampOrigin cannot be added, removed or changed on a collection once approved (documents stored before it would carry a client-written value in that field) — declare a new collection instead`
+      )}, and ${field} cannot be added, removed or changed on a collection once approved (${why}) — declare a new collection instead`
     );
   }
   return errors;
