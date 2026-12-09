@@ -30,7 +30,7 @@ export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
   // Not the whole line: a page subscribed to it re-renders every section on every hang.
-  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic) });
+  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic, null) });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
