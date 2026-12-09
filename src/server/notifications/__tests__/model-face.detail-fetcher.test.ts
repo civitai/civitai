@@ -111,7 +111,7 @@ describe('model face on notifications', () => {
   // Email, push and the digest are read off-site, so they get .com's answer, owners included.
   it('off-site, a mature model with a .com title it is not listed by is named neutrally', async () => {
     const n = notification('featured-model', { modelId: 10, modelName: 'Red title' });
-    await populateNotificationDetails([n], offSiteReader(31));
+    await populateNotificationDetails([n], offSiteReader({ browsingLevel: 31, showNsfw: true }));
     expect(n.details.modelName).toBe('LoRA');
   });
 
@@ -167,7 +167,10 @@ describe('model face on notifications', () => {
       label: 'x',
       reason: 'other',
     });
-    await populateNotificationDetails([masked], offSiteReader(31));
+    await populateNotificationDetails(
+      [masked],
+      offSiteReader({ browsingLevel: 31, showNsfw: true })
+    );
     const url = getNotificationMessage(masked)?.url ?? '';
     expect(url).toMatch(/^\/models\/9(\?|$)/);
     expect(url).not.toContain('mature');

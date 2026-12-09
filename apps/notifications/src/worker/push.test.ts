@@ -123,8 +123,14 @@ function statusError(statusCode: number): Error {
   return err;
 }
 
-function sub(id: number, userId: number, browsingLevel: number | null = 31) {
-  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a', browsingLevel };
+function sub(
+  id: number,
+  userId: number,
+  browsingLevel: number | null = 31,
+  showNsfw: boolean | null = true
+) {
+  const reader = { browsingLevel, showNsfw, isModerator: false };
+  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a', ...reader };
 }
 
 const realFetch = global.fetch;
@@ -405,14 +411,17 @@ describe('dispatchPush', () => {
       ]);
     });
 
-    it('a user with no saved level (NULL or 0) is rendered at 0, which hides everything gated', async () => {
-      h.state.subscriptionRows = [sub(1, 10, null), sub(2, 20, 0)];
+    it('renders a user who turned mature content off apart from one at the same saved level', async () => {
+      h.state.subscriptionRows = [sub(1, 10, 31, true), sub(2, 20, 31, false)];
       await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20]);
 
-      expect(h.state.fetchCalls[0].body.notifications.map((n: any) => n.browsingLevel)).toEqual([
-        0,
+      expect(
+        h.state.fetchCalls[0].body.notifications.map((n: any) => [n.browsingLevel, n.showNsfw])
+      ).toEqual([
+        [31, true],
+        [31, false],
       ]);
-      expect(h.state.sends.map((s) => JSON.parse(s.body).body)).toEqual(['level 0', 'level 0']);
+      expect(h.state.sends).toHaveLength(2);
     });
   });
 

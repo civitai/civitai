@@ -129,7 +129,18 @@ describe('new-article-from-following, read at the reader’s browsing level', ()
   it('off-site, the recipient’s saved level decides', async () => {
     const forPg = row(11, R);
     const forAll = row(11, R);
-    expect((await render(forPg, offSiteReader(PG)))?.message).not.toContain(TITLE);
-    expect((await render(forAll, offSiteReader(ALL)))?.message).toContain(TITLE);
+    const offMature = row(11, R);
+    const settings = { showNsfw: true, isModerator: false };
+    expect(
+      (await render(forPg, offSiteReader({ ...settings, browsingLevel: PG })))?.message
+    ).not.toContain(TITLE);
+    expect(
+      (await render(forAll, offSiteReader({ ...settings, browsingLevel: ALL })))?.message
+    ).toContain(TITLE);
+    // Mature content switched off: the saved level no longer counts, as on the site.
+    expect(
+      (await render(offMature, offSiteReader({ ...settings, showNsfw: false, browsingLevel: ALL })))
+        ?.message
+    ).not.toContain(TITLE);
   });
 });

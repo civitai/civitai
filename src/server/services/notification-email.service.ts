@@ -3,7 +3,11 @@ import { signEmailLink, verifyEmailLinkSignature } from '~/server/email/link-sig
 import { notificationEmail } from '~/server/email/templates/notification.email';
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import { offSiteReader, populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  offSiteReader,
+  populateNotificationDetails,
+  type OffSiteRecipient,
+} from '~/server/notifications/detail-fetchers';
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import {
   getMissedDigestEmailOn,
@@ -107,7 +111,7 @@ async function underUserCap(userId: number) {
   return count <= NOTIFICATION_EMAIL_USER_DAILY_CAP;
 }
 
-type Recipient = { id: number; email: string; browsingLevel: number | null };
+type Recipient = { id: number; email: string } & OffSiteRecipient;
 
 export type NotificationEmailOutcome = {
   sent: number;
@@ -131,10 +135,10 @@ export async function sendNotificationEmails({
   if (!(await isNotificationEmailEnabled())) return { ...outcome, skipped: 'disabled' };
   if (userIds.length === 0) return outcome;
 
-  // Rendered once per distinct recipient level: what a line may name depends on who reads it.
+  // What a line may name depends on the recipient's browsing level.
   const rendered = new Map<number, ReturnType<typeof getNotificationMessage>>();
-  const render = async (browsingLevel: number | null) => {
-    const reader = offSiteReader(browsingLevel);
+  const render = async (recipient: OffSiteRecipient | null) => {
+    const reader = offSiteReader(recipient);
     if (!rendered.has(reader.browsingLevel)) {
       const bare: BareNotification = { id: 0, type, details: { ...details } };
       await populateNotificationDetails([bare], reader);
@@ -147,7 +151,7 @@ export async function sendNotificationEmails({
 
   // Primary, not replica: an opt-out written a moment ago must already hold.
   const recipients = await dbWrite.$queryRaw<Recipient[]>`
-    SELECT u.id, u.email, u."browsingLevel"
+    SELECT u.id, u.email, u."browsingLevel", u."showNsfw", u."isModerator"
     FROM "User" u
     WHERE u.id = ANY(${userIds}::int[])
       AND u.email IS NOT NULL
@@ -163,7 +167,7 @@ export async function sendNotificationEmails({
         outcome.capped++;
         continue;
       }
-      const prepared = await render(recipient.browsingLevel);
+      const prepared = await render(recipient);
       if (!prepared?.message) continue;
       await notificationEmail.send({
         to: recipient.email,

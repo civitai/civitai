@@ -15,8 +15,10 @@ const schema = z.object({
       z.object({
         type: z.string(),
         details: z.record(z.string(), z.any()),
-        // The recipients' saved browsing level; the worker renders once per distinct level.
+        // The recipients' saved settings; the worker renders once per distinct set.
         browsingLevel: z.number().int().nullish(),
+        showNsfw: z.boolean().nullish(),
+        isModerator: z.boolean().nullish(),
       })
     )
     .max(100),
@@ -35,7 +37,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
   }));
   await Promise.all(
     bare.map((n, i) =>
-      populateNotificationDetails([n], offSiteReader(parsed.data.notifications[i].browsingLevel))
+      populateNotificationDetails([n], offSiteReader(parsed.data.notifications[i]))
     )
   );
 

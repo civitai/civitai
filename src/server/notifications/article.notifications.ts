@@ -44,7 +44,7 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
           JSONB_BUILD_OBJECT(
             'articleId', a.id,
             -- No title: the row's details reach the client raw (the realtime signal), and a
-            -- follower whose level excludes the article must not get it. The detail fetcher adds it.
+            -- follower whose level excludes the article must not get it.
             'username', u.username,
             'articleCategory', ac.name,
             'articleNsfwLevel', a."nsfwLevel"

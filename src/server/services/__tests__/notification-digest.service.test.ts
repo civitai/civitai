@@ -147,7 +147,7 @@ beforeAll(async () => {
   await h.pg.exec(`
     CREATE TABLE "User" ("id" integer PRIMARY KEY, "email" text, "emailVerified" timestamp(3),
       "deletedAt" timestamp(3), "bannedAt" timestamp(3), "isModerator" boolean DEFAULT false,
-      "browsingLevel" integer,
+      "browsingLevel" integer, "showNsfw" boolean,
       -- After the digest's default-on cutoff, so the fixture users get it unless they opt out; the
       -- "on for whom" cases set their own.
       "createdAt" timestamp(3) NOT NULL DEFAULT '2026-12-05 09:30:00');
@@ -319,7 +319,7 @@ describe('who gets the weekly digest', () => {
   });
 
   it("renders each user's lines at that user's saved browsing level; none saved renders at 0", async () => {
-    await h.pg.exec(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = 1`);
+    await h.pg.exec(`UPDATE "User" SET "browsingLevel" = 1, "showNsfw" = true WHERE id = 1`);
     h.populate.mockClear();
     await run();
     expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);

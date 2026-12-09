@@ -53,8 +53,11 @@ describe('render-push: one payload per recipient browsing level', () => {
   it('names a mature article only for a level that includes it', async () => {
     const type = 'new-article-from-following';
     const { results } = await renderPush([
-      { type, details, browsingLevel: 31 },
-      { type, details, browsingLevel: 1 },
+      { type, details, browsingLevel: 31, showNsfw: true },
+      { type, details, browsingLevel: 1, showNsfw: true },
+      // Mature content switched off: the saved level no longer counts.
+      { type, details, browsingLevel: 31, showNsfw: false },
+      { type, details, browsingLevel: 0, showNsfw: true },
       { type, details, browsingLevel: null },
       { type, details },
     ]);
