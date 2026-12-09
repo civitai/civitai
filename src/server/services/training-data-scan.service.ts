@@ -453,7 +453,7 @@ type StoredScan = { source?: string; size?: unknown; steps?: unknown } | null;
 /**
  * Whether a stored clean verdict would still clear its zip, by its scan's summary. Only a scan result
  * the orchestrator wrote has one. The zip's size is the one the scan recorded, never the row's own:
- * without it, the summary is judged on its totals alone. A summary that names any signature does not.
+ * without it, the summary is judged on its totals alone.
  */
 function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
   const raw = rawScanResult as StoredScan;

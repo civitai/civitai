@@ -839,7 +839,6 @@ describe('Training Data scan requeues', () => {
   });
   const HOLLOW = stored('0.00', '112.91');
   const WHOLE = stored('230.40', '112.91');
-  /** A whole read whose output also names a signature on this line. */
   const wholeWith = (line: string) => {
     const [step] = WHOLE.steps;
     return {
