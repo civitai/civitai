@@ -143,8 +143,7 @@ export async function submitTrainingDataScan(
           metadata,
           input: { model: air },
         } as WorkflowStepTemplate,
-        // Every zip: the webhook checks the scan against its entries. Its rating is written only to
-        // a zip that is not a Studio dataset, which the archive rates (writeTrainingDataRating).
+        // Every zip, Studio datasets too: the webhook checks the scan against its entries.
         {
           $type: 'archiveExtraction',
           name: 'extract',
@@ -406,7 +405,7 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     : clamInspectedBlob(summary);
 }
 
-/** The largest zip the copy to the scan takes; a larger one put back to Pending stays there. */
+/** A zip above this is not expected to copy to the scan; the dry run counts those rows apart. */
 const COPY_LIMIT_BYTES = 4 * 1024 ** 3;
 
 /**
@@ -452,7 +451,6 @@ export async function reverifyTrainingDataScans({
     if (inWindow || !storedVerdictHolds(row.rawScanResult)) due.push(row);
   }
   const nextAfterId = rows.length === REVERIFY_BATCH || due.length === limit ? lastRead : null;
-  // Counted apart for the run's approval: these stay Pending until the copy can take them.
   const dueOverCopyLimit = due.filter((row) => row.sizeKB * 1024 > COPY_LIMIT_BYTES).length;
   if (dryRun) return { dryRun, read: rows.length, due: due.length, dueOverCopyLimit, nextAfterId };
 
