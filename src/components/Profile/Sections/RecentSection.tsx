@@ -113,9 +113,8 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
 };
 
 /**
- * Image and article share a top and bottom edge; their actions share the row under them. Every
- * cell switches to two columns at the same breakpoint, or a placed cell opens an implicit column.
- * Capped so on a wide screen the article stays a feed card's width.
+ * Every cell switches to two columns at the same breakpoint, or a placed cell opens an implicit
+ * column. Capped so on a wide screen the article stays a feed card's width.
  */
 export function RecentTiles({
   columns = '2fr 1fr',
