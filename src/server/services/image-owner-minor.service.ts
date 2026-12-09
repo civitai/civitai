@@ -48,8 +48,7 @@ const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
       AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
   )`;
 
-/** The owner's free daily budget (the review-request cap) as the router's limiter resolves it:
- *  live config, for this owner. `null` when the entry does not apply to them. */
+/** The owner's free daily budget (the review-request cap); `null` when it does not apply to them. */
 export type FreeReviewLimit = number | null;
 
 async function getFreeReviewLimit(subject: UsageLimitSubject): Promise<FreeReviewLimit> {
@@ -191,7 +190,7 @@ export async function ownerFlagImageMinor({
 }: {
   imageId: number;
   userId: number;
-  /** Who the free budget is resolved for: the session user, as the router's limiter sees them. */
+  /** Who the free budget is resolved for: the session user. */
   limitSubject?: UsageLimitSubject;
 }) {
   const written = await applyOwnerMinor('flag', imageId, userId, limitSubject);

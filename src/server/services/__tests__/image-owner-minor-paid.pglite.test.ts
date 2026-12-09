@@ -244,6 +244,10 @@ describe('the paid daily cap', () => {
     const def = getUsageLimitDef('images.minor-review-requests');
     setUsageLimitConfigForTests(new Map([[def.id, { ...def, disabled: true }]]));
     expect(await state()).toEqual({ canRequest: true });
+    await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      requested: true,
+    });
+    expect(ledger.charged).toEqual([]);
   });
 
   it('is a setting: an override moves it', async () => {

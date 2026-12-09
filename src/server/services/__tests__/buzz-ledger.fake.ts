@@ -173,10 +173,8 @@ export function createFakeBuzzLedger() {
           totalAmount: input.amount,
         };
       }),
-    /**
-     * With `conflictOnRefundedLegs()`, answers as Buzz does: 409, reversing nothing, when any leg
-     * under the prefix already has its refund.
-     */
+    /** Makes `refundMultiAccountTransaction` answer as Buzz does: 409, reversing nothing, when any
+     *  leg under the prefix already has its refund. */
     conflictOnRefundedLegs: () => {
       refundConflicts = true;
     },
