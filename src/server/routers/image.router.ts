@@ -524,13 +524,13 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
-    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id })),
+    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })),
   requestMinorReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .use(rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
-      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
+      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })
     ),
   // Past the free daily requests, at the appeal fee. Its own procedure: the free one's rate limit
   // counts free requests only. The paid cap is counted by the service, under the owner's lock.
@@ -549,6 +549,7 @@ export const imageRouter = router({
         userId: ctx.user.id,
         buzzType: getAllowedAccountTypes(ctx.features)[0],
         idempotencyKey: input.idempotencyKey,
+        limitSubject: ctx.user,
       });
     }),
   getOwnerMinorReviewState: protectedProcedure
@@ -560,6 +561,7 @@ export const imageRouter = router({
         imageId: input.id,
         userId: ctx.user.id,
         paidEnabled: !!ctx.features.paidMinorReviewRequests,
+        limitSubject: ctx.user,
       })
     ),
   refreshImageResources: protectedProcedure

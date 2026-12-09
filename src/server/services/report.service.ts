@@ -1156,6 +1156,8 @@ export async function getAppealDetails({
 /** The fee for an appeal past the free ones, and for a minor-flag review request past the free ones. */
 export const APPEAL_FEE = 100;
 
+const APPEAL_FEE_DECLINED = 'There was an error creating the appeal transaction.';
+
 /** Every appeal fee's external id starts with this, so a refund by prefix can tell it apart. */
 export const isAppealPrefix = (prefix: string) => prefix.startsWith('appeal-');
 
@@ -1163,13 +1165,14 @@ export const isAppealPrefix = (prefix: string) => prefix.startsWith('appeal-');
  * Charges the appeal fee once for a client key, then records it once, under the key's lock: the
  * keyed charge path (`chargeByPrefix`, then `recordKeyedCharge`). A retry with the same key reuses
  * the charge and, once recorded, returns the first record. A record that fails refunds the charge
- * (up to `refundAttempts` times) and throws `recordFailed(error)`.
+ * (up to `refundAttempts` times, every leg under the prefix) and throws `recordFailed(error)`.
  */
 export async function chargeAndRecordAppealFee<T>({
   prefix,
   userId,
   buzzType,
   description,
+  declinedMessage = APPEAL_FEE_DECLINED,
   findRecorded,
   record,
   recordFailed,
@@ -1180,6 +1183,8 @@ export async function chargeAndRecordAppealFee<T>({
   buzzType: BuzzSpendType;
   /** The charge's description; the refund's is "Refund " plus it, lowercased first letter. */
   description: string;
+  /** What the user is told when the ledger declines the charge. */
+  declinedMessage?: string;
   findRecorded: (tx: Prisma.TransactionClient) => Promise<T | null | undefined>;
   record: (tx: Prisma.TransactionClient) => Promise<T>;
   recordFailed?: (error: unknown) => unknown;
@@ -1191,6 +1196,7 @@ export async function chargeAndRecordAppealFee<T>({
   const { CHARGE_LOCKED_READ, CHARGE_LOCKED_REFUND, recordKeyedCharge } = await import(
     '~/server/services/buzz-charge-lock'
   );
+  const { refundAllLegsByPrefix } = await import('~/server/services/buzz-prefix-refund');
   const feeContext = { userId, amount: APPEAL_FEE };
   await chargeByPrefix(prefix, feeContext, {
     reusable: true,
@@ -1211,20 +1217,16 @@ export async function chargeAndRecordAppealFee<T>({
         description,
         externalTransactionIdPrefix: prefix,
       }),
-    declined: () =>
-      new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'There was an error creating the appeal transaction.',
-      }),
+    declined: () => new TRPCError({ code: 'BAD_REQUEST', message: declinedMessage }),
   });
   return recordKeyedCharge(prefix, feeContext, {
     findRecorded,
     isRefunded: () => prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ),
     record,
     refund: () =>
-      refundMultiAccountTransaction(
+      refundAllLegsByPrefix(
         { externalTransactionIdPrefix: prefix, description: `Refund ${lowerFirst(description)}` },
-        CHARGE_LOCKED_REFUND
+        { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
       ),
     recordFailed,
     refundAttempts,
@@ -1232,9 +1234,11 @@ export async function chargeAndRecordAppealFee<T>({
 }
 
 /**
- * Refunds a recorded appeal-prefixed fee once. Under the fee's key lock, and only when the ledger
- * shows no refund under the prefix yet, so two callers (or a retry after a crash between the refund
- * and the caller's own marker) never refund it twice. `refunded: false` means it already was.
+ * Refunds a recorded appeal-prefixed fee once. Under the fee's key lock, and only the legs the
+ * ledger shows with no refund yet, so two callers (or a retry after a crash between the refund and
+ * the caller's own marker) never refund a leg twice, and a prefix with one leg already refunded
+ * still gets the rest back. `refunded: false` means every leg already was. A prefix listing no
+ * legs throws: a lagging read must not mark a charged fee as settled.
  */
 export async function refundAppealFeeOnce({
   prefix,
@@ -1245,18 +1249,23 @@ export async function refundAppealFeeOnce({
   userId: number;
   description: string;
 }): Promise<{ refunded: boolean }> {
-  const { prefixWasRefunded } = await import('~/server/services/buzz-keyed-charge');
+  const { getPrefixRefundState, refundAllLegsByPrefix } = await import(
+    '~/server/services/buzz-prefix-refund'
+  );
   const { CHARGE_LOCKED_READ, CHARGE_LOCKED_REFUND, withChargeKeyLock } = await import(
     '~/server/services/buzz-charge-lock'
   );
   const feeContext = { userId, amount: APPEAL_FEE };
   return withChargeKeyLock(prefix, feeContext, async () => {
-    if (await prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ)) return { refunded: false };
-    await refundMultiAccountTransaction(
+    const { reversed, missing } = await getPrefixRefundState(prefix, CHARGE_LOCKED_READ);
+    if (!reversed.length && !missing.length)
+      throw new Error(`No appeal fee charge is listed under ${prefix}`);
+    if (!missing.length) return { refunded: false };
+    const { refundedLegs } = await refundAllLegsByPrefix(
       { externalTransactionIdPrefix: prefix, description },
-      CHARGE_LOCKED_REFUND
+      { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
     );
-    return { refunded: true };
+    return { refunded: refundedLegs > 0 };
   });
 }
 
