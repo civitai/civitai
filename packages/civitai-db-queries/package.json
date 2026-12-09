@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./challenge-entry-fee": "./src/challenge-entry-fee.db.ts",
     "./hot-reads": "./src/hot-reads.db.ts",
     "./hot-reads-3": "./src/hot-reads-3.db.ts",
     "./hot-reads-5": "./src/hot-reads-5.db.ts",

@@ -5,6 +5,7 @@ import {
   simpleBuzzLimitToBudgets,
   type SimpleBuzzLimit,
 } from '@civitai/auth/buzz-limit';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { getRedis } from '$lib/server/redis';
 import { isGlobalFlagOn } from '$lib/server/flipt';
@@ -26,7 +27,7 @@ import {
   REFRESH_TOMBSTONE_TTL,
 } from './constants';
 import { offlineAllowedForClient } from './listing-offline';
-import { offlineDb, utcTimestamp, type ChainOrigin, type MintOrigin } from './offline-columns';
+import { offlineDb, type ChainOrigin, type MintOrigin } from './offline-columns';
 import { scopeToColumn } from './scope';
 import { readDelegateAdmission, readRunnerAdmission } from './runner-client';
 
@@ -238,7 +239,7 @@ export async function grantOffline(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: utcTimestamp(now),
+      offlineGrantedAt: toUtcTimestamp(now),
       ...capColumn,
     })
     .onConflict((oc) =>
@@ -248,10 +249,10 @@ export async function grantOffline(opts: {
         // after the read above is not undone. Only a decline clears it.
         offlineGrantedAt: eb.fn.coalesce(
           'OauthConsent.offlineGrantedAt',
-          eb.val(utcTimestamp(now))
+          eb.val(toUtcTimestamp(now))
         ),
         ...capColumn,
-        updatedAt: utcTimestamp(now),
+        updatedAt: toUtcTimestamp(now),
         ...(opts.rememberScope && { scope: scopeToColumn(opts.scope) }),
       }))
     )
@@ -281,10 +282,10 @@ export async function grantOfflineImplied(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: utcTimestamp(now),
+      offlineGrantedAt: toUtcTimestamp(now),
     })
     .onConflict((oc) =>
-      oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: utcTimestamp(now) })
+      oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: toUtcTimestamp(now) })
     )
     .execute();
 }

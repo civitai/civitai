@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -191,7 +191,15 @@ const firstRungStart = async () =>
     )
   ).rows[0].availableStart;
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(async () => {
+  // The job runs at AFTER_START and stamps rungs with Postgres now(), which follows the faked
+  // Date: frozen there, the two clocks agree whatever the real time is.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(AFTER_START);
   // The board read's user lookup is not served by this schema; its failure (which the read
   // survives) drops the harness connection.
   await h.recover();
@@ -277,6 +285,8 @@ describe('refreshTreeFarmBoards gates', () => {
   describe('in the preview, before the start', () => {
     const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
     beforeEach(async () => {
+      // The board reads take the clock: after the start they read preview writes as empty.
+      vi.setSystemTime(PREVIEW);
       await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Placement" SET "createdAt" = $1`, [PREVIEW]);

@@ -5738,9 +5738,21 @@ export interface Challenge {
   reports?: ChallengeReport[];
   engagements?: ChallengeEngagement[];
   standings?: ChallengeEntryStanding[];
+  entryFees?: ChallengeEntryFee[];
   comparisons?: ChallengeEntryComparison[];
   eventId: number | null;
   event?: ChallengeEvent | null;
+}
+
+export interface ChallengeEntryFee {
+  challengeId: number;
+  challenge?: Challenge;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Date;
+  entryRemovedAt: Date | null;
+  backfilled: boolean;
 }
 
 export interface ChallengeEntryStanding {

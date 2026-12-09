@@ -30,6 +30,8 @@ import { VirtualList } from '~/components/MasonryColumns/VirtualList';
 import { SONG_CARD_TEXT_HEIGHT, SONG_COVER_RATIO } from '~/components/Music/song-card.constants';
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { setRefusedHot } from '~/components/Filters/refused-hot.store';
+import { ImageSort } from '~/server/common/enums';
 import { NoContent } from '~/components/NoContent/NoContent';
 import type { ImageFeedSearchSort } from '~/components/Image/Infinite/image-feed-search';
 import {
@@ -271,6 +273,17 @@ function ImagesFeed({
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;
+  const firstPage = feed.data?.pages[0];
+  const refusedHot =
+    !searching &&
+    filters.sort === ImageSort.Hot &&
+    !!firstPage &&
+    'servedSort' in firstPage &&
+    !!firstPage.servedSort;
+  useEffect(() => {
+    setRefusedHot(refusedHot);
+    return () => setRefusedHot(false);
+  }, [refusedHot]);
   const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isFetching, isError } =
     searching ? search : feed;
 

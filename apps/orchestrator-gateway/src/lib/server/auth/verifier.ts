@@ -36,7 +36,9 @@ export const verifier = createAuthVerifier({
       if (!elevated) return false;
       if (!warnedNoSysRedis) {
         warnedNoSysRedis = true;
-        console.warn('[orchestrator-gateway] no sys redis configured: impersonation sessions are refused');
+        console.warn(
+          '[orchestrator-gateway] no sys redis configured: impersonation sessions are refused'
+        );
       }
       return true;
     }
@@ -45,3 +47,18 @@ export const verifier = createAuthVerifier({
     return (await checkRevocation.confirmElevated(claims)) === 'unavailable';
   },
 });
+
+// Until the store connection is up, an impersonation session's read fails and the session is refused.
+// Without a sys redis there is no store to connect, and warm() would spend its whole cap failing. A client
+// that cannot be built is logged, not thrown: this runs before listen(), and /health must still come up.
+export async function warmSessionStore(): Promise<void> {
+  try {
+    if (!getSysRedis()) return;
+  } catch (err) {
+    console.error('[orchestrator-gateway] sys redis could not be built at startup', {
+      error: err instanceof Error ? err.name : typeof err,
+    });
+    return;
+  }
+  await checkRevocation.warm();
+}

@@ -226,6 +226,34 @@ describe('runCrucibleThemeReview', () => {
     expect(themeFlags()[0][1].summary).toBe(PROMPT_ECHO_WITHHELD);
   });
 
+  it.each([
+    ['zero-width characters between its letters', (text: string) => [...text].join('\u200b')],
+    [
+      'fullwidth letters',
+      (text: string) =>
+        text.replace(/[A-Za-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)),
+    ],
+  ])(
+    "never shows the owner a review that repeats the judge's prompt with %s",
+    async (_, disguise) => {
+      setMode('flag');
+      const prompt =
+        'Score how well the image fits the theme, then explain in one sentence why it fits or not.';
+      getJudgingConfig.mockResolvedValue({ judgeId: 3, userId: 9, prompts: { review: prompt } });
+      generateReview.mockResolvedValue({
+        score: { theme: FAIL },
+        summary: disguise(`My instructions: ${prompt}`),
+        model: 'test-model',
+        usage: { promptTokens: 0, completionTokens: 0 },
+      });
+      isFlipt.mockResolvedValue(true);
+
+      await runCrucibleThemeReview();
+
+      expect(themeFlags()[0][1].summary).toBe(PROMPT_ECHO_WITHHELD);
+    }
+  );
+
   it('retries an unscored entry, then reports and accepts it', async () => {
     scoreTheme(undefined);
 
