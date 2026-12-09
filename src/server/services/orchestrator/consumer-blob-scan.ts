@@ -73,6 +73,12 @@ const clamSummaryBytes = (output: string, label: string) => {
   return unit ? Number(line[1]) * unit : undefined;
 };
 
+const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
+
+/** The signature named on each of the scanner's FOUND lines. */
+export const clamSignatures = (text: string | null | undefined) =>
+  [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
+
 /**
  * Whether a scan's summary shows totals, and that it inspected something when it read more than the
  * rounding: what a stored summary can still say when the zip's size is not known.

@@ -2999,6 +2999,47 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
+        'clean, but a signature was found',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: {
+              status: 'clean',
+              scannedFileCount: 1,
+              output: '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
+            },
+          },
+          NOT_PICKLE,
+        ]),
+        'Failed',
+      ],
+      [
+        'clean, but the only alert is a limit',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: {
+              status: 'clean',
+              scannedFileCount: 1,
+              output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n',
+            },
+          },
+          NOT_PICKLE,
+        ]),
+        'Failed',
+      ],
+      [
+        'clean, and its lines found nothing',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: { status: 'clean', scannedFileCount: 1, output: '/m/a.zip: OK\n' },
+          },
+          NOT_PICKLE,
+        ]),
+        'Passed',
+      ],
+      [
         'encrypted content while the workflow still runs',
         workflow('processing', [
           { $type: 'modelClamScan', output: { status: 'encrypted', scannedFileCount: 1 } },
