@@ -527,6 +527,7 @@ describe('short media story re-scan selection', () => {
       { id: 8, userId: 17, tag: STORY, unlisted: true, content: picture + caption },
       { id: 9, userId: 18, tag: STORY, content: '<p>An image of a <edge-mediator> quote</p>' },
     ]);
+    await db.pg.exec(MIGRATION + SWITCH + COUNT_MATURE);
   });
 
   afterAll(async () => {
@@ -541,5 +542,31 @@ describe('short media story re-scan selection', () => {
   it('counts the text with tags stripped against maxChars', async () => {
     expect(await select(0, 100, 35)).toEqual([]); // the caption is 35 characters
     expect(await select(0, 100, 36)).toEqual([1, 2, 3]);
+  });
+
+  it("filters on exactly the live board's conditions besides the media and length ones", async () => {
+    const conditions = (where: string) =>
+      where
+        .split('\n')
+        .map((line) => line.trim().replace(/^AND /, ''))
+        .filter(Boolean);
+    const {
+      rows: [{ query }],
+    } = await db.pg.query<{ query: string }>(
+      `SELECT query FROM "Leaderboard" WHERE id = 'story-writer'`
+    );
+    const [boardWhere, boardCategory] = query
+      .split(/^WHERE$/m)[1]
+      .split('  AND a."systemCategoryId" = (');
+    const [rescanWhere, rescanAfterCategory] = SHORT_MEDIA_STORY_RESCAN_SQL.split(/^WHERE$/m)[1]
+      .split('ORDER BY')[0]
+      .split(/^ {2}a."systemCategoryId" = \(/m)[1]
+      .split(/^ {2}\)$/m);
+    expect(boardCategory.split(/^ {2}\)$/m)[0]).toEqual(rescanWhere);
+    expect(
+      conditions(rescanAfterCategory).filter(
+        (c) => c !== 'a.id > $1' && !c.startsWith('a.content ~*') && !c.includes('$3')
+      )
+    ).toEqual(conditions(boardWhere).filter((c) => !c.startsWith('am.')));
   });
 });

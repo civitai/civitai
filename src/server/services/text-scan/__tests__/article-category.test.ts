@@ -284,6 +284,19 @@ describe('handleTextCategoryCallback', () => {
     expect(sql).not.toContain('TagsOnArticle');
   });
 
+  it('writes the answer for an article with media, whose call read the marked text', async () => {
+    dbMock.dbWrite.article.findMany.mockResolvedValue([
+      { ...ARTICLE, content: '<edge-media url="0b1c" type="image"></edge-media><p>A note.</p>' },
+    ] as any);
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    const [sent] = categoryCalls();
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow('{"category":"guide"}', { metadata: sent.metadata })
+    );
+    await callback();
+    expect(writeArgs()).toEqual([[11, 5]]);
+  });
+
   it.each([
     ['malformed JSON', 'not json'],
     ['a name it was not offered', '{"category":"announcement"}'],

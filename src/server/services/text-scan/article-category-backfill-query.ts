@@ -28,7 +28,8 @@ LIMIT $2`;
 /**
  * Articles to send the category call again now that it sees where media was: story-categorised,
  * scorable by the Story Writers board, with a picture or video in the body and under $3 characters of
- * text once tags are stripped. $1 = id to page after, $2 = limit.
+ * text once tags are stripped. $1 = id to page after, $2 = limit. Apart from those, its WHERE is the
+ * live board query's; story-writer-leaderboard.migration.behavior.test.ts fails when they drift.
  */
 export const SHORT_MEDIA_STORY_RESCAN_SQL = `
 SELECT a.id

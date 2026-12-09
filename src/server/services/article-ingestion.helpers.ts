@@ -89,8 +89,8 @@ const BODY_MEDIA_TAG = /<(edge-media|img)\b[^>]*>/gi;
 
 /**
  * The category call's input: `articleTextScanFields` with a marker where each picture or video was,
- * so a caption under a picture reads as one. Only the category call gets it; the moderation scan and
- * every text hash keep `articleTextScanFields`.
+ * so a caption under a picture reads as one. Only the category call (and its own stale-answer hash)
+ * reads it; the moderation scan and its hashes keep `articleTextScanFields`.
  */
 export function articleCategoryTextFields(title: string | null, content: string | null) {
   const marked = content?.replace(BODY_MEDIA_TAG, (tag, name: string) =>
