@@ -1366,6 +1366,25 @@ describe('model-file-scan.service', () => {
         ['encrypted', { status: 'encrypted', exitCode: 1 }, undefined],
         ['limitsExceeded', { status: 'limitsExceeded', exitCode: 2 }, undefined],
         ['clean', { status: 'clean', exitCode: 0 }, ScanResultCode.Success],
+        [
+          'clean with a signature found',
+          { status: 'clean', exitCode: 0, output: '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n' },
+          ScanResultCode.Danger,
+        ],
+        [
+          'clean with only a limit alert',
+          {
+            status: 'clean',
+            exitCode: 0,
+            output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n',
+          },
+          ScanResultCode.Error,
+        ],
+        [
+          'clean with no FOUND line',
+          { status: 'clean', exitCode: 0, output: '/m/a.zip: OK\n' },
+          ScanResultCode.Success,
+        ],
         ['infected', { status: 'infected', infected: true, exitCode: 1 }, ScanResultCode.Danger],
       ])('status %s is stored as %s', async (_, output, expected) => {
         expect(await virusVerdict(output)).toBe(expected);
@@ -2447,6 +2466,31 @@ describe('model-file-scan.service', () => {
         expect(mockDbWrite.modelFileHash.deleteMany).not.toHaveBeenCalled();
         expect(mockCheckDuplicateHashOnScan).not.toHaveBeenCalled();
         expect(findOfficialFileByHash).not.toHaveBeenCalled();
+      });
+
+      it('does not mark a file scanned while its virus verdict is still Pending', async () => {
+        const pending = { ...stored, virusScanResult: ScanResultCode.Pending };
+        const data = await rescan([CLAM_LIMITS, pickle({ status: 'clean' })], undefined, pending);
+
+        expect(data).toMatchObject({ pickleScanResult: ScanResultCode.Error });
+        expect(data).not.toHaveProperty('scannedAt');
+      });
+
+      it('marks a Pending file scanned when it writes a virus Danger', async () => {
+        const pending = { ...stored, virusScanResult: ScanResultCode.Pending };
+        const clam = { $type: 'modelClamScan', output: { status: 'infected', infected: true } };
+        const data = await rescan([clam, pickle({ status: 'clean' })], undefined, pending);
+
+        expect(data).toMatchObject({
+          virusScanResult: ScanResultCode.Danger,
+          scannedAt: expect.any(Date),
+        });
+      });
+
+      it('marks a file scanned when its virus verdict is already settled', async () => {
+        expect(await rescan([pickle({ status: 'clean' })])).toMatchObject({
+          scannedAt: expect.any(Date),
+        });
       });
 
       it('keeps the stored verdict on a result it cannot read', async () => {

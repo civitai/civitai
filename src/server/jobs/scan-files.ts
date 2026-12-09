@@ -1,8 +1,9 @@
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import dayjs from '~/shared/utils/dayjs';
 
+import { modelFileIdsDueForScan } from '@civitai/db-queries/model-file-scan';
 import { dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 
 import { createJob } from './job';
 import { logToAxiom } from '~/server/logging/client';
@@ -16,6 +17,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 // or whose scans stalled. Runs every 5 minutes, picks up files where:
 // - virusScanResult is still Pending
 // - scanRequestedAt is null (never submitted) or older than 1 day (stalled)
+// - its last virus scan did not come back unverified (modelFileIdsDueForScan)
 //
 // This job is the ONLY drain on the pending-scan queue, and a file that cannot be
 // submitted stays in that queue indefinitely — by design, because the alternative
@@ -104,16 +106,15 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
   const runStartedAt = Date.now();
   const scanCutOff = dayjs().subtract(1, 'day').toDate();
 
+  // primary: overlapping runs must see each other's upfront scanRequestedAt stamps.
+  const ids = await modelFileIdsDueForScan(kyselyWrite, {
+    requestedBefore: scanCutOff,
+    limit: SCAN_FALLBACK_BATCH_SIZE,
+  });
+  if (ids.length === 0) return { submitted: 0 };
+
   const files = await dbWrite.modelFile.findMany({
-    where: {
-      virusScanResult: ScanResultCode.Pending,
-      // Training Data has its own scan (training-data-scan.service); the AIR scan cannot read it.
-      type: { not: 'Training Data' },
-      AND: [
-        { OR: [{ exists: null }, { exists: true }] },
-        { OR: [{ scanRequestedAt: null }, { scanRequestedAt: { lt: scanCutOff } }] },
-      ],
-    },
+    where: { id: { in: ids } },
     select: {
       id: true,
       url: true,
@@ -125,23 +126,8 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
         },
       },
     },
-    // Fairness: unattempted files (scanRequestedAt IS NULL) first, then the
-    // longest-waiting. Without an explicit order the batch is whatever Postgres
-    // hands back, so a failing population larger than SCAN_FALLBACK_BATCH_SIZE
-    // can fill every batch with the same files and starve new uploads forever.
-    // 🔴 `nulls: 'first'` is load-bearing and NOT the default — Postgres orders
-    // ASC with NULLS LAST, so a bare `{ scanRequestedAt: 'asc' }` would sort
-    // unattempted files LAST and make the starvation worse, not better.
-    //
-    // `id` is the tiebreaker, and it is what makes the order TOTAL. Sorting on
-    // scanRequestedAt alone leaves large ties that Postgres may break
-    // arbitrarily and differently run-to-run: every NULL ties with every other
-    // NULL, and the upfront updateMany below stamps one identical timestamp
-    // across the whole batch, so those rows tie too. `id` is unique and
-    // monotonic with insertion, so it both breaks every tie and makes "oldest
-    // first" real rather than incidental.
+    // The selection's order: unattempted files first, then the longest-waiting, then by id.
     orderBy: [{ scanRequestedAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
-    take: SCAN_FALLBACK_BATCH_SIZE,
   });
 
   if (files.length === 0) return { submitted: 0 };

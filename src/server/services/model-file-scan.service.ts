@@ -634,8 +634,12 @@ export async function applyScanOnlyOutcome(outcome: ScanOutcome): Promise<void> 
   if (!pickle && !virusDanger)
     return void log('warning', { kept: file.pickleScanResult, result: verdict?.result ?? null });
 
-  // A Pending result leaves rawScanResult as stored, so the file stays selected.
-  const data: Prisma.ModelFileUpdateManyMutationInput = { scannedAt: new Date() };
+  // A Pending result leaves rawScanResult as stored, so the file stays selected. A file whose virus
+  // verdict is still Pending is not marked scanned: scannedAt would count it as scanned for generation.
+  const virusPending = file.virusScanResult === ScanResultCode.Pending && !virusDanger;
+  const data: Prisma.ModelFileUpdateManyMutationInput = virusPending
+    ? {}
+    : { scannedAt: new Date() };
   if (pickle) {
     data.pickleScanResult = pickle.result;
     data.pickleScanMessage = pickle.message;
@@ -968,7 +972,8 @@ function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (output.infected === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
   if (status) {
-    if (status === 'clean') return ScanResultCode.Success;
+    // A FOUND line outranks the status: a real signature is Danger, an unverified alert is Error.
+    if (status === 'clean') return clamSignatureResult(output.output) ?? ScanResultCode.Success;
     if (status.includes('infect') || status.includes('danger')) return ScanResultCode.Danger;
     if (UNVERIFIED_CLAM_STATUSES.has(status))
       return clamSignatureResult(output.output) === ScanResultCode.Danger
