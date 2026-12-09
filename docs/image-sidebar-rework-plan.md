@@ -1,6 +1,6 @@
 # Plan: image detail sidebar rework (tasks 2–7)
 
-**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); task 6 planned (v3: three rounds, five lanes, all thumbs up); later tasks are added as sections when they are
+**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); task 6 planned (v3: three rounds, five lanes, all thumbs up); task 7 planned (v2: a redesign to the spec's wrapper after round 1, six lanes, all thumbs up); later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
 The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,
@@ -506,3 +506,120 @@ sheet.
   This fails if `expandFor` is not passed through. It is tested on `ImageDiscussionCard` directly,
   because `ImageDetail2.commentDeepLink.browser.test.tsx` mounts only the detail provider, not the
   sidebar.
+
+## Task 7 · Similar tab
+
+Flag: `imageDetailSimilar` (`image-detail-similar`, the spec's name), mods first.
+
+"More like this" gets a **Similar** tab, first in tab order. When a viewer picks the tab it shows 8
+images that look like this one, with a footer link to the full similar-images search.
+
+### Existing systems
+
+Searches run:
+- `grep -rn "similarTo\|imageId" src/server/schema/semantic-image-search.schema.ts`
+- `grep -rln "SimilarImagesHoverCard\|MoreLikeThisButton" src`
+- `grep -rn withCandidateCache src/server`
+- `grep -rn "semanticSearchCandidateCache\|timeSemanticSearch" src/server`
+- `grep -rn "'search.semantic'" src/server/routers src/shared/constants`
+- `gh pr list --search "more like this"`: #11939 (merged Dec 8) built `SimilarImagesPreview` and the feed's hover card.
+
+| Part | Exists today | Extend or new |
+| --- | --- | --- |
+| The similar search itself | `searchSemanticImages({ input: { imageId, limit, browsingLevel }, user, … })` (`semantic-image-search.service.ts`). The anchor must be visible to the viewer and not refused (`isMoreLikeThisRefused`), else NOT_FOUND. The level is capped to the anchor's rating. CSAM-flagged results are dropped. Hydration runs through the image feed's own fetch (`getAllImages`), so publish state, privacy, blocks, moderation, level, hidden users, tags and images, and POI/minor addons all hold per viewer | Reused unchanged: the new procedure calls this function, so there is no second search path |
+| Per-image cache | `withCandidateCache` (`semantic-candidate-cache.ts`), applied inside that function. It caches the candidate id block in Redis, keyed by the anchor id, the level gate and the viewer class (mod/user), never a user. So it is per image and shared by viewers, filtered per viewer after (hydration), behind single-flight and a concurrency bulkhead. Blocks are aligned, so the hover card's 6 and the tab's 8 share one block | Reused, TTL as is (`CacheTTL.md`, 10 minutes). **Departure from the spec's "24 hours":** the spec's goal (an id list cached per image, filtered per viewer after) is already met by this cache. A 24-hour TTL would mean a second cache of the same ids, or changing the shared one. The 24-hour cache would raise only the search-service hit rate, not the Postgres hydration each request still does. Told to the spec author |
+| The procedure | `semanticImageSearch.search` adds, in its router: the `timeSemanticSearch('images')` timer, the `search.semantic` rate limit, a `track.search` analytics row, and the gates. The gates are `imageSearch` or `feedSearch` (`imageSearchOrOwnImages`) and `moreLikeThis` for `imageId` (`refuseUnflaggedFilters`) | **New `image.getSimilar({ imageId, browsingLevel })`**, the spec's wrapper, with a fixed limit of 8. It owns, scoped to this caller: (1) its own access check, `isFlagProtected('imageDetailSimilar')` on the server, so the tab widens on one flag and pulling the flag refuses calls at once; (2) its own rate limit, the same `search.semantic` / `search.semantic-signed-out` limit definitions, counted per procedure, so it does not spend the search page's budget; (3) its own timer, `timeSemanticSearch('image-similar')`; (4) no `track.search` row, so tab opens never read as user "more like this" searches in search analytics. The service's own `semanticSearchAudit` row (index `images`) is still written for each first-page search, as for every similar search; that table is an audit of what the search returned, not usage analytics. It does not inherit the `moreLikeThis` and `imageSearch`/`feedSearch` gates: that is the spec's choice of one flag for this tab, and is stated as a rule change below |
+| Cache hit rate | `semanticSearchCandidateCache` counts hits and misses per `index`, inside `withCandidateCache` | `searchSemanticImages` gains an optional `metricIndex` (default the collection) that `withCandidateCache` uses as the counter's `index` label. The new procedure passes `'image-similar'`, so this tab's hit rate is its own series. Nothing else changes for existing callers |
+| A small "similar images" grid | `SimilarImagesPreview` (`Image/SimilarImagesHoverCard.tsx`): the query, then the heading, a 3-column grid of `ImageGuard2` tiles linking to `/images/{id}`, and loading, error with "Try again", and empty states | The grid and its states move into `SimilarImagesGrid({ items, isPending, isError, refetch, heading, columns })` in the same file. `SimilarImagesPreview` keeps its query and renders the grid unchanged. The tab renders the grid over `image.getSimilar` with `columns={4}` (8 tiles as 4/4) and no heading. Its level is `useFeedBrowsingLevel(includePG13)`, as the hover card computes it. The card sits in `SearchBrowsingScope`, so this is the viewer's level with the green-domain feed cap (#11939), and the cache key matches the hover card's. No `browsingLevel` prop |
+| "Search all similar" | `isMoreLikeThisVisible(features, image)` and `moreLikeThisHref` (`MoreLikeThisButton.tsx`), already used on the detail page | Per the spec: the semantic search page, `/search/images?similarTo={id}`, shown only to viewers with `imageSearch`. It also requires `isMoreLikeThisVisible`, so it never links a viewer to a page that would refuse them (that page needs `moreLikeThis`) |
+| Tabbed card | `ImageExploreCard` on `TabbedCollapsibleCard`. Per-tab `remember: false` (task 6). The fallback picks the first shown tab when neither the remembered nor the default tab is shown | Similar is added first, with `remember: false`. **Fix:** a `remember: false` tab is never chosen by fallback. With nothing else to show (the collections and remix reads pending, or both empty), the card shows the tab list with no panel open (`Tabs value={null}`), and Similar mounts only when clicked. The card is keyed by image id in `ImageDetail2`, so a pick never carries to the next or previous image (`ImageDetailModal` reuses one `ImageDetail2`); done in task 6's review round for this card and Discussion |
+| Events | `explore` `tab` and `click` (task 5) | `tab` `similar`, and `click` with `tab: 'similar'` and `targetId` = the image |
+
+**Rule change: who may run a similarity search.** Today three places decide it, all requiring
+`moreLikeThis` plus `imageSearch` or `feedSearch`:
+- the search router (`imageSearchOrOwnImages`, `refuseUnflaggedFilters`);
+- `offersMoreLikeThis`;
+- `isMoreLikeThisVisible`.
+
+`image.getSimilar` bypasses all three, for this tab only and for 8 results of one image, on
+`imageDetailSimilar` alone. That is the spec's one-flag design for this tab. The other three
+deciders are unchanged, and the footer link still follows them.
+
+### Design
+
+- **Server.** `image.getSimilar` is a `publicProcedure` with the timer, `isFlagProtected`, the rate
+  limit and input `{ imageId, browsingLevel }`. It calls
+  `searchSemanticImages({ input: { imageId, limit: 8, browsingLevel }, user, ...credentialViews(ctx), domain, metricIndex: 'image-similar' })`
+  and returns its `items`. Nothing per viewer is cached: per-viewer filtering is hydration, after
+  the cache.
+- **Client tab:** `hidden: !(features.imageDetailSimilar && isMoreLikeThisAnchor(image))`. `isMoreLikeThisAnchor` (an image, not a video, and not refused) is pulled out of `isMoreLikeThisVisible`, which then calls it, so both share one anchor rule.
+  The image is the detail image, which carries `type`, `minor`, `poi`, `ingestion` and
+  `blockedFor`; `ingestion` presence is checked in the build. If it were missing, the server's
+  anchor check still refuses: the tab would show its error state, and nothing leaks.
+- **Loading:** the query lives inside the tab's content, which mounts only when Similar is the
+  active tab. Similar is active only after a click, because of the fallback fix. So nothing is
+  requested on page load, while the other reads are pending, or on images with nothing else.
+
+### How it ships
+
+It ships inside the one PR, behind its flag, mods first. There is no migration. The server changes
+are the new procedure and the optional `metricIndex` passed through to `withCandidateCache`.
+
+**Temporary code:** the flag-off branch, removed by image_sidebar_remove_c5mc, which lists
+`image-detail-similar`.
+
+**Brake (owner item, Luis or whoever he names):** in Flipt, disable or delete the mod rule on
+`image-detail-similar` and leave `enabled` false. The server checks the flag on every call, so calls
+are refused at once. The tab itself disappears on the viewer's next page load, since the client's
+flags are fixed for the session. Deleting the flag, or a Flipt outage, falls back to `['mod']`.
+
+**Read-back after deploy (same owner):**
+- As a mod, open an image and check the network tab: no `image.getSimilar` request before Similar
+  is clicked. This check can fail.
+- Click Similar: one request, up to 8 tiles, and the footer link opens similar search.
+- The `semantic_search_candidate_cache_total{index="image-similar"}` series appears.
+- p95 is read as `histogram_quantile(0.95, sum by (le) (rate(semantic_search_request_seconds_bucket{index="image-similar"}[1h])))`.
+  This is server time. Client render time is not measured, which is noted as a gap against "p95 tab
+  load".
+- Re-opening within the client's 60-second stale time sends no request at all.
+
+**Owner items:**
+- The p95 done-when is read server-side; the spec author is asked whether that is enough (client render time is not measured).
+- Rate limiting per procedure gives a scripted caller a second budget of cache misses against the shared 4-slot bulkhead (signed-out: 20 a minute per IP). This goes into the widening sign-off.
+- The search owner signs off on load before this widens past mods. The estimate is requests per day
+  from the explore card's open rate, in the image sidebar events (HQ 1/7, the spec's "Task 7"),
+  times the Similar tab's share.
+- Sizing for that sign-off, read from code. Each request, hit or miss, runs:
+  - two `getAllImages` calls (the anchor, then up to 24 ids over at most 3 rounds);
+  - two CSAM id queries;
+  - a hidden-preferences read.
+
+  A miss also holds one of 4 per-pod search slots (shared with feed text search) for up to 20s,
+  then fails with TOO_MANY_REQUESTS. The client does not retry. Requests per day and the 10- and
+  60-minute peaks could not be measured from here (ClickHouse and the replica were unreachable),
+  so they come with the sign-off request.
+- Creating `image-detail-similar` in Flipt with a mod rule before the release tag.
+
+### Tests
+
+- **Browser** (scripted network, real providers, sidebar width; the explore card is not in the phone
+  sheet test):
+  - Similar is listed first and **present** (a positive check), and no `image.getSimilar` request
+    is sent before it is clicked:
+    - with the collections and remix reads still pending (no tab panel open);
+    - with both empty (only Similar listed, no panel open);
+    - with collections present (In collections open).
+  - Clicking Similar sends one request with `{ imageId, browsingLevel }` and shows the tiles, which
+    link to `/images/{id}`, in 4 columns. The footer links to `/search/images?similarTo={id}` for a
+    viewer with `imageSearch` and `moreLikeThis`, and is absent without `imageSearch`.
+  - **Not carried:** after picking Similar, a remount opens on In collections (or no panel), with no
+    request.
+  - **Hidden:** flag off, a video, and a POI, minor, blocked or unscanned image. Each case also checks
+    that another tab still renders.
+  - **Error:** a failed request shows the error state with "Try again".
+- **Server (unit, no own-module mocks):** `withCandidateCache` with a `metricIndex` counts hits and
+  misses under that label, and its cache key is the same as without it. It runs over the fake Redis
+  and a fake candidate source, so the tab and the hover card share a block. The flag gate is
+  `isFlagProtected`, which already has its own tests.
+- **`TabbedCollapsibleCard`:** a `remember: false` tab is never active without a click (covered by
+  the explore cases above).
