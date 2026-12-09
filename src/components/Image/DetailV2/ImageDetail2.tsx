@@ -73,7 +73,6 @@ import { PostingToModel3DCard } from '~/components/Model3D/Posting/PostingToMode
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { ReportChapterMenuItem } from '~/components/Storyline/ReportChapterMenuItem';
 import { StorylineChapterRemoveItem } from '~/components/Storyline/StorylineChapterRemoveItem';
-import { ImageDetailComments } from '~/components/Image/Detail/ImageDetailComments';
 import { CommentSection } from '~/components/CommentsV3/CommentSection';
 import { useImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { anchorImageIndex } from '~/components/Image/Detail/detail-items';
@@ -91,6 +90,7 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageDiscussionCard } from '~/components/Image/DetailV2/ImageDiscussionCard';
 import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
@@ -1161,18 +1161,13 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             <ImageExploreCard imageId={image.id} isSong={isSong} />
                           )}
                           <div ref={comments ? setDiscussion : undefined}>
-                            <CollapsibleCard
-                              title="Discussion"
-                              icon={<IconBrandWechat />}
-                              storageKey="discussion"
-                              expandFor={linkedTo}
-                            >
-                              <ImageDetailComments
-                                imageId={image.id}
-                                userId={image.user.id}
-                                song={isSong ? image : undefined}
-                              />
-                            </CollapsibleCard>
+                            <ImageDiscussionCard
+                              imageId={image.id}
+                              userId={image.user.id}
+                              song={isSong ? image : undefined}
+                              linkedTo={linkedTo}
+                              likedBy={!!features.imageDetailLikedBy && isOwner}
+                            />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails

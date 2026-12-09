@@ -1,6 +1,6 @@
 # Plan: image detail sidebar rework (tasks 2–7)
 
-**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); later tasks are added as sections when they are
+**Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); task 6 planned (v3: three rounds, five lanes, all thumbs up); later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
 The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,
@@ -117,11 +117,10 @@ means ⋯ is broken, and the flag goes off.
   tail (the no-⋯ viewer). The two-row cases go with the `rows` parameter.
 - **Owner item, unchanged:** the moderation owner signs off before merge.
 
-### Questions for the spec author
+### Answered by the spec author
 
-- **Rating badge.** The badge stays clickable for signed-in viewers ("Vote for image rating"),
-  because it is a rating signal, not a tag vote. Does the done-when's "no vote control" mean tag
-  votes only? Default: yes, the badge keeps its click.
+- **Rating badge:** it keeps its click. Spec v8 (Dec 8): "The rating badge keeps today's click (the
+  'Vote for image rating' dialog)… 'no vote control' below means tag votes."
 
 Follow-up (separate, not this task): non-creators can no longer cast tag votes from the sidebar,
 including downvotes on wrong moderation tags. After rollout, watch whether tag disputes reaching
@@ -402,9 +401,108 @@ the read replica for the most-collected image (top `ImageMetric.collectedCount`)
   tab; the Remixes tab shows today's gallery body (manage buttons included) and is absent on a song;
   the Similar tab never renders; flag off renders today's `RemixGalleryCard` where it is. Phone width.
 
-### Questions for the spec author
+### Answered by the spec author (spec v8)
 
-- Remixes visibility: an open gallery with no entries still shows (today's card does); the card is
-  hidden only with no collections and no gallery. Default: as described.
-- Collection names are user text shown on another creator's image (anyone can add any image to their
-  own public collection). Run them through the profanity mask? Default: no, as on collection pages.
+- **Remixes visibility:** as built. The card is hidden only when there is no public collection and
+  the remix gallery would not render; an open gallery with no entries still shows its pitch.
+- **Collection names:** shown as written, with no profanity mask (Justin, 2026-12-08).
+
+## Task 6 · Liked by tab on Discussion
+
+Flag: `imageDetailLikedBy` (`image-detail-liked-by`). The spec names no flag, but its rule is that
+every new card or tab ships behind one, mods first.
+
+Owners can already see who reacted, in a hover card or popover on the reactions bar. This task adds
+the same list as a **Liked by** tab on the Discussion card, for the image's owner only. Everyone
+else sees today's Discussion card.
+
+### Existing systems
+
+Searches run:
+- `grep -rn "ImageReactorsList\|ImageReactorsPreview" src`: only the reactions bar in `ImageDetail2`.
+- `grep -rn getImageReactors src/server`
+- `grep -rn "storageKey=\"discussion\"" src`
+- `grep -rn keepMounted src/components/Image`
+- `grep -rn "'discussion'" src/components`: no event call yet.
+- `docs/features/README.md`: no reactors entry.
+
+| Part | Exists today | Extend or new |
+| --- | --- | --- |
+| Who reacted | `ImageReactorsList` (`Reaction/ImageReactorsPreview.tsx`) has the heading "Who reacted", the note "Only you can see this", the list with its loading, error and empty states, and the Creator Studio link. It is mounted only while open | Reused as the tab's content, unchanged, with its own "Who reacted" heading. The tab is labelled "Liked by", as the spec names it |
+| Read and access | `reaction.getImageReactors` (protected) calls `getImageReactors` (`image-reactors.service.ts:55`), which answers NOT_FOUND unless the caller owns the image, and for a hard-blocked image (`hidesReactors`) | Unchanged on the server: who can read it does not widen. The tab renders for the owner. On a hard-blocked image it shows the list's own error, as the reactions-bar popover does today |
+| Discussion card | `CollapsibleCard` `storageKey="discussion"`, `expandFor={linkedTo}` (a comment deep link opens it). Children stay mounted after the first open, so a typed comment survives a fold | Flag on and viewer is the owner: `TabbedCollapsibleCard` with the same `storageKey`, so the open state carries over. Otherwise today's card |
+| Tabbed card | `TabbedCollapsibleCard` (task 3) remembers the chosen tab site-wide and mounts only the active panel | Extended with optional per-tab options. `remember: false` on Liked by means picking it is never stored, so the card always opens on Comments; the spec asks only for the open state to carry over. Task 7 uses the same option for Similar. `remember: false` is what keeps the reactors read off page load: a remembered Liked by would send it on the owner's next image. Per-tab `keepMounted` (Mantine's `Tabs.Panel` prop): switching to Liked by keeps the comment box and its draft. It also gains `expandFor`, passed through to `CollapsibleCard` |
+| Events | `discussion` is one of the sidebar event cards (added in de242046ff), and no call sends it today. The requester's event list left Discussion out | None in this task. Sending events from the new branch only would count owners only, and from both branches would ship an unflagged change nobody asked for. "Instrument the Discussion card for everyone" is recorded as a follow-up in `docs/image-sidebar-events-plan.md` |
+
+### Design
+
+- **Scope.** The text-slide Discussion card (`storageKey="discussion"` on a text post, around
+  `ImageDetail2.tsx:1109`) stays unchanged on purpose: a text slide has no image reactors. Only the
+  image sidebar's card changes.
+
+- **New component.** `ImageDiscussionCard({ imageId, userId, song, linkedTo, likedBy })` holds both
+  branches, so `ImageDetail2` shows one element. `likedBy` is
+  `features.imageDetailLikedBy && isOwner`.
+- **`likedBy` false:** today's `CollapsibleCard` and comments, unchanged.
+- **`likedBy` true:** two tabs.
+  - **Comments** (`comments`): `ImageDetailComments`, `keepMounted`. It is the initial tab on every
+    image.
+  - **Liked by** (`likedBy`): `ImageReactorsList`. It mounts only while active,
+    so the reactors read happens only after the owner picks the tab, at most once per image viewed
+    (React Query caches per image id).
+- **Tab values** are slugs (`comments`, `likedBy`).
+- **Deep links.** A comment link (`linkedTo`) opens the folded card, as today. The tab is not
+  remembered, so a fresh page view lands on Comments. If an owner has switched to Liked by and then
+  follows a comment link on the same page, the card stays on Liked by. This is accepted: owner-only,
+  and one click away.
+- **Blocked images.** The tab shows for every owner, as the done-when says. On a hard-blocked image
+  the server answers not found, and the list shows its own error, the same as the reactions-bar
+  popover does today.
+
+### How it ships
+
+It ships inside the one PR, behind its flag, mods first. There is no server change and no
+migration.
+
+**Temporary code:** the flag-off branch. It is removed by image_sidebar_remove_c5mc ("Image sidebar:
+remove the rework's flags…", which lists `image-detail-liked-by`). Its closing condition is that
+none of the rework's flags or their flag-off branches remain, checked by the reviewer of each
+removal PR.
+
+**Brake (owner item).** Luis, or whoever he names, creates `image-detail-liked-by` in Flipt before
+the release tag: a boolean, default off, with one rule that turns it on for mods. A boolean's
+`enabled` is only the answer when no rule matches. The declaration is
+`imageDetailLikedBy: { availability: ['mod'], fliptKey: 'image-detail-liked-by' }`. A missing Flipt
+key or a Flipt outage falls back to that availability, so deleting the flag leaves the tab on for
+mods. To stop it for everyone, mods included, disable or delete the mod rule and leave `enabled`
+false. The change applies on each viewer's next page load. Off restores today's card. The open state uses the same
+localStorage key.
+
+**Read-back after deploy (owner item, the same person).** While the flag is mods only, a mod can
+check the owner view only on their own images.
+- As a mod, open one of your images that has reactions. Discussion opens on Comments, and Liked by
+  shows a non-empty list.
+- Open someone else's image. Discussion has no tabs, and no `reaction.getImageReactors` request
+  appears in the network tab.
+- For the first hour, watch `reaction.getImageReactors` request and error volume in the logs.
+
+### Tests
+
+Browser tests (scripted network, real providers) run at sidebar width. The phone check runs in the
+real bottom sheet: `ImageDetail2.phoneSheet.browser.test.tsx` mounts `image-detail-sheet` at 390px,
+and a new case there, with the flag on and the viewer as owner, finds the Discussion tabs inside the
+sheet.
+
+- **Owner, flag on:** both tabs show and Comments is selected. Nothing is sent to
+  `reaction.getImageReactors` until Liked by is opened. Then it is sent once with the image id and
+  the reactors are listed.
+- **Owner, after a reload:** having switched to Liked by, a remount opens on Comments again, with no
+  reactors request.
+- **Draft:** text typed in the comment box survives switching to Liked by and back.
+- **Non-owner, flag on:** the comment box is present, with no tab list, no Liked by and no reactors
+  request.
+- **Owner, flag off:** the comment box is present, with no tab list.
+- **Deep link:** with the card folded, a new `linkedTo` opens it on Comments, for both branches.
+  This fails if `expandFor` is not passed through. It is tested on `ImageDiscussionCard` directly,
+  because `ImageDetail2.commentDeepLink.browser.test.tsx` mounts only the detail provider, not the
+  sidebar.

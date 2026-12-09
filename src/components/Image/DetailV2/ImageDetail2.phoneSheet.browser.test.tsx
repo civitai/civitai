@@ -10,7 +10,7 @@ import type * as HatTurfDetailProviderModule from '~/components/HatTurf/detail/H
 import '~/styles/globals.css';
 
 // Layout test: children are fixed-size stubs so only the media column and bottom sheet are measured.
-const ctx = vi.hoisted(() => ({ active: false }));
+const ctx = vi.hoisted(() => ({ active: false, flags: {} as Record<string, boolean> }));
 const image = {
   id: 1,
   url: 'img-1',
@@ -63,7 +63,7 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => ctx.flags,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -212,7 +212,7 @@ import { renderWithProviders } from '../../../../test/component-setup';
 
 const PHONE = { width: 390, height: 844 };
 
-function renderDetail(inset: number) {
+function renderDetail(inset: number, viewer?: { id: number; username: string }) {
   document.documentElement.style.setProperty('--safe-area-inset-bottom', `${inset}px`);
   renderWithProviders(
     // The app theme adds an `accent` palette the tip badge reads.
@@ -222,7 +222,8 @@ function renderDetail(inset: number) {
           <ImageDetail2 />
         </ContainerProvider>
       </div>
-    </MantineProvider>
+    </MantineProvider>,
+    viewer ? { user: viewer as never } : {}
   );
 }
 
@@ -233,6 +234,7 @@ const sheet = () => q('image-detail-sheet');
 afterEach(() => {
   cleanup();
   ctx.active = false;
+  ctx.flags = {};
   document.documentElement.style.removeProperty('--safe-area-inset-bottom');
 });
 
@@ -271,4 +273,26 @@ describe('image detail on a phone', () => {
       expect(save.compareDocumentPosition(hats[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
   );
+
+  // Liked by (sidebar 6/7) inside the real sheet: the owner gets the tabs, everyone else none.
+  test.each([
+    ['the owner', image.user, true],
+    ['another viewer', { id: 77, username: 'other' }, false],
+  ])('Discussion in the sheet, for %s', async (_, viewer, tabs) => {
+    ctx.active = true;
+    ctx.flags = { imageDetailLikedBy: true };
+    renderDetail(0, viewer);
+    await vi.waitFor(() => expect(sheet()).not.toBeNull());
+    const discussion = await vi.waitFor(() => {
+      const header = sheet()!.querySelector('[aria-label$=" Discussion"]');
+      expect(header).not.toBeNull();
+      return header!.closest('.mantine-Card-root')!;
+    });
+    expect(!!discussion.querySelector('[role="tab"]')).toBe(tabs);
+    if (tabs)
+      expect([...discussion.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
+        'Comments',
+        'Liked by',
+      ]);
+  });
 });
