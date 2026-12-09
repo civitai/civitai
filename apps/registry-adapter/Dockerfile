@@ -22,7 +22,7 @@
 # digest, so the adapter runs the Node the web image and CI (.nvmrc) run.
 
 ##### base — the root Dockerfile's `base-musl` stage, plus pnpm ###################################
-FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS base
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS base
 RUN apk add --no-cache libc6-compat && corepack enable && corepack prepare pnpm@10.28.1 --activate
 WORKDIR /app
 
@@ -88,7 +88,7 @@ RUN --mount=type=bind,from=build,source=/app/scripts/registry-adapter-runtime-de
 
 ##### runtime ######################################################################################
 # The root Dockerfile's `runtime-musl` base: bare Alpine, same tag and digest.
-FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS runtime
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 # uid/gid 1001, as the web image's runner and the other apps/* images. The files below stay
