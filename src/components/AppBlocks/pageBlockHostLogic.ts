@@ -12,6 +12,7 @@ import type { HostStatus } from './openBuzzPurchaseGate';
 import type { BlockHostSurface } from './blockInitFragmentGate';
 import type { AppsRunOrigin } from '~/shared/utils/apps-run-origin';
 import { withRunLaunchOrigin } from '~/shared/utils/apps-run-origin';
+import { pluralize } from '~/shared/utils/pluralize';
 
 export type PageHostStatus = 'loading' | 'ready' | 'timeout' | 'fatal' | 'no_token' | 'error';
 
@@ -674,8 +675,6 @@ export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown):
   }
 }
 
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-
 /**
  * The confirm's "Publish …" phrase: the count and kind ("1 image", "3 clips") when the server
  * reported the kind of every selected output, else the count, else "these results".
@@ -686,7 +685,7 @@ export function describePublishSelection(
 ): string {
   const known = items.every((item) => item.imageIndexes !== undefined);
   const count = items.reduce((sum, item) => sum + (item.imageIndexes?.length ?? 0), 0);
-  let results = known ? plural(count, 'result', 'results') : 'these results';
+  let results = known ? pluralize(count, 'result') : 'these results';
   if (known && kinds) {
     const selected = items.flatMap((item) =>
       (item.imageIndexes ?? []).map((index) => kinds.get(item.workflowId)?.[index])
@@ -695,8 +694,8 @@ export function describePublishSelection(
       const images = selected.filter((kind) => kind === 'image').length;
       const clips = selected.length - images;
       results = [
-        images > 0 ? plural(images, 'image', 'images') : null,
-        clips > 0 ? plural(clips, 'clip', 'clips') : null,
+        images > 0 ? pluralize(images, 'image') : null,
+        clips > 0 ? pluralize(clips, 'clip') : null,
       ]
         .filter(Boolean)
         .join(' and ');
