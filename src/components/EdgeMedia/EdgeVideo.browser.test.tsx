@@ -6,7 +6,7 @@ import { EdgeVideo, PREVIEW_PLAY_DWELL_MS } from '~/components/EdgeMedia/EdgeVid
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
-import { StrictMode, useRef } from 'react';
+import { act, StrictMode, useRef } from 'react';
 
 const SRC = '00000001-0000-4000-8000-000000000000';
 
@@ -472,8 +472,10 @@ describe('EdgeVideo — one thing sounds at a time', () => {
     renderWithProviders(<EdgeVideo src={SRC} />);
     await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
 
-    document.querySelector('video')!.dispatchEvent(new Event('play'));
-    await new Promise((resolve) => requestAnimationFrame(resolve));
+    // `act` flushes the state update and the effect that would claim playback.
+    await act(async () => {
+      document.querySelector('video')!.dispatchEvent(new Event('play'));
+    });
 
     expect(pauseSong).not.toHaveBeenCalled();
   });

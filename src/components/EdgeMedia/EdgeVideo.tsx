@@ -125,7 +125,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     const [isPlaying, setIsPlaying] = useState(false);
     const [autoplayFailed, setAutoplayFailed] = useState(false);
 
-    // A video with sound takes its turn with the song players; a muted preview never interrupts a song.
+    // A muted preview must not interrupt a song.
     useEffect(() => {
       if (isPlaying && !muted && ref.current) claimPlayback(ref.current);
     }, [isPlaying, muted]);

@@ -447,10 +447,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
   const isSong = isSongDetail(image, features);
-  const songTitle =
-    isSong && image.metadata && 'title' in image.metadata
-      ? (image.metadata.title as string | undefined)
-      : undefined;
+  const songTitle = isSong ? (image.metadata as { title?: string } | null)?.title : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen

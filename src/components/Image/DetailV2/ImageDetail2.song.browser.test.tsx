@@ -434,6 +434,13 @@ describe('a song in the image detail view', () => {
       .toHaveAttribute('data-title', 'Midnight Arcade');
   });
 
+  test('an image keeps its stored name, even with a title in its metadata', async () => {
+    state.image = { ...song({ title: 'Midnight Arcade' }), type: 'image' };
+    await renderDetail();
+    await expect.element(page.getByTestId('download').first()).toBeInTheDocument();
+    expect(page.getByTestId('download').first().element().hasAttribute('data-title')).toBe(false);
+  });
+
   test('is today’s image page while the music flag is off', async () => {
     state.music = false;
     await renderDetail();
