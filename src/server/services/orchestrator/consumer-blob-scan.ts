@@ -94,7 +94,6 @@ export function clamReadWholeBlob(output: string | null | undefined, size: unkno
   const read = clamSummaryBytes(output, 'Data read');
   const scanned = clamSummaryBytes(output, 'Data scanned');
   if (read === undefined || scanned === undefined) return false;
-  // The read is counted in whole blocks.
   const slack = CLAM_SUMMARY_ROUNDING_SLACK_BYTES + CLAM_BLOCK_BYTES;
   if (read < size - slack) return false;
   return scanned > 0 || size <= slack;

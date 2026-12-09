@@ -466,9 +466,6 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     : clamInspectedBlob(summary);
 }
 
-/** The dry run counts the due rows above this size apart. */
-const COPY_LIMIT_BYTES = 4 * 1024 ** 3;
-
 /**
  * Rescans Training Data zips that are Success but may not have been read in full, one batch of rows
  * per call: a stored summary that no longer clears the zip, or, with `window`, a verdict written in
@@ -512,7 +509,9 @@ export async function reverifyTrainingDataScans({
     if (inWindow || !storedVerdictHolds(row.rawScanResult)) due.push(row);
   }
   const nextAfterId = rows.length === REVERIFY_BATCH || due.length === limit ? lastRead : null;
-  const dueOverCopyLimit = due.filter((row) => row.sizeKB * 1024 > COPY_LIMIT_BYTES).length;
+  const dueOverCopyLimit = due.filter(
+    (row) => row.sizeKB * 1024 > TRAINING_DATA_MAX_SCAN_BYTES
+  ).length;
   if (dryRun) return { dryRun, read: rows.length, due: due.length, dueOverCopyLimit, nextAfterId };
 
   const { claimed, submitted, failed } = await resetAndSubmit(
@@ -687,7 +686,7 @@ export async function healStalledTrainingDataScans() {
           : undefined;
       if (!reason) return true;
 
-      await markTrainingDataScanError(file.id, file.url, 'The virus scan could not be completed.');
+      await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP);
       gaveUp.push(file.id);
       logToAxiom({
         type: 'error',
