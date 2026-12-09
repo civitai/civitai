@@ -72,7 +72,7 @@
   "src/__tests__/pages/api/mod/retired-feeds-index-endpoints.test.ts": 4,
   "src/__tests__/pages/api/mod/retracted-media.mod-only.test.ts": 4,
   "src/__tests__/pages/api/mod/retracted-media.test.ts": 5,
-  "src/__tests__/pages/api/mod/state-changing-routes-post-only.test.ts": 1,
+  "src/__tests__/pages/api/mod/state-changing-routes-post-only.test.ts": 2,
   "src/__tests__/pages/api/mod/text-scan/csam-hold/resolve.test.ts": 10,
   "src/__tests__/pages/api/mod/text-scan/model-rules-hold/resolve.test.ts": 7,
   "src/__tests__/pages/api/mod/unequip-event-cosmetics.test.ts": 2,

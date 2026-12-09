@@ -541,7 +541,7 @@ async function main() {
       console.error(`Reprocessing ${provider} order ${targetInput}...`);
       const reprocessUrl = `${API_URL}/api/mod/reprocess-order?provider=${encodeURIComponent(provider)}&orderId=${encodeURIComponent(targetInput)}`;
       const reprocessResponse = await fetch(reprocessUrl, {
-        method: 'GET',
+        method: 'POST',
         headers: {
           'Authorization': `Bearer ${API_KEY}`,
           'Content-Type': 'application/json',

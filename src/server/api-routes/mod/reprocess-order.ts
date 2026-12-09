@@ -74,5 +74,5 @@ export default ModEndpoint(
       });
     }
   },
-  ['GET']
+  ['POST']
 );
