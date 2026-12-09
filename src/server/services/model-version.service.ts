@@ -314,7 +314,7 @@ export const getVersionsByIds = async ({
     site,
     showsSfwFace(browsingLevel)
   );
-  return withServedModelNames(versions, served, { id: 'id', name: 'name' });
+  return withServedModelNames(versions, served);
 };
 
 export const getDefaultModelVersion = async ({

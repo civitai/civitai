@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
@@ -276,18 +275,11 @@ describe('image.getResources: the names the model page serves', () => {
     return { resources, skip: cache.skip };
   };
 
-  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
-    const { resources, skip } = await read(false);
+  it('civitai.com names a mature model not listed there, and its version, by their own names', async () => {
+    const { resources } = await read(false);
     expect(resources).toEqual([
-      expect.objectContaining({
-        modelName: NEUTRAL_MODEL_NAME,
-        modelVersionName: 'V1',
-        name: `${NEUTRAL_MODEL_NAME} - V1`,
-      }),
+      expect.objectContaining({ modelName: 'Red title', modelVersionName: 'Red version' }),
     ]);
-    expect(JSON.stringify(resources)).not.toContain('Red');
-    // The name depends on the viewer, so the edge does not replay it.
-    expect(skip).toBe(true);
   });
 
   it('control: a model that is not mature and has no .com face keeps its stored names', async () => {

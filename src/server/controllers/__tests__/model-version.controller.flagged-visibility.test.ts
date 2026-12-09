@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { TRPCError } from '@trpc/server';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -280,8 +279,7 @@ describe('the public sibling reads of a version', () => {
     dbMock.dbRead.modelVersion.findMany.mockImplementation(async (args: any) =>
       args.where.id
         ? rows.filter((r) => args.where.id.in.includes(r.id))
-        : // The served-name read: a neutral model's listed versions, in display order.
-          rows.map((r) => ({ id: r.id, modelId: r.model.id }))
+        : rows.map((r) => ({ id: r.id, modelId: r.model.id }))
     );
     dbMock.dbRead.model.findMany.mockResolvedValue([]);
     mockExistingIds.mockImplementation(async (_db: unknown, ids: number[]) =>
@@ -317,7 +315,7 @@ describe('the public sibling reads of a version', () => {
       await getVersionsByIdsHandler({ input: { ids: [100, 101] }, ctx: ctxFor(viewer, credential) })
     ).map((v) => v.id);
 
-  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com neutrally', async () => {
+  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com by its own title', async () => {
     serveRows([row(100), row(101)]);
     dbMock.dbRead.model.findMany.mockResolvedValue([
       {
@@ -336,8 +334,8 @@ describe('the public sibling reads of a version', () => {
       ctx: ctxFor('anon'),
     });
     expect(versions.map((v) => [v.modelName, v.name])).toEqual([
-      [NEUTRAL_MODEL_NAME, 'V2'],
-      [NEUTRAL_MODEL_NAME, 'V1'],
+      ['m', 'v100'],
+      ['m', 'v101'],
     ]);
   });
 

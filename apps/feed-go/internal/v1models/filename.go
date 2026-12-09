@@ -2,13 +2,11 @@ package v1models
 
 import (
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
-	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -462,49 +460,4 @@ func versionNaming(version superjson.Object) nameVersion {
 		}
 	}
 	return ver
-}
-
-// Built only from known values: fp and quantType are otherwise free text.
-func knownVariantSuffix(f nameFile) string {
-	parts := make([]string, 0, 3)
-	for _, p := range []struct {
-		v     any
-		known func(string) bool
-	}{{f.size, modelface.KnownSize}, {f.fp, modelface.KnownFp}, {f.qt, modelface.KnownQuantType}} {
-		if s, ok := p.v.(string); ok && s != "" && s != "None" && p.known(s) {
-			parts = append(parts, filenamize(s))
-		}
-	}
-	return strings.Join(parts, "_")
-}
-
-// A neutral model's file named by its type alone, unique among the files beside it: a name another
-// file shares takes the file's known variant suffix, or else its id.
-func neutralVersionFileName(modelType string, f nameFile, versionFiles []nameFile) string {
-	typeName := modelface.DisplayName(modelType)
-	named := func(x nameFile) string { return modelface.NeutralFileName(x.name, x.typ, typeName) }
-	name := named(f)
-	var clashing []nameFile
-	for _, x := range versionFiles {
-		if (!f.hasID || !x.hasID || x.id != f.id) && nameKey(named(x)) == nameKey(name) {
-			clashing = append(clashing, x)
-		}
-	}
-	if len(clashing) == 0 {
-		return name
-	}
-	suffixed := func(x nameFile) string {
-		if s := knownVariantSuffix(x); s != "" {
-			return insertBeforeExtension(named(x), s)
-		}
-		return named(x)
-	}
-	own := suffixed(f)
-	if own != name && !slices.ContainsFunc(clashing, func(x nameFile) bool { return nameKey(suffixed(x)) == nameKey(own) }) {
-		return own
-	}
-	if f.hasID {
-		return insertBeforeExtension(name, strconv.Itoa(f.id))
-	}
-	return name
 }

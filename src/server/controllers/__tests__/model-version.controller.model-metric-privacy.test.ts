@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -318,13 +317,12 @@ describe('modelVersion.getById: the model face the model page shows', () => {
     expect(version.model.name).toBe('Red title');
   });
 
-  it('civitai.com names a mature model not listed there neutrally', async () => {
+  it('civitai.com names a mature model not listed there by its own title', async () => {
     const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
-    expect(version.model.name).toBe(NEUTRAL_MODEL_NAME);
-    expect(version.description).toBeNull();
+    expect(version.model.name).toBe('Red title');
   });
 
-  describe('the version text under a neutral name, as the model page numbers it', () => {
+  describe('the version text of a mature model not listed on civitai.com', () => {
     const PUBLISHED = { status: 'Published', publishedAt: null };
     const unlisted = {
       ...matureModel,
@@ -366,18 +364,14 @@ describe('modelVersion.getById: the model face the model page shows', () => {
       } as never);
     };
 
-    it('civitai.com serves it as the model page does', async () => {
+    it('civitai.com serves it as stored', async () => {
       const version = await loadVersion('civitai.com', null, unlisted);
-      expect(version.name).toBe('V2');
-      expect(version.trainedWords).toEqual([]);
-      expect(version.trainingDetails).toMatchObject({
-        type: 'Character',
-        samplePrompts: [],
-        negativePrompt: undefined,
+      expect(version.name).toBe('Red version');
+      expect(version.trainedWords).toEqual(['red trigger']);
+      expect(version.files[0]).toMatchObject({
+        name: 'red-file.safetensors',
+        overrideName: 'red-override.safetensors',
       });
-      expect(version.files).toEqual([
-        expect.objectContaining({ name: 'LoRA.safetensors', overrideName: null }),
-      ]);
     });
 
     it('a viewer the model is listed for gets the version text as stored, without the custom file name', async () => {

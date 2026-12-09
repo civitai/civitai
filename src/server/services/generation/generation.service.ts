@@ -62,7 +62,6 @@ import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import {
   type ModelFaceSite,
   type ServedModelNames,
-  servedVersionName,
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
@@ -1659,11 +1658,6 @@ export async function getResourceData(
 
     return {
       ...item,
-      name: servedNames
-        ? servedVersionName(servedNames, ownerModel.id, item.id, item.name)
-        : item.name,
-      // A neutral model's trigger words are not served, as `neutralVersionText` drops them.
-      ...(servedNames?.neutral.has(ownerModel.id) ? { trainedWords: [] } : {}),
       model,
       // Merged in after the cache read (see mergePaidAccess) from PaidAccess — NOT stored in the 1h
       // resourceDataCache, whose TTL would serve stale gating terms after a config change.

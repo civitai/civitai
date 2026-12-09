@@ -401,7 +401,6 @@ import {
   servedFaceOf,
   servedModelFace,
   servedModelText,
-  servedVersionName,
   showsSfwFace,
   type ModelFaceSite,
 } from '~/shared/utils/model-sfw-face';
@@ -1647,7 +1646,7 @@ export const getModelsRaw = async ({
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
-  const served = await servedNamesForModels(
+  const served = servedNamesForModels(
     models.map((model) => ({ ...model, nsfwLevel: model.modelNsfwLevel })),
     site ?? (domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace)),
     showSfwFace
@@ -1672,19 +1671,11 @@ export const getModelsRaw = async ({
             ...version,
             flags: toPublicApiVersionFlags(version.flags),
           }));
-          // Neither the .com face nor the neutral name has a per-version description, and the
-          // neutral name hides version names and trigger words too.
+          // The .com face has no per-version description.
           let modelVersions =
             face === 'own'
               ? publicVersions
-              : publicVersions.map((version) => ({
-                  ...version,
-                  description: '',
-                  ...(face === 'neutral' && {
-                    name: servedVersionName(served, model.id, version.id, version.name),
-                    trainedWords: [],
-                  }),
-                }));
+              : publicVersions.map((version) => ({ ...version, description: '' }));
 
           // Visibility filters first, so the badge's base-model list reflects only
           // versions the viewer can actually see (no Private/license-restricted leaks).

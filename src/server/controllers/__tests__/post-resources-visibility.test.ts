@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -208,16 +207,24 @@ describe('post.getResources: the names the model page serves', () => {
     }
   };
 
-  it('civitai.com serves a mature model not listed there with neutral names only', async () => {
-    const resources = await read(mature);
-    expect(resources).toEqual([
+  it('civitai.com serves a mature model not listed there by its own names', async () => {
+    expect(await read(mature)).toEqual([
       expect.objectContaining({
-        modelName: NEUTRAL_MODEL_NAME,
-        modelVersionName: 'V1',
-        name: `${NEUTRAL_MODEL_NAME} - V1`,
+        modelName: 'Red title',
+        modelVersionName: 'Red version',
+        name: 'Red title - Red version',
       }),
     ]);
-    expect(JSON.stringify(resources)).not.toContain('Red');
+  });
+
+  it('control: a mature model with a complete .com face is named by its .com title', async () => {
+    const resources = await read({
+      ...mature,
+      nsfwLevel: 29,
+      sfwName: 'Com title',
+      sfwCoverImageId: 5,
+    });
+    expect(resources).toEqual([expect.objectContaining({ modelName: 'Com title' })]);
   });
 
   it('control: a model that is not mature and has no .com face keeps its stored names', async () => {

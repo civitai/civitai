@@ -474,11 +474,9 @@ type rawItem struct {
 }
 
 // fileFace is the face a model's files are named under: the download route's, which reads the model
-// row (its own nsfwLevel). stored is each version's stored name and trigger words, by version id: a
-// version's served ones differ under a neutral response face.
+// row (its own nsfwLevel).
 type fileFace struct {
-	face   modelface.Face
-	stored map[int]nameVersion
+	face modelface.Face
 }
 
 // getModelsWithVersions runs getModelsRaw (include ['details']) and getModelsWithVersions.
@@ -595,18 +593,9 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
 		served := modelface.Served(face, !showSfwFace, showSfwFace)
-		files := fileFace{stored: make(map[int]nameVersion, len(md.versions))}
+		files := fileFace{}
 		if in.FileShowSfwFace {
 			files.face = modelface.Served(face, false, true)
-		}
-		var listed []int
-		for _, v := range md.versions {
-			id, _ := intOf(getVal(v, "id"))
-			files.stored[id] = versionNaming(v)
-			status, _ := getVal(v, "status").(string)
-			if served == modelface.Neutral && modelface.Listed(r.Status, status, getVal(v, "publishedAt"), in.Now) {
-				listed = append(listed, id)
-			}
 		}
 		versions := make([]superjson.Object, 0, len(md.versions))
 		for _, v := range md.versions {
@@ -614,14 +603,8 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			flags, _ := intOf(getVal(v, "flags"))
 			nv.Set("flags", int64(flags&^partnerFlags))
 			if served != modelface.Own {
-				// Neither the .com face nor the neutral name has a per-version description, and the
-				// neutral name hides version names and trigger words too.
+				// The .com face has no per-version description.
 				nv.Set("description", "")
-				if served == modelface.Neutral {
-					id, _ := intOf(getVal(v, "id"))
-					nv.Set("name", modelface.NeutralVersionName(listed, id))
-					nv.Set("trainedWords", []any{})
-				}
 			}
 			if s, _ := getVal(nv, "status").(string); s != "Published" {
 				continue
@@ -769,13 +752,9 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 	row := r.row
 	name := any(row.Name)
 	desc := nullable(row.Description)
-	switch r.face {
-	case modelface.Com:
+	if r.face == modelface.Com {
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
-	case modelface.Neutral:
-		name = modelface.NeutralModelName()
-		desc = nil
 	}
 	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)
 	var acu any

@@ -329,11 +329,8 @@ func shapeVersion(v superjson.Object, model nameModel, ff fileFace, mode string,
 	} else {
 		version = omit(v, "status", "files", "images", "createdAt", "covered")
 	}
-	// Files are named as the download route names them: under the stored face, by the stored names.
+	// Files are named as the download route names them.
 	ver := versionNaming(version)
-	if s, ok := ff.stored[vid]; ok && ff.face == modelface.Own {
-		ver = s
-	}
 	nameFileOf := func(f fileView) nameFile {
 		n := f.nameFile()
 		if ff.face != modelface.Own {
@@ -356,9 +353,7 @@ func shapeVersion(v superjson.Object, model nameModel, ff fileFace, mode string,
 			isPrimary := f.id == primary.id
 			var fileName string
 			var err error
-			if ff.face == modelface.Neutral {
-				fileName = headerSafeName(neutralVersionFileName(model.typ, nameFileOf(f), nameFiles))
-			} else if fileName, err = resolveFileName(model, ver, nameFileOf(f), nameFiles); err != nil {
+			if fileName, err = resolveFileName(model, ver, nameFileOf(f), nameFiles); err != nil {
 				return nil, err
 			}
 			rest := omit(f.obj, "hashes", "metadata", "modelVersionId")

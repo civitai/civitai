@@ -2,10 +2,8 @@ import type {
   ChatCompletionMessage,
   ChatCompletionStepTemplate,
 } from '@civitai/orchestration-client';
-import { getDisplayName } from '~/utils/string-helpers';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
-import { publicModelVersionWhere } from '~/server/common/model-version-visibility';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { dbRead } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -45,7 +43,6 @@ import {
   COM_FACE_REFUSED_MESSAGE,
   apiModelFaceSite,
   type ModelFaceSite,
-  neutralVersionName,
   type ServedModelNames,
   servedModelFace,
   servedModelText,
@@ -58,11 +55,7 @@ const SFW_FACE_CHECK_WAIT_SECONDS = 10;
 /** A dispute is judged by a job, with no owner waiting on the answer. */
 const DISPUTE_CHECK_WAIT_SECONDS = 60;
 
-const noServedNames: ServedModelNames = {
-  models: new Map(),
-  versions: new Map(),
-  neutral: new Set(),
-};
+const noServedNames: ServedModelNames = { models: new Map() };
 
 /**
  * The names `servedModelFace` gives these models for this viewer, where they differ from the
@@ -107,44 +100,19 @@ export type ModelFaceRow = Parameters<typeof servedModelFace>[0] & {
   type: ModelType;
 };
 
-/**
- * `getServedModelNames` for model rows a reader already holds: no model read, and the listed
- * versions are read only for a model served neutral.
- */
-export async function servedNamesForModels(
+/** `getServedModelNames` for model rows a reader already holds: no model read. */
+export function servedNamesForModels(
   models: ModelFaceRow[],
   site: ModelFaceSite,
   showSfwFace: boolean
-): Promise<ServedModelNames> {
-  const served = {
-    models: new Map<number, string>(),
-    versions: new Map<number, string>(),
-    neutral: new Set<number>(),
-    neutralTypes: new Map<number, string>(),
-  };
+): ServedModelNames {
+  const served = new Map<number, string>();
   for (const model of models) {
     const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
     if (face === 'own') continue;
-    served.models.set(model.id, servedModelText(model, face).name);
-    if (face === 'neutral') {
-      served.neutral.add(model.id);
-      served.neutralTypes.set(model.id, getDisplayName(model.type));
-    }
+    served.set(model.id, servedModelText(model, face).name);
   }
-  if (!served.neutral.size) return served;
-
-  // Numbered among the versions the model page lists to a viewer who is not the owner, by the
-  // rule the model page applies, so both name a version alike.
-  const listed = await dbRead.modelVersion.findMany({
-    where: { modelId: { in: [...served.neutral] }, ...publicModelVersionWhere() },
-    orderBy: { index: 'asc' },
-    select: { id: true, modelId: true },
-  });
-  const byModel = new Map<number, number[]>();
-  for (const { id, modelId } of listed) byModel.set(modelId, [...(byModel.get(modelId) ?? []), id]);
-  for (const listedIds of byModel.values())
-    for (const id of listedIds) served.versions.set(id, neutralVersionName(listedIds, id));
-  return served;
+  return { models: served };
 }
 
 export type SfwFaceVerdict =

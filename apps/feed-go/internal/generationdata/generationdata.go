@@ -13,7 +13,7 @@
 // (their displayKeys run the generation graph), ComfyUI meta it does not read (Deps.Comfy off, or a
 // value parseComfy does not model), an external source, recorded source
 // images, songs, an image whose media Node withholds from this viewer, a resources-cache miss it does
-// not look up, a model served neutral, and every meta value zod reads with a coercion, a default or a
+// not look up, and every meta value zod reads with a coercion, a default or a
 // failure. The on-site generations stay handed back for good: their displayKeys come from the
 // generation form graph (src/shared/form-graph, about 10.5k lines, and its engine), not a port.
 package generationdata
@@ -88,9 +88,6 @@ const (
 	// ReasonCacheValue: an entry or resource record Node would read with a JS coercion this port does
 	// not model: `resources` not a list of objects, a record field missing or of another type.
 	ReasonCacheValue = "generation-data-cache-value"
-	// ReasonModelNeutral: a resource's model is served neutral to this viewer. Node then names its
-	// versions from the model's listed versions (a Prisma read).
-	ReasonModelNeutral = "generation-data-model-neutral"
 	// ReasonComfy: ComfyUI meta (`comfy`) not read here: Deps.Comfy off (FEED_GO_GENERATION_DATA_COMFY),
 	// or a value parseComfy does not model (see parseComfy).
 	ReasonComfy = "generation-data-comfy"
@@ -921,7 +918,7 @@ func FacesSQL(n int) string {
 // servedNames is getServedModelNames then withServedModelNames over the resources: each model whose
 // served face is its .com one is named by its sfwName (an empty one leaves the stored name, as Node's
 // falsy check does). Nothing is read without a resource, or on the red site for a viewer not shown
-// the SFW face. ReasonModelNeutral for a model served neutral.
+// the SFW face.
 func servedNames(ctx context.Context, q Querier, resources []resource, req Request) ([]resource, error) {
 	if len(resources) == 0 {
 		return resources, nil
@@ -975,8 +972,6 @@ func servedNames(ctx context.Context, q Querier, resources []resource, req Reque
 		}
 		switch modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
 			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed}, req.Red, showSfwFace) {
-		case modelface.Neutral:
-			return nil, fallback.New(ReasonModelNeutral)
 		case modelface.Com:
 			names[float64(id)] = *sfwName
 		}

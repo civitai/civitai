@@ -22,7 +22,6 @@ import {
   readModelVersionPrivacyViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
 import type { ModelVersionApiReturn } from '~/server/selectors/modelVersion.selector';
-import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import { getVaeFiles, holdShowcaseImages } from '~/server/services/model.service';
 import {
@@ -38,13 +37,10 @@ import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import {
-  neutralVersionText,
   resolveModelFace,
   type ServedModelNames,
-  servedVersionName,
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
-import { getDisplayName } from '~/utils/string-helpers';
 import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
@@ -302,24 +298,7 @@ export async function prepareModelVersionResponse(
     ...(servedName != null && { name: servedName }),
   };
   // A .com face has no per-version description; the .red one is not shown in its place.
-  let version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
-  if (served.neutral.has(modelId)) {
-    const [{ files: _files, ...neutral }] = neutralVersionText(
-      [
-        {
-          ...version,
-          trainingDetails: version.trainingDetails as TrainingDetailsObj | null,
-          files: [],
-        },
-      ],
-      getDisplayName(model.type)
-    );
-    version = {
-      ...neutral,
-      trainingDetails: neutral.trainingDetails as Prisma.JsonValue,
-      name: servedVersionName(served, modelId, version.id, version.name),
-    };
-  }
+  const version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
   const castedFiles = files as Array<
