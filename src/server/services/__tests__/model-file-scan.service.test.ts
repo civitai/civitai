@@ -1443,6 +1443,18 @@ describe('model-file-scan.service', () => {
 
     describe('a Training Data zip scanned as a blob', () => {
       const ZIP = 'https://bucket/training-images/7/data.zip';
+      /** The scanner's summary, sizes in MiB as it prints them. */
+      const summary = (scannedMB: string, readMB: string) =>
+        [
+          '/scratch/blob.bin: OK',
+          '----------- SCAN SUMMARY -----------',
+          'Scanned files: 1',
+          'Infected files: 0',
+          `Data scanned: ${scannedMB} MB`,
+          `Data read: ${readMB} MB (ratio 1.00:1)`,
+        ].join('\n');
+      /** A full scan of the 2048-byte zip the fixtures submit (read rounds down to whole blocks). */
+      const WHOLE_ZIP = summary('0.01', '0.00');
       const dataset = (url = ZIP) =>
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
           id: 1,
@@ -1463,7 +1475,9 @@ describe('model-file-scan.service', () => {
         mockGetWorkflow.mockResolvedValue({
           data: {
             metadata: { fileId: 1, ...metadata },
-            steps: [{ $type: 'modelClamScan', output: { status: 'clean', ...output } }],
+            steps: [
+              { $type: 'modelClamScan', output: { status: 'clean', output: WHOLE_ZIP, ...output } },
+            ],
           },
         });
       const deliver = (status = 'succeeded') =>
@@ -1498,7 +1512,10 @@ describe('model-file-scan.service', () => {
                 size: 2048,
               },
               steps: [
-                { $type: 'modelClamScan', output: { status: 'clean', scannedFileCount: 3 } },
+                {
+                  $type: 'modelClamScan',
+                  output: { status: 'clean', scannedFileCount: 3, output: WHOLE_ZIP },
+                },
                 {
                   $type: 'archiveExtraction',
                   output: {
@@ -1586,7 +1603,7 @@ describe('model-file-scan.service', () => {
                 {
                   $type: 'modelClamScan',
                   status: 'succeeded',
-                  output: { status: 'clean', scannedFileCount: 3 },
+                  output: { status: 'clean', scannedFileCount: 3, output: WHOLE_ZIP },
                 },
                 // A partial output: only a finished step's entries are a rating.
                 {
@@ -1754,7 +1771,7 @@ describe('model-file-scan.service', () => {
 
       it.each([
         ['its count', { scannedFileCount: 12 }],
-        ['its summary', { output: 'Infected files: 0\nScanned files: 12\n' }],
+        ['its summary', { output: WHOLE_ZIP }],
       ])('is a Success when the scan says by %s that it read files', async (_, output) => {
         scanned(output);
         expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
@@ -1768,6 +1785,40 @@ describe('model-file-scan.service', () => {
         expect(await verdict()).toEqual({
           result: ScanResultCode.Error,
           message: 'The virus scan read no files',
+        });
+      });
+
+      describe('a clean scan that did not read the whole zip', () => {
+        const BIG = { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 118_392_703 };
+
+        it.each([
+          ['read the whole zip but inspected none of it', summary('0.00', '112.91'), BIG.size],
+          ['read only part of the zip', summary('50.00', '50.00'), BIG.size],
+          ['printed no data totals', 'blob: OK\nScanned files: 1\nInfected files: 0', BIG.size],
+          ['has no zip size to compare', summary('230.40', '112.91'), undefined],
+        ])('stays Pending when the scan %s', async (_, output, size) => {
+          scanned({ scannedFileCount: 1, output }, { ...BIG, size });
+          expect((await verdict()).result).toBe(ScanResultCode.Pending);
+        });
+
+        it.each([
+          ['a zip it read and inspected in full', summary('230.40', '112.91'), BIG.size],
+          ['a zip smaller than one read block', summary('0.03', '0.00'), 5823],
+        ])('is a Success for %s', async (_, output, size) => {
+          scanned({ scannedFileCount: 1, output }, { ...BIG, size });
+          expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
+        });
+
+        it('still records malware found in the part it read', async () => {
+          scanned(
+            {
+              status: 'infected',
+              infected: true,
+              output: 'blob.bin: Eicar FOUND\nData read: 1.00 MB',
+            },
+            BIG
+          );
+          expect((await verdict()).result).toBe(ScanResultCode.Danger);
         });
       });
 

@@ -42,3 +42,25 @@ export function clamFilesScanned(clam: {
   const summary = /^Scanned files:\s*(\d+)\s*$/m.exec(clam.output ?? '');
   return summary ? Number(summary[1]) : 0;
 }
+
+const MIB = 1024 * 1024;
+/** The summary prints sizes in MiB to two decimals and counts what it read in whole 4 KiB blocks. */
+const CLAM_SUMMARY_ROUNDING_SLACK_BYTES = 0.01 * MIB;
+
+const clamSummaryBytes = (output: string, label: string) => {
+  const line = new RegExp(`^${label}:\\s*(\\d+(?:\\.\\d+)?) MB\\b`, 'm').exec(output);
+  return line ? Number(line[1]) * MIB : undefined;
+};
+
+/**
+ * Whether a scan's summary shows it read all `size` bytes of the blob and inspected what is inside.
+ * A scan that skipped content it would not open still reports clean, and only its summary says so.
+ */
+export function clamReadWholeBlob(output: string | null | undefined, size: unknown) {
+  if (typeof size !== 'number' || !output) return false;
+  const read = clamSummaryBytes(output, 'Data read');
+  const scanned = clamSummaryBytes(output, 'Data scanned');
+  if (read === undefined || scanned === undefined) return false;
+  if (read < size - CLAM_SUMMARY_ROUNDING_SLACK_BYTES) return false;
+  return scanned > 0 || size <= CLAM_SUMMARY_ROUNDING_SLACK_BYTES;
+}

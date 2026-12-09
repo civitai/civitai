@@ -48,7 +48,10 @@ import { excludedFromCoverage, hasFailedScan } from '~/server/utils/failed-scan'
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { Tracker } from '~/server/clickhouse/client';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';
-import { clamFilesScanned } from '~/server/services/orchestrator/consumer-blob-scan';
+import {
+  clamFilesScanned,
+  clamReadWholeBlob,
+} from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
 import {
   submitTrainingDataScanSafe,
@@ -1114,7 +1117,13 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       !!trainingDataUrl &&
       derived === ScanResultCode.Success &&
       clamFilesScanned(clamScan.output) === 0;
-    const result = readNothing ? ScanResultCode.Error : derived;
+    // A clean zip scan that read only part of it stays Pending.
+    const readPart =
+      !!trainingDataUrl &&
+      derived === ScanResultCode.Success &&
+      !readNothing &&
+      !clamReadWholeBlob(clamScan.output.output, data.metadata?.size);
+    const result = readNothing ? ScanResultCode.Error : readPart ? ScanResultCode.Pending : derived;
     outcome.virusScan = {
       result,
       message: readNothing
