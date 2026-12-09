@@ -7,7 +7,7 @@ like it, with the feed's filters applied. `/search/by-image` goes away.
 Phase 2 (everyone: capacity, alert volume, new-account limits, upload from a phone's picker) is a
 separate plan and is out of scope here.
 
-Lines marked *(inferred)* are design choices made while rebuilding this plan from the approved
+Lines marked _(inferred)_ are design choices made while rebuilding this plan from the approved
 summary and the code, not taken from that summary. They are open to review.
 
 ## Fixed constraints
@@ -31,25 +31,25 @@ summary and the code, not taken from that summary. They are open to review.
    fields of `semanticImageSearchSchema` (tags, excluded tags, base models, model versions, media
    types, usernames, user ids, posted after/before, made on-site, with metadata), and the router
    passes them to `searchSemanticImages`. It does not take `query`, `imageId`, `sort` or the
-   "more like this" steering fields *(inferred: an upload is the whole query, and it stays in
-   similarity order as "more like this" does)*. Fix the stale doc on
+   "more like this" steering fields _(inferred: an upload is the whole query, and it stays in
+   similarity order as "more like this" does)_. Fix the stale doc on
    `prepareImageSearchUploadSchema.source`.
 2. **Client: an upload store in place of the page.** A small in-memory store holds the current
    upload (file name, a local preview, and once prepared its upload id and blob URL). It replaces
    `pending-search-upload.ts`. Nothing about the upload goes in the URL, so a search by upload
-   cannot be shared and does not survive a reload *(inferred: same rule the current code states)*.
+   cannot be shared and does not survive a reload _(inferred: same rule the current code states)_.
    `useImageSearchUpload` always prepares with `{ kind: 'none' }`.
 3. **Header search bar: drop from any tab.** A file dropped on the search bar in
    `AutocompleteSearch.tsx` starts the upload and goes to `/images`, whichever index the bar is on.
    Dropping a site image (an image link) keeps today's "more like this" behaviour. The bar accepts
    file drops only for a signed-in moderator with `feedSearch`, `moreLikeThis` and
-   `imageSearchUpload` on *(inferred: the moderator check, so a flag rollout cannot offer a drop
-   the server refuses)*.
+   `imageSearchUpload` on _(inferred: the moderator check, so a flag rollout cannot offer a drop
+   the server refuses)_.
 4. **The `/images` feed answers from the upload.** In `ImagesInfinite.tsx`, while an upload is
    active it takes the place of a typed query or `?similarTo=`: the feed's filters go through
    `toSemanticImageSearchInput` to the upload search (`imageSearchUpload.search`), and results
    render through the same feed cards. Typing a query or opening "more like this" clears the
-   upload *(inferred)*. While the upload is being checked, the feed shows that state, not the
+   upload _(inferred)_. While the upload is being checked, the feed shows that state, not the
    plain feed.
 5. **A chip and its messages.** `ImageFeedSearchSummary.tsx` shows the upload as a removable chip
    (thumbnail and file name), like the "more like this" one. Under it, its own messages:
@@ -57,13 +57,13 @@ summary and the code, not taken from that summary. They are open to review.
    - upload expired: the upload is gone or past its lifetime, drop it again;
    - service down: the check or search could not run, try again later;
    - refused: the existing one-line refusal, never more detail.
-   Errors are matched on the tRPC error code, not the text *(inferred)*.
+     Errors are matched on the tRPC error code, not the text _(inferred)_.
 6. **A drop that can't be used says so.** A file of the wrong type, too large, or more than one
    file shows a visible notice instead of doing nothing.
 7. **Retire the page, then flags.**
    - `/search/by-image` becomes a redirect to `/images`; the "Search by image" button on the
-     legacy image search page goes *(inferred: the drop on the bar is the way in; that page itself
-     redirects to the feed for `feedSearch` users)*. Delete `ImageSearchUpload.tsx` and its source
+     legacy image search page goes _(inferred: the drop on the bar is the way in; that page itself
+     redirects to the feed for `feedSearch` users)_. Delete `ImageSearchUpload.tsx` and its source
      picker, moving its browser test to the new pieces.
    - Gate: `search-v3-feed` must be on for every moderator. Its rule targets a testers segment
      that matches `isModerator`; the site passes `isModerator` into the Flipt context as the
