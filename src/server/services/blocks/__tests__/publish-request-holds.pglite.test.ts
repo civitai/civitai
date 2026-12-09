@@ -83,7 +83,8 @@ beforeAll(async () => {
     INSERT INTO "User" VALUES (900, 'mod-agent'), (901, 'mod-human');
     CREATE TABLE app_block_publish_requests (
       id TEXT PRIMARY KEY, slug TEXT, status TEXT, submitted_by_user_id INT,
-      file_summary JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ
+      file_summary JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ,
+      agent_review_override_reason TEXT
     );
     CREATE TABLE app_listing_publish_requests (id TEXT PRIMARY KEY, slug TEXT, status TEXT);
     CREATE TABLE app_review_agent_reports (
@@ -399,9 +400,22 @@ describe('approve claim (on-site approves past their hold check)', () => {
          (id, publish_request_id, status, started_at, code_review, security_audit, scope_verdicts)
        VALUES ('arar_1', 'pubreq_a', 'complete', now(), '{}', '{}', '{}')`
     );
-    await expect(claim({ agentReview: { overrideReason: null } })).resolves.toMatchObject({
-      slug: 'app-a',
-    });
+    await expect(
+      claim({ agentReview: { overrideReason: 'Reviewed the code by hand instead' } })
+    ).resolves.toMatchObject({ slug: 'app-a', agentReviewOverrideReason: null });
+  });
+
+  // The approve records this reason, so a run that failed after the approve's precheck still gets
+  // its override stored and audited.
+  it('🔴 with the agent-review lane on, returns the override reason when the newest run failed', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports (id, publish_request_id, status, started_at)
+       VALUES ('arar_1', 'pubreq_a', 'failed', now())`
+    );
+    await expect(
+      claim({ agentReview: { overrideReason: '  Reviewed the code by hand instead ' } })
+    ).resolves.toMatchObject({ agentReviewOverrideReason: 'Reviewed the code by hand instead' });
   });
 });
 

@@ -4344,16 +4344,14 @@ async function approveRequestUnderClaim(
       'webhooks'
     );
   }
-  const agentReviewOverrideReason = params.agentReviewRequired
-    ? (
-        await (
-          await import('./publish-request-holds.service')
-        ).checkAgentReviewBeforeApprove(dbWrite, {
-          publishRequestId: request.id,
-          overrideReason: params.agentReviewOverrideReason,
-        })
-      ).overrideReason
-    : null;
+  // Refuses early; the reason recorded is the one claimApprove's read under the app lock returns.
+  if (params.agentReviewRequired)
+    await (
+      await import('./publish-request-holds.service')
+    ).checkAgentReviewBeforeApprove(dbWrite, {
+      publishRequestId: request.id,
+      overrideReason: params.agentReviewOverrideReason,
+    });
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
   const hadReviewPreview =
@@ -4674,7 +4672,7 @@ async function approveRequestUnderClaim(
 
   // From here on this approve writes and calls Forgejo, so a hold placed now could not stop it:
   // the claim makes placing one refuse until the approve ends.
-  held.claim = await dbWrite.$transaction((tx) =>
+  const claim = await dbWrite.$transaction((tx) =>
     claimApprove(tx, {
       ...holdDecision,
       publishRequestId: request.id,
@@ -4684,6 +4682,7 @@ async function approveRequestUnderClaim(
         : undefined,
     })
   );
+  held.claim = claim;
 
   // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
   // any schema-migration run is written (so a refused approve reserves no migration run):
@@ -5749,7 +5748,7 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
-      agentReviewOverrideReason,
+      agentReviewOverrideReason: claim.agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,
       forgejoCommitSha,

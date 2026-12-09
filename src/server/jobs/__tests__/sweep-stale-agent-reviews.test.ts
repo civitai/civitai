@@ -62,11 +62,20 @@ describe('sweepStaleAgentReviews', () => {
     expect(tornDownWrites()[0][0].where).toEqual({ publishRequestId: PUBREQ, status: 'running' });
   });
 
-  it('leaves a pending request, and one with another run still running, alone', async () => {
+  it('leaves a pending request alone', async () => {
     mockFindMany.mockResolvedValue([{ id: 'arar_A', publishRequestId: PUBREQ }]);
     mockUpdateMany.mockResolvedValue({ count: 1 });
     mockRequestFindUnique.mockResolvedValue({ status: 'pending' });
+    mockReportFindFirst.mockImplementation(async (a: any) =>
+      a?.where?.status === 'running' ? null : { id: 'arar_A' }
+    );
     await sweepStaleAgentReviews(new Date());
+    expect(tornDownWrites()).toHaveLength(0);
+  });
+
+  it('leaves a decided request with another run still running alone', async () => {
+    mockFindMany.mockResolvedValue([{ id: 'arar_A', publishRequestId: PUBREQ }]);
+    mockUpdateMany.mockResolvedValue({ count: 1 });
     mockRequestFindUnique.mockResolvedValue({ status: 'approved' });
     mockReportFindFirst.mockResolvedValue({ id: 'arar_NEWER' });
     await sweepStaleAgentReviews(new Date());

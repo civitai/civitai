@@ -473,7 +473,7 @@ export async function claimApprove(
     /** Set when the agent-review lane is on for the reviewer: the gate is read again here. */
     agentReview?: { overrideReason?: string | null };
   }
-): Promise<ApproveClaim> {
+): Promise<ApproveClaim & { agentReviewOverrideReason: string | null }> {
   await lockApp(tx, input.slug);
   // Read under the lock a resubmit's replace takes ({@link replaceOwnPendingRequest}): a version
   // replaced, withdrawn or decided since the approve read it is never approved. (A row that is gone
@@ -485,11 +485,14 @@ export async function claimApprove(
   assertHoldsOverridable(await getOpenHoldsBySlug(tx, [input.slug]), input);
   // An agent review starts under this lock and refuses while a claim is live, so a run this read
   // does not see cannot start until the approve ends.
-  if (input.agentReview)
-    await checkAgentReviewBeforeApprove(tx, {
-      publishRequestId: input.publishRequestId,
-      overrideReason: input.agentReview.overrideReason,
-    });
+  const agentReviewOverrideReason = input.agentReview
+    ? (
+        await checkAgentReviewBeforeApprove(tx, {
+          publishRequestId: input.publishRequestId,
+          overrideReason: input.agentReview.overrideReason,
+        })
+      ).overrideReason
+    : null;
   if (await liveClaimExists(tx, input.slug))
     throw new PublishRequestHeldError(
       'Another approve of this app is already running. Wait for it to finish, then reload.',
@@ -503,7 +506,7 @@ export async function claimApprove(
     ON CONFLICT (slug) DO UPDATE SET publish_request_id = EXCLUDED.publish_request_id,
       claimed_by_user_id = EXCLUDED.claimed_by_user_id, claimed_at = now(),
       claim_token = EXCLUDED.claim_token`;
-  return { slug: input.slug, token };
+  return { slug: input.slug, token, agentReviewOverrideReason };
 }
 
 export type ApproveClaim = { slug: string; token: string };

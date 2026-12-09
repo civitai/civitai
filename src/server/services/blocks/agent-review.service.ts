@@ -323,7 +323,6 @@ async function dispatchAgentReview(
 const AGENT_REVIEW_START_LOCK = { ttl: 30, autoRenew: true, retryDelay: 250, maxRetries: 20 };
 export const agentReviewRequestLockKey = (publishRequestId: string) =>
   `agent-review-request:${publishRequestId}`;
-// Also returned when Redis is unreachable: the lock cannot tell the two apart.
 export const AGENT_REVIEW_APPROVE_RUNNING =
   'A moderator is approving this app right now. Check the request once the approve finishes.';
 export const AGENT_REVIEW_REQUEST_BUSY =
