@@ -1674,8 +1674,7 @@ export const getModelsRaw = async ({
             ...version,
             flags: toPublicApiVersionFlags(version.flags),
           }));
-          // Neither the .com face nor a neutral or title name has a per-version description; the
-          // neutral and title names also hide version names and trigger words.
+          // A .com face or a body-hidden name has no per-version description.
           let modelVersions =
             face === 'own'
               ? publicVersions
@@ -4977,7 +4976,6 @@ export const upsertModel = async (
           throw throwBadRequestError('A model’s availability changes only through its own flows.');
         const flags = locked ? assertAllowedContentFlags(locked, data) : undefined;
         let mergedMeta: ModelMeta = { ...prevMeta, ...meta };
-        // The stored stamp is for the stored title: a verdict on this save's title replaces it.
         if (titleVerdict)
           mergedMeta = withTitleStamp(mergedMeta, data.name as string, titleVerdict);
         // The cover gate compared against the first read; a cover written since then (the listing

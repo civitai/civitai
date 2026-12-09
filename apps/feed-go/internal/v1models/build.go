@@ -614,8 +614,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			flags, _ := intOf(getVal(v, "flags"))
 			nv.Set("flags", int64(flags&^partnerFlags))
 			if served != modelface.Own {
-				// Neither the .com face nor a neutral or title name has a per-version description; the
-				// neutral and title names also hide version names and trigger words.
+				// Mirrors model.service: a .com face or a body-hidden name has no per-version description.
 				nv.Set("description", "")
 				if served.HidesBody() {
 					id, _ := intOf(getVal(v, "id"))
