@@ -481,7 +481,7 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  // As echoesSecret: fold compatibility forms and drop format characters (zero-width and the like).
+  // Must fold exactly as echoesSecret does, or a disguised echo slips past one of the two checks.
   const norm = (value: string) =>
     value
       .normalize('NFKC')

@@ -294,18 +294,21 @@ describe('reviewFlaggedEntry', () => {
     expect(await getReviewQueueRemovals(7)).toEqual([]);
   });
 
-  it('refuses a withdrawal while the queue is removing the entry, and keeps its image', async () => {
-    await h.prisma.$executeRaw`
+  it.each(['flag', 'themeFlag'])(
+    'refuses a withdrawal while the queue is removing the entry (%s), and keeps its image',
+    async (key) => {
+      await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry"
-      SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', '{"decision": "remove", "state": "removing"}')
+      SET "referenceDetail" = "referenceDetail" || jsonb_build_object(${key}::text, '{"review": {"decision": "remove", "state": "removing"}}'::jsonb)
       WHERE id = 12`;
-    await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
-      'Entry not found'
-    );
-    const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
+      await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+        'Entry not found'
+      );
+      const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
       SELECT "imageId" FROM "CrucibleEntry" WHERE id = 12`;
-    expect(row.imageId).toBe(102);
-  });
+      expect(row.imageId).toBe(102);
+    }
+  );
 
   it("refuses a moderator's decision on their own flagged entry", async () => {
     await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "userId" = ${MODERATOR} WHERE id = 12`;
