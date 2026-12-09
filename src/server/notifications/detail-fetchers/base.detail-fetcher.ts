@@ -7,7 +7,7 @@ export type DetailFetcherContext = {
   /** The reader's site and whether their browsing level admits a .com face (`servedModelFace`). */
   site: ModelFaceSite;
   showSfwFace: boolean;
-  /** The reader's browsing level; content it excludes is named as hidden. Absent means hidden. */
+  /** The reader's browsing level. Absent means it admits nothing. */
   browsingLevel?: number;
   /**
    * Email, push and digest: rendered once at send time. In the app the list re-reads the viewer's

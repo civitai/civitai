@@ -2,11 +2,11 @@ import type { BareNotification } from '~/server/notifications/base.notifications
 import { createDetailFetcher } from '~/server/notifications/detail-fetchers/base.detail-fetcher';
 import {
   articleNotifications,
+  isArticleVisibleAtLevel,
   NEW_ARTICLE_FROM_FOLLOWING_TYPE,
 } from '~/server/notifications/article.notifications';
 import { mentionNotifications } from '~/server/notifications/mention.notifications';
 import { simpleUserSelect } from '~/server/selectors/user.selector';
-import { isArticleVisibleAtLevel } from '~/server/notifications/article.notifications';
 import { isDefined } from '~/utils/type-guards';
 
 /** The client receives `details`; rows written before the title left the row still carry it. */
