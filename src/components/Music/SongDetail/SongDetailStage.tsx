@@ -90,7 +90,9 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
     // Sized by its own width, not the detail's: beside the open sidebar the stage is the window
     // less 450px, and side by side at 1024px that left the lyrics 86px. 728px keeps them at least
     // 240px beside the cover.
-    <div className="size-full @container/song-stage">
+    // A size container so the cover can shrink with the stage's height (cqh): centred, a column
+    // taller than a short stage was cut off at both ends.
+    <div className="size-full @container/song-stage" style={{ containerType: 'size' }}>
       <div
         data-lyrics-scroll
         data-testid="song-detail-stage"
@@ -100,7 +102,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
         <div className="flex w-full shrink-0 flex-col gap-3.5 @[728px]/song-stage:w-80 @[728px]/song-stage:gap-[18px] @[1024px]/song-stage:w-[400px]">
           <div
             className={clsx(
-              'relative h-[300px] w-full shrink-0 rounded-2xl @[728px]/song-stage:size-80 @[728px]/song-stage:rounded-3xl @[1024px]/song-stage:size-[400px]',
+              'relative h-[300px] w-full shrink-0 rounded-2xl @[728px]/song-stage:size-[clamp(120px,100cqh-170px,320px)] @[728px]/song-stage:rounded-3xl @[1024px]/song-stage:size-[clamp(120px,100cqh-170px,400px)]',
               showLyrics && '@max-[728px]/song-stage:hidden'
             )}
             style={{ boxShadow: `0 20px 60px ${accentAt(40)}` }}
