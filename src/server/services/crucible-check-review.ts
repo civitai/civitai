@@ -25,6 +25,7 @@ import {
   getCrucibleOwnerRemovalReasonText,
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
+import { Flags } from '~/shared/utils/flags';
 import { removeTags } from '~/utils/string-helpers';
 
 export const STARTING_IMAGE_REMOVAL_REASON = "Doesn't edit one of this crucible's starting images";
@@ -65,12 +66,11 @@ export type ThemeFlag = {
   review?: FlagReview;
 };
 
-type Flags = { flag?: StartingImageFlag; themeFlag?: ThemeFlag };
+type EntryFlags = { flag?: StartingImageFlag; themeFlag?: ThemeFlag };
 
-const flagsOf = (detail: unknown): Flags =>
-  detail && typeof detail === 'object' && !Array.isArray(detail) ? (detail as Flags) : {};
+const flagsOf = (detail: unknown): EntryFlags =>
+  detail && typeof detail === 'object' && !Array.isArray(detail) ? (detail as EntryFlags) : {};
 
-/** The queue is on per crucible: it is evaluated with the crucible id as the entity. */
 export const isReviewQueueOn = (crucibleId: number) =>
   isFlipt(FLIPT_FEATURE_FLAGS.CRUCIBLE_CHECK_REVIEW_QUEUE, String(crucibleId));
 
@@ -269,7 +269,7 @@ type FlaggedRow = {
   imageId: number;
   url: string;
   nsfwLevel: number;
-  detail: Flags;
+  detail: EntryFlags;
 };
 
 const openFlagSql = (key: FlagKey) => Prisma.sql`(ce."referenceDetail" ? ${key}
@@ -359,7 +359,8 @@ export async function getFlaggedEntries({
     isLoggedIn: true,
     requested: browsingLevel,
   });
-  const hiddenFor = (nsfwLevel: number) => viewerLevel > 0 && (nsfwLevel & viewerLevel) === 0;
+  const hiddenFor = (nsfwLevel: number) =>
+    viewerLevel > 0 && !Flags.intersects(nsfwLevel, viewerLevel);
   const shown = (image: { id: number; nsfwLevel: number; url: string }): QueueImage => {
     const hidden = hiddenFor(image.nsfwLevel);
     return { id: image.id, nsfwLevel: image.nsfwLevel, url: hidden ? null : image.url, hidden };
