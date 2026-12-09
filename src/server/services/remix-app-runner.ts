@@ -15,6 +15,7 @@ import {
   REMIX_IMAGE_STAND_IN,
   RemixReplayError,
   remixImageHandle,
+  mapRemixRequestImages,
   remixImageHandleOrdinal,
   type RemixLogEntry,
   type RemixReferences,
@@ -166,12 +167,8 @@ const atUrl = (url: string) => (image: RemixImage) =>
   image.url === REMIX_SOURCE_HANDLE ? { ...image, url } : image;
 
 /** `request` with the source's handle swapped back for its url. */
-function withSourceUrl(request: RemixWorkflowRequest, url: string): RemixWorkflowRequest {
-  const swap = atUrl(url);
-  return request.kind === 'upscale'
-    ? { ...request, image: swap(request.image) }
-    : { ...request, images: request.images.map(swap) };
-}
+const withSourceUrl = (request: RemixWorkflowRequest, url: string) =>
+  mapRemixRequestImages(request, atUrl(url));
 
 /** `outcome` as the host reads it: every image the app named by the source's handle, at its url. */
 function withSourceUrls(outcome: RemixReplayOutcome, url: string): RemixReplayOutcome {

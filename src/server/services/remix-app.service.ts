@@ -47,6 +47,7 @@ import { firstAnswer } from '~/shared/remix-apps/mock-host';
 import {
   type RemixLogEntry,
   RemixReplayError,
+  mapRemixRequestImages,
   remixImageHandleOrdinal,
   remixLogSize,
 } from '~/shared/remix-apps/replay';
@@ -209,9 +210,7 @@ function withReferenceUrls(
     if (!row) throw new TRPCError({ code: 'FORBIDDEN', message: REMIX_REFERENCE_UNAVAILABLE });
     return remixReferenceImage(row);
   };
-  return request.kind === 'upscale'
-    ? { ...request, image: swap(request.image) }
-    : { ...request, images: request.images.map(swap) };
+  return mapRemixRequestImages(request, swap);
 }
 
 export const REMIX_REFERENCE_UNAVAILABLE = 'An image this run uses is no longer available';
