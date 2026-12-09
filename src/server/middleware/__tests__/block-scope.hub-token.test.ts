@@ -398,6 +398,8 @@ describe('withBlockScope with a hub-issued OAuth token', () => {
   // A personal key is passed on here, but this wrapper did resolve it: the API-key client signals
   // (src/server/auth/api-key-client-signals.ts) run for it from this lookup.
   it('runs the API-key client signals for a personal API key it resolves', async () => {
+    // A fixture threshold: the signal is off while unset.
+    setEnv({ API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
     redisMock.redis.get.mockReset().mockResolvedValue(null);
     sessionMock.mockResolvedValue({
       user: { id: USER_ID },

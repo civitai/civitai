@@ -1,3 +1,4 @@
+import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { apiKeyUsedByRejectedClientCounter } from '~/server/prom/api-key-client-signals.metrics';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -13,7 +14,8 @@ import {
 /**
  * A detection signal: a personal API key authenticating successfully from a client address that the
  * app has refused (401/403) on privileged routes several times in the same window. Signal only —
- * nothing is refused, challenged or revoked.
+ * nothing is refused, challenged or revoked. Off unless API_KEY_REJECTED_CLIENT_THRESHOLD is set; both
+ * halves then do nothing.
  *
  * Two halves, both per address and fixed window (client-address-window.ts):
  *   - `recordPrivilegedRouteRejection` — the one place a refusal is counted, called by the guards in
@@ -30,8 +32,6 @@ import {
  * Fail-open and off the latency path: neither half is awaited by its caller, every Redis call goes
  * through the cluster cache guard with its deadline, and neither throws.
  */
-export const PRIVILEGED_ROUTE_REJECTIONS_THRESHOLD = 5;
-
 /** The refusals counted: authentication (401) and authorization (403). Nothing else is. */
 const COUNTED_REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403]);
 
@@ -42,6 +42,7 @@ const COUNTED_REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403]);
  * change the guard's response.
  */
 export function recordPrivilegedRouteRejection(req: unknown, status: number): void {
+  if (env.API_KEY_REJECTED_CLIENT_THRESHOLD === undefined) return;
   if (!COUNTED_REFUSAL_STATUSES.has(status)) return;
   void (async () => {
     try {
@@ -62,6 +63,8 @@ export async function checkApiKeyFromRejectedClient(
   req: unknown,
   { userId, apiKeyId }: { userId: number; apiKeyId: number }
 ): Promise<void> {
+  const threshold = env.API_KEY_REJECTED_CLIENT_THRESHOLD;
+  if (threshold === undefined) return;
   try {
     const client = clientWindow(req);
     if (!client) return;
@@ -70,7 +73,7 @@ export async function checkApiKeyFromRejectedClient(
         redis.get(clientWindowKey(REDIS_KEYS.CACHES.PRIVILEGED_ROUTE_REJECTIONS, client))
       )
     );
-    if (!(count >= PRIVILEGED_ROUTE_REJECTIONS_THRESHOLD)) return;
+    if (!(count >= threshold)) return;
 
     // Once per address and key per window: the first request to claim the marker reports.
     const claimed = await boundedClusterCall(CLIENT_SIGNAL_GUARD_FN, () =>
@@ -92,7 +95,7 @@ export async function checkApiKeyFromRejectedClient(
         userId,
         apiKeyId,
         rejections: count,
-        threshold: PRIVILEGED_ROUTE_REJECTIONS_THRESHOLD,
+        threshold,
         windowSeconds: CLIENT_WINDOW_SECONDS,
       },
     });

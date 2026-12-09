@@ -139,7 +139,12 @@ vi.mock('~/server/redis/client', async () => ({
 // The route dynamically imports env + the service; mock both so the heavy
 // dependency tree never loads in the unit test.
 vi.mock('~/env/server', () => ({
-  env: { BUNDLE_S3_ENDPOINT: 'https://s3.example', BUNDLE_S3_BUCKET: 'bundles' },
+  env: {
+    BUNDLE_S3_ENDPOINT: 'https://s3.example',
+    BUNDLE_S3_BUCKET: 'bundles',
+    // A fixture threshold for the API-key client signal the route runs (off while unset).
+    API_KEY_REJECTED_CLIENT_THRESHOLD: 7,
+  },
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   submitVersion: mockSubmitVersion,

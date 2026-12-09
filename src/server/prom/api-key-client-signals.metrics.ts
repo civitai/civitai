@@ -18,12 +18,12 @@ export const apiKeyMultiAccountClientCounter: client.Counter<string> =
   globalThis.__civitaiApiKeyMultiAccountClientCounter ??
   (globalThis.__civitaiApiKeyMultiAccountClientCounter = new client.Counter({
     name: 'civitai_api_key_multi_account_client_total',
-    help: 'Client addresses that presented personal API keys of 3 or more different accounts within one hourly window, counted once per address per window. UNSAMPLED.',
+    help: 'Client addresses that presented personal API keys of several different accounts within a window (API_KEY_CLIENT_ACCOUNTS_THRESHOLD), counted once per address per window. UNSAMPLED.',
   }));
 
 export const apiKeyUsedByRejectedClientCounter: client.Counter<string> =
   globalThis.__civitaiApiKeyUsedByRejectedClientCounter ??
   (globalThis.__civitaiApiKeyUsedByRejectedClientCounter = new client.Counter({
     name: 'civitai_api_key_used_by_rejected_client_total',
-    help: 'Personal API keys that authenticated from a client address the app refused on privileged routes 5 or more times in the same hourly window, counted once per address and key per window. UNSAMPLED.',
+    help: 'Personal API keys that authenticated from a client address with repeated privileged-route refusals within a window (API_KEY_REJECTED_CLIENT_THRESHOLD), counted once per address and key per window. UNSAMPLED.',
   }));

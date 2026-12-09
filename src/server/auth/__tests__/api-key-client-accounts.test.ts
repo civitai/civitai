@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import { serverSchema } from '~/env/server-schema';
+import { CLIENT_WINDOW_SECONDS } from '~/server/auth/client-address-window';
 import { recordApiKeyClientAccount } from '~/server/auth/api-key-client-accounts';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-signals.metrics';
@@ -11,8 +14,10 @@ import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-si
  * mock's MULTI (HSETNX / EXPIRE / HLEN) and HGETALL; the counter is the real prom-client counter.
  */
 
-// Literal, not read from the schema: a mutated default must turn this file red.
-const DEFAULT_THRESHOLD = 3;
+// Fixture thresholds, set explicitly: the deployed values are configured outside this repo, and the
+// code has no default to fall back on.
+const THRESHOLD = 4;
+const REJECTED_THRESHOLD = 7;
 const LOG_NAME = 'api-key-multi-account-client';
 
 const hashes = new Map<string, Map<string, string>>();
@@ -75,30 +80,38 @@ const A = { userId: 401, apiKeyId: 9401 };
 const B = { userId: 402, apiKeyId: 9402 };
 const C = { userId: 403, apiKeyId: 9403 };
 const D = { userId: 404, apiKeyId: 9404 };
+const E = { userId: 405, apiKeyId: 9405 };
+const F = { userId: 406, apiKeyId: 9406 };
+const ACCOUNTS = [A, B, C, D, E, F];
 
 let before: number;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  setEnv({
+    API_KEY_CLIENT_ACCOUNTS_THRESHOLD: THRESHOLD,
+    API_KEY_REJECTED_CLIENT_THRESHOLD: REJECTED_THRESHOLD,
+  });
   installHashStore();
   before = await counterValue();
 });
 
 describe('recordApiKeyClientAccount', () => {
   it('does not count or log below the threshold', async () => {
-    await recordApiKeyClientAccount(fromAddress(CLIENT), A);
-    await recordApiKeyClientAccount(fromAddress(CLIENT), B);
+    for (const account of ACCOUNTS.slice(0, THRESHOLD - 1))
+      await recordApiKeyClientAccount(fromAddress(CLIENT), account);
 
     // The store was written (positive control: the record ran), and the window carries a TTL.
     const [[key, accounts]] = [...hashes.entries()];
-    expect(accounts.size).toBe(DEFAULT_THRESHOLD - 1);
-    expect(ttls.get(key)).toBe(3600);
+    expect(accounts.size).toBe(THRESHOLD - 1);
+    expect(ttls.get(key)).toBe(CLIENT_WINDOW_SECONDS);
     expect((await counterValue()) - before).toBe(0);
     expect(signalLogs()).toHaveLength(0);
   });
 
   it('counts once and logs one line with the accounts and key ids when the threshold is reached', async () => {
-    for (const account of [A, B, C]) await recordApiKeyClientAccount(fromAddress(CLIENT), account);
+    const reached = ACCOUNTS.slice(0, THRESHOLD);
+    for (const account of reached) await recordApiKeyClientAccount(fromAddress(CLIENT), account);
 
     expect((await counterValue()) - before).toBe(1);
     const logs = signalLogs();
@@ -108,15 +121,15 @@ describe('recordApiKeyClientAccount', () => {
       name: LOG_NAME,
       payload: {
         clientIp: CLIENT,
-        threshold: DEFAULT_THRESHOLD,
-        windowSeconds: 3600,
-        accounts: [A, B, C],
+        threshold: THRESHOLD,
+        windowSeconds: CLIENT_WINDOW_SECONDS,
+        accounts: reached,
       },
     });
 
-    // A known account again, then a fourth account, in the same window: neither counts nor logs.
+    // A known account again, then one more account, in the same window: neither counts nor logs.
     await recordApiKeyClientAccount(fromAddress(CLIENT), A);
-    await recordApiKeyClientAccount(fromAddress(CLIENT), D);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), ACCOUNTS[THRESHOLD]);
     expect((await counterValue()) - before).toBe(1);
     expect(signalLogs()).toHaveLength(1);
   });
@@ -221,4 +234,38 @@ describe('recordPersonalApiKeyAuthentication', () => {
       expect(redisMock.redis.get).toHaveBeenCalledTimes(1);
     });
   });
+});
+
+describe('the threshold settings', () => {
+  it('turn a signal off when unset: nothing recorded, no Redis call', async () => {
+    setEnv({
+      API_KEY_CLIENT_ACCOUNTS_THRESHOLD: undefined,
+      API_KEY_REJECTED_CLIENT_THRESHOLD: undefined,
+    });
+    for (const account of ACCOUNTS) await recordApiKeyClientAccount(fromAddress(CLIENT), account);
+    recordPersonalApiKeyAuthentication(fromAddress(CLIENT), {
+      user: { id: A.userId },
+      apiKeyId: A.apiKeyId,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey' },
+    } as never);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+
+    expect(redisMock.redis.multi).not.toHaveBeenCalled();
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
+    expect(redisMock.redis.hGetAll).not.toHaveBeenCalled();
+    expect((await counterValue()) - before).toBe(0);
+  });
+
+  it.each(['API_KEY_CLIENT_ACCOUNTS_THRESHOLD', 'API_KEY_REJECTED_CLIENT_THRESHOLD'] as const)(
+    '%s has no default, reads empty as unset, and takes an integer of at least 2',
+    (name) => {
+      const field = serverSchema.shape[name];
+      expect(field.parse(undefined)).toBeUndefined();
+      expect(field.parse('')).toBeUndefined();
+      expect(field.parse('11')).toBe(11);
+      expect(() => field.parse('1')).toThrow();
+      expect(() => field.parse('2.5')).toThrow();
+    }
+  );
 });

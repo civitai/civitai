@@ -751,6 +751,8 @@ describe('defineModeratorEndpoint runs the API-key client signals for the key it
   };
 
   beforeEach(() => {
+    // A fixture threshold: the signal is off while unset.
+    setEnv({ API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
     redisMock.redis.get.mockReset().mockResolvedValue(null);
   });
 

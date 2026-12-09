@@ -13,7 +13,7 @@ import { getEdgeAttestedClientIp } from '~/server/utils/client-ip';
  * would fold every caller into one address). These are abuse signals, so an address the caller
  * could have written itself is not used. A request without one is skipped.
  *
- * Windows are fixed (the hour since the epoch), not sliding, so a busy shared address cannot carry
+ * Windows are fixed (counted from the epoch), not sliding, so a busy shared address cannot carry
  * one window's state into the next. Each key also carries a TTL of one window.
  */
 export const CLIENT_WINDOW_SECONDS = 60 * 60;

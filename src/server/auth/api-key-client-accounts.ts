@@ -1,3 +1,4 @@
+import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-signals.metrics';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -14,9 +15,9 @@ import {
  * A detection signal: one client address presenting personal API keys that belong to several
  * different accounts within a window. Signal only — nothing is refused, challenged or revoked.
  *
- * Per address and fixed window (client-address-window.ts), a hash on the cache cluster records
- * accountId -> the first API key id that account presented from there. The request that adds the
- * THRESHOLD-th distinct account (and only that one: HSETNX and HLEN run in one MULTI, so concurrent
+ * Off unless API_KEY_CLIENT_ACCOUNTS_THRESHOLD is set. Per address and fixed window
+ * (client-address-window.ts), a hash on the cache cluster records accountId -> the first API key id
+ * that account presented from there. The request that adds the threshold-th distinct account (and only that one: HSETNX and HLEN run in one MULTI, so concurrent
  * requests each see their own count) increments `civitai_api_key_multi_account_client_total` and
  * logs the accounts and key ids — never a key or its hash. So it counts and logs at most once per
  * address per window.
@@ -24,12 +25,12 @@ import {
  * Off the auth path's latency: the caller does not await it, every Redis call goes through the
  * cluster cache guard with its deadline, and it never throws.
  */
-export const API_KEY_CLIENT_ACCOUNTS_THRESHOLD = 3;
-
 export async function recordApiKeyClientAccount(
   req: unknown,
   { userId, apiKeyId }: { userId: number; apiKeyId: number }
 ): Promise<void> {
+  const threshold = env.API_KEY_CLIENT_ACCOUNTS_THRESHOLD;
+  if (threshold === undefined) return;
   try {
     const client = clientWindow(req);
     if (!client) return;
@@ -46,7 +47,7 @@ export async function recordApiKeyClientAccount(
     // HSETNX answers 1 (or true) only when this account is new to the window.
     const added = Number(reply?.[0]) === 1;
     const accounts = Number(reply?.[2]);
-    if (!added || accounts !== API_KEY_CLIENT_ACCOUNTS_THRESHOLD) return;
+    if (!added || accounts !== threshold) return;
 
     apiKeyMultiAccountClientCounter.inc();
     const seen = await boundedClusterCall(CLIENT_SIGNAL_GUARD_FN, () => redis.hGetAll(key));
@@ -56,7 +57,7 @@ export async function recordApiKeyClientAccount(
       // Under `payload`: the main dataset takes no new top-level fields (no-new-axiom-field.test.ts).
       payload: {
         clientIp: client.ip,
-        threshold: API_KEY_CLIENT_ACCOUNTS_THRESHOLD,
+        threshold,
         windowSeconds: CLIENT_WINDOW_SECONDS,
         accounts: Object.entries(seen ?? {})
           .map(([account, key]) => ({ userId: Number(account), apiKeyId: Number(key) }))

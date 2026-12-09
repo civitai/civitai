@@ -120,6 +120,8 @@ describe('the API-key client signals on the bearer path', () => {
     return chain;
   };
   const healthyStore = () => {
+    // Fixture thresholds: the signals are off while unset.
+    setEnv({ API_KEY_CLIENT_ACCOUNTS_THRESHOLD: 4, API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
     redisMock.redis.multi.mockReset().mockImplementation(multiReturning(async () => [1, 1, 1]));
     redisMock.redis.get.mockReset().mockResolvedValue(null);
   };

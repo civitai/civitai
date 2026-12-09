@@ -4,6 +4,7 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { CLIENT_WINDOW_SECONDS } from '~/server/auth/client-address-window';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
@@ -39,8 +40,9 @@ const { apiKeyUsedByRejectedClientCounter } = await import(
   '~/server/prom/api-key-client-signals.metrics'
 );
 
-// Literal, not imported: a mutated constant must turn this file red.
-const THRESHOLD = 5;
+// A fixture threshold, set explicitly: the deployed value is configured outside this repo, and the
+// code has no default to fall back on.
+const THRESHOLD = 7;
 const LOG_NAME = 'api-key-used-by-rejected-client';
 const JOB_TOKEN = 'j'.repeat(40);
 const WEBHOOK_TOKEN = 'w'.repeat(40);
@@ -135,7 +137,12 @@ let before: number;
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  setEnv({ JOB_TOKEN, WEBHOOK_TOKEN, SESSION_RESET_TOKEN: ADMIN_TOKEN });
+  setEnv({
+    JOB_TOKEN,
+    WEBHOOK_TOKEN,
+    SESSION_RESET_TOKEN: ADMIN_TOKEN,
+    API_KEY_REJECTED_CLIENT_THRESHOLD: THRESHOLD,
+  });
   store = installFakeCacheRedis();
   before = await counterValue();
 });
@@ -154,11 +161,10 @@ describe('the privileged-route guards record their refusals', () => {
   });
 
   it('counts refusals from different guards together', async () => {
-    await refuse('JobEndpoint');
-    await refuse('WebhookEndpoint');
-    await refuse('defineModeratorEndpoint');
+    const mixed = ['JobEndpoint', 'WebhookEndpoint', 'defineModeratorEndpoint'];
+    for (const guard of mixed) await refuse(guard);
     await settle();
-    expect(rejectionCount()).toBe(3);
+    expect(rejectionCount()).toBe(mixed.length);
   });
 
   it.each(Object.keys(guards))(
@@ -207,7 +213,7 @@ describe('checkApiKeyFromRejectedClient', () => {
           apiKeyId: KEY.apiKeyId,
           rejections: THRESHOLD,
           threshold: THRESHOLD,
-          windowSeconds: 3600,
+          windowSeconds: CLIENT_WINDOW_SECONDS,
         },
       },
     ]);
@@ -335,6 +341,22 @@ describe('which refusals count', () => {
     );
     recordPrivilegedRouteRejection({ headers: {}, socket: { remoteAddress: OTHER_CLIENT } }, 401);
     await settle();
+    expect(store.size).toBe(0);
+  });
+});
+
+describe('with API_KEY_REJECTED_CLIENT_THRESHOLD unset', () => {
+  it('records no refusal and checks no key: no Redis call', async () => {
+    setEnv({ API_KEY_REJECTED_CLIENT_THRESHOLD: undefined });
+    const refused = await refuse('JobEndpoint');
+    expect(refused.status).toBe(401);
+    recordPrivilegedRouteRejection(fromAddress(CLIENT), 403);
+    await checkApiKeyFromRejectedClient(fromAddress(CLIENT), KEY);
+    await settle();
+
+    expect(redisMock.redis.multi).not.toHaveBeenCalled();
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
+    expect(redisMock.redis.set).not.toHaveBeenCalled();
     expect(store.size).toBe(0);
   });
 });
