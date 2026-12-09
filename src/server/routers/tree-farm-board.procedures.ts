@@ -18,6 +18,7 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
 import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
 import { TREE_LINE_SLOTS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
@@ -111,6 +112,14 @@ export const treeFarmBoardProcedures = {
     .query(async ({ ctx, input }) => {
       await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  // Separate from getGoal, the hot path; the client bumps the current hour from each line push.
+  getTreesPerHour: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx);
+      return getTreesPerHour();
     }),
   getMyMilestones: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

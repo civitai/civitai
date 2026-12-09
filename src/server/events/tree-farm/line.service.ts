@@ -29,6 +29,7 @@ import { isTreeFarmPreview, openRungsIfReached, treesShippedSql } from './boards
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
+import { countShippedTree } from './trees-per-hour';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
   bandsNearest,
@@ -376,6 +377,7 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     `;
     return false;
   }
+  await countShippedTree();
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
   const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
