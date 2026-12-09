@@ -1,3 +1,4 @@
+// The reconnect refresh rule as a function of its inputs (no own-module mocks; .claude/rules/testing.md).
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRunWhenVisible,
