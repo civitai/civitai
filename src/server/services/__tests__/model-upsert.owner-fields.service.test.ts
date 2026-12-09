@@ -442,7 +442,7 @@ describe('the civitai.com title stamp at save', () => {
     expect((updateData().meta as ModelMeta).comTitleChecked).toEqual(stamp('Clean title'));
   });
 
-  it.each(['shipped', 'fallback', 'stale'])(
+  it.each(['shipped', 'fallback', 'stale'] as const)(
     'leaves a clean title unstamped when the list read is %s',
     async (source) => {
       listSource.value = source;

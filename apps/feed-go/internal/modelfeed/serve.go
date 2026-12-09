@@ -937,7 +937,6 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
 	if served != modelface.Own {
-		// Mirrors model.service: a .com face or a body-hidden name has no per-version description.
 		it.version = withField(it.version, "description", "")
 		if served.HidesBody() {
 			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
