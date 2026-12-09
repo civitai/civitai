@@ -131,10 +131,13 @@ describe('submitTrainingDataScan', () => {
     ]);
   });
 
-  it("extracts a Studio dataset's zip too, for the check against its entries", async () => {
-    dbMock.dbWrite.modelFile.update.mockResolvedValue({ id: 56 });
+  it("doesn't rate a Studio dataset's zip, whose rating the archive writes", async () => {
+    dbMock.dbWrite.modelFile.update.mockResolvedValue({
+      metadata: { datasetArchive: { status: 'archived' }, nsfwLevel: 4, fullyRated: true },
+    });
     await submitTrainingDataScan(TARGET);
     const { body } = h.submitWorkflow.mock.calls[0][0];
+    // Extracted all the same, for the check against its entries: the rating write refuses the row.
     expect(body.steps.map((s: { $type: string }) => s.$type)).toEqual([
       'modelClamScan',
       'archiveExtraction',
