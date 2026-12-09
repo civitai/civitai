@@ -144,7 +144,8 @@ export function orchestratorBlobType(blob: unknown): string | null {
   if (typeof type === 'string') return type;
   if (typeof format === 'string' && format.length > 0) return MODEL3D_BLOB_TYPE;
   // Likewise `duration`, declared by `VideoBlob` and `AudioBlob`. A typeless audio blob read as
-  // video fails publish's video sniff, so it is refused rather than posted.
+  // video is refused at publish unless its bytes are in an MP4 or WebM container; then it is
+  // stored as a video row and scanned like one.
   return typeof duration === 'number' ? 'video' : null;
 }
 
