@@ -1,7 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UpsertedCollectionItem } from '~/server/services/collection.service';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -19,6 +23,37 @@ const submitBuzzBatch = vi.fn<(transactions: BuzzTransaction[]) => Response>();
 const paidBuzzBatch = () => Response.json({ transactions: [1], conflicts: [] });
 
 afterEach(() => vi.unstubAllGlobals());
+
+// The paid-entry record and the unpaid-entry rollback run on the primary through Kysely.
+const pg = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => pg.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+beforeAll(async () => {
+  pg.db = new PGlite();
+  await pg.db.exec(`
+    CREATE TABLE "Challenge" (id int PRIMARY KEY, "prizePool" int NOT NULL DEFAULT 0);
+    CREATE TABLE "CollectionItem" (id int PRIMARY KEY, "collectionId" int, "imageId" int, "addedById" int);
+  `);
+  await pg.db.exec(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20280113120000_challenge_entry_fee/migration.sql'
+      ),
+      'utf8'
+    )
+  );
+}, 60_000);
+const contestRows = async () => ({
+  items: (await pg.db.query<{ id: number }>(`SELECT id FROM "CollectionItem" ORDER BY id`)).rows,
+  fees: (
+    await pg.db.query<{ challengeId: number }>(
+      `SELECT "challengeId" FROM "ChallengeEntryFee" ORDER BY "challengeId"`
+    )
+  ).rows,
+});
 
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: mockCreateNotification,
@@ -95,7 +130,7 @@ function submit(permissions = reviewPermissions()) {
   });
 }
 
-function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageId') {
+async function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageId') {
   const targets = [
     { id: COLLECTION_ID, mode: null, metadata: { maxItemsPerUser: 2 } },
     ...contestIds.map((id) => ({ id, mode: 'Contest', metadata: {} })),
@@ -117,6 +152,14 @@ function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageI
     outcome: 'inserted',
   }));
   mockDbWrite.$queryRaw.mockResolvedValue(writtenRows);
+  await pg.db.exec(`TRUNCATE "ChallengeEntryFee", "Challenge", "CollectionItem"`);
+  for (const { id } of targets) {
+    await pg.db.query(`INSERT INTO "Challenge" (id) VALUES ($1)`, [id + 100]);
+    await pg.db.query(
+      `INSERT INTO "CollectionItem" (id, "collectionId", "imageId", "addedById") VALUES ($1, $2, 42, $3)`,
+      [1000 + id, id, SUBMITTER_ID]
+    );
+  }
   mockDbWrite.challenge.findFirst.mockImplementation(
     async ({ where }: { where: { collectionId: number; source?: string } }) =>
       where.source === 'User'
@@ -224,8 +267,11 @@ describe('bulkSaveItems — submission notification', () => {
     expect(
       submitBuzzBatch.mock.calls.flatMap(([batch]) => batch.map((tx) => tx.externalTransactionId))
     ).toEqual(['challenge-entry-house-120-42', 'challenge-entry-house-130-42']);
-    expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
-      where: { id: { in: [1020] } },
+    // Contest 20's entry went unpaid and is removed; contest 30's paid entry and the normal
+    // collection's entry stay.
+    expect(await contestRows()).toEqual({
+      items: [{ id: 1010 }, { id: 1030 }],
+      fees: [{ challengeId: 130 }],
     });
   });
 
