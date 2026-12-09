@@ -97,6 +97,7 @@ func TestServerOwnedMetadataKeysMatchNode(t *testing.T) {
 		"packages/civitai-shared/src/feedback-capture.ts",
 		"packages/civitai-shared/src/account-deletion-grace.ts",
 		"packages/civitai-shared/src/song-csam-hold.ts",
+		"packages/civitai-shared/src/kept-hide-marker.ts",
 	}
 	consts := map[string]string{}
 	arrays := map[string]string{}

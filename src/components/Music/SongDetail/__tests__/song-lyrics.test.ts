@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentLyricIndex, isSyncedLyrics, toLyricRows } from '../song-lyrics';
+import { currentLyricIndex, hasSungLines, isSyncedLyrics, toLyricRows } from '../song-lyrics';
 
 const lines = [
   { t: 0, text: '[Verse 1]' },
@@ -73,5 +73,21 @@ describe('colon section labels', () => {
     expect(currentLyricIndex(labelled, 4500)).toBe(1);
     expect(currentLyricIndex(labelled, 5500)).toBe(1);
     expect(currentLyricIndex(labelled, 6000)).toBe(4);
+  });
+});
+
+describe('hasSungLines', () => {
+  it('is false when every line is a bracketed direction, as an instrumental is generated', () => {
+    expect(
+      hasSungLines([
+        { t: null, text: '[Instrumental Intro]' },
+        { t: null, text: '[Acoustic guitar, bass, and percussion enter]' },
+        { t: null, text: 'Chorus:' },
+      ])
+    ).toBe(false);
+  });
+
+  it('is true when any line is sung', () => {
+    expect(hasSungLines(lines)).toBe(true);
   });
 });

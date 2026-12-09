@@ -43,6 +43,7 @@ import {
 } from '~/server/services/image.service';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { scanMinorCounts } from '~/server/metrics/__tests__/scan-minor-counts';
 
 const IMAGE_ID = 88;
 
@@ -75,6 +76,21 @@ describe('applyIngestionSideEffects: models index', () => {
     await applyIngestionSideEffects({ image: image(null), outcome: scanned });
 
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ levelImageIds: [IMAGE_ID] });
+  });
+
+  // A rollout alert reads this counter.
+  it('counts a scan sent to minor review, and only that', async () => {
+    const before = await scanMinorCounts();
+    await applyIngestionSideEffects({
+      image: image(10),
+      outcome: { ...scanned, reviewKey: 'minor' },
+    });
+    await applyIngestionSideEffects({
+      image: image(10),
+      outcome: { ...scanned, reviewKey: 'tag' },
+    });
+    await applyIngestionSideEffects({ image: image(10), outcome: scanned });
+    expect(await scanMinorCounts()).toEqual({ ...before, reviews: before.reviews + 1 });
   });
 });
 
