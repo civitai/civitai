@@ -700,6 +700,21 @@ export async function updateModelNsfwLevels(modelIds: number[]) {
             AND i."acceptableMinor" = FALSE
             AND i."tosViolation" = FALSE
             AND i.ingestion = 'Scanned'
+            -- Fails closed: every .com face description image is scanned and within .com's level.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "ImageConnection" fc
+              JOIN "Image" fi ON fi.id = fc."imageId"
+              WHERE fc."entityType" = ${ImageConnectionType.ModelSfw}
+                AND fc."entityId" = m.id
+                AND NOT (
+                  fi.ingestion = 'Scanned'
+                  AND fi."nsfwLevel" != 0
+                  AND (fi."nsfwLevel" & ${sfwBrowsingLevelsFlag}) = fi."nsfwLevel"
+                  AND fi."needsReview" IS NULL
+                  AND fi."tosViolation" = FALSE
+                )
+            )
         ), 0)
         ELSE next."nsfwLevel"
       END

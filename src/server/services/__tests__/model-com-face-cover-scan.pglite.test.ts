@@ -144,3 +144,26 @@ describe('a model description image', () => {
     expect(await modelLevel(9)).toBe(2);
   });
 });
+
+describe('a mature model whose .com face description holds an image', () => {
+  async function comLevelsWithFaceImage(image: { level: number; ingestion?: string }) {
+    await db.query(`INSERT INTO "Image" VALUES ($1, 1, $2, NULL, false, false, 'Scanned')`, [
+      COVER_ID,
+      PG,
+    ]);
+    await descriptionImage(60, MODEL_ID, 'ModelSfw', image);
+    return (await modelLevel(MODEL_ID)) & SFW_LEVELS;
+  }
+
+  it('stays off .com while the image is not scanned', async () => {
+    expect(await comLevelsWithFaceImage({ level: PG, ingestion: 'Pending' })).toBe(0);
+  });
+
+  it('stays off .com when the image is rated above .com', async () => {
+    expect(await comLevelsWithFaceImage({ level: X })).toBe(0);
+  });
+
+  it('is listed on .com when the image is scanned PG', async () => {
+    expect(await comLevelsWithFaceImage({ level: PG })).toBe(PG);
+  });
+});
