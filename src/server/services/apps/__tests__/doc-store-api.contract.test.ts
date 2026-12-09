@@ -5800,6 +5800,29 @@ describe('viewer-keyed documents', () => {
         'invalid_key'
       );
       await vkOk(vkPutMine(t1, 'clips', 'k'.repeat(101), { v: 1 }));
+      for (const bad of ['...', 'a b', 'a!b', 'é']) {
+        await vkRefused(
+          vkPutMine(t1, 'clips', bad, { v: 1 }),
+          400,
+          'invalid_request',
+          'invalid_key'
+        );
+      }
+      await vkRefused(vkGetMine(t1, 'clips'), 400, 'invalid_request', 'key_required');
+      await vkRefused(vkDeleteMine(t1, 'clips'), 400, 'invalid_request', 'key_required');
+    });
+
+    it('GET and DELETE @me/:key read and delete the viewer’s own document only', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'k:1', { v: 'a' }))).body as VkDoc;
+      expect(((await vkOk(vkGetMine(t1, 'clips', 'k:1'))).body as VkDoc).key).toBe(a.key);
+      // Viewer 2's @me/k:1 is viewer 2's own (absent) document, never viewer 1's.
+      await vkRefused(vkGetMine(t2, 'clips', 'k:1'), 404, 'not_found');
+      expect((await vkOk(vkDeleteMine(t2, 'clips', 'k:1'))).body).toMatchObject({ deleted: false });
+      expect((await vkOk(vkDeleteMine(t1, 'clips', 'k:1'))).body).toMatchObject({ deleted: true });
+      await vkRefused(vkGetMine(t1, 'clips', 'k:1'), 404, 'not_found');
+      expect(await vkRows(A, 'clips')).toEqual([]);
     });
   });
 

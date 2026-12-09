@@ -92,6 +92,22 @@ describe('resolveAppDataInit', () => {
       { ...ALL_HOLD, manifest: READ_HOOKED_MANIFEST },
       deps(),
     ],
+    [
+      '🔴 the approved manifest declares a keyedBy "author" collection (the service has no author keys)',
+      {
+        ...ALL_HOLD,
+        manifest: {
+          ...UNHOOKED_MANIFEST,
+          storage: {
+            collections: {
+              ...UNHOOKED_MANIFEST.storage.collections,
+              clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+            },
+          },
+        },
+      },
+      deps(),
+    ],
   ];
   it.each(flippedAlone)('%s: the key is ABSENT', async (_name, input, d) => {
     const out = await resolveAppDataInit(input, d);

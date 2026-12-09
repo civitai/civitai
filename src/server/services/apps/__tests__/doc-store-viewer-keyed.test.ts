@@ -101,6 +101,11 @@ describe('deriveViewerKey — author', () => {
       { ...author, appId: 'apb_golden2' },
       'nwa77caitubt64a5w6d5pe7juq:clip:abc:1',
     ],
+    [
+      'another token-kind namespace: another namespace',
+      { ...author, ns: 'dev:824017' },
+      'gj5yllk735gkmksqlwityyd5iy:clip:abc:1',
+    ],
   ])('%s', (_label, tuple, expected) => {
     expect(deriveViewerKey(SECRET, tuple)).toBe(expected);
   });

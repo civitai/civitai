@@ -328,7 +328,15 @@ export function assertShareWritable(
 export function refuseViewerKeyed(coll: DocCollection, what: string): void {
   if (coll.config.keyedBy === undefined) return;
   throw invalid(
-    `${what} is not available on viewer-keyed collection ${coll.name}: write the viewer's own document at /${coll.name}/@me`,
+    `${what} is not available on viewer-keyed collection ${
+      coll.name
+    }: write the viewer's own document at /${coll.name}/@me${
+      coll.config.keyedBy === 'viewer'
+        ? ''
+        : coll.config.keyedBy === 'author'
+        ? '/:key'
+        : '/:parent'
+    }`,
     { reason: 'viewer_keyed', collection: coll.name }
   );
 }

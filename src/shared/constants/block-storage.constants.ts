@@ -493,6 +493,20 @@ export function manifestDeclaresReadHook(manifest: unknown, collection?: string)
 }
 
 /**
+ * Whether a RAW manifest declares a `keyedBy: "author"` collection (read as
+ * {@link manifestDeclaresReadHook} reads hooks). The app-data service does not serve author keys
+ * yet, so such an app is never routed to it.
+ */
+export function manifestDeclaresAuthorKeyed(manifest: unknown): boolean {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
+  const collections = manifest.storage.collections;
+  if (!isPlainObject(collections)) return false;
+  return Object.values(collections).some(
+    (decl) => isPlainObject(decl) && decl.keyedBy === 'author'
+  );
+}
+
+/**
  * `storage.imports` of a RAW manifest, by key (as {@link manifestDeclaresReadHook} reads it, and
  * for the same reason: never from the all-or-nothing parser): each entry's source blockId and the
  * collections it names, `null` when the entry's collection list is not a list of strings (read as

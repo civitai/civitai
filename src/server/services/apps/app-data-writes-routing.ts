@@ -20,6 +20,8 @@
  *    stays on the site's path for every read. The service would refuse or redirect each read of a
  *    read-hooked collection anyway (the adapter ends its streams `read_hooked`); this keeps the SDK
  *    from being pointed there at all;
+ *  - the app's approved manifest declares no `keyedBy: "author"` collection: the service does not
+ *    serve author keys yet (it refuses them `not_viewer_keyed`), so such an app stays on the site;
  *  - the `app-data-writes-via-service` flag is on for the app (entity = the app block id);
  *  - no collection the app IMPORTS (`storage.imports`) is read-hooked in its source: the approved
  *    manifest of each imported source app, by blockId, declares no `readHook` on an imported
@@ -36,6 +38,7 @@
 import { env } from '~/env/server';
 import { isPlainHttpsUrl } from '~/env/plain-https-url';
 import {
+  manifestDeclaresAuthorKeyed,
   manifestDeclaresImportedCollections,
   manifestDeclaresReadHook,
 } from '~/shared/constants/block-storage.constants';
@@ -110,6 +113,7 @@ export async function resolveAppDataInit(
   if (url === undefined || !isPlainHttpsUrl(url)) return {};
   if (!APP_DATA_SLUG.test(input.blockId)) return {};
   if (manifestDeclaresReadHook(input.manifest)) return {};
+  if (manifestDeclaresAuthorKeyed(input.manifest)) return {};
   if (!(await deps.enabled(input.appBlockId, input.blockId))) return {};
   try {
     if (await importsReadHooked(input.manifest, deps.sourceManifests)) return {};
