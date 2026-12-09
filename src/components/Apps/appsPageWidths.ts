@@ -334,9 +334,12 @@ export const APPS_TWO_COLUMN_DETAIL_MEASURE: AppsMeasureBand = {
  * 🔴 NOT A ROUTE MEASURE, so it is deliberately absent from {@link APPS_PAGE_MEASURES}
  * and its two-class rule. `/apps/build` stays in {@link APPS_FULL_MEASURE_PAGES}: its
  * workbench and assistant states need the full container. This is the per-STATE measure
- * that route's note says the registry cannot express, and it is applied at the one call
- * site that renders the pitch on its own (the page's `request` mode), together with
- * `align="center"`.
+ * that route's note says the registry cannot express. The layout applies it, with
+ * `align="center"`, in the page's `request` mode ONLY. State A of the `build` mode
+ * (`AppsBuildBody`) renders the same pitch on its own too, but stays left-aligned at the
+ * column's edge: that mode requires store access (`canAccessAppsBuild` ANDs
+ * `hasAppsStoreAccess`), so its viewer always qualifies for the Marketplace and Build rail
+ * rows and the pitch lines up with a rail rather than hugging an empty left edge.
  *
  * Why not {@link APPS_READABLE_MEASURE}: its floor is 1068, wider than the pitch's own
  * 960 cap, so the measured box would be centred while the pitch inside it sat at the box's
@@ -442,7 +445,7 @@ export type AppsMeasuredRoute = keyof typeof APPS_PAGE_MEASURES;
  * layout's own props, not a second width mechanism. The route entry here still describes
  * the `build` and `assistant` modes, which take no measure. State A inside the `build`
  * mode is still uncapped by the layout (the pitch's own `maw` keeps its lines readable, but
- * it sits at the column's left edge).
+ * it sits at the column's left edge, beside the rail; see {@link APPS_PITCH_MEASURE}).
  *
  * 🔴 `/apps/review` JOINED THIS LIST when its 1368 cap was deleted — see the note on
  * {@link APPS_PAGE_CONTAINER_WIDTH}. Taking the full container is only correct for it
