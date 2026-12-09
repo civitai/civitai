@@ -346,8 +346,10 @@ environment, and they must never switch the reader on. Without a reader the miss
   by `CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS` (default 10000); it shares the read cap's value but has
   its own slots. A populate reads it instead of the reader above only while the Flipt flag
   `image-metrics-dedicated-clickhouse` is on: the Node app's key, so one switch moves both runtimes.
-  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3),
-  feed-go evaluates no other Flipt flag (§8): this one is read by `internal/flipt` (stdlib, the
+  Besides the per-viewer `personal-hot-lead` read on model.getAll (§15.2.3) and
+  `model-description-media-raw` (on: `/api/v1/models` and `[id]` serve each model description as
+  stored; off, unread or stale: the reader filter in `internal/v1models/descmedia.go` applies, failing
+  closed), feed-go evaluates no other Flipt flag (§8): this one is read by `internal/flipt` (stdlib, the
   server's `POST /evaluate/v1/boolean` with `FLIPT_URL`, `FLIPT_FETCHER_SECRET`, `FLIPT_ENVIRONMENT`,
   entity `global`, no context: the arguments Node's global gate passes; the flag's plain on/off only, the server's evaluator is not the engine Node runs) every 5 s in the background, so a
   flip takes effect within 5 s with no restart and no request waits on Flipt. Never read yet, an
