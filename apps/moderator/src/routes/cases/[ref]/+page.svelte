@@ -141,7 +141,7 @@
         <TableBody>
           {#each c.notices as n (n.id)}
             <TableRow>
-              <TableCell>{n.noticeId}{'subject' in n ? `: ${n.subject}` : ''}</TableCell>
+              <TableCell>{n.noticeId ?? "—"}{'subject' in n ? `: ${n.subject}` : ''}</TableCell>
               <TableCell>{n.role}{'to' in n && n.to ? ` (${n.to})` : ''}</TableCell>
               <TableCell>{n.status}</TableCell>
               <TableCell>{when(n.sentAt)}</TableCell>

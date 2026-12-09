@@ -6,6 +6,7 @@ import { moderatorById } from '../mod-actions/moderator';
 import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
+import { targetEntityType } from './cases-tables';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
@@ -132,17 +133,22 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     }
     return out;
   };
+  // An imported case's state, process key and notice ids are whatever its file said, not a definition's
+  // ids, so they can carry names.
+  const freeText = c.source === 'import' && !pii;
   const timeline = capped(events);
   const noticeRows = capped(notices);
 
   const detail = {
     ref: c.public_ref,
-    process: c.process_key,
+    process: freeText ? 'import' : c.process_key,
     title: definition?.title ?? null,
-    state: {
-      id: c.state,
-      label: definition?.states.find((s) => s.id === c.state)?.label ?? c.state,
-    },
+    state: freeText
+      ? { id: null, label: 'Imported' }
+      : {
+          id: c.state,
+          label: definition?.states.find((s) => s.id === c.state)?.label ?? c.state,
+        },
     source: c.source,
     imported: c.import_batch_id !== null,
     receivedAt: iso(c.received_at),
@@ -171,20 +177,23 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
           }
     ),
     details: pii ? details : shownDetails(),
-    targets: targets.map((t) => ({
-      id: Number(t.id),
-      url: pii ? t.url : null,
-      entityType: t.entity_type,
-      entityId: t.entity_id,
-      state: t.state,
-      actedAt: iso(t.acted_at),
-      keptUntil: iso(t.kept_until),
-      // A strike names the uploader as surely as their id does.
-      ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
-    })),
+    targets: targets.map((t) => {
+      const entityType = pii ? t.entity_type : targetEntityType(t.entity_type);
+      return {
+        id: Number(t.id),
+        url: pii ? t.url : null,
+        entityType,
+        entityId: entityType === null ? null : t.entity_id,
+        state: t.state,
+        actedAt: iso(t.acted_at),
+        keptUntil: iso(t.kept_until),
+        // Keeps case-internal enforcement detail out of the view without `pii`.
+        ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
+      };
+    }),
     notices: noticeRows.rows.map((n) => ({
       id: Number(n.id),
-      noticeId: n.notice_id,
+      noticeId: freeText ? null : n.notice_id,
       role: n.recipient_role,
       status: n.status,
       sentAt: iso(n.sent_at),

@@ -149,6 +149,28 @@ describe('importBatch', () => {
     );
     expect(await notices()).toHaveLength(3);
   });
+
+  const withTarget = (target: Record<string, unknown>) => {
+    const i = input();
+    i.cases[0].targets[0] = { ...i.cases[0].targets[0], ...target };
+    return i;
+  };
+
+  it('stores a known entity type in its canonical case', async () => {
+    await importBatch(withTarget({ entityType: 'image', entityId: 8 }), { actorId: 1, db });
+    const rows = await db.selectFrom('case_target').select(['entity_type', 'entity_id']).execute();
+    expect(rows).toContainEqual({ entity_type: 'Image', entity_id: 8 });
+  });
+
+  it('refuses an unknown entity type, or a type without an id, and writes nothing', async () => {
+    for (const target of [
+      { entityType: 'portfolio', entityId: 8 },
+      { entityType: 'Image' },
+      { entityId: 8 },
+    ])
+      await expect(importBatch(withTarget(target), { actorId: 1, db })).rejects.toThrow();
+    expect(await notices()).toHaveLength(0);
+  });
 });
 
 describe('sendNotice', () => {

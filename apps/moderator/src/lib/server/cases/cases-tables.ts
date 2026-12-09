@@ -20,11 +20,18 @@ export const CASE_SOURCES = ['form', 'email', 'report', 'import'] as const;
 export const CASE_TARGET_STATES = ['Pending', 'Removed', 'Held', 'Kept', 'Restored'] as const;
 export const CASE_NOTICE_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
 export const CASE_PARTY_ROLES = ['claimant', 'uploader', 'agent-for-uploader'] as const;
+/** What a target's `entity_type` may name: the Civitai item its URL points at. */
+export const TARGET_ENTITY_TYPES = ['Model', 'Image', 'Post', 'Article'] as const;
 
 export type CaseSource = (typeof CASE_SOURCES)[number];
 export type CaseTargetState = (typeof CASE_TARGET_STATES)[number];
 export type CaseNoticeStatus = (typeof CASE_NOTICE_STATUSES)[number];
 export type CasePartyRole = (typeof CASE_PARTY_ROLES)[number];
+export type TargetEntityType = (typeof TARGET_ENTITY_TYPES)[number];
+
+/** The known entity type `raw` names, ignoring case (older imports stored `image`), or null. */
+export const targetEntityType = (raw: string | null | undefined): TargetEntityType | null =>
+  TARGET_ENTITY_TYPES.find((t) => t.toLowerCase() === raw?.toLowerCase()) ?? null;
 
 type Json = ColumnType<unknown, string, string>;
 type JsonWithDefault = ColumnType<unknown, string | undefined, string>;
