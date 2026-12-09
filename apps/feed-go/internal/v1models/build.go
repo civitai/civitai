@@ -591,7 +591,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		}
 		face := modelface.Model{
 			Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]), TitleHeld: modelface.TitleHeld(r.Meta),
+			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]), TitleHeld: modelface.TitleHeld(r.Meta, r.Name),
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
 		served := modelface.Served(face, !showSfwFace, showSfwFace)

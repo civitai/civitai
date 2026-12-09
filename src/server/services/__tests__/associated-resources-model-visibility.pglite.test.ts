@@ -55,7 +55,12 @@ const MODELS = {
     meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } },
   },
   // Mature, nothing holds its title back.
-  matureClean: { id: 41, nsfw: true, nsfwLevel: NsfwLevel.PG | NsfwLevel.R },
+  matureClean: {
+    id: 41,
+    nsfw: true,
+    nsfwLevel: NsfwLevel.PG | NsfwLevel.R,
+    meta: { comTitleChecked: { name: 'matureClean' } },
+  },
 } satisfies Record<string, Seed>;
 
 const PG = publicBrowsingLevelsFlag;

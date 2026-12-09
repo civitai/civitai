@@ -974,7 +974,7 @@ func servedNames(ctx context.Context, q Querier, resources []resource, req Reque
 			}
 		}
 		switch modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
-			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed, TitleHeld: modelface.TitleHeldJSON(metaText)}, req.Red, showSfwFace) {
+			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed, TitleHeld: modelface.TitleHeldJSON(metaText, name)}, req.Red, showSfwFace) {
 		case modelface.Neutral, modelface.Title:
 			return nil, fallback.New(ReasonModelNeutral)
 		case modelface.Com:

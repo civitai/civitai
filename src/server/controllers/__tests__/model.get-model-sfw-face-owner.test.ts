@@ -231,7 +231,12 @@ const matureNoCover = {
   meta: { systemNsfwLock: { source: 'com-face-intent', at: '2026-01-01T00:00:00Z' } } as unknown,
 };
 // Mature with nothing holding its title back.
-const matureClean = { ...base, nsfw: true, nsfwLevel: 28 };
+const matureClean = {
+  ...base,
+  nsfw: true,
+  nsfwLevel: 28,
+  meta: { comTitleChecked: { name: RED_TITLE } },
+};
 // Mature and listed on .com: a .com cover, and the safe bit it puts in the level.
 const matureListed = { ...matureNoCover, nsfwLevel: 29, sfwCoverImageId: 5 };
 const matureRemoved = {

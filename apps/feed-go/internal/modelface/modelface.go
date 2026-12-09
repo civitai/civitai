@@ -39,7 +39,7 @@ type Model struct {
 	SfwCoverImageID *int
 	// ComFaceRemoved is `!!meta.comFaceRemoved`.
 	ComFaceRemoved bool
-	// TitleHeld is isComTitleHeld(meta): a mature model's title stays neutral on .com.
+	// TitleHeld is isComTitleHeld(meta, name): a mature model's title stays neutral on .com.
 	TitleHeld bool
 }
 
@@ -78,10 +78,13 @@ func Served(m Model, red, showSfwFace bool) Face {
 // intentLockSource is `meta.systemNsfwLock.source` of the listing intent check's lock.
 const intentLockSource = "com-face-intent"
 
-// TitleHeld is isComTitleHeld: the intent lock's marker, the profanity filter's marker for the
+// TitleHeld is isComTitleHeld: no clean-check record for this exact title (comTitleChecked), the intent lock's marker, the profanity filter's marker for the
 // title or any recorded profanityMatches (a conservative read of legacy rows with no per-field
 // marker), or a removed .com face.
-func TitleHeld(meta map[string]any) bool {
+func TitleHeld(meta map[string]any, name string) bool {
+	if checked, ok := meta["comTitleChecked"].(map[string]any); !ok || checked["name"] != name {
+		return true
+	}
 	if marker, ok := meta["systemNsfwLock"].(map[string]any); ok {
 		if marker["source"] == intentLockSource {
 			return true
@@ -103,13 +106,13 @@ func TitleHeld(meta map[string]any) bool {
 	return Truthy(meta["comFaceRemoved"])
 }
 
-// TitleHeldJSON is TitleHeld for a raw meta column; an unreadable or null one holds nothing.
-func TitleHeldJSON(raw []byte) bool {
+// TitleHeldJSON is TitleHeld for a raw meta column; an unreadable or null one holds the title.
+func TitleHeldJSON(raw []byte, name string) bool {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
-		return false
+		return true
 	}
-	return TitleHeld(m)
+	return TitleHeld(m, name)
 }
 
 // Truthy is JavaScript truthiness of a decoded JSON value.

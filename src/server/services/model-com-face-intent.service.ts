@@ -6,10 +6,10 @@ import type { ComFaceIntentRecord, ModelMeta } from '~/server/schema/model.schem
 import { getActiveTextScanPrompts, textScanTextHash } from '~/server/services/text-scan/prompt';
 import type { TextScanField } from '~/server/services/text-scan/types';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { COM_FACE_INTENT_LOCK_SOURCE } from '~/shared/utils/model-sfw-face';
 import { removeTags } from '~/utils/string-helpers';
 
-/** `meta.systemNsfwLock.source` on a lock the listing intent check added at .com-face time. */
-export const COM_FACE_INTENT_LOCK_SOURCE = 'com-face-intent';
+export { COM_FACE_INTENT_LOCK_SOURCE };
 
 export type ComFaceIntentListing = {
   name: string;

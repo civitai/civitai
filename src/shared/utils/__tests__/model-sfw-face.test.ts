@@ -262,16 +262,29 @@ describe('comFaceRemovedMessage', () => {
   });
 });
 
+// Policy: docs/features/model-com-face.md (civitai/civitai#12086): a mature model's own title shows
+// on .com only with a clean-check record for that title and no hold.
 describe('a mature model on .com', () => {
   const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null };
   const viewer = { kind: 'viewer', showSfwFace: true } as const;
-  const text = (meta: unknown, extra: object = {}) => {
-    const row = { ...mature, ...extra, meta };
+  const checked = { comTitleChecked: { name: 'Real title' } };
+  // The listing's title was checked clean as 'Real title', plus whatever `meta` adds.
+  const text = (meta: object | null, extra: object = {}) => {
+    const row = { ...mature, ...extra, name: 'Real title', meta: { ...checked, ...meta } };
     return servedModelText(
       { name: 'Real title', description: '<p>Body</p>' },
       servedModelFace(row, 'com', viewer)
     );
   };
+
+  it.each([
+    ['never checked', null],
+    ['an empty meta', {}],
+    ['retitled since the check', { comTitleChecked: { name: 'An older title' } }],
+  ])('keeps the neutral name for a model %s, with nothing recorded against it', (_why, meta) => {
+    const face = servedModelFace({ ...mature, name: 'Real title', meta }, 'com', viewer);
+    expect(face).toBe('neutral');
+  });
 
   it('shows its real title, never its description, when nothing holds it', () => {
     expect(text(null)).toEqual({ name: 'Real title', description: null });
@@ -321,9 +334,11 @@ describe('a mature model on .com', () => {
     expect(servedModelFace({ ...mature, meta: null }, 'red', viewer)).toBe('neutral');
   });
 
-  it('reads an absent or malformed meta as holding nothing', () => {
-    expect(isComTitleHeld(undefined)).toBe(false);
-    expect(isComTitleHeld('x')).toBe(false);
-    expect(isComTitleHeld({ systemNsfwLock: null })).toBe(false);
+  it('holds the title of an absent or malformed meta, and only a clean record frees it', () => {
+    expect(isComTitleHeld(undefined, 'T')).toBe(true);
+    expect(isComTitleHeld('x', 'T')).toBe(true);
+    expect(isComTitleHeld({ comTitleChecked: { name: 'T' }, systemNsfwLock: null }, 'T')).toBe(
+      false
+    );
   });
 });

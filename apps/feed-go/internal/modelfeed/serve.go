@@ -854,7 +854,7 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
 	served := modelface.Served(modelface.Model{
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-		ComFaceRemoved: metaComFaceRemoved(r.Meta), TitleHeld: modelface.TitleHeldJSON(r.Meta),
+		ComFaceRemoved: metaComFaceRemoved(r.Meta), TitleHeld: modelface.TitleHeldJSON(r.Meta, r.Name),
 	}, face.red, showSfwFace)
 	var listed []int
 	switch served {

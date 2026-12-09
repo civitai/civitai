@@ -27,9 +27,15 @@ The face follows the viewer's browsing level, not only the site:
   a signed-in viewer's page carries only their own face.
 - Under a neutral name the versions carry no stored text either: they are numbered in display
   order, and files and linked components are named by type.
-- On civitai.com a mature model never shows its .red text outside the editor read below: it shows
-  its .com face only while that face lists it there, and otherwise a neutral name
-  (`servedModelFace`).
+- On civitai.com a mature model never shows its .red description outside the editor read below. It
+  shows its .com face only while that face lists it there. Otherwise it shows its own stored title
+  with no description, and the rest served as under the neutral name (`servedModelFace` returns
+  `title`), but only when `meta.comTitleChecked.name` records a clean check of exactly that title:
+  a model never checked, or retitled since, gets the neutral name. The neutral name also stays when
+  `isComTitleHeld` reads a hold in `meta`: the listing check's lock, a text-filter record for the
+  title (any recorded `profanityMatches` counts, a conservative read of legacy rows with no
+  per-field marker), or a removed .com face. Every hold fails closed. feed-go mirrors the rule
+  (`modelface.TitleHeld`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 
