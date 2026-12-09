@@ -783,3 +783,64 @@ describe('ratingDisputeTriageLoad withheld images', () => {
     });
   });
 });
+
+describe('ratingDisputeTriageLoad article rating inputs', () => {
+  beforeEach(async () => {
+    await db.exec(`
+      ALTER TABLE "Image" ADD COLUMN "blockedFor" TEXT, ADD COLUMN "pHash" BIGINT,
+        ADD COLUMN "userId" INTEGER, ADD COLUMN "metadata" JSONB;
+      CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "userId" INTEGER, "csamReview" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE "BlockedImage" (hash BIGINT, reason TEXT);
+      CREATE TABLE "ScanLabelItem" (id INTEGER PRIMARY KEY, "imageId" INTEGER, "voidReason" TEXT);
+      CREATE TABLE "ScanLabelFlag" ("itemId" INTEGER, snapshot JSONB);
+      CREATE TABLE "ScanLabelVote" ("itemId" INTEGER, reason TEXT);
+      CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB, images JSONB, "reportSentAt" TIMESTAMP);
+    `);
+    await applyCsamReportListing((sql) => db.exec(sql));
+  });
+
+  async function disputedArticle() {
+    const articleId = await seedEntity(db, 'Article', { userId: alice, userNsfwLevel: 1 });
+    const fileOf = async (url: string) => {
+      const id = await seedImage({ url, nsfwLevel: 4 });
+      await connect(id, 'Article', articleId);
+      return id;
+    };
+    const held = await fileOf('held-key');
+    const minor = await fileOf('minor-key');
+    const plain = await fileOf('plain-key');
+    await db.query(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = $1`, [held]);
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [minor]);
+    const reviewId = await fileReview({ entityType: 'Article', entityId: articleId });
+    return { reviewId, held, minor, plain };
+  }
+  const viewRows = () =>
+    rows<{ userId: number; entityId: number; details: { imageIds: number[] } }>(
+      db,
+      `SELECT "userId", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:view'`
+    );
+
+  it('withholds a CSAM-marked input from every moderator, the grant holder included', async () => {
+    const { reviewId, held, minor, plain } = await disputedArticle();
+
+    for (const user of [WITH_GRANT, WITHOUT_GRANT]) {
+      const item = (await load('?tab=articles', user)).items.find((i) => i.id === reviewId)!;
+      const setters = item.ratingInputs!.setters;
+      expect(setters.map((s) => s.id)).toEqual([held, minor, plain]);
+      expect(setters[0]).toMatchObject({ url: '', withheld: true });
+      expect(JSON.stringify(item.ratingInputs)).not.toContain('held-key');
+      expect(setters[1]).toMatchObject({ url: 'minor-key', minor: true });
+    }
+  });
+
+  it('logs one view of the minor-flagged inputs per review a load sends, against the viewer', async () => {
+    const { reviewId, minor } = await disputedArticle();
+    await fileReview({ entityType: 'Post' });
+
+    await load('?tab=articles', WITHOUT_GRANT);
+
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityId: reviewId, details: { imageIds: [minor] } },
+    ]);
+  });
+});

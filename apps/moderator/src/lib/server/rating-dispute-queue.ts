@@ -7,7 +7,10 @@ import { NsfwLevel } from '@civitai/shared';
 import { textScanRaisedMinLevel } from '@civitai/shared/rated-entity-sql';
 import { RATING_REVIEW_ENTITY_TYPES } from '@civitai/shared/rating-review';
 import { dbRead } from './db';
-import { withheldCoverImages } from './retracted-media';
+import { listWithheldIds, withheldCoverImages } from './retracted-media';
+import { getArticleRatingInputs, type ArticleRatingInputs } from './article-rating-inputs';
+import { recordModActivity } from './mod-activity';
+import { MINOR_FLAGGED_VIEW_ACTIVITY } from '$lib/mod-activity';
 import { escapeLike } from './like';
 import { int4Id, parseQueryKeys } from './query';
 import { resolveRatingReviewAction } from './rating-review-actions';
@@ -56,6 +59,8 @@ export type RatingDisputeRow = RatingReviewRow & {
   ownerDisputeCount: number;
   preview: RatingReviewImages;
   scannedText: ScannedText | null;
+  /** An Article's rating inputs; null on every other type, or when the read failed. */
+  ratingInputs: ArticleRatingInputs | null;
 };
 
 export type DisputeFacets = {
@@ -195,12 +200,16 @@ async function decorate(
   rows: RatingReviewRow[],
   user: App.Locals['user'] | undefined
 ): Promise<RatingDisputeRow[]> {
-  const [owners, previews, texts] = await Promise.all([
+  const [owners, previews, texts, inputs] = await Promise.all([
     ownerDisputeOrdinals(rows.map((r) => r.id)),
     getRatingReviewImagesBatch(rows),
     getRatingReviewScannedTextBatch(rows).catch((err) => {
       console.error('Rating dispute scanned text failed', err);
       return new Map<string, never>();
+    }),
+    articleRatingInputs(rows, user).catch((err) => {
+      console.error('Rating dispute article inputs failed', err);
+      return new Map<number, ArticleRatingInputs>();
     }),
   ]);
   const found = rows.map(
@@ -246,8 +255,51 @@ async function decorate(
       ownerDisputeCount: owners.get(r.id) ?? 0,
       preview,
       scannedText: texts.get(ratingReviewImagesKey(r.entityType, r.entityId)) ?? null,
+      ratingInputs: (r.entityType === 'Article' && inputs.get(r.entityId)) || null,
     };
   });
+}
+
+/**
+ * The Article rows' rating inputs. An image withheld from moderators without the CSAM grant is sent
+ * with no key to everyone, grant or not; a minor-flagged one is sent, and its view logged per review.
+ */
+async function articleRatingInputs(
+  rows: RatingReviewRow[],
+  user: App.Locals['user'] | undefined
+): Promise<Map<number, ArticleRatingInputs>> {
+  const articles = rows.filter((r) => r.entityType === 'Article');
+  const found = await getArticleRatingInputs(
+    dbRead,
+    articles.map((r) => r.entityId)
+  );
+  const withheld = await listWithheldIds(
+    [...found.values()].flatMap((a) => a.setters.map((s) => s.id)),
+    { csamReview: false },
+    'rating-dispute-inputs'
+  );
+  for (const a of found.values())
+    a.setters = a.setters.map((s) =>
+      withheld.has(s.id) ? { ...s, url: '', type: 'image', withheld: true as const } : s
+    );
+  if (user)
+    await Promise.all(
+      articles.map((r) => {
+        const imageIds = (found.get(r.entityId)?.setters ?? [])
+          .filter((s) => s.minor && !s.withheld)
+          .map((s) => s.id);
+        return imageIds.length
+          ? recordModActivity({
+              userId: user.id,
+              entityType: 'ratingReview',
+              entityId: r.id,
+              activity: MINOR_FLAGGED_VIEW_ACTIVITY,
+              details: { imageIds },
+            })
+          : undefined;
+      })
+    );
+  return found;
 }
 
 /** The whole page ships at once because selection is client state, so each row carries its own preview and owner-dispute number. */
