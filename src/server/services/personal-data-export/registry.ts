@@ -255,6 +255,8 @@ export const EXCLUDED: Record<string, string> = {
     'status history of withdrawal requests, keyed by the staff member who changed it; the requests themselves are exported',
   ModelPermissionSnapshot: 'internal audit snapshot',
   ModActivity: 'staff audit log; the user id there is the moderator',
+  AppReleaseNote:
+    "an app version's release notes, keyed by its publish request; the only user id is the moderator who last edited them",
   FeaturePageCommentMirror:
     'push bookkeeping for Feature Pages comments (ids and states only); the comments themselves are exported as CommentV3',
   FeaturePageAuthorErasure:
