@@ -492,6 +492,7 @@ export async function healStalledTrainingDataScans() {
 
   const gaveUp: number[] = [];
   let unreadableRuns = 0;
+  let skippedRuns = 0;
   const { claimed, submitted, failed } = await claimAndSubmit(files, HEAL_OP, {
     neverSubmitted: false,
     quietUnreadable: true,
@@ -524,6 +525,7 @@ export async function healStalledTrainingDataScans() {
       return false;
     },
     onSubmitted: async (file, outcome) => {
+      if (outcome === 'skipped') skippedRuns++;
       const key =
         outcome === 'submitted'
           ? healAttemptsKey(file)
@@ -534,19 +536,21 @@ export async function healStalledTrainingDataScans() {
       if (outcome === 'unreadable') unreadableRuns++;
       try {
         await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
-        // The heal can come back to a zip after more than the TTL.
+        // takeClusterWindowCount sets the TTL only on a new key, and the heal can come back to a
+        // zip after more than the TTL.
         await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
       } catch {
         // An uncounted resubmit only allows one more.
       }
     },
   });
-  // Unreadable zips are logged once, when they are given up on.
-  if (failed.length > unreadableRuns)
+  // Unreadable zips are logged once, when they are given up on; a skipped zip logged its own reason.
+  const outageRuns = failed.length - unreadableRuns - skippedRuns;
+  if (outageRuns > 0)
     logToAxiom({
       type: 'warning',
       name: 'training-data-scan-heal-submit-failed',
-      count: failed.length - unreadableRuns,
+      count: outageRuns,
     });
   return { picked: claimed.length, submitted, failed, gaveUp };
 }

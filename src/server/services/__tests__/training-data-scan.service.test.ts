@@ -540,6 +540,21 @@ describe('healStalledTrainingDataScans', () => {
     });
   });
 
+  it('leaves a zip too large to copy Pending, uncounted, and not logged as a failed resubmit', async () => {
+    loggingMock.logToAxiom.mockClear();
+    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    const result = await healStalledTrainingDataScans();
+
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(redisMock.redis.incrBy).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'training-data-scan-heal-submit-failed' })
+    );
+    expect(result).toMatchObject({ submitted: 0, gaveUp: [] });
+  });
+
   describe('a zip whose source answers', () => {
     const counts = new Map<string, number>();
     beforeEach(() => {
