@@ -49,7 +49,16 @@ export const verifier = createAuthVerifier({
 });
 
 // Until the store connection is up, an impersonation session's read fails and the session is refused.
-// Without a sys redis there is no store to connect, and warm() would spend its whole cap failing.
+// Without a sys redis there is no store to connect, and warm() would spend its whole cap failing. A client
+// that cannot be built is logged, not thrown: this runs before listen(), and /health must still come up.
 export async function warmSessionStore(): Promise<void> {
-  if (getSysRedis()) await checkRevocation.warm();
+  try {
+    if (!getSysRedis()) return;
+  } catch (err) {
+    console.error('[orchestrator-gateway] sys redis could not be built at startup', {
+      error: err instanceof Error ? err.name : typeof err,
+    });
+    return;
+  }
+  await checkRevocation.warm();
 }

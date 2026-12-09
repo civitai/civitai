@@ -42,7 +42,8 @@ export async function buildServer(): Promise<FastifyInstance> {
     trustProxy: true,
   });
 
-  // listen() waits for onReady, so the first request finds the session store connected. Capped.
+  // listen() waits for onReady, so the first request finds the session store connected. A store that is
+  // down delays startup by warm()'s 5 s cap, no more.
   app.addHook('onReady', warmSessionStore);
 
   // --- liveness/readiness: zero external dependencies, so a transient DB/redis blip can't flap the pod ---

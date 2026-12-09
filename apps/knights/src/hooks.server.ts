@@ -51,7 +51,8 @@ export const init: ServerInit = async () => {
   // The image gate reads CsamReport listings through "CsamReportListedImage": no traffic until it is in step.
   readiness.provide(CSAM_REPORT_LISTING_GATE, () => csamReportListingReady(db));
   void readiness.check();
-  // Until the session store answers, a moderator's request is refused with a 503.
+  // The server listens only after init settles. Until the session store answers, a moderator or
+  // impersonation request is refused with a 503.
   if (!building) await isRevoked.warm();
 };
 

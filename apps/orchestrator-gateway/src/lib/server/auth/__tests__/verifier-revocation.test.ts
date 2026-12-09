@@ -17,17 +17,19 @@ const h = await vi.hoisted(async () => {
     hGet: (async () => null) as (key: string, field: string) => Promise<string | null>,
     get: (async () => null) as (key: string) => Promise<string | null>,
   };
-  return { kp, store, degraded: [] as string[], sysRedis: true };
+  return { kp, store, degraded: [] as string[], sysRedis: true as boolean | 'throws' };
 });
 
 vi.mock('../../clients/redis', () => ({
-  getSysRedis: () =>
-    h.sysRedis
+  getSysRedis: () => {
+    if (h.sysRedis === 'throws') throw new TypeError('Invalid URL');
+    return h.sysRedis
       ? {
           hGet: (k: string, f: string) => h.store.hGet(k, f),
           get: (k: string) => h.store.get(k),
         }
-      : null,
+      : null;
+  },
 }));
 vi.mock('../../metrics', () => ({
   revocationDegradedTotal: { inc: ({ verdict }: { verdict: string }) => h.degraded.push(verdict) },
@@ -160,5 +162,18 @@ describe('gateway verifier revocation check', () => {
     await warmSessionStore();
     expect(Date.now() - started).toBeLessThan(500);
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it('warmSessionStore logs a sys redis that cannot be built and lets startup go on', async () => {
+    h.sysRedis = 'throws';
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(warmSessionStore()).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledWith(
+      '[orchestrator-gateway] sys redis could not be built at startup',
+      {
+        error: 'TypeError',
+      }
+    );
+    error.mockRestore();
   });
 });
