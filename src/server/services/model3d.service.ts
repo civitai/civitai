@@ -269,6 +269,17 @@ const isModel3DReachableById = async (id: number) =>
     select: { id: true },
   }));
 
+/** Whether reads keyed by a 3D model's id may answer this viewer: its owner and a moderator always. */
+export const canServeModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean }
+) =>
+  !!isModerator ||
+  !!(await dbRead.model3D.findFirst({
+    where: { id, OR: [...(userId ? [{ userId }] : []), model3dReachableByIdWhere] },
+    select: { id: true },
+  }));
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
@@ -1596,12 +1607,21 @@ export const getVisibleModel3DIds = async ({
 // existing `useApplyHiddenPreferences` consumer doesn't need a separate
 // shape for model3d.
 // ---------------------------------------------------------------------------
-export const getModel3DGallerySettings = async ({ id }: { id: number }) => {
+export const getModel3DGallerySettings = async ({
+  id,
+  user,
+  asModerator = false,
+}: {
+  id: number;
+  user?: SessionUser | null;
+  asModerator?: boolean;
+}) => {
   const row = await dbRead.model3D.findUnique({
     where: { id },
     select: { id: true, userId: true, gallerySettings: true },
   });
   if (!row) return null;
+  if (!(await canServeModel3DById(id, { userId: user?.id, isModerator: asModerator }))) return null;
   const settings = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
   const { tags, users, images } = settings;
   const [hiddenTags, hiddenUsers, creatorHiddenUserIds] = await Promise.all([
@@ -1800,6 +1820,8 @@ export const getModel3DRelatedPosts = async ({
       select: { id: true, userId: true },
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${model3dId}`);
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
 
     const viewerId = user?.id;
 
@@ -1899,10 +1921,18 @@ export const getModel3DRelatedPosts = async ({
 
 export const getModel3DReviewSummary = async ({
   input,
+  user,
+  asModerator = false,
 }: {
   input: GetModel3DReviewSummaryInput;
+  user?: SessionUser | null;
+  asModerator?: boolean;
 }) => {
   try {
+    if (
+      !(await canServeModel3DById(input.model3dId, { userId: user?.id, isModerator: asModerator }))
+    )
+      throw throwNotFoundError(`No 3D model with id ${input.model3dId}`);
     // Pure thumbs system: clients compute % from `recommendedCount /
     // ratingCount`. The legacy `rating` 1-5 column was dropped in
     // migration `20260605120000_model3d_drop_legacy_rating`.

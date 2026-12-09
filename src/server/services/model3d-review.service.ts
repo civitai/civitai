@@ -3,6 +3,7 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
+import { canServeModel3DById } from '~/server/services/model3d.service';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -215,6 +216,8 @@ export const getModel3DReviews = async ({
 }) => {
   try {
     const { model3dId, username, hasDetails } = input;
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator: asModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
     const { take, skip } = getPagination(input.limit, input.page);
 
     const where: Prisma.Model3DReviewWhereInput = {

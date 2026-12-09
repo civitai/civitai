@@ -5,7 +5,11 @@ import {
   getModel3DById,
   getModel3DByPostId,
   getModel3DFiles,
+  getModel3DGallerySettings,
+  getModel3DRelatedPosts,
+  getModel3DReviewSummary,
 } from '~/server/services/model3d.service';
+import { getModel3DReviews } from '~/server/services/model3d-review.service';
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
 /**
@@ -72,6 +76,11 @@ beforeEach(() => {
   dbMock.dbRead.model3D.findFirst.mockImplementation(((args: never) =>
     h.prisma.model3D.findFirst(args)) as never);
   dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+  dbMock.dbRead.model3DReview.findMany.mockResolvedValue([] as never);
+  dbMock.dbRead.model3DReview.count.mockResolvedValue(0 as never);
+  dbMock.dbRead.model3DReview.aggregate.mockResolvedValue({ _count: { _all: 0 } } as never);
+  dbMock.dbRead.post.findMany.mockResolvedValue([] as never);
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
 const READS = {
@@ -93,6 +102,28 @@ const READS = {
     });
     if (!m) throw new Error('not found');
     return m.id;
+  },
+  getRelatedPosts: async (id: number, user?: never, asModerator = false) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({ id, userId: OWNERS[id] } as never);
+    return getModel3DRelatedPosts({ input: { model3dId: id, limit: 10 }, user, asModerator }).then(
+      () => id
+    );
+  },
+  getReviews: async (id: number, user?: never, asModerator = false) =>
+    getModel3DReviews({ input: { model3dId: id, limit: 10, page: 1 }, user, asModerator }).then(
+      () => id
+    ),
+  getReviewSummary: async (id: number, user?: never, asModerator = false) =>
+    getModel3DReviewSummary({ input: { model3dId: id }, user, asModerator }).then(() => id),
+  getGallerySettings: async (id: number, user?: never, asModerator = false) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id,
+      userId: OWNERS[id],
+      gallerySettings: null,
+    } as never);
+    const settings = await getModel3DGallerySettings({ id, user, asModerator });
+    if (!settings) throw new Error('not found');
+    return id;
   },
 };
 
