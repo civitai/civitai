@@ -178,8 +178,7 @@ export function readFinalScan(
   // A file a scanner could not fully read is not cleared, and scanning it again reads no more.
   const clamStatus = clam?.status?.toLowerCase();
   if (clamStatus === 'encrypted' || clamStatus === 'limitsexceeded') return 'Failed';
-  // A FOUND line is never cleared, whatever the status: a signature is a find, and an alert that the
-  // scanner could not read part of the file is the case above.
+  // Whatever the status: an alert that part of the file went unread also arrives as a FOUND line.
   if (clamSignatures(clam?.output).length) return 'Failed';
   // A pickle scan reads a model's code; a video, an image or a text document has none, so its parse
   // error says nothing about it, unless the scan read an import from it before it stopped. Plain text
