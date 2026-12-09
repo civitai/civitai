@@ -161,6 +161,22 @@ describe('imageSearchUpload', () => {
     });
   });
 
+  it('narrows by resource only with its flag, as the feed search does', async () => {
+    const byResource = () =>
+      caller(MOD).search({
+        uploadId: UPLOAD,
+        uploadUrl: BLOB,
+        browsingLevel: 1,
+        modelVersionIds: [7],
+      });
+    await expect(byResource()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.search).not.toHaveBeenCalled();
+
+    h.flags = { ...h.flags, imageSearchResources: true };
+    await byResource();
+    expect(h.search.mock.calls[0][0].input).toMatchObject({ modelVersionIds: [7] });
+  });
+
   it("refuses a search by API key, a moderator's included", async () => {
     await expect(search(MOD, { apiKeyId: 1, apiKeyType: 'User' })).rejects.toMatchObject({
       code: 'FORBIDDEN',

@@ -164,7 +164,8 @@ function useFeedSearchUpload(query: string | undefined, similarTo: number | unde
   const features = useFeatureFlags();
   const upload = useSearchUpload();
   const search = query || similarTo ? `${query ?? ''}|${similarTo ?? ''}` : undefined;
-  const lastSearch = useRef(search);
+  // Starts empty, so a feed that opens on a search (a query submitted from another page) clears it too.
+  const lastSearch = useRef<string | undefined>(undefined);
   useEffect(() => {
     // Only a change TO a search: the drop itself navigates away from one.
     if (search && search !== lastSearch.current) clearSearchUpload();
@@ -306,6 +307,8 @@ function ImagesFeed({
       ? upload.error
       : uploadInput && uploadSearch.isError
       ? searchUploadErrorKind(uploadSearch.error)
+      : uploadInput && uploadSearch.serverRefusal
+      ? 'refused'
       : undefined;
   useScrollToTopOnChange(
     (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))

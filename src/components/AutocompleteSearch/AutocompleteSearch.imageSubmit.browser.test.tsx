@@ -121,7 +121,7 @@ const { Configure, InstantSearch } = await import('react-instantsearch');
 const { CustomSearchBox } = await import('~/components/Search/CustomSearchComponents');
 const { withSemanticImageSearch } = await import('~/components/Search/semanticImageSearchClient');
 const { Notifications } = await import('@mantine/notifications');
-const { clearSearchUpload, useSearchUploadStore } = await import(
+const { clearSearchUpload, SEARCH_UPLOAD_MAX_BYTES, useSearchUploadStore } = await import(
   '~/components/Search/ImageSearchUpload/search-upload.store'
 );
 const { SEARCH_UPLOAD_DROP_NOTICES } = await import(
@@ -383,6 +383,11 @@ describe('AutocompleteSearch with a file dropped on it', () => {
   test.each([
     ['a file of the wrong type', [image('fox.gif', 'image/gif')], SEARCH_UPLOAD_DROP_NOTICES.type],
     ['more than one file', [image('a.png'), image('b.png')], SEARCH_UPLOAD_DROP_NOTICES.count],
+    [
+      'a file too large',
+      [new File([new Uint8Array(SEARCH_UPLOAD_MAX_BYTES + 1)], 'big.png', { type: 'image/png' })],
+      SEARCH_UPLOAD_DROP_NOTICES.size,
+    ],
   ])('says so for %s, and searches nothing', async (_, files, notice) => {
     await renderBar();
     drop(...files);

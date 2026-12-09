@@ -83,6 +83,7 @@ const searchProcedure = vi.hoisted(() => (procedure: SearchCall['procedure']) =>
 const uploadSearch = vi.hoisted(() => ({
   calls: [] as { input: unknown; enabled: boolean }[],
   errorCode: undefined as string | undefined,
+  refused: false,
 }));
 const uploadProcedure = vi.hoisted(() => ({
   useInfiniteQuery: (input: unknown, options: { enabled?: boolean }) => {
@@ -94,6 +95,8 @@ const uploadProcedure = vi.hoisted(() => ({
         ...result([], { isError: true, error: { data: { code: uploadSearch.errorCode } } }),
         data: undefined,
       };
+    if (uploadSearch.refused)
+      return { ...result([]), data: { pages: [{ items: [], refused: true }] } };
     const { images, ...rest } = result([201, 202]);
     return { ...rest, data: { pages: [{ items: images }] } };
   },
@@ -362,6 +365,7 @@ describe('ImagesInfinite with an image dropped to search', () => {
     state.features = { feedSearch: true, moreLikeThis: true, imageSearchUpload: true };
     uploadSearch.calls = [];
     uploadSearch.errorCode = undefined;
+    uploadSearch.refused = false;
     savedFilters.reset();
     localStorage.clear();
     const router = useRouter();
@@ -437,6 +441,26 @@ describe('ImagesInfinite with an image dropped to search', () => {
     expect(lastSearchInput()).toMatchObject({ query: 'red dragon' });
   });
 
+  test('a feed opened on a query clears the upload and searches the query', async () => {
+    dropped(ready);
+    useRouter().query = { query: 'red dragon' };
+    renderFeed();
+
+    await expect.element(page.getByText('image 101')).toBeVisible();
+    await vi.waitFor(() => expect(useSearchUploadStore.getState().upload).toBeNull());
+    expect(lastSearchInput()).toMatchObject({ query: 'red dragon' });
+  });
+
+  test('a feed opened on "more like this" clears the upload', async () => {
+    dropped(ready);
+    useRouter().query = { similarTo: '42' };
+    renderFeed();
+
+    await expect.element(page.getByText('image 101')).toBeVisible();
+    await vi.waitFor(() => expect(useSearchUploadStore.getState().upload).toBeNull());
+    expect(lastSearchInput()).toMatchObject({ imageId: 42 });
+  });
+
   test('removing the chip clears the upload', async () => {
     dropped(ready);
     renderFeed();
@@ -460,6 +484,15 @@ describe('ImagesInfinite with an image dropped to search', () => {
 
     await expect.element(page.getByText(message, { exact: false })).toBeVisible();
     await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+  });
+
+  test('a search page the server refused reads as a refusal, not as no results', async () => {
+    uploadSearch.refused = true;
+    dropped(ready);
+    renderFeed();
+
+    await expect.element(page.getByText("This image can't be used for search.")).toBeVisible();
+    expect(document.body.textContent).not.toContain('No images match this search');
   });
 
   test("a refused check shows the server's one line", async () => {

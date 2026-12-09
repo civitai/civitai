@@ -158,5 +158,5 @@ export function useSearchUploadFeed(input: ImageSearchUploadSearchInput | undefi
     }
   );
   const { items } = useFeedImageItems(data?.pages, { isRefetching: rest.isRefetching });
-  return { ...rest, images: items };
+  return { ...rest, images: items, serverRefusal: pageRefusal(data?.pages[0]) };
 }
