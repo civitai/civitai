@@ -29,7 +29,8 @@ import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useIsFrontLayer } from '~/components/Dialog/dialogId';
-import { requestPreviewSlot } from '~/components/EdgeMedia/previewBudget';
+import { previewBudget } from '~/components/EdgeMedia/previewBudget';
+import { usePreviewHealth } from '~/components/EdgeMedia/usePreviewHealth';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
 type VideoProps = Omit<
@@ -366,7 +367,11 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           // video covers would start each one it passes, so only one the viewer stops on plays,
           // and only while the page is under its concurrent-preview budget.
           dwell = setTimeout(() => {
-            releaseSlot = requestPreviewSlot(intersectionRatio, () => setCanPlay(true));
+            releaseSlot = previewBudget.request(
+              intersectionRatio,
+              () => setCanPlay(true),
+              () => setCanPlay(false)
+            );
           }, PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
@@ -379,6 +384,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         observer.disconnect();
       };
     }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
+
+    usePreviewHealth(ref, isPreview && !!options?.anim && !autoPlay && canPlay, videoUrl);
 
     useEffect(() => {
       const videoElem = ref.current;

@@ -3,7 +3,7 @@ import { userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { EdgeVideo, PREVIEW_PLAY_DWELL_MS } from '~/components/EdgeMedia/EdgeVideo';
-import { MAX_CONCURRENT_PREVIEWS } from '~/components/EdgeMedia/previewBudget';
+import { DEFAULT_PREVIEW_CEILING, previewBudget } from '~/components/EdgeMedia/previewBudget';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
@@ -396,8 +396,7 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
   });
 
-  test('a feed zoomed out until every preview is in view starts at most the budget', async () => {
-    const total = MAX_CONCURRENT_PREVIEWS * 2;
+  const mountMany = async (total: number) => {
     await renderWithProviders(
       <>
         {Array.from({ length: total }, (_, i) => (
@@ -406,34 +405,92 @@ describe('EdgeVideo — scrolled past in a feed', () => {
       </>
     );
     await vi.waitFor(() => expect(observers.length).toBe(total));
-
+  };
+  const allInView = async () => {
     await scrollTo(1);
     vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
     await nextFrames();
+  };
 
-    expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS);
+  let pause: ReturnType<typeof vi.spyOn>;
+  // A video is playing when its last call was play(); mount pauses every element once.
+  const playingNow = () => {
+    const last = new Map<unknown, { call: 'play' | 'pause'; order: number }>();
+    for (const [call, spy] of [
+      ['play', play],
+      ['pause', pause],
+    ] as const) {
+      spy.mock.contexts.forEach((video: unknown, i: number) => {
+        const order = spy.mock.invocationCallOrder[i];
+        if ((last.get(video)?.order ?? -1) < order) last.set(video, { call, order });
+      });
+    }
+    return [...last.values()].filter((l) => l.call === 'play').length;
+  };
+  beforeEach(() => {
+    previewBudget.resetForTest();
+    pause = vi.spyOn(HTMLMediaElement.prototype, 'pause');
+  });
+  afterEach(() => {
+    pause.mockRestore();
+    previewBudget.resetForTest();
+  });
+
+  test('a healthy device plays every in-view preview up to the default ceiling', async () => {
+    await mountMany(DEFAULT_PREVIEW_CEILING);
+    await allInView();
+
+    expect(playingNow()).toBe(DEFAULT_PREVIEW_CEILING);
+  });
+
+  test('a feed zoomed out until every preview is in view plays at most the ceiling', async () => {
+    await mountMany(DEFAULT_PREVIEW_CEILING * 2);
+    await allInView();
+
+    expect(playingNow()).toBe(DEFAULT_PREVIEW_CEILING);
   });
 
   test('a waiting preview starts once a playing one leaves view', async () => {
-    const total = MAX_CONCURRENT_PREVIEWS + 1;
-    await renderWithProviders(
-      <>
-        {Array.from({ length: total }, (_, i) => (
-          <EdgeVideo key={i} src={SRC} options={{ anim: true }} />
-        ))}
-      </>
-    );
-    await vi.waitFor(() => expect(observers.length).toBe(total));
-    await scrollTo(1);
-    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
-    await nextFrames();
-    expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS);
+    previewBudget.resetForTest(4);
+    await mountMany(5);
+    await allInView();
+    expect(playingNow()).toBe(4);
 
     // The first preview scrolls away; the one that was waiting takes its place.
     observers[0]([{ intersectionRatio: 0 }]);
     await nextFrames();
 
-    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(MAX_CONCURRENT_PREVIEWS + 1));
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(5));
+    expect(playingNow()).toBe(4);
+  });
+
+  test('a decode error on a playing preview lowers the ceiling and pauses the newest', async () => {
+    previewBudget.resetForTest(8);
+    await mountMany(8);
+    await allInView();
+    expect(playingNow()).toBe(8);
+
+    const video = document.querySelector('video')!;
+    Object.defineProperty(video, 'error', { value: { code: 3 }, configurable: true });
+    video.dispatchEvent(new Event('error'));
+    await nextFrames();
+
+    await vi.waitFor(() => expect(playingNow()).toBe(4));
+    expect(previewBudget.ceiling).toBe(4);
+  });
+
+  test('a missing file is not a device problem', async () => {
+    previewBudget.resetForTest(8);
+    await mountMany(8);
+    await allInView();
+
+    const video = document.querySelector('video')!;
+    Object.defineProperty(video, 'error', { value: { code: 4 }, configurable: true });
+    video.dispatchEvent(new Event('error'));
+    await nextFrames();
+
+    expect(previewBudget.ceiling).toBe(8);
+    expect(playingNow()).toBe(8);
   });
 
   test('a player with controls starts as soon as it is in view', async () => {
