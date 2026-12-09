@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { constants } from '~/server/common/constants';
@@ -30,14 +30,14 @@ async function renderFeed(treeFarm2026: boolean) {
     </ImagesProvider>,
     { viewer: VIEWER, flags: { treeFarm2026 } }
   );
-  // Long enough for the access query and the tree card batch behind it to go out.
-  await new Promise((resolve) => setTimeout(resolve, 500));
   return wire;
 }
 
 describe('a feed holding an official-account image', () => {
   test('with treeFarm2026 off, asks for no tree cards and no Tree Farm access', async () => {
     const { callsTo } = await renderFeed(false);
+    // An absence needs a wait: long enough for the access query and the batch behind it to go out.
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const treeFarmAccess = callsTo('event.getAccess').filter(
       (call) => (call.input as { event: string }).event === TREE_FARM_EVENT
     );
@@ -47,8 +47,10 @@ describe('a feed holding an official-account image', () => {
 
   test('with treeFarm2026 on, asks for the official image only', async () => {
     const { callsTo } = await renderFeed(true);
-    expect(callsTo('treeFarm.getTreeCards').map((call) => call.input)).toEqual([
-      expect.objectContaining({ imageIds: [101] }),
-    ]);
+    await vi.waitFor(() =>
+      expect(callsTo('treeFarm.getTreeCards').map((call) => call.input)).toEqual([
+        expect.objectContaining({ imageIds: [101] }),
+      ])
+    );
   });
 });

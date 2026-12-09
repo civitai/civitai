@@ -98,7 +98,7 @@ export async function getTreeCards(imageIds: number[]) {
             id: user.id,
             username: user.username,
             image: user.image,
-            profilePicture: pictures[user.id] ?? null,
+            profilePicture: (pictures[user.id] as (typeof pictures)[number] | undefined) ?? null,
           })),
       },
     ])
