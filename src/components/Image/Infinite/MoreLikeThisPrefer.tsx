@@ -1,17 +1,16 @@
 import { Chip, Pill, Text } from '@mantine/core';
-import { useRouter } from 'next/router';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { PickedTag } from '~/components/SemanticSearch/TagMultiPicker';
 import { TagMultiPicker } from '~/components/SemanticSearch/TagMultiPicker';
-import { removeEmpty } from '~/utils/object-helpers';
+import { useSetMoreLikeThisQuery } from '~/components/Image/Infinite/useSetMoreLikeThisQuery';
 import { trpc } from '~/utils/trpc';
 
 const ANCHOR_TAG_CHIPS = 8;
 
 /**
  * "More like this" steering: one tag whose images move ahead among the closest matches. Picked from
- * the anchor's own tags or by search; a new pick is a history entry, so Back undoes it.
+ * the anchor's own tags or by search.
  */
 export function MoreLikeThisPrefer({
   imageId,
@@ -23,16 +22,11 @@ export function MoreLikeThisPrefer({
   /** Off while More of / Less of steers the search: the two are not combined. */
   disabled?: boolean;
 }) {
-  const router = useRouter();
+  const setQuery = useSetMoreLikeThisQuery();
   const [picked, setPicked] = useState<PickedTag>();
   const { data: tags = [] } = trpc.tag.getVotableTags.useQuery({ id: imageId, type: 'image' });
 
-  const setPrefer = (tagId: number | undefined) =>
-    void router.push(
-      { pathname: router.pathname, query: removeEmpty({ ...router.query, prefer: tagId }) },
-      undefined,
-      { shallow: true }
-    );
+  const setPrefer = (tagId: number | undefined) => setQuery({ prefer: tagId });
   const searched = picked?.id === preferTagId ? picked : undefined;
 
   return (
