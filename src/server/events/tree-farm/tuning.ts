@@ -113,7 +113,7 @@ export async function setTreeFarmTuning({
   moderatorId,
 }: {
   lineSlots?: number;
-  /** A tree already full ships on the new wait, counted from when it filled. */
+  /** A tree already full ships on the new wait, counted from when it filled, once each pod's memo expires (≤60 s). */
   loadInSeconds?: number;
   pace?: Partial<PaceKnobs>;
   moderatorId: number;
