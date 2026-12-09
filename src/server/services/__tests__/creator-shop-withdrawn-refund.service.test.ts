@@ -1288,6 +1288,23 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(await holding(101)).toMatchObject({ remaining: 50, data: null });
     });
 
+    it("leaves the buyer's uses unchanged when planning their top-up refund throws", async () => {
+      const read = ledger.rows.get.bind(ledger.rows);
+      const down = vi.spyOn(ledger.rows, 'get').mockImplementation((prefix: string) => {
+        if (prefix.startsWith(TOPUP)) throw new Error('ledger unreachable');
+        return read(prefix);
+      });
+      try {
+        const result = await manual({ includeTopUps: true });
+
+        expect(result.results[0].topUp).toEqual({ uses: 0, error: 'ledger unreachable' });
+        expect(sent()).toEqual([]);
+        expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+      } finally {
+        down.mockRestore();
+      }
+    });
+
     it('reports a top-up it could not refund and leaves it frozen, with the purchase refunded', async () => {
       const send = mocks.createBuzzTransaction.getMockImplementation()!;
       mocks.createBuzzTransaction.mockImplementation(
