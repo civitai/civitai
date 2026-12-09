@@ -102,7 +102,6 @@ export const featurePagesRouter = router({
     .use(rateLimit(usageLimits('reports.feature-requests'), undefined, { onlyCountSuccess: true }))
     .mutation(({ ctx, input }) => reportFeaturePageComment(ctx, input)),
 
-  // Read live from the data platform's connector. Nothing renders the count yet.
   comments: router({
     list: liveReadProcedure
       .input(featurePageLiveCommentsSchema)

@@ -40,7 +40,7 @@ export function fpCommentState(f: FpCommentFacts): FpCommentState {
   return 'visible';
 }
 
-/** `fpCommentState` of a mirror facts row (`readFpMirrorFacts`). */
+/** `fpCommentState` of a row from `readFpMirrorFacts` or `readFpVisibility`. */
 export const fpRowState = (row: FpVisibilityRow) =>
   fpCommentState({
     goneCause: row.goneCause,
