@@ -525,7 +525,7 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
         WHERE event = ${EVENT} AND status = 'full'
-          AND "fullAt" <= now() - make_interval(secs => ${loadInMs / 1000})
+          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(String(loadInMs / 1000))})
       `;
   let shipped = 0;
   const ids: number[] = [];

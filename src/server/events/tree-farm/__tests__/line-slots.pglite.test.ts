@@ -41,6 +41,9 @@ const SCHEMA = `
   CREATE UNIQUE INDEX "EventTree_event_slot_live_key" ON "EventTree"("event", "slot")
     WHERE "status" IN ('line', 'full');
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+  CREATE TABLE "Placement" (
+    id serial PRIMARY KEY, surface text, "targetType" text, "targetId" int, status text
+  );
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -121,7 +124,6 @@ describe('the line size', () => {
   });
 });
 
-// Justin (2026-12-09): ship after 30 s, and keep it a config value.
 describe('the load-in', () => {
   it('is 30 s with no row, the stored value once set, and 30 s again for a row that is not a whole number in range', async () => {
     expect(await getLoadInMs()).toBe(30_000);
@@ -135,5 +137,32 @@ describe('the load-in', () => {
     ]);
     __clearTuningMemosForTests();
     expect(await getLoadInMs()).toBe(30_000);
+  });
+
+  // A tree past its load-in is claimed and recounted: with no ornaments it goes back to the line.
+  // One still loading in is left full. Which one it is shows the wait shipping used.
+  it('is the wait shipping uses', async () => {
+    const fullFor40s = async () => {
+      await h.pg.exec(`DELETE FROM "EventTree" WHERE slot IS NOT NULL`);
+      const { rows } = await h.pg.query<{ id: number }>(
+        `INSERT INTO "EventTree" (event, status, slot, "imageId", "fullAt")
+         VALUES ($1, 'full', 0, 1, now() - interval '40 seconds') RETURNING id`,
+        [EVENT]
+      );
+      return rows[0].id;
+    };
+    const status = async (id: number) =>
+      (await h.pg.query<{ status: string }>(`SELECT status FROM "EventTree" WHERE id = $1`, [id]))
+        .rows[0].status;
+
+    await setTreeFarmTuning({ loadInSeconds: 45, moderatorId: 9 });
+    const waiting = await fullFor40s();
+    await shipDueTrees();
+    expect(await status(waiting)).toBe('full');
+
+    await setTreeFarmTuning({ loadInSeconds: 30, moderatorId: 9 });
+    const due = await fullFor40s();
+    await shipDueTrees();
+    expect(await status(due)).toBe('line');
   });
 });

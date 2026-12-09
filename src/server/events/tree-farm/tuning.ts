@@ -13,15 +13,14 @@ import {
   TREE_LOAD_IN_SECONDS_MAX,
 } from '~/shared/constants/treefarm2026.constants';
 
-/** The row is hand-editable JSON: anything but a whole number in range falls back to the default. */
-export function resolveLineSlots(value: unknown) {
-  return typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= TREE_LINE_SLOTS_MAX
+/** A row is hand-editable JSON: anything but a whole number in 1..max falls back to the default. */
+const wholeInRange = (value: unknown, max: number, fallback: number) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max
     ? value
-    : TREE_LINE_SLOTS;
-}
+    : fallback;
+
+export const resolveLineSlots = (value: unknown) =>
+  wholeInRange(value, TREE_LINE_SLOTS_MAX, TREE_LINE_SLOTS);
 
 // Per pod for a minute: staging runs every minute from the job and up to every 3 s from page polling.
 const lineSlotsMemo = createTtlMemo(
@@ -32,15 +31,8 @@ const lineSlotsMemo = createTtlMemo(
 /** Falls back to the compiled size so a failed config read never stops staging. */
 export const getLineSlots = () => lineSlotsMemo().catch(() => TREE_LINE_SLOTS);
 
-/** Hand-editable like the line size: anything but a whole number in range falls back to the default. */
-export function resolveLoadInSeconds(value: unknown) {
-  return typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= TREE_LOAD_IN_SECONDS_MAX
-    ? value
-    : TREE_LOAD_IN_SECONDS;
-}
+const resolveLoadInSeconds = (value: unknown) =>
+  wholeInRange(value, TREE_LOAD_IN_SECONDS_MAX, TREE_LOAD_IN_SECONDS);
 
 // Per pod for a minute, like the line size: shipping runs every minute and on page polls.
 const loadInMemo = createTtlMemo(
