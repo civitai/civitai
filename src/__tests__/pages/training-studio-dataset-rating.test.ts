@@ -88,7 +88,11 @@ async function call(body: unknown) {
 }
 
 describe('POST /api/training-studio/dataset-rating', () => {
+  let clock = Date.UTC(2026, 0, 1);
   beforeEach(() => {
+    // Past the global-cap alert's per-process throttle, so each test's first refusal can alert.
+    clock += 60 * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: clock });
     service.rate.mockClear();
     gate.allow.mockReset().mockResolvedValue(true);
     flag.variant.mockReset().mockResolvedValue('s2');
@@ -173,6 +177,15 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
       name: 'training-studio-dataset-rating-global-cap',
     });
+  });
+
+  it('with Redis down, a burst of refusals logs the error once, not once per request', async () => {
+    globalCap.check.mockImplementation(
+      async (_key: string, _max: number, window: number, opts?: { failOpen?: boolean }) =>
+        opts?.failOpen === false ? { allowed: false, retryAfterSeconds: window } : { allowed: true }
+    );
+    for (const id of [1, 2, 3]) expect((await call(body([item(id)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
   });
 
   it('the all-users refusal stands when its alert cannot be recorded', async () => {

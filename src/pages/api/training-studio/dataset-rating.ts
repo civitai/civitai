@@ -111,16 +111,22 @@ async function reportDailyCap(user: SessionUser, req: NextApiRequest) {
   }
 }
 
-/** Every user's rating is off until the window resets: once per window, so it can alert. Fails open,
- *  unlike the cap: with Redis down the cap refuses everyone, and that must alert too. */
+const GLOBAL_CAP_ALERT_THROTTLE_MS = 5 * 60_000;
+let lastGlobalCapAlertAt = 0;
+
+/** Every user's rating is off until the window resets: one alert per window. The Redis dedupe fails
+ *  open, unlike the cap, because with Redis down the cap refuses everyone and that must alert too;
+ *  the per-process throttle keeps that case to one alert every few minutes, not one per request. */
 async function reportGlobalCap(retryAfterSeconds: number) {
   try {
+    if (Date.now() - lastGlobalCapAlertAt < GLOBAL_CAP_ALERT_THROTTLE_MS) return;
     const first = await checkFixedWindow(
       `${STUDIO_DATASET_RATING_GLOBAL_LIMIT.key}:exhausted`,
       1,
       Math.max(1, retryAfterSeconds)
     );
     if (!first.allowed) return;
+    lastGlobalCapAlertAt = Date.now();
     logToAxiom({
       name: 'training-studio-dataset-rating-global-cap',
       type: 'error',
