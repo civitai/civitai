@@ -346,9 +346,19 @@ export const getServerSideProps = createServerSideProps({
 
       // Redirect to canonical slug URL if slug is missing or incorrect
       if (model) {
-        // A stand-in name makes no slug: the bare id serves the same page.
-        const correctSlug = model.servedFace === 'neutral' ? '' : slugit(model.name);
+        const neutral = model.servedFace === 'neutral';
+        // A stand-in name makes no slug: the bare id serves the same page, and a slug the
+        // request carries (a shared link spelling the real title) is dropped.
+        const correctSlug = neutral ? '' : slugit(model.name);
         const currentSlug = params.slug?.join('/');
+        if (neutral && currentSlug) {
+          return {
+            redirect: {
+              destination: `/models/${id}${buildPassthroughQuery(ctx.query)}`,
+              permanent: false,
+            },
+          };
+        }
         if (correctSlug && currentSlug !== correctSlug) {
           const queryString = buildPassthroughQuery(ctx.query);
           // 308 only for bare-id → slug canonical mapping with no query string.

@@ -12,7 +12,6 @@ export function TitleHiddenPill() {
   );
 }
 
-/** What a viewer who cannot turn mature content on (civitai.com) is told. */
 export const TITLE_HIDDEN_NO_REVEAL_TEXT = 'This model is mature, so its title is hidden here.';
 
 export function TitleHiddenNotice({

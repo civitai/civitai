@@ -109,6 +109,13 @@ describe('withServedModelNames', () => {
   });
 });
 
+describe('NEUTRAL_MODEL_NAME', () => {
+  // A wire value: the API and the og card serve it, and feed-go serves a copy of it.
+  it('is the wording the product agreed', () => {
+    expect(NEUTRAL_MODEL_NAME).toBe('Mature model (hidden by your browsing settings)');
+  });
+});
+
 describe('neutralVersionName', () => {
   it('numbers a version by its place among the listed ones, the last shown V1', () => {
     expect([30, 20, 10].map((id) => neutralVersionName([30, 20, 10], id))).toEqual([
