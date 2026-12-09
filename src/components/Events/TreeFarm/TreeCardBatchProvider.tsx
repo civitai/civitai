@@ -4,6 +4,7 @@ import type { TreeCard } from '~/server/events/tree-farm/tree-card';
 import { TREE_FARM_TREE_CARDS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { canReadEvent } from '~/shared/constants/event-access.constants';
 import { chunkIds } from '~/utils/array-helpers';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
@@ -28,10 +29,13 @@ export function TreeCardBatchProvider({
         .map((image) => image.id),
     [images]
   );
-  // useTreeFarmAccess's query, not the hook: tree-farm.data would pull the event page into every feed.
+  // The flag first, so a feed with the event off makes no request at all; getAccess then adds the
+  // event's dates and preview, which the flag knows nothing of. useTreeFarmAccess's query, not the
+  // hook: tree-farm.data would pull the event page into every feed.
+  const flagOn = !!useFeatureFlags().treeFarm2026;
   const { data: access } = trpc.event.getAccess.useQuery(
     { event: TREE_FARM_EVENT },
-    { enabled: imageIds.length > 0, staleTime: 5 * 60 * 1000 }
+    { enabled: flagOn && imageIds.length > 0, staleTime: 5 * 60 * 1000 }
   );
   const canRead = !!access && canReadEvent(access);
 
@@ -53,10 +57,12 @@ export function TreeCardBatchProvider({
   return <TreeCardBatchContext.Provider value={cards}>{children}</TreeCardBatchContext.Provider>;
 }
 
-/** Whether this feed holds a shipped tree: its cards draw their ornaments for everyone. */
-export function useHasTreeCards() {
+const NO_IDS: number[] = [];
+
+/** The shipped trees in this feed: their cards draw their ornaments for everyone. */
+export function useTreeCardImageIds() {
   const cards = useContext(TreeCardBatchContext);
-  return !!cards && Object.keys(cards).length > 0;
+  return useMemo(() => (cards ? Object.keys(cards).map(Number) : NO_IDS), [cards]);
 }
 
 /** The image's dressed tree card, or null when it is not a shipped tree (or not loaded yet). */

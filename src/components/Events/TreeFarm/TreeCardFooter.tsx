@@ -1,4 +1,4 @@
-import { Avatar, Button, Text } from '@mantine/core';
+import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import {
@@ -10,9 +10,9 @@ import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import type { TreeCard } from '~/server/events/tree-farm/tree-card';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
-// UserAvatar is an Avatar or a Paper depending on the picture, and Avatar.Group's overlap reaches
-// only the Avatar: the wrapper overlaps both alike (as CollectionCollaboratorsSummary does).
-const stackEntry = '-ml-2 rounded-full ring-2 ring-[var(--mantine-color-body)] first:ml-0';
+// A plain row, not Avatar.Group: its overlap reaches only the Mantine Avatar branch of UserAvatar,
+// and stacked on this wrapper's margin it hid every face but one.
+const stackEntry = '-ml-1.5 rounded-full ring-2 ring-[var(--mantine-color-body)] first:ml-0';
 
 /**
  * A shipped tree's footer in place of reactions and the tip: both would go to the official account.
@@ -41,13 +41,13 @@ export function TreeCardFooter({ tree, width }: { tree: TreeCard; width?: number
       >
         {tree.people > 0 && (
           <div className="flex min-w-0 items-center gap-2">
-            <Avatar.Group spacing="xs" data-tree-faces>
+            <div className="flex items-center" data-tree-faces>
               {tree.faces.map((face) => (
                 <div key={face.id} className={stackEntry}>
                   <UserAvatar user={face} size="xs" withDecorations={false} />
                 </div>
               ))}
-            </Avatar.Group>
+            </div>
             <Text size="xs" c="dimmed" truncate>
               {more > 0 ? `+${more} decorated this tree` : 'decorated this tree'}
             </Text>

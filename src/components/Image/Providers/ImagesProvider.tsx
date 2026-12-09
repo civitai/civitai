@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
 import {
   TreeCardBatchProvider,
-  useHasTreeCards,
+  useTreeCardImageIds,
 } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
 import { RemixGalleryBatchProvider } from '~/components/RemixGallery/RemixGalleryBatchProvider';
 import { TurfSummaryProvider } from '~/components/HatTurf/TurfSummaryProvider';
@@ -125,7 +125,7 @@ export function ImagesProvider({
   );
 }
 
-/** A shipped tree's card draws its ornaments for everyone, so a feed holding one fetches them. */
+/** A shipped tree's card draws its ornaments for everyone, so its placements are fetched for everyone. */
 function StickerBatch({
   imageIds,
   revealStickers,
@@ -135,9 +135,13 @@ function StickerBatch({
   revealStickers?: boolean;
   children: React.ReactNode;
 }) {
-  const hasTrees = useHasTreeCards();
+  const treeIds = useTreeCardImageIds();
   return (
-    <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch={revealStickers || hasTrees}>
+    <StickerPlacementBatchProvider
+      imageIds={imageIds}
+      alwaysFetch={revealStickers}
+      alwaysFetchIds={treeIds}
+    >
       {children}
     </StickerPlacementBatchProvider>
   );

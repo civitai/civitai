@@ -74,7 +74,7 @@ describe('readTreeCards', () => {
       imageId: SHIPPED,
       ornaments: 7,
       people: 6,
-      placerIds: [1, 9, 2, 3],
+      placerIds: [1, 9, 2, 3, 4, 5],
     });
   });
 

@@ -2,19 +2,21 @@ import { Prisma } from '@prisma/client';
 import { CacheTTL } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
-import { getEventUserMap } from '~/server/services/event.service';
+import { profilePictureCache, userBasicCache } from '~/server/redis/caches';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { ornamentOnImageSql } from './ornament-row';
 
 /** Faces a shipped tree's feed card shows; the rest are counted. */
 export const TREE_CARD_FACES = 4;
+/** Placers kept per tree: spares, so a deleted account among the first still leaves 4 faces. */
+const FACE_CANDIDATES = TREE_CARD_FACES * 2;
 
 type TreeCardLookup = {
   imageId: number;
   ornaments: number;
   people: number;
-  /** The first people to hang one, in hanging order, at most TREE_CARD_FACES. */
+  /** The first people to hang one, in hanging order, at most FACE_CANDIDATES. */
   placerIds: number[];
 };
 
@@ -40,14 +42,13 @@ export async function readTreeCards(db: Pick<typeof dbRead, '$queryRaw'>, ids: n
     if (seen.has(placerId)) continue;
     seen.add(placerId);
     card.people++;
-    if (card.placerIds.length < TREE_CARD_FACES) card.placerIds.push(placerId);
+    if (card.placerIds.length < FACE_CANDIDATES) card.placerIds.push(placerId);
   }
   return cards;
 }
 
-// A shipped tree is full, so its ornaments change only when a moderator takes one down: the TTL
-// is that refresh. An image that is not a shipped tree is remembered for less, so a tree that ships
-// after its image was looked up gets its card soon, and ids a caller invents expire soon.
+// A shipped tree takes no more ornaments; a moderator takedown reaches the card within the TTL.
+// A miss is short so a tree that ships after its image was first looked up appears soon.
 const treeCardCache = createCachedObject<TreeCardLookup>({
   key: REDIS_KEYS.CACHES.TREE_FARM_TREE_CARD,
   idKey: 'imageId',
@@ -61,7 +62,12 @@ const treeCardCache = createCachedObject<TreeCardLookup>({
 export async function getTreeCards(imageIds: number[]) {
   if (!imageIds.length) return {};
   const cards = Object.values(await treeCardCache.fetch(imageIds));
-  const users = await getEventUserMap([...new Set(cards.flatMap((card) => card.placerIds))]);
+  // Only what a face draws: no cosmetics, which getEventUserMap would also fetch.
+  const placerIds = [...new Set(cards.flatMap((card) => card.placerIds))];
+  const [users, pictures] = await Promise.all([
+    userBasicCache.fetch(placerIds),
+    profilePictureCache.fetch(placerIds),
+  ]);
   return Object.fromEntries(
     cards.map(({ imageId, ornaments, people, placerIds }) => [
       imageId,
@@ -69,13 +75,14 @@ export async function getTreeCards(imageIds: number[]) {
         ornaments,
         people,
         faces: placerIds
-          .map((id) => users.get(id))
+          .map((id) => users[id])
           .filter((user) => !!user && !user.deletedAt)
+          .slice(0, TREE_CARD_FACES)
           .map((user) => ({
-            id: user!.id,
-            username: user!.username,
-            image: user!.image,
-            profilePicture: user!.profilePicture ?? null,
+            id: user.id,
+            username: user.username,
+            image: user.image,
+            profilePicture: pictures[user.id] ?? null,
           })),
       },
     ])

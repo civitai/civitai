@@ -449,7 +449,14 @@ describe('a shipped tree', () => {
       });
       expect(button.textContent).toContain('Hang an ornament');
       expect(card().textContent).toContain('+27 decorated this tree');
-      expect(card().querySelectorAll('[data-tree-faces] > *')).toHaveLength(4);
+      // Each face shows: a stack that overlapped them fully drew one.
+      const faceBoxes = [...card().querySelectorAll('[data-tree-faces] > *')].map((el) =>
+        el.getBoundingClientRect()
+      );
+      expect(faceBoxes).toHaveLength(4);
+      expect(faceBoxes.every((box) => box.width > 0)).toBe(true);
+      for (let i = 1; i < faceBoxes.length; i++)
+        expect(faceBoxes[i].left - faceBoxes[i - 1].left).toBeGreaterThan(faceBoxes[i].width / 2);
       expect(card().querySelector('[aria-label$="reaction"], [class*="-Badge-root"]')).toBeNull();
       // The masonry reserved the reactions footer's height for this card.
       const footer = button.closest<HTMLElement>('[data-tree-footer]')!;
