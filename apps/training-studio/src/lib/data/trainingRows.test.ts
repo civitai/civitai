@@ -144,12 +144,12 @@ describe('epochArchiveParts', () => {
   });
 
   it.each([
-    ['the reported run (10 epochs x 6 samples)', 10, 6],
-    ['a 1000-sample run', 100, 10],
+    ['the reported run (10 epochs)', 10],
+    ['a 1500-epoch run', 1500],
   ])(
     'keeps every archive of %s under the URL budget without dropping an entry',
-    (_, epochs, samples) => {
-      const parts = epochArchiveParts(bigRun(epochs, samples));
+    (_, epochs) => {
+      const parts = epochArchiveParts(bigRun(epochs, 0));
       for (const part of parts) {
         expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
         expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
@@ -161,7 +161,7 @@ describe('epochArchiveParts', () => {
   );
 
   it('keeps the reported run weights in one archive', () => {
-    expect(epochArchiveParts(bigRun(10, 6))).toHaveLength(1);
+    expect(epochArchiveParts(bigRun(10, 0))).toHaveLength(1);
   });
 
   it('has nothing for a legacy run whose epochs carry only signed URLs', () => {

@@ -28,8 +28,6 @@
   // sample URLs. Handing that fresh URL to a playing <audio>/<video> reloads it and stops playback, so
   // hold the URL we rendered until the blob itself changes — or the held signature stops working.
   let src = $state(untrack(() => url));
-  // A tile that won't load (an expired signature, a dropped request) gets MAX_RETRIES more tries, each
-  // with fresh signatures from a page re-read shared across the grid; then it says so.
   const MAX_RETRIES = 2;
   let retries = 0;
   let failed = $state(false);

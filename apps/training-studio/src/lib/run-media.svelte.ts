@@ -7,7 +7,6 @@ import { runFileStem, sampleZipEntries, type TrainingDetail } from '$lib/data/tr
 import { resignDelayMs, signedPath } from '$lib/stable-src';
 
 /** "Samples (.zip)": every epoch's samples with their prompts, zipped in the browser like the dataset.
- *  The orchestrator's archive URL carries its whole manifest and splits a run's samples into parts.
  *  State belongs to the run it was started for, so another run's page never shows it. */
 export function samplesZip(detail: () => TrainingDetail) {
   let zippingRun = $state<string | null>(null);
@@ -61,11 +60,8 @@ const KEY = Symbol('signed-urls');
 /** A re-read within this long of the last one reuses it: a grid of failed tiles costs one read. */
 const REFRESH_COOLDOWN_MS = 10_000;
 
-/** Fresh signatures for the run page's samples and weights links. A finished run no longer polls, so
- *  without this it keeps the URLs of its first read until they expire. Re-reads through the seam, not
- *  the host's refresh: a failed re-read must leave the page as it is, never swap in an error page. It
- *  re-reads by itself a minute before the earliest signature on the page expires, and on demand when a
- *  tile fails to load. */
+/** Fresh signatures for the run page's samples and weights links: a finished run no longer polls.
+ *  Re-reads through the seam, not the host's refresh, so a failed re-read never swaps in an error page. */
 export function provideSignedUrls(detail: () => TrainingDetail): SignedUrls {
   const latest = new SvelteMap<string, string>();
   let last: { at: number; run: string; done: Promise<void> } | null = null;
