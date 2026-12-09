@@ -455,6 +455,14 @@ describe('agent teardown once the report lands', () => {
     expect(order).toEqual(['teardown', 'impersonation']);
   });
 
+  it('🔴 a failed decided-request read still runs the impersonation check', async () => {
+    mockRequestFindUnique.mockRejectedValue(new Error('db down'));
+    const { req, res } = makeReqRes(goodBody());
+    await expect(handler(req, res)).resolves.not.toThrow();
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ);
+  });
+
   it('leaves a pending request alone (its decision tears the agent down)', async () => {
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);

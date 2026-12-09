@@ -253,27 +253,36 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // listing request is not.
   if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
 
-  // A review run on a request already decided (a moderator re-run after approval) has no later
-  // decision to tear its agent down, so the report landing is the last chance to. Done before
-  // the impersonation check's model call, and skipped once a newer run is `running`: the
-  // teardown is request-scoped and would take that run down with this one.
-  const { dbRead, dbWrite } = await import('~/server/db/client');
-  const request = await dbRead.appBlockPublishRequest.findUnique({
-    where: { id: body.publishRequestId },
-    select: { status: true },
-  });
-  if (request && request.status !== 'pending') {
-    // primary: a run started moments ago must be seen, or the teardown takes it down too.
-    const newerRun = await dbWrite.appReviewAgentReport.findFirst({
-      where: { publishRequestId: body.publishRequestId, status: 'running' },
-      select: { id: true },
+  // A request already decided (a moderator re-run after approval) has no later decision to tear
+  // its agent down, so the report landing is the last chance to. Skipped while a newer run is
+  // `running`: the teardown is request-scoped. A failure here must not skip the check below.
+  try {
+    const { dbRead, dbWrite } = await import('~/server/db/client');
+    const request = await dbRead.appBlockPublishRequest.findUnique({
+      where: { id: body.publishRequestId },
+      select: { status: true },
     });
-    if (!newerRun) {
-      const { teardownAgentReviewForRequest } = await import(
-        '~/server/services/blocks/publish-request.service'
-      );
-      await teardownAgentReviewForRequest(body.publishRequestId);
+    if (request && request.status !== 'pending') {
+      // primary: a run started moments ago must be seen, or the teardown takes it down too.
+      const newerRun = await dbWrite.appReviewAgentReport.findFirst({
+        where: { publishRequestId: body.publishRequestId, status: 'running' },
+        select: { id: true },
+      });
+      if (!newerRun) {
+        const { teardownAgentReviewForRequest } = await import(
+          '~/server/services/blocks/publish-request.service'
+        );
+        await teardownAgentReviewForRequest(body.publishRequestId);
+      }
     }
+  } catch (err) {
+    const { logToAxiom } = await import('~/server/logging/client');
+    logToAxiom({
+      name: 'agent-report-teardown-failed',
+      type: 'error',
+      publishRequestId: body.publishRequestId,
+      message: err instanceof Error ? err.message : String(err),
+    });
   }
 
   // The IMPERSONATION check (name, branding, listing art) runs here, once the agent's report
