@@ -16,6 +16,7 @@ const { buzz, prefixRefund } = vi.hoisted(() => ({
   buzz: {
     createMultiAccountBuzzTransaction: vi.fn(),
     refundMultiAccountTransaction: vi.fn(),
+    refundTransaction: vi.fn(),
     getMultiAccountTransactionsByPrefix: vi.fn(),
     getTransactionByExternalId: vi.fn(),
   },
@@ -114,6 +115,7 @@ beforeEach(() => {
     ledger.createMultiAccountBuzzTransaction
   );
   buzz.refundMultiAccountTransaction.mockImplementation(ledger.refundMultiAccountTransaction);
+  buzz.refundTransaction.mockImplementation(ledger.refundTransaction);
   buzz.getMultiAccountTransactionsByPrefix.mockImplementation(
     ledger.getMultiAccountTransactionsByPrefix
   );
@@ -495,6 +497,28 @@ describe('refundAppealFeeOnce', () => {
     expect(results.map((r) => r.refunded).sort()).toEqual([false, true]);
     expect(ledger.refunds()).toHaveLength(1);
   });
+
+  it('a prefix with one leg already refunded gets its other leg back', async () => {
+    ledger.conflictOnRefundedLegs();
+    await appeal(KEY);
+    // A second leg under the same prefix, then a refund of the first one alone.
+    await ledger.createMultiAccountBuzzTransaction({
+      externalTransactionIdPrefix: `${PREFIX}-b`,
+      amount: FEE,
+      fromAccountId: USER,
+      toAccountId: 0,
+    });
+    const [first] = ledger.charges();
+    await ledger.refundTransaction(first.transactionId);
+
+    await expect(refundOnce()).resolves.toEqual({ refunded: true });
+    expect(ledger.refunds()).toHaveLength(2);
+    await expect(refundOnce()).resolves.toEqual({ refunded: false });
+  });
+
+  it('a prefix listing no legs throws rather than reporting it settled', async () => {
+    await expect(refundOnce()).rejects.toThrow('No appeal fee charge is listed');
+  });
 });
 
 // The paid minor-flag review request on its default ledger (this fee path), not an injected one.
@@ -533,5 +557,35 @@ describe('a paid minor-flag review request', () => {
     await expect(request()).resolves.toEqual({ requested: true });
     expect(ledger.charges()).toHaveLength(1);
     expect(ledger.refunds()).toHaveLength(0);
+  });
+
+  it('a same-key retry refunds a stranded charge once the image is no longer requestable', async () => {
+    // Charged, the record refused, and every refund attempt failed: "may have gone through".
+    reads({ paid: true, recorded: false });
+    buzz.refundMultiAccountTransaction.mockRejectedValue(new Error('buzz down'));
+    await expect(request()).rejects.toMatchObject({ message: PAYMENT_OUTCOME_UNKNOWN_MESSAGE });
+    expect(ledger.refunds()).toHaveLength(0);
+
+    // The retry: the image is no longer requestable, but its key still holds the charge.
+    buzz.refundMultiAccountTransaction.mockImplementation(ledger.refundMultiAccountTransaction);
+    reads({ paid: false, recorded: false });
+    await expect(request()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(ledger.charges()).toHaveLength(1);
+    expect(ledger.refunds()).toHaveLength(1);
+  });
+
+  it('a retry whose key holds no charge is refused before any charge', async () => {
+    reads({ paid: false, recorded: false });
+    await expect(request()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(ledger.charges()).toHaveLength(0);
+  });
+
+  it('a declined charge names the review fee, not an appeal', async () => {
+    ledger.setBalance(USER, FEE - 1);
+    reads({ paid: true, recorded: false });
+    await expect(request()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: "We couldn't charge the review fee. Check your Buzz balance and try again.",
+    });
   });
 });

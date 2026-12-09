@@ -49,6 +49,7 @@ export function createFakeBuzzLedger() {
   let releaseHung: () => void = () => undefined;
   let hung = false;
   let refundsHang = false;
+  let refundConflicts = false;
   let replayShape: 'conflict' | 'existing-id' = 'conflict';
 
   const balanceOf = (userId: number) => balances.get(userId) ?? Infinity;
@@ -172,15 +173,32 @@ export function createFakeBuzzLedger() {
           totalAmount: input.amount,
         };
       }),
+    /**
+     * With `conflictOnRefundedLegs()`, answers as Buzz does: 409, reversing nothing, when any leg
+     * under the prefix already has its refund.
+     */
+    conflictOnRefundedLegs: () => {
+      refundConflicts = true;
+    },
     refundMultiAccountTransaction: async ({
       externalTransactionIdPrefix,
     }: {
       externalTransactionIdPrefix: string;
     }) => {
-      for (const t of [...held.values()])
-        if (t.externalTransactionId.startsWith(externalTransactionIdPrefix))
+      const legs = [...held.values()].filter(
+        (t) =>
+          t.externalTransactionId.startsWith(externalTransactionIdPrefix) &&
+          !t.externalTransactionId.startsWith('refund-')
+      );
+      if (refundConflicts && legs.some((t) => held.has(`refund-${t.transactionId}`)))
+        throw new BuzzApiError(409, 'Conflict', 'A transaction under this prefix is refunded');
+      const refundedTransactions = [];
+      for (const t of legs)
+        if (!held.has(`refund-${t.transactionId}`)) {
           write({ ...t, externalTransactionId: `refund-${t.transactionId}` });
-      return {};
+          refundedTransactions.push({ transactionId: t.transactionId, amount: t.amount });
+        }
+      return { refundedTransactions };
     },
     getMultiAccountTransactionsByPrefix: async (prefix: string) => {
       if (lookupError) throw lookupError;
