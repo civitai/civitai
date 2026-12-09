@@ -425,7 +425,7 @@ export async function searchSimilarImages({
   imageId,
   browsingLevel,
   ...viewer
-}: { imageId: number; browsingLevel?: number } & Pick<
+}: { imageId: number; browsingLevel: number } & Pick<
   Parameters<typeof searchSemanticImages>[0],
   'user' | 'asModerator' | 'asOwner' | 'domain' | 'candidateSource'
 >) {
