@@ -449,8 +449,9 @@ func imageTagsFrom(imageIDs []int, got map[int]Entry, votes []ImageTagVote) (map
 			}
 			if len(tv.tags) > 0 {
 				tags := make([]any, len(tv.tags))
+				var idVal any = int64(id)
 				for i := range tv.tags {
-					tags[i] = tv.tags[i].wire(id, voteOf)
+					tags[i] = tv.tags[i].wire(id, idVal, voteOf)
 				}
 				out[id] = tags
 			}

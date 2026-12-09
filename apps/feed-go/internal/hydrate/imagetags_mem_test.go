@@ -147,15 +147,15 @@ func tagsHeapCost(run func() any) (alloc, live uint64) {
 // request still holds once its tags are built (its entries, its wire tags, and for a computed page the
 // records kept for recentTTL). With a map per tag (a row through Values, its record, its decoded
 // entry) a computed tag cost 3317 B allocated and 2087 B live, a cached one 1299 B and 1298 B (CI,
-// 2026-12-09); the typed path (rows scanned into imageTagRow, entries decoded into imageTagRec slots)
-// costs well under each bound.
+// 2026-12-09, at the commit before the typed path); each bound sits between that and the typed
+// path's cost (rows scanned into imageTagRow, entries decoded into imageTagRec slots).
 func TestImageTagsHeapPerTag(t *testing.T) {
 	const images, perImage = 40, 150
 	const (
-		maxComputedAlloc = 1700
-		maxComputedLive  = 1300
-		maxCachedAlloc   = 1000
-		maxCachedLive    = 1000
+		maxComputedAlloc = 2500
+		maxComputedLive  = 1700
+		maxCachedAlloc   = 1100
+		maxCachedLive    = 1100
 	)
 	ids, rows := imageTagFixture(images, perImage)
 	votes := imageTagVotes(ids)

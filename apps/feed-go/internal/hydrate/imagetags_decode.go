@@ -1,6 +1,7 @@
 package hydrate
 
 import (
+	"math/bits"
 	"sort"
 	"time"
 
@@ -227,9 +228,20 @@ func (rec *imageTagRec) setExtra(k string, v any) {
 }
 
 // wire is imageTagWire over the typed tag: the rest keys in order, the extra keys sorted, then
-// imageId, id, type, nsfwLevel and name, then the viewer's vote.
-func (rec *imageTagRec) wire(imageID int, voteOf map[[2]int]int) superjson.Object {
-	obj := make(superjson.Object, 0, slotTagID+len(rec.extra)+6)
+// imageId (idVal: the image id as the int64 imageTagWire writes, boxed once per image), id, type,
+// nsfwLevel and name, then the viewer's vote. The object is allocated at its final length.
+func (rec *imageTagRec) wire(imageID int, idVal any, voteOf map[[2]int]int) superjson.Object {
+	vote, voted := 0, false
+	if rec.present&(1<<slotTagID) != 0 {
+		if tid, ok := Int(rec.vals[slotTagID]); ok {
+			vote, voted = voteOf[[2]int{imageID, tid}]
+		}
+	}
+	n := bits.OnesCount16(rec.present&(1<<slotTagID-1)) + len(rec.extra) + 5
+	if voted {
+		n++
+	}
+	obj := make(superjson.Object, 0, n)
 	for i, k := range imageTagRestKeys {
 		if rec.present&(1<<i) != 0 {
 			obj = append(obj, superjson.Field{Key: k, Val: Wire(rec.vals[i])})
@@ -250,22 +262,18 @@ func (rec *imageTagRec) wire(imageID int, voteOf map[[2]int]int) superjson.Objec
 		return Wire(rec.vals[slot])
 	}
 	obj = append(obj,
-		superjson.Field{Key: "imageId", Val: int64(imageID)},
+		superjson.Field{Key: "imageId", Val: idVal},
 		superjson.Field{Key: "id", Val: get(slotTagID)},
 		superjson.Field{Key: "type", Val: get(slotTagType)},
 		superjson.Field{Key: "nsfwLevel", Val: get(slotTagNsfwLevel)},
 		superjson.Field{Key: "name", Val: get(slotTagName)},
 	)
-	if rec.present&(1<<slotTagID) != 0 {
-		if tid, ok := Int(rec.vals[slotTagID]); ok {
-			if vote, voted := voteOf[[2]int{imageID, tid}]; voted {
-				v := int64(-1)
-				if vote > 0 {
-					v = 1
-				}
-				obj = append(obj, superjson.Field{Key: "vote", Val: v})
-			}
+	if voted {
+		v := int64(-1)
+		if vote > 0 {
+			v = 1
 		}
+		obj = append(obj, superjson.Field{Key: "vote", Val: v})
 	}
 	return obj
 }

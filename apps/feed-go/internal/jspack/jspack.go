@@ -90,6 +90,9 @@ func (o Obj) set(k string, v any) Obj {
 // model (a programming error: every caller builds its values from the types above).
 func Pack(v any) []byte { return appendValue(nil, v) }
 
+// Append is Pack appending to b (a caller reusing one buffer across values).
+func Append(b []byte, v any) []byte { return appendValue(b, v) }
+
 func appendValue(b []byte, v any) []byte {
 	switch t := v.(type) {
 	case nil:
