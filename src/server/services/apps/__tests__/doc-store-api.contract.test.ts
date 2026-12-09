@@ -5765,6 +5765,25 @@ describe('viewer-keyed documents', () => {
       expect(JSON.stringify([c1, c2, t])).not.toContain(String(VK_V1));
     });
 
+    it('🔴 the namespace is exactly 26 characters written first, so ":" in a client key cannot forge one', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'x:y', { v: 'a' }))).body as VkDoc;
+      expect(a.key).toMatch(/^[a-z2-7]{26}:x:y$/);
+      expect(a.key.indexOf(':')).toBe(26);
+      const ns1 = a.key.slice(0, 26);
+
+      // Viewer 2 names viewer 1's namespace inside its own client key: it lands under viewer 2's.
+      const b = (await vkOk(vkPutMine(t2, 'clips', `${ns1}:x:y`, { v: 'b' }))).body as VkDoc;
+      expect(b.key.indexOf(':')).toBe(26);
+      expect(b.key.endsWith(`:${ns1}:x:y`)).toBe(true);
+      expect(b.key.startsWith(`${ns1}:`)).toBe(false);
+
+      const listed = (await vkOk(vkCall(t2, 'GET', ['clips'], { query: { keyPrefix: `${ns1}:` } })))
+        .body as { items: VkDoc[] };
+      expect(listed.items.map((d) => d.key)).toEqual([a.key]);
+    });
+
     it('an author collection needs a key in the grammar', async () => {
       const A = vkApp();
       const t1 = await vkMint(A, VK_V1);
