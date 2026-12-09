@@ -248,6 +248,7 @@ export const getModel3DReviews = async ({
       ids: items.flatMap((review) => review.post?.images.map((image) => image.id) ?? []),
       userId: asOwner ? user?.id : undefined,
       isModerator: asModerator,
+      ownerKeepsBlockedRow: false,
     });
     const visibleItems = items.map((review) =>
       review.post
