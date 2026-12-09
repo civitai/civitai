@@ -1,4 +1,4 @@
-import { Text, UnstyledButton } from '@mantine/core';
+import { ScrollArea, Text, UnstyledButton } from '@mantine/core';
 import { IconCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
@@ -120,9 +120,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
               </UnstyledButton>
             </Popover.Target>
             <Popover.Dropdown>
-              <div className="grid grid-cols-4 gap-2" role="list">
-                {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
-              </div>
+              {/* Capped and scrolling: uncapped, a long collection opened off the top of the screen. */}
+              <ScrollArea.Autosize mah="min(50vh, 22rem)" type="auto" offsetScrollbars>
+                <div className="grid grid-cols-4 gap-2" role="list">
+                  {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
+                </div>
+              </ScrollArea.Autosize>
             </Popover.Dropdown>
           </Popover>
         )}
