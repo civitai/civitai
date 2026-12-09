@@ -49,7 +49,8 @@ const (
 	ShowcaseUnknown
 	// ShowcaseStale: every version has an entry, none holds a row, but some entry is past ShowcaseTTL.
 	// The Node reader that wins the revalidate lock answers from the database instead (ShowcaseTTL),
-	// so the cache cannot say what Node serves.
+	// so the cache cannot say what Node serves. ShowcaseStateRevalidating answers it from the replica
+	// instead, unless a recent write flagged one of the stale versions (the lag flag).
 	ShowcaseStale
 )
 
@@ -71,7 +72,7 @@ func (p *PackedReader) QueueShowcases(b *Batch, ids []int) *ShowcaseRead {
 // ShowcaseUnknown versions from the replica instead.
 func (r *ShowcaseRead) State(ids []int) Showcase {
 	curated, missing, _, stale, failed := r.classify(ids)
-	return showcaseOf(curated || failed != nil, len(missing) > 0, stale)
+	return showcaseOf(curated || failed != nil, len(missing) > 0, len(stale) > 0)
 }
 
 // showcaseOf is the precedence State and ShowcaseState share: curated, then unknown, then stale.
@@ -91,10 +92,10 @@ func showcaseOf(curated, unknown, stale bool) Showcase {
 // (checked first, so it wins whatever the order), curated when any entry says so (it ends the scan),
 // else
 // missing (the ids with no entry Node's fetch would use as it is, each once), held (one of them is a
-// bust's debounce marker) and stale (some uncurated entry is past ShowcaseTTL).
-func (r *ShowcaseRead) classify(ids []int) (curated bool, missing []int, held, stale bool, failed error) {
+// bust's debounce marker) and stale (the ids whose uncurated entry is past ShowcaseTTL, each once).
+func (r *ShowcaseRead) classify(ids []int) (curated bool, missing []int, held bool, stale []int, failed error) {
 	if len(ids) == 0 {
-		return false, nil, false, false, nil
+		return false, nil, false, nil, nil
 	}
 	var at map[int]int
 	var p *PackedReader
@@ -113,7 +114,7 @@ func (r *ShowcaseRead) classify(ids []int) (curated bool, missing []int, held, s
 	for _, id := range ids {
 		if i, ok := at[id]; ok {
 			if err := r.read.cmds[i].Err(); err != nil && !errors.Is(err, redis.Nil) {
-				return false, nil, false, false, err
+				return false, nil, false, nil, err
 			}
 		}
 	}
@@ -147,10 +148,11 @@ func (r *ShowcaseRead) classify(ids []int) (curated bool, missing []int, held, s
 			// No `rows` array: curatedSiteFor's `entry?.rows.some(...)` throws in Node, and the
 			// route's catch answers from a read this service cannot see. Either way the port cannot
 			// answer it.
-			return true, nil, false, false, nil
+			return true, nil, false, nil, nil
 		}
-		if e.Stale {
-			stale = true
+		if e.Stale && !seen[id] {
+			seen[id] = true
+			stale = append(stale, id)
 		}
 	}
 	return false, missing, held, stale, nil
@@ -172,8 +174,9 @@ const sqlShowcaseCurated = `SELECT 1 FROM "ModelVersionShowcaseItem" WHERE "mode
 // ShowcaseCurated with its error: the caller falls back (`<reason>-miss-failed`) and Node decides. So
 // is a cache GET that failed (other than redis.Nil) and a lag-flag read that failed: each is a read
 // failure, never a curation or a miss, so it is reported as one.
-// Without s.Compute, or with no replica, they stay ShowcaseUnknown. A stale entry is not looked up:
-// Node's reader that wins the revalidate lock rebuilds it, and ShowcaseStale still falls back. Nor is
+// Without s.Compute, or with no replica, they stay ShowcaseUnknown. A stale entry is not looked up
+// here (ShowcaseStateRevalidating does): Node's reader that wins the revalidate lock rebuilds it, and
+// ShowcaseStale still falls back. Nor is
 // a version whose entry is a bust's debounce marker: a bust usually follows a curation write, the
 // case the replica is most likely not to show yet, so it stays ShowcaseUnknown.
 //
@@ -195,7 +198,7 @@ const sqlShowcaseCurated = `SELECT 1 FROM "ModelVersionShowcaseItem" WHERE "mode
 // "computed"; a failed query "error"), except under a Go-first probe (WithPresence), which counts
 // nothing there.
 func (s *Sources) ShowcaseState(ctx context.Context, r *ShowcaseRead, ids []int) (Showcase, error) {
-	return s.showcaseState(ctx, r, ids, false)
+	return s.showcaseState(ctx, r, ids, showcaseMode{})
 }
 
 // ShowcaseStateReadThrough is ShowcaseState read the way Node's fetch reads the missed versions
@@ -206,46 +209,84 @@ func (s *Sources) ShowcaseState(ctx context.Context, r *ShowcaseRead, ids []int)
 // Without a primary a flagged version still leaves the answer ShowcaseUnknown. Everything else is
 // ShowcaseState's: a failed GET or lag-flag read, a stale entry, the precedence, and nothing written.
 func (s *Sources) ShowcaseStateReadThrough(ctx context.Context, r *ShowcaseRead, ids []int) (Showcase, error) {
-	return s.showcaseState(ctx, r, ids, true)
+	return s.showcaseState(ctx, r, ids, showcaseMode{readThrough: true})
 }
 
-func (s *Sources) showcaseState(ctx context.Context, r *ShowcaseRead, ids []int, readThrough bool) (Showcase, error) {
+// ShowcaseStateRevalidating is ShowcaseStateReadThrough that also answers a stale entry (the v1 models
+// routes with FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS; image.getInfinite's carousel does not use it).
+// Node's reader that wins the revalidate lock rebuilds a stale entry with the same lag-aware lookup a
+// miss gets (packages/civitai-redis/src/cached-array.ts: the stale id joins cacheMisses), so the
+// stale versions join the missed ones in the one query (sqlShowcaseCurated; the replica, or the
+// primary when a missed version is flagged and read through): no row and the answer is uncurated, a
+// row and it is ShowcaseCurated. The precedence is unchanged (a cached row
+// wins before anything is read, an unknown miss over a stale entry), and a stale version a recent
+// write flagged (its lag flag, read in a pipeline of its own after the missed versions') is not
+// looked up at all: the answer stays ShowcaseStale and the caller falls back, whether or not a
+// primary is configured. A failed flag read is ShowcaseCurated with its error, as a missed
+// version's is. Nothing is written back.
+func (s *Sources) ShowcaseStateRevalidating(ctx context.Context, r *ShowcaseRead, ids []int) (Showcase, error) {
+	return s.showcaseState(ctx, r, ids, showcaseMode{readThrough: true, revalidate: true})
+}
+
+// showcaseMode is how showcaseState decides what the cache does not answer: readThrough as Node's
+// fetch reads a miss (ShowcaseStateReadThrough), revalidate a stale entry from the database
+// (ShowcaseStateRevalidating).
+type showcaseMode struct {
+	readThrough, revalidate bool
+}
+
+func (s *Sources) showcaseState(ctx context.Context, r *ShowcaseRead, ids []int, m showcaseMode) (Showcase, error) {
 	curated, missing, held, stale, failed := r.classify(ids)
 	if failed != nil {
 		return ShowcaseCurated, fmt.Errorf("version showcase cache read: %w", failed)
 	}
-	if curated || len(missing) == 0 {
-		return showcaseOf(curated, false, stale), nil
+	revalidate := m.revalidate && len(stale) > 0
+	if curated || (len(missing) == 0 && !revalidate) {
+		return showcaseOf(curated, false, len(stale) > 0), nil
 	}
-	if held && !readThrough {
+	if held && !m.readThrough {
 		return ShowcaseUnknown, nil
 	}
 	if s == nil || s.Compute == nil || s.Replica == nil {
-		return ShowcaseUnknown, nil
-	}
-	flagged, err := s.lagFlagged(ctx, "modelVersion", missing)
-	if flagged && (!readThrough || s.Compute.Primary == nil) {
-		return ShowcaseUnknown, nil
-	}
-	if err != nil && !flagged {
-		return ShowcaseCurated, fmt.Errorf("version showcase lag flag read: %w", err)
+		return showcaseOf(false, len(missing) > 0, len(stale) > 0), nil
 	}
 	db := s.Replica
-	if flagged {
-		db = s.Compute.Primary
+	var lookup []int
+	if len(missing) > 0 {
+		flagged, err := s.lagFlagged(ctx, "modelVersion", missing)
+		if flagged && (!m.readThrough || s.Compute.Primary == nil) {
+			return ShowcaseUnknown, nil
+		}
+		if err != nil && !flagged {
+			return ShowcaseCurated, fmt.Errorf("version showcase lag flag read: %w", err)
+		}
+		if flagged {
+			db = s.Compute.Primary
+		}
+		lookup = missing
 	}
-	found, err := showcaseRowExists(ctx, db, missing)
+	if revalidate {
+		flagged, err := s.lagFlagged(ctx, "modelVersion", stale)
+		if flagged {
+			return ShowcaseStale, nil
+		}
+		if err != nil {
+			return ShowcaseCurated, fmt.Errorf("version showcase lag flag read: %w", err)
+		}
+		lookup = append(append([]int{}, lookup...), stale...)
+	}
+	found, err := showcaseRowExists(ctx, db, lookup)
 	if presenceOf(ctx) == nil {
 		if err != nil {
-			s.Compute.observe(MissVersionShowcase, "error", len(missing))
+			s.Compute.observe(MissVersionShowcase, "error", len(lookup))
 		} else {
-			s.Compute.observe(MissVersionShowcase, "computed", len(missing))
+			s.Compute.observe(MissVersionShowcase, "computed", len(lookup))
 		}
 	}
 	if err != nil {
 		return ShowcaseCurated, fmt.Errorf("version showcase: %w", err)
 	}
-	return showcaseOf(found, false, stale), nil
+	return showcaseOf(found, false, len(stale) > 0 && !revalidate), nil
 }
 
 // showcaseRowExists runs sqlShowcaseCurated over ids on db (the replica, or the primary for a
@@ -266,17 +307,17 @@ func showcaseRowExists(ctx context.Context, db Querier, ids []int) (bool, error)
 // VersionShowcase reads the version-showcase cache for ids in one pipeline of its own and answers
 // ShowcaseState over them. With no cache reader every id is a miss.
 func (s *Sources) VersionShowcase(ctx context.Context, ids []int) (Showcase, error) {
-	return s.versionShowcase(ctx, ids, false)
+	return s.versionShowcase(ctx, ids, showcaseMode{})
 }
 
 // VersionShowcaseReadThrough is VersionShowcase answered by ShowcaseStateReadThrough: a bust's
 // debounce marker is looked up like any other miss, and a lag-flagged version on the primary, as
 // Node's fetch reads them (image.getInfinite's carousel with FEED_GO_INFINITE_SERVE_SHOWCASE_MISS).
 func (s *Sources) VersionShowcaseReadThrough(ctx context.Context, ids []int) (Showcase, error) {
-	return s.versionShowcase(ctx, ids, true)
+	return s.versionShowcase(ctx, ids, showcaseMode{readThrough: true})
 }
 
-func (s *Sources) versionShowcase(ctx context.Context, ids []int, readThrough bool) (Showcase, error) {
+func (s *Sources) versionShowcase(ctx context.Context, ids []int, m showcaseMode) (Showcase, error) {
 	if len(ids) == 0 {
 		return ShowcaseUncurated, nil
 	}
@@ -289,5 +330,5 @@ func (s *Sources) versionShowcase(ctx context.Context, ids []int, readThrough bo
 		r = s.Packed.QueueShowcases(b, ids)
 		b.Exec(ctx)
 	}
-	return s.showcaseState(ctx, r, ids, readThrough)
+	return s.showcaseState(ctx, r, ids, m)
 }

@@ -730,6 +730,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
           dataPurged: false,
+          deletedAt: null,
           hashes: [{ hash: 'SHA-MODEL' }],
         },
         {
@@ -743,6 +744,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
           dataPurged: false,
+          deletedAt: null,
           hashes: [],
         },
         {
@@ -756,6 +758,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
           pickleScanResult: 'Pending',
           virusScanResult: 'Pending',
           dataPurged: false,
+          deletedAt: null,
           hashes: [{ hash: 'SHA-SENSITIVE' }],
         },
       ]);
