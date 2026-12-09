@@ -33,8 +33,15 @@ const BUST_PATTERN = /\bbustContestCollectionItemsCache(ForItems)?\s*\(/g;
 
 const TTL = 'bounded by the cache TTL (CONTEST_COLLECTION_ITEMS_TTL)';
 const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
+  'packages/civitai-db-queries/src/challenge-entry-fee.db.ts': {
+    writes: 1,
+    busts: 0,
+    why:
+      'the unpaid-entry rollback delete, called by saveItemInCollections and bulkSaveItems, ' +
+      'which bust the image after it',
+  },
   'src/server/services/collection.service.ts': {
-    writes: 17,
+    writes: 15,
     busts: 10,
     why:
       'every write busts: saveItemInCollections (insert, the re-tag of an entry whose image is ' +

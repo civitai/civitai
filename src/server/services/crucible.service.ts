@@ -98,7 +98,6 @@ import {
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
   canChooseStartingImageMode,
   crucibleRankingsAreFinal,
-  seesEntrant,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
@@ -230,6 +229,7 @@ import {
   getCrucibleOwnerRemovalReasonText,
   getCrucibleOwnerRemovalsLeft,
   type CrucibleOwnerRemovalReason,
+  canSeeCrucibleEntryDetails,
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -2204,11 +2204,10 @@ export const getCrucibleEntries = async ({
   const items: CrucibleDetailEntry[] = rows.map((entry) => {
     if (rankingsFinal || entry.userId === userId) return entry;
     const blind = { ...entry, score: null, position: null };
-    const shown = seesEntrant({
+    const shown = canSeeCrucibleEntryDetails({
       status: crucible.status,
-      entrantId: entry.userId,
-      viewerId: userId,
       isModerator: seesEntrants,
+      isOwnEntry: entry.userId === userId,
     });
     return shown ? blind : { ...blind, userId: null, user: null };
   });
@@ -5598,8 +5597,17 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
   }
 }
 
-/** A removal from the check review queue, recorded in `CrucibleEntryRemoval`. */
-type QueueRemoval = { check: CrucibleReviewCheck; reasonText?: string };
+/**
+ * A removal from the check review queue, recorded in `CrucibleEntryRemoval`. `onRefund` runs just
+ * before the fee refund is attempted: from then on the fee may have been paid back. `resuming` finishes
+ * a Remove whose claim is still 'removing', so its refund may already have been paid.
+ */
+type QueueRemoval = {
+  check: CrucibleReviewCheck;
+  reasonText?: string;
+  onRefund?: () => void;
+  resuming?: boolean;
+};
 
 type EntryRemover =
   | { role: 'moderator'; userId: number; fromQueue?: QueueRemoval }
@@ -5664,18 +5672,22 @@ export const removeCrucibleEntryFromReviewQueue = ({
   isOwner,
   check,
   reasonText,
+  onRefund,
+  resuming,
 }: {
   entryId: number;
   userId: number;
   isOwner: boolean;
   check: CrucibleReviewCheck;
   reasonText: string;
+  onRefund?: () => void;
+  resuming?: boolean;
 }) =>
   removeEntry(
     entryId,
     isOwner
-      ? { role: 'owner', userId, reasonText, fromQueue: { check } }
-      : { role: 'moderator', userId, fromQueue: { check, reasonText } }
+      ? { role: 'owner', userId, reasonText, fromQueue: { check, onRefund, resuming } }
+      : { role: 'moderator', userId, fromQueue: { check, reasonText, onRefund, resuming } }
   );
 
 async function removeEntry(entryId: number, remover: EntryRemover) {
@@ -5714,6 +5726,10 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   if (remover.role === 'owner' && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
   if (entry.userId === moderatorId) throw throwBadRequestError("You can't remove your own entry");
+  // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
+  // A resumed Remove may already have refunded it, so it must finish and take the fee out of the pool.
+  if (entry.imageId === null && !fromQueue?.resuming)
+    throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
     throw throwBadRequestError(NOT_RUNNING);
   const fee = entry.buzzTransactionId ? crucible.entryFee : 0;
@@ -5760,6 +5776,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   };
 
   if (entry.buzzTransactionId) {
+    fromQueue?.onRefund?.();
     try {
       await refundCrucibleTransactionOnce({
         externalTransactionIdPrefix: entry.buzzTransactionId,
@@ -5784,8 +5801,11 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         ...actor,
         buzzTransactionId: entry.buzzTransactionId,
       });
+      // A queue Remove keeps its claim once the refund is attempted, so it is finished later.
       throw throwBadRequestError(
-        "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
+        fromQueue
+          ? "The entry fee couldn't be refunded yet. The removal will finish shortly."
+          : "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
       );
     }
   }

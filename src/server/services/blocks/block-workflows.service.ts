@@ -63,7 +63,7 @@ export type BlockWorkflowQueueItem = {
  *
  * `ON CONFLICT DO NOTHING`: a workflow id is unique per submit, so a conflict is
  * only a re-entry — first write wins and we never regress a status a later
- * completion callback already advanced. An unknown status is skipped rather than
+ * poll already advanced. An unknown status is skipped rather than
  * violating the CHECK constraint (defensive; the caller passes a snapshot status
  * that is always in-set).
  *
@@ -108,14 +108,13 @@ export async function upsertBlockWorkflowOnSubmit(input: {
 }
 
 /**
- * Update the queue row's status + updated_at when a terminal status is observed:
- * by `blocks.pollWorkflow` on every terminal poll, and by the orchestrator
- * completion callback (`workflow-completed.ts`). Best-effort + FAIL-SAFE: wrapped
+ * Update the queue row's status + updated_at when a terminal status is observed.
+ * Best-effort + FAIL-SAFE: wrapped
  * in try/catch and returns the affected-row count (0 when no row exists — e.g.
  * the submit-time write was lost or this is a non-block workflow — and 0 when
  * the row already holds this status), NEVER throws. A missed update degrades to a
  * stale status HINT — the block can always poll the orchestrator for the live
- * status — so the callback stays a no-throw 200 path.
+ * status — so a failed write never fails the poll.
  *
  * 🔴 TRANSITION-ONLY: the UPDATE matches only a row whose status DIFFERS from
  * the new one, so the return value is 1 exactly once per real status change and
@@ -126,8 +125,7 @@ export async function upsertBlockWorkflowOnSubmit(input: {
  * status changed rather than when it was last polled. Under concurrent polls
  * Postgres re-checks the WHERE on the locked row, so only one of them gets 1.
  *
- * Still idempotent: a retry is a 0-row no-op; the callback's own 7-day dedup
- * marker additionally short-circuits duplicate deliveries before this runs.
+ * Still idempotent: a retry is a 0-row no-op.
  */
 export async function updateBlockWorkflowStatus(input: {
   workflowId: string;

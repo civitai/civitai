@@ -78,7 +78,7 @@ describe('cases/schema.sql', () => {
       `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)`,
       [TABLES]
     );
-    expect(rows[0].n).toBe(7);
+    expect(rows[0].n).toBe(TABLES.length);
   });
 
   it('has exactly the columns cases-tables.ts declares, and the header states their count', async () => {
@@ -105,7 +105,7 @@ describe('cases/schema.sql', () => {
     const total = Object.values(CASES_COLUMNS).reduce((n, cols) => n + cols.length, 0);
     expect(rows).toHaveLength(total);
     // The read-back in the file's header prints this count as its 5th column.
-    const header = RAW.match(/Expected: 7 \| 7 \| 2 \| t \| (\d+)/);
+    const header = RAW.match(/Expected: 8 \| 8 \| 2 \| t \| (\d+)/);
     expect(header?.[1]).toBe(String(total));
   });
 
@@ -183,6 +183,15 @@ describe('cases/schema.sql', () => {
       TABLES.map((t) => [t, !closed.has(t), false])
     );
     expect(await lockdown()).toBe('ok');
+  });
+
+  it.each(CASE_CLOSED_TABLES)("the header's read-back reports a read grant on %s", async (t) => {
+    await db.exec(`CREATE ROLE internal_tools_ro`);
+    await db.exec(DDL);
+    await db.exec(`GRANT SELECT ON ${t} TO internal_tools_ro`);
+    expect((await headerReadBack())[3]).toBe(false);
+    await db.exec(DDL);
+    expect((await headerReadBack())[3]).toBe(true);
   });
 
   it('gives PUBLIC nothing on any case table', async () => {
@@ -403,6 +412,7 @@ describe('cases/schema.sql', () => {
     it('show a target item by the same rule as shownEntity', async () => {
       const caseId = await seedCase();
       // 'İmage': a locale-aware lower() folds it onto 'image'; toLowerCase() and COLLATE "C" don't.
+      // PGlite runs in the C locale, so this row alone can't catch a lost COLLATE "C": checked below.
       const types = ['Model', 'image', 'POST', 'Article', 'Civitai', 'İmage', '', null];
       for (const [i, type] of types.entries())
         await db.query(
@@ -422,6 +432,10 @@ describe('cases/schema.sql', () => {
           return [entityType, entityId];
         })
       );
+      const { rows: def } = await db.query<{ d: string }>(
+        `SELECT pg_get_viewdef('case_target_feed_v'::regclass) AS d`
+      );
+      expect(def[0].d.match(/COLLATE "C"/g)).toHaveLength(2);
     });
 
     it('the mask read-back counts no unmasked row, with imported cases present', async () => {
@@ -482,9 +496,12 @@ describe('cases/schema.sql', () => {
         `CREATE ROLE feedreaders; GRANT SELECT ON case_feed_v TO feedreaders;
          GRANT feedreaders TO internal_tools_ro WITH INHERIT FALSE`,
       ],
-    ])('the views read-back reports a read grant on either view made %s', async (_, grant) => {
+    ])('a read grant on either view made %s is reported by every check', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
       await db.exec(grant);
       expect(await viewsReadBack()).toEqual([true, 0]);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
     });
 
     it('stop a re-run, naming the view, when another role owns one', async () => {
@@ -656,12 +673,15 @@ describe('cases/schema.sql', () => {
       expect(await lockdown()).toBe('ok');
     });
 
-    it('reports a grant on a case table to the Legal role, and a re-run takes it back', async () => {
-      await db.exec(`GRANT SELECT ON case_record TO internal_tools_legal`);
-      expect((await legalReadBack())[1]).toBe(false);
-      await db.exec(DDL);
-      expect(await legalReadBack()).toEqual([true, true, 0]);
-    });
+    it.each(CASE_CLOSED_TABLES)(
+      'reports a grant on %s to the Legal role, and a re-run takes it back',
+      async (t) => {
+        await db.exec(`GRANT SELECT ON ${t} TO internal_tools_legal`);
+        expect((await legalReadBack())[1]).toBe(false);
+        await db.exec(DDL);
+        expect(await legalReadBack()).toEqual([true, true, 0]);
+      }
+    );
 
     it.each([
       ['a read of a case table', `GRANT SELECT ON case_record TO internal_tools_legal`],
@@ -730,8 +750,8 @@ describe('cases/schema.sql', () => {
     await db.exec(`CREATE ROLE internal_tools_ro`);
     expect(await headerReadBack()).toEqual([0, 0, 0, false, 0]);
     await db.exec(DDL);
-    // PGlite connects as postgres, so the owner column reads 0 here and 7 under internal_tools.
-    expect(await headerReadBack()).toEqual([7, 0, 2, true, 84]);
+    // PGlite connects as postgres, so the owner column reads 0 here and 8 under internal_tools.
+    expect(await headerReadBack()).toEqual([8, 0, 2, true, 88]);
     expect(await lockdown()).toBe('ok');
   });
 });

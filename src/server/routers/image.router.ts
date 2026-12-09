@@ -50,6 +50,7 @@ import { getSongCoversForPlayer, setSongCover } from '~/server/services/post.ser
 import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
+import { getSpotlightSongs } from '~/server/services/landing-spotlight.service';
 import { searchSongs } from '~/server/services/song-search.service';
 import { searchSongsAsYouTypeSchema, searchSongsSchema } from '~/server/schema/song-search.schema';
 import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
@@ -96,6 +97,7 @@ import {
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
+import { withoutHotSort } from '~/server/utils/image-hot-sort';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import {
   cacheIt,
@@ -236,7 +238,10 @@ export const imageRouter = router({
     // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
     // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
     // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
-    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions.
+    .use(async ({ next, getRawInput }) =>
+      next({ ctx: { forwardInput: withoutHotSort(await getRawInput()) } })
+    )
     .query(
       ({ ctx }) =>
         callFeedGoForwardTrpc({
@@ -446,6 +451,11 @@ export const imageRouter = router({
         ownerView: credentialViews(ctx).asOwner,
       })
     ),
+  // Per viewer (the music flag), so no edgeCacheIt.
+  getSpotlightSongs: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(rateLimit(usageLimits('music.reads')))
+    .query(({ ctx }) => getSpotlightSongs(ctx)),
   // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

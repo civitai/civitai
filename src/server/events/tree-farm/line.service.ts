@@ -3,7 +3,7 @@ import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { getLineSlots } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
@@ -25,7 +25,7 @@ import {
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
-import { isTreeFarmPreview, treesShippedSql } from './boards.service';
+import { isTreeFarmPreview, openRungsIfReached, treesShippedSql } from './boards.service';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
@@ -658,9 +658,18 @@ export async function refreshLineCache({
   shipped = null as number[] | null,
   read = readLine,
   send = sendLineChanged,
+  openRungs = openRungsIfReached,
 } = {}) {
+  // Taken before the read: a count read just before the start includes preview play, so its rung gate
+  // must judge it as preview too.
+  const readAt = new Date();
   const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
   send(line?.treesShipped ?? null, false, shipped);
+  // Not awaited: a cold rung cache can wait on its refill lock, which must not hold up the line job.
+  if (line)
+    void openRungs(line.treesShipped, readAt).catch((e) =>
+      logToAxiom({ type: 'error', name: 'tree-farm-rung-on-ship', error: safeError(e) })
+    );
 }
 
 async function liveLineTopic() {

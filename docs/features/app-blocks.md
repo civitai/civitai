@@ -185,7 +185,6 @@ Unknown scopes are rejected at runtime (deny-by-default in middleware).
 | `GET /api/v1/blocks/me`                        | block JWT            | `user:read:self` — the viewer self-read, and **not deprecated**: a viewer read is data movement, so the API is its default surface. Its host-mediated twin is the `useViewer()` hook (`GET_VIEWER` bridge); both stay |
 | `GET /api/v1/models/[id]`                      | session OR block JWT | `models:read:self` (block path)                                                                                                                                                                                       |
 | `POST /api/v1/developer/block-manifests`       | `JOB_TOKEN`          | —                                                                                                                                                                                                                     |
-| `POST /api/internal/blocks/workflow-completed` | `JOB_TOKEN` + Flipt  | —                                                                                                                                                                                                                     |
 
 ⚠️ **This table is a sample, not the register.** It carries no count on purpose:
 block-token-authed routes also live under `/api/v1/blocks/*` (the catalog reads
@@ -269,6 +268,13 @@ put or delete at the derived key; a create or a write by key to such a collectio
   with a closed segment listing migration targets until each is verified. An absent flag or an
   unreachable Flipt reads as closed. Closed, `@me` writes are `403 write_policy`; reads still work.
   `open` in `GET /storage` reports both the switch and the secret.
+- **`keyedBy: "author"`:** any number of documents per viewer, written at
+  `PUT|DELETE /storage/:c/@me/:key` (a key of 1–101 characters of the store grammar) and stored at
+  `<ns>:<key>`. `ns` is the viewer's namespace: the same derivation with the collection left out,
+  so one author has one namespace across the app's `author` collections, and another app sees
+  another. No viewer can write under another's namespace, so a stored key names its author. Anyone
+  reads by the full key or lists one author's with `keyPrefix=<ns>:`. Submit refuses it without
+  `showAuthor: true`, since the namespace groups one author's documents.
 - **Immutable once approved:** submit and approve refuse adding, removing or changing `keyedBy` on
   a collection any approved version declared (`keyedByChangeErrors`).
 - **Policies:** as any shared write (publish scope, trust gate, shared-write budget, schema,
@@ -318,7 +324,7 @@ viewer-keyed documents (above); reports go through the report API
 ## Feature flag
 
 `appBlocks` (Flipt key: `app-blocks-enabled`) gates the BlockSlot mount
-on model pages AND `/api/internal/blocks/workflow-completed`. Off by
+on model pages. Off by
 default. The per-block emergency kill list
 (`system:blocks:emergency-kill-list` SET in sys Redis) is the
 fine-grained tool for ops.
@@ -1583,8 +1589,8 @@ documented above, so they're dropped from this list.
   moderator surface to change it on an existing block afterward.
 - **ClickHouse block telemetry.** Render tracking is wired
   (`Tracker.blockRender()` → the block-render insert, `sendBlockRender.ts`,
-  `/api/track/block-render`) and workflow attribution flows through
-  `/api/internal/blocks/workflow-completed`, but the analytics tables are still
+  `/api/track/block-render`) and workflow status is mirrored by `blocks.pollWorkflow`,
+  but the analytics tables are still
   being stood up (the hosts note "until the … ClickHouse table exists"). Custom
   events are forwarded by both hosts, recorded, and shown to owners (see "Custom
   events").

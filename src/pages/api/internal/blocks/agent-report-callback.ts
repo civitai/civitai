@@ -9,7 +9,7 @@ import {
   AGENT_REVIEW_SECTIONS,
   type AgentReviewSection,
 } from '~/shared/constants/agent-review-section.constants';
-import { checkCallbackTimestamp } from './review-build-callback';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 
 /**
  * POST /api/internal/blocks/agent-report-callback  (AGENTIC MOD CODE-REVIEW, P1)
@@ -184,7 +184,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   // Replay-freshness (enforce-if-present). The bearer's short TTL is the primary
   // replay bound; this tightens it when the runner stamps a `ts`.
-  const tsCheck = checkCallbackTimestamp(body.ts);
+  const tsCheck = checkCallbackTimestamp(body.ts, { allowMissing: true });
   if (!tsCheck.ok) {
     res.status(401).json({ error: 'Stale or invalid timestamp' });
     return;

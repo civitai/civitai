@@ -14,6 +14,28 @@ export const MAX_SEARCH_MODEL_VERSIONS = 20;
  */
 export const semanticSpellcheckField = z.literal(false).optional();
 
+/** The images feed's filters, as both the feed search and the upload search take them. */
+const feedFilterFields = {
+  // Room for whatever the images feed can select: its filters carry into the search unchanged.
+  tagIds: z.number().int().array().max(100).optional(),
+  // By name, as the image search URLs and pickers carry them; resolved to ids on the server.
+  tagNames: z.string().trim().min(1).array().max(20).optional(),
+  excludedTagIds: z.number().int().array().max(50).optional(),
+  baseModels: z.string().array().max(baseModels.length).optional(),
+  // Images made with any of these model versions (behind `imageSearchResources`).
+  modelVersionIds: z.number().int().positive().array().max(MAX_SEARCH_MODEL_VERSIONS).optional(),
+  types: z.enum(MediaType).array().optional(),
+  usernames: z.string().trim().min(1).array().max(20).optional(),
+  // The images feed's `?userId=`, as it filters by id.
+  userIds: z.number().int().positive().array().max(20).optional(),
+  // Bounds on `sortAt`, the publish time for a published image.
+  postedAfter: z.coerce.date().optional(),
+  postedBefore: z.coerce.date().optional(),
+  // The feed's "Made On-site": generated here, as the feed judges it from the image's meta.
+  fromPlatform: z.boolean().optional(),
+  withMeta: z.boolean().optional(),
+};
+
 export type SemanticImageSearchInput = z.infer<typeof semanticImageSearchSchema>;
 export const semanticImageSearchSchema = baseQuerySchema
   .extend({
@@ -28,24 +50,7 @@ export const semanticImageSearchSchema = baseQuerySchema
     // "More like this" only: typed text the results move toward / away from (behind `moreLikeThisText`).
     steerText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
     steerNotText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
-    // Room for whatever the images feed can select: its filters carry into the search unchanged.
-    tagIds: z.number().int().array().max(100).optional(),
-    // By name, as the image search URLs and pickers carry them; resolved to ids on the server.
-    tagNames: z.string().trim().min(1).array().max(20).optional(),
-    excludedTagIds: z.number().int().array().max(50).optional(),
-    baseModels: z.string().array().max(baseModels.length).optional(),
-    // Images made with any of these model versions (behind `imageSearchResources`).
-    modelVersionIds: z.number().int().positive().array().max(MAX_SEARCH_MODEL_VERSIONS).optional(),
-    types: z.enum(MediaType).array().optional(),
-    usernames: z.string().trim().min(1).array().max(20).optional(),
-    // The images feed's `?userId=`, as it filters by id.
-    userIds: z.number().int().positive().array().max(20).optional(),
-    // Bounds on `sortAt`, the publish time for a published image.
-    postedAfter: z.coerce.date().optional(),
-    postedBefore: z.coerce.date().optional(),
-    // The feed's "Made On-site": generated here, as the feed judges it from the image's meta.
-    fromPlatform: z.boolean().optional(),
-    withMeta: z.boolean().optional(),
+    ...feedFilterFields,
     limit: z.number().int().min(1).max(100).default(SEMANTIC_SEARCH_PAGE_SIZE),
     // Offset into the ranked candidate list.
     cursor: z.number().int().min(0).optional(),
@@ -60,7 +65,10 @@ export const semanticImageSearchSchema = baseQuerySchema
 
 /** A moderator case's public reference (apps/moderator `PUBLIC_REF_PATTERN`). */
 const CASE_REF_PATTERN = /^TD-\d{2}-[0-9A-HJKMNP-TV-Z]{6}$/;
-/** The site item a search upload starts from: required, and recorded with the upload. */
+/**
+ * Where a search upload came from, recorded with it: a site item, a case, or `none` (the uploader's
+ * own image, which the search bar sends).
+ */
 export const searchUploadSourceSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.enum(['image', 'post', 'modelVersion']),
@@ -76,7 +84,9 @@ export const prepareImageSearchUploadSchema = z.object({
   source: searchUploadSourceSchema,
 });
 export const imageSearchUploadStatusSchema = z.object({ uploadId: z.string().uuid() });
+export type ImageSearchUploadSearchInput = z.infer<typeof imageSearchUploadSearchSchema>;
 export const imageSearchUploadSearchSchema = baseQuerySchema.extend({
+  ...feedFilterFields,
   uploadId: z.string().uuid(),
   uploadUrl: z.string().max(2048),
   limit: z.number().int().min(1).max(100).default(SEMANTIC_SEARCH_PAGE_SIZE),

@@ -18,6 +18,22 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { SEARCH_AS_TYPED_PARAM } from '~/components/Search/useSearchAsTyped';
 import { CorrectedQueryNote } from '~/components/Search/FeedSearchSummary';
+import type {
+  SearchUpload,
+  SearchUploadErrorKind,
+} from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { clearSearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
+
+export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
+/** Under the upload's chip, by what went wrong; `refused` has its own fixed line above. */
+export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
+  Exclude<SearchUploadErrorKind, 'refused'>,
+  string
+> = {
+  busy: 'A search is already running, or you have reached a limit. Try again shortly.',
+  expired: 'This upload has expired. Drop the image again to search with it.',
+  unavailable: 'Search by image isn’t answering right now. Try again later.',
+};
 
 const isEmptyFilter = (value: unknown) =>
   value === undefined || (Array.isArray(value) && value.length === 0);
@@ -33,6 +49,9 @@ type Props = {
   failed: boolean;
   /** "More like this" from an image it can't search: told plainly, not as an outage. */
   unavailable?: boolean;
+  /** The image dropped to search with, in place of a query or `similarTo`. */
+  upload?: SearchUpload;
+  uploadError?: SearchUploadErrorKind;
   onRetry: () => void;
 };
 
@@ -44,6 +63,8 @@ export function ImageFeedSearchSummary({
   filters,
   failed,
   unavailable,
+  upload,
+  uploadError,
   onRetry,
 }: Props) {
   const currentUser = useCurrentUser();
@@ -94,12 +115,19 @@ export function ImageFeedSearchSummary({
     if (Object.keys(inStore).length) setStoreFilters(inStore);
   };
 
+  const clearSearch = () => {
+    if (upload) clearSearchUpload();
+    if (query || similarTo) update({ query: undefined, similarTo: undefined });
+  };
+
   const ignored = ignoredWhileSearching(filters, { resources: features.imageSearchResources });
 
   return (
     <div className="flex flex-col gap-2 pb-2">
       <Title order={2} size="h3">
-        {similarTo ? (
+        {upload ? (
+          <>Images like your image</>
+        ) : similarTo ? (
           <>
             Images like{' '}
             <Anchor component={NextLink} href={`/images/${similarTo}`} inherit>
@@ -111,6 +139,7 @@ export function ImageFeedSearchSummary({
         )}
       </Title>
       <CorrectedQueryNote query={query} correctedQuery={correctedQuery} />
+      {upload && <SearchUploadMessage upload={upload} error={uploadError} />}
       {unavailable ? (
         <Alert color="gray" p="xs">
           <Text size="sm">
@@ -132,7 +161,19 @@ export function ImageFeedSearchSummary({
         )
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {similarTo ? (
+        {upload ? (
+          <Pill
+            withRemoveButton
+            onRemove={clearSearchUpload}
+            removeButtonProps={{ 'aria-label': 'Remove image', 'aria-hidden': false }}
+          >
+            <span className="flex items-center gap-1">
+              {/* eslint-disable-next-line @next/next/no-img-element -- a local object URL */}
+              <img src={upload.previewUrl} alt="" className="size-4 rounded-sm object-cover" />
+              {upload.fileName}
+            </span>
+          </Pill>
+        ) : similarTo ? (
           <>
             <Pill withRemoveButton onRemove={() => update({ similarTo: undefined })}>
               Similar to this image
@@ -196,11 +237,7 @@ export function ImageFeedSearchSummary({
             Metadata only
           </Pill>
         )}
-        <Anchor
-          component="button"
-          size="sm"
-          onClick={() => update({ query: undefined, similarTo: undefined })}
-        >
+        <Anchor component="button" size="sm" onClick={clearSearch}>
           Clear search
         </Anchor>
       </div>
@@ -214,5 +251,29 @@ export function ImageFeedSearchSummary({
         </Tooltip>
       )}
     </div>
+  );
+}
+
+function SearchUploadMessage({
+  upload,
+  error,
+}: {
+  upload: SearchUpload;
+  error?: SearchUploadErrorKind;
+}) {
+  if (upload.step === 'uploading' || upload.step === 'checking')
+    return (
+      <Text size="sm" c="dimmed">
+        {upload.step === 'uploading' ? 'Uploading your image…' : 'Checking your image…'}
+      </Text>
+    );
+  if (!error) return null;
+  return (
+    <Alert color={error === 'refused' ? 'red' : 'yellow'} p="xs">
+      <Text size="sm">
+        {/* A fixed line, never the server's text: a refusal must not give its reason. */}
+        {error === 'refused' ? SEARCH_UPLOAD_REFUSED_MESSAGE : SEARCH_UPLOAD_ERROR_MESSAGES[error]}
+      </Text>
+    </Alert>
   );
 }

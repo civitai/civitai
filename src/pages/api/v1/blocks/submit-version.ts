@@ -5,6 +5,7 @@ import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
@@ -103,6 +104,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
+  recordPersonalApiKeyAuthentication(req, session);
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;

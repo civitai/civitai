@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { appRoles } from '@civitai/auth';
@@ -83,7 +84,7 @@ export const actions: Actions = {
 
     const result = await setReportStatuses(input.decisions, {
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
 
     // Partial success is the ordinary case here, not an error: another moderator resolving one of

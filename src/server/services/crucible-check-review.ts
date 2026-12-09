@@ -19,10 +19,11 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { seesEntrant, type CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
+import type { CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import {
+  canSeeCrucibleEntryDetails,
   crucibleOwnerRemovalReasons,
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
@@ -153,8 +154,9 @@ function removalReasonText(
 /**
  * Keeps or removes one check-flagged entry. Only a flag with no review yet can be decided, by the
  * crucible's owner or a moderator: the decision is claimed on the flag first, so of two concurrent
- * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal; if it throws, the
- * claim is taken back, and a Remove left half-done by a crashed process is resumed by the next one.
+ * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal. If its first attempt
+ * throws before the refund is attempted, the claim is taken back; otherwise the claim stays 'removing',
+ * and the next Remove or `resumeStaleRemovals` finishes it, even once the image is deleted.
  */
 export async function reviewFlaggedEntry({
   entryId,
@@ -202,25 +204,29 @@ export async function reviewFlaggedEntry({
     role: isOwner ? 'owner' : 'moderator',
     at: new Date().toISOString(),
   };
+  let resuming = false;
   if (!(await claimReview(entryId, key, review))) {
     // primary: show the review that just won the claim.
     const current = await dbWrite.crucibleEntry.findUnique({
       where: { id: entryId },
       select: { imageId: true, referenceDetail: true },
     });
-    if (current?.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
     const existing = flagsOf(current?.referenceDetail)[key]?.review;
-    const resumable =
+    // Its image may have been deleted after the refund was paid: it still has to be finished.
+    resuming =
       decision === 'remove' && existing?.decision === 'remove' && existing.state === 'removing';
-    if (!resumable)
+    if (!resuming)
       throw throwBadRequestError(
-        existing
+        current?.imageId === null
+          ? 'This entry has been withdrawn'
+          : existing
           ? `Already reviewed: ${describeReview(existing)}`
           : `The ${CHECK_LABEL[check]} didn't flag this entry`
       );
   }
   if (decision === 'keep') return { entryId, check, decision, refundedAmount: 0 };
 
+  let refundAttempted = false;
   try {
     const removed = await removeCrucibleEntryFromReviewQueue({
       entryId,
@@ -228,9 +234,15 @@ export async function reviewFlaggedEntry({
       isOwner,
       check,
       reasonText: reasonText!,
+      onRefund: () => {
+        refundAttempted = true;
+      },
+      resuming,
     });
     return { entryId, check, decision, refundedAmount: removed.refundedAmount };
   } catch (error) {
+    // A released claim lets a Keep or a withdrawal leave a refunded fee counted in the pool.
+    if (refundAttempted || resuming) throw error;
     await releaseReview(entryId, key, { state: 'removing' }).catch((releaseError) =>
       logToAxiom({
         type: 'error',
@@ -251,7 +263,7 @@ export type FlaggedEntry = {
   crucibleName: string;
   endAt: Date | null;
   entryId: number;
-  /** Null while judging is blind to this viewer (`seesEntrant`). */
+  /** Null while judging is blind to this viewer (`canSeeCrucibleEntryDetails`). */
   entrantId: number | null;
   entrantUsername: string | null;
   check: CrucibleReviewCheck;
@@ -291,11 +303,11 @@ const isOpen = (flag?: { review?: FlagReview }) =>
   !!flag && (!flag.review || flag.review.state === 'removing');
 
 /**
- * Check-flagged entries still to be decided, one row per flag, in running crucibles whose queue is on:
+ * Check-flagged entries still to be decided, one item per flag, in running crucibles whose queue is on:
  * the caller's own crucibles, one crucible (its owner or a moderator), or every crucible (moderators).
  * An entry image is listed only while anyone may see it (as the entries grid); one outside the
  * viewer's browsing level comes back `hidden` with no URL, and the same goes for the starting image
- * it matched. Paged by entry, so a page holds up to two rows per entry.
+ * it matched. Paged by entry, so a page holds up to two items per entry.
  */
 export async function getFlaggedEntries({
   crucibleId,
@@ -395,11 +407,10 @@ export async function getFlaggedEntries({
 
   const items: FlaggedEntry[] = [];
   for (const row of page) {
-    const entrantShown = seesEntrant({
+    const entrantShown = canSeeCrucibleEntryDetails({
       status: row.crucibleStatus,
-      entrantId: row.entrantId,
-      viewerId: userId,
       isModerator,
+      isOwnEntry: row.entrantId === userId,
     });
     const base = {
       crucibleId: row.crucibleId,
@@ -481,7 +492,13 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  const norm = (value: string) => value.toLowerCase().replace(/\s+/g, ' ');
+  // Must fold exactly as echoesSecret does, or a disguised echo slips past one of the two checks.
+  const norm = (value: string) =>
+    value
+      .normalize('NFKC')
+      .replace(/\p{Cf}/gu, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
   const haystack = norm(text);
   for (const prompt of prompts.map(norm))
     for (let i = 0; i + ECHO_WINDOW <= prompt.length; i += ECHO_WINDOW / 2)
@@ -552,6 +569,7 @@ async function resumeStaleRemovals(check: CrucibleReviewCheck, crucibleIds: numb
       isOwner: review.role === 'owner',
       check,
       reasonText: review.reason,
+      resuming: true,
     }).catch((error) =>
       logToAxiom({
         type: 'error',

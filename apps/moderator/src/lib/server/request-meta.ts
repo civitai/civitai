@@ -5,15 +5,20 @@ export const callerLabel = (request: Request) =>
   request.headers.get('x-caller')?.trim().slice(0, 64) || undefined;
 
 // getClientAddress throws when the adapter can't resolve an address — guard it.
+export function clientAddress(getClientAddress: () => string): string | undefined {
+  try {
+    return getClientAddress() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function getActorMeta(event: { request: Request; getClientAddress: () => string }): {
   ip?: string;
   userAgent?: string;
 } {
-  let ip: string | undefined;
-  try {
-    ip = event.getClientAddress();
-  } catch {
-    ip = undefined;
-  }
-  return { ip, userAgent: event.request.headers.get('user-agent') ?? undefined };
+  return {
+    ip: clientAddress(event.getClientAddress),
+    userAgent: event.request.headers.get('user-agent') ?? undefined,
+  };
 }

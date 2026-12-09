@@ -462,7 +462,8 @@ export function appStorageEntity(baseUrl: string): Entity {
     parameters: {
       collection: "Path: a storage collection declared in the app's manifest.",
       key: 'Path: a document key, 1 to 128 of A-Z a-z 0-9 . _ : -',
-      parent: 'Path, @me/{parent} only: the parent key of a parent+viewer keyed collection.',
+      parent:
+        "Path, @me/{parent} only: the parent key of a parent+viewer keyed collection, or the key after the viewer's namespace in an author keyed one.",
       from: "Any collection route: the slug of another app whose collection this app's manifest imports; the call runs in that app, as the same viewer. This app unless given.",
       keyPrefix: 'List only: only the documents whose key starts with this.',
       sort: 'List only: key, createdAt, updatedAt or a declared index, prefixed - for descending. key unless given.',

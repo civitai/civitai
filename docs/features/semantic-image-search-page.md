@@ -146,12 +146,22 @@ Code: `MoreLikeThisText.tsx` (the inputs), `semantic-image-search.service.ts` (t
 
 ## Search by uploaded image
 
-`/search/by-image` (and a file dropped on the Images search bar) finds images like one the viewer
-uploads. Signed in only, session only (no API keys), behind `imageSearchUpload` (dark: Flipt
-`image-search-upload` is its only switch) on top of `moreLikeThis`. Nothing about an upload is
-put in the URL, so a search by upload cannot be shared.
+A moderator drops an image file on the header search bar, on any target, and the `/images` feed
+shows images like it, with the feed's filters applied. Moderators only, session only (no API
+keys); the bar takes a file only with `imageSearchUpload` (Flipt `image-search-upload`),
+`feedSearch` and `moreLikeThis` on. `/search/by-image` redirects to `/images`.
 
-1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` submits an
+The upload lives in an in-memory store (`search-upload.store.ts`), never in the URL, so a search by
+upload cannot be shared and does not survive a reload. One upload at a time: a drop while one is
+uploading or being checked is refused with a notice, as is a file of the wrong type, too large, or
+more than one. Only `/images` reads it; the other feeds built on `ImagesInfinite` ignore it, and
+while it is active the semantic search procedures get no input. A typed query, "more like this",
+removing its chip, or a different signed-in user clears it. Errors under the chip are told by tRPC
+code: busy (`TOO_MANY_REQUESTS`), expired (`NOT_FOUND`, `BAD_REQUEST`, `PRECONDITION_FAILED`),
+refused (a refused check or `FORBIDDEN`) and unavailable (anything else).
+
+1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` (source
+   `{ kind: 'none' }` from the bar) submits an
    orchestrator workflow with one `imageScanning` step on the blob and keeps the upload as a cache
    record for an hour: owner, blob id and workflow id, never the blob's URL. Nothing is written to
    the database; the orchestrator expires the blob, as it does for generator uploads.

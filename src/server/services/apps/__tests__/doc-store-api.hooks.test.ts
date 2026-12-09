@@ -1752,6 +1752,13 @@ const VK_MANIFEST = {
         hook: hookOf(CARDS_SHA),
       },
       likes: { visibility: 'shared', write: 'own', keyedBy: 'viewer', hook: hookOf(CARDS_SHA) },
+      clips: {
+        visibility: 'shared',
+        write: 'own',
+        keyedBy: 'author',
+        showAuthor: true,
+        hook: hookOf(CARDS_SHA),
+      },
     },
   },
 };
@@ -1801,6 +1808,29 @@ describe.each(['stub', 'real'] as const)(
         ['put', 'votes', key, 'rec-7'],
         ['delete', 'votes', key, 'rec-7'],
         ['put', 'likes', like.body.key, null],
+      ]);
+    });
+
+    it('🔴 keyedBy author: the hook sees the stored key and, as `parent`, the client key', async () => {
+      seq += 1;
+      const A = appRow('vk', VK_MANIFEST);
+      const token = await mint(A, V1);
+      const put = await call({
+        token,
+        method: 'PUT',
+        path: '/clips/@me/slot:1',
+        body: { data: { title: 'clip' } },
+      });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      const key = put.body.key as string;
+      expect(key).toMatch(/^[a-z2-7]{26}:slot:1$/);
+      const del = await call({ token, method: 'DELETE', path: '/clips/@me/slot:1' });
+      expect(del.status, JSON.stringify(del.body)).toBe(200);
+      expect(
+        runner.seen.map((x) => [x.input.op, x.input.collection, x.input.key, x.input.parent])
+      ).toEqual([
+        ['put', 'clips', key, 'slot:1'],
+        ['delete', 'clips', key, 'slot:1'],
       ]);
     });
 
@@ -2561,6 +2591,13 @@ describe('read hooks on the read path', () => {
             keyedBy: 'parent+viewer',
             readHook: hookOf(READ_SHA),
           },
+          clips: {
+            visibility: 'shared',
+            write: 'own',
+            keyedBy: 'author',
+            showAuthor: true,
+            readHook: hookOf(READ_SHA),
+          },
         },
       },
     };
@@ -2599,6 +2636,26 @@ describe('read hooks on the read path', () => {
       const absent = await call({ token, method: 'GET', path: '/votes/@me/post-3' });
       expect(hidden.status).toBe(404);
       expect(JSON.stringify(hidden.body)).toBe(JSON.stringify(absent.body));
+    });
+
+    it('keyedBy author: an `@me` get shows the hook the stored key and the client key', async () => {
+      seq += 1;
+      const A = appRow('vk', READ_VK_MANIFEST);
+      const token = await mint(A, V1);
+      const put = await call({
+        token,
+        method: 'PUT',
+        path: '/clips/@me/slot:1',
+        body: { data: { title: 'up' } },
+      });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      expect(put.body.key).toMatch(/^[a-z2-7]{26}:slot:1$/);
+      runner.reads.length = 0;
+      const r = await call({ token, method: 'GET', path: '/clips/@me/slot:1' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(runner.reads.map((x) => x.input.docs.map((d) => [d.key, d.parent]))).toEqual([
+        [[put.body.key, 'slot:1']],
+      ]);
     });
   });
 

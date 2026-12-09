@@ -34,6 +34,8 @@ const { getFlaggedCrucibleEntriesHandler } = await import(
   '~/server/controllers/crucible.controller'
 );
 const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
+const { buzzService } = await import('~/server/services/buzz-client');
+const refundMultiTransaction = vi.spyOn(buzzService, 'refundMultiTransaction');
 
 const PG = 1;
 const R = 4;
@@ -41,6 +43,19 @@ const OWNER = 5; // a creator, not a moderator
 const OTHER_OWNER = 6;
 const MODERATOR = 3;
 const AT = '2026-12-08T00:00:00.000Z';
+const REFUNDED = {
+  refundedTransactions: [
+    {
+      originalTransactionId: 'leg',
+      refundTransactionId: 'refund-leg',
+      accountType: 'user',
+      amount: 50,
+      originalExternalTransactionId: 'crucible-entry-7-43-x-User',
+    },
+  ],
+  totalRefunded: 50,
+  externalTransactionIdPrefix: 'crucible-entry-7-43-x',
+};
 
 const SCHEMA = `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -164,6 +179,8 @@ beforeEach(async () => {
   isFlipt.mockResolvedValue(true);
   readFliptBoolean.mockResolvedValue(true);
   createNotification.mockResolvedValue(undefined);
+  refundMultiTransaction.mockReset();
+  refundMultiTransaction.mockResolvedValue(REFUNDED as never);
   await seed();
 });
 
@@ -281,7 +298,7 @@ describe('reviewFlaggedEntry', () => {
     );
   });
 
-  it('lets exactly one of two concurrent decisions win', async () => {
+  it('a second decision is refused', async () => {
     const results = await Promise.allSettled([review(11, 'keep'), review(11, 'keep')]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect((await detailOf(11)).flag.review).toMatchObject({ decision: 'keep', by: OWNER });
@@ -294,17 +311,121 @@ describe('reviewFlaggedEntry', () => {
     expect(await getReviewQueueRemovals(7)).toEqual([]);
   });
 
-  it('refuses a withdrawal while the queue is removing the entry, and keeps its image', async () => {
-    await h.prisma.$executeRaw`
+  it.each(['flag', 'themeFlag'])(
+    'refuses a withdrawal while the queue is removing the entry (%s), and keeps its image',
+    async (key) => {
+      await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry"
-      SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', '{"decision": "remove", "state": "removing"}')
+      SET "referenceDetail" = "referenceDetail" || jsonb_build_object(${key}::text, '{"review": {"decision": "remove", "state": "removing"}}'::jsonb)
       WHERE id = 12`;
-    await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
-      'Entry not found'
-    );
-    const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
+      await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+        'Entry not found'
+      );
+      const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
       SELECT "imageId" FROM "CrucibleEntry" WHERE id = 12`;
-    expect(row.imageId).toBe(102);
+      expect(row.imageId).toBe(102);
+    }
+  );
+
+  describe('a Remove that fails part-way, on an entry with a fee', () => {
+    const setEnd = (interval: string) =>
+      h.pg.exec(`UPDATE "Crucible" SET "endAt" = now() + interval '${interval}' WHERE id = 7`);
+    const poolOf7 = async () =>
+      (
+        await h.prisma.$queryRaw<{ prizePool: number }[]>`
+        SELECT "prizePool" FROM "Crucible" WHERE id = 7`
+      )[0].prizePool;
+
+    beforeEach(async () => {
+      await h.pg.exec(`
+        UPDATE "Crucible" SET "entryFee" = 50, "prizePool" = 100 WHERE id = 7;
+        UPDATE "CrucibleEntry" SET "buzzTransactionId" = 'crucible-entry-7-43-x' WHERE id = 12;
+      `);
+    });
+
+    it('keeps a Remove that failed after its refund claimed, so neither a Keep nor a withdrawal leaves the refunded fee in the pool', async () => {
+      // The crucible ends while the fee is being refunded, so the removal fails after paying it.
+      refundMultiTransaction.mockImplementationOnce(async () => {
+        await setEnd('-1 minute');
+        return REFUNDED as never;
+      });
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).toHaveBeenCalledTimes(1);
+      expect((await detailOf(12)).flag.review).toMatchObject({
+        decision: 'remove',
+        state: 'removing',
+      });
+      await expect(review(12, 'keep')).rejects.toThrow('Already reviewed');
+      await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+        'Entry not found'
+      );
+      // Retrying the Remove finishes it: the fee leaves the pool with the entry.
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+    });
+
+    it('finishes a refunded Remove after the entrant deletes the image, so the fee leaves the pool', async () => {
+      refundMultiTransaction.mockImplementationOnce(async () => {
+        await setEnd('-1 minute');
+        return REFUNDED as never;
+      });
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+      await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = 12`;
+
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+      expect(await getReviewQueueRemovals(7)).toEqual([
+        expect.objectContaining({ entryId: 12, refundedAmount: 50 }),
+      ]);
+    });
+
+    it('keeps a Remove whose refund call failed, and a retry finishes it', async () => {
+      refundMultiTransaction.mockRejectedValueOnce(new Error('ledger down'));
+      await expect(review(12, 'remove')).rejects.toThrow('will finish');
+
+      expect((await detailOf(12)).flag.review).toMatchObject({ state: 'removing' });
+      await expect(review(12, 'keep')).rejects.toThrow('Already reviewed');
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+    });
+
+    it('keeps the claim of a resumed Remove that fails again before its refund', async () => {
+      await h.prisma.$executeRaw`
+        UPDATE "CrucibleEntry"
+        SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${JSON.stringify({
+          decision: 'remove',
+          state: 'removing',
+          by: OWNER,
+          role: 'owner',
+          reason: 'Off-topic',
+          at: new Date(),
+        })}::jsonb)
+        WHERE id = 12`;
+      await setEnd('-1 minute');
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).not.toHaveBeenCalled();
+      expect((await detailOf(12)).flag.review).toMatchObject({ state: 'removing' });
+    });
+
+    it('puts a Remove that failed before its refund back in the queue', async () => {
+      await setEnd('-1 minute');
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).not.toHaveBeenCalled();
+      expect((await detailOf(12)).flag.review).toBeUndefined();
+      await review(12, 'keep');
+      expect((await detailOf(12)).flag.review).toMatchObject({ decision: 'keep' });
+      expect(await poolOf7()).toBe(100);
+    });
   });
 
   it("refuses a moderator's decision on their own flagged entry", async () => {
@@ -449,7 +570,7 @@ describe('handBackUnreviewedFlags', () => {
     expect((await detailOf(11)).flag.review).toBeUndefined();
   });
 
-  it('finishes a Remove abandoned over 15 minutes ago, and leaves one still in progress', async () => {
+  it('finishes a Remove abandoned over 15 minutes ago, even with its image since deleted, and leaves one still in progress', async () => {
     readFliptBoolean.mockResolvedValue(null);
     const removing = (at: Date) =>
       JSON.stringify({
@@ -463,7 +584,7 @@ describe('handBackUnreviewedFlags', () => {
     await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
         new Date(Date.now() - 60 * 60 * 1000)
-      )}::jsonb) WHERE id = 12`;
+      )}::jsonb), "imageId" = NULL WHERE id = 12`;
     await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
         new Date()

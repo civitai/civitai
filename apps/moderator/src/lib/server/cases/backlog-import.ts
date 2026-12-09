@@ -25,15 +25,23 @@ import { hashAddress } from './send-notice';
  * Imported cases pin no definition: each message is stored and sent exactly as approved.
  */
 
+/** `T1`, `T2`, ... or `C1`, `C2`, ...: the import file's own numbering. Anything else is refused. */
+const noticeIdSchema = z
+  .string()
+  .regex(/^[TC]\d{1,6}$/, 'notice ids are T1, T2, ... or C1, C2, ...');
+
 const noticeSchema = z.object({
   /** `0` for a message about the whole case, otherwise the `key` of one of the case's targets. */
   target: z.number().int().min(0),
-  noticeId: z.string().min(1).max(24),
+  noticeId: noticeIdSchema,
   recipientRole: z.enum(['claimant', 'uploader']),
   to: z.email(),
   subject: z.string().min(1),
   body: z.string().min(1),
 });
+
+// The target id columns are int4. Not `MAX_INT4` from users.service: that module opens the main DB.
+const MAX_INT4 = 2_147_483_647;
 
 const caseSchema = z.object({
   receivedAt: z.iso.datetime(),
@@ -58,8 +66,8 @@ const caseSchema = z.object({
               return z.NEVER;
             })
             .optional(),
-          entityId: z.number().int().positive().optional(),
-          uploaderUserId: z.number().int().optional(),
+          entityId: z.number().int().positive().max(MAX_INT4).optional(),
+          uploaderUserId: z.number().int().positive().max(MAX_INT4).optional(),
           state: z.enum(CASE_TARGET_STATES),
         })
         .refine((t) => (t.entityType === undefined) === (t.entityId === undefined), {
@@ -78,16 +86,31 @@ export const importInputSchema = z.object({
    * from this file. The counts panel compares `sent` with these, so an import that dropped rows
    * can't read as finished.
    */
-  expected: z.record(z.string(), z.number().int().positive()),
+  expected: z.record(noticeIdSchema, z.number().int().positive()),
   cases: z.array(caseSchema).min(1),
 });
 export type ImportInput = z.infer<typeof importInputSchema>;
 
+/**
+ * The import file's own field names, the only path parts a refusal may name besides row numbers. A
+ * record key is the file's text (an `expected` key can be a name), so anything not listed shows as `…`.
+ */
+const IMPORT_FIELDS = new Set([
+  ...Object.keys(importInputSchema.shape),
+  ...Object.keys(caseSchema.shape),
+  ...Object.keys(noticeSchema.shape),
+  ...['name', 'email', 'key', 'url', 'entityType', 'entityId', 'uploaderUserId'],
+]);
+
+/** Where in the file an issue is, e.g. `cases.3.targets.0.uploaderUserId`. */
+export const importIssuePath = (path: readonly PropertyKey[]) =>
+  path
+    .map((p) => (typeof p === 'number' || IMPORT_FIELDS.has(String(p)) ? String(p) : '…'))
+    .join('.');
+
 export class ImportRefusedError extends Error {
   readonly status = 409;
 }
-
-const batchDefinitionKey = (batchId: string) => `import:${batchId}`;
 
 /** Import every case, target and notice of one batch in one transaction, or none of them. */
 export async function importBatch(
@@ -114,27 +137,13 @@ export async function importBatch(
     if (existing)
       throw new ImportRefusedError(`batch ${input.batchId} is already imported; undo it first`);
 
-    // The expected counts live on a disabled definition named after the batch, so they are stored
-    // with the batch and not in the code.
-    const def = await tx
-      .insertInto('process_definition')
-      .values({ key: batchDefinitionKey(input.batchId), enabled: false })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    const version = await tx
-      .insertInto('process_definition_version')
-      .values({
-        definition_id: def.id,
-        definition: JSON.stringify({ kind: 'import-batch', expected: input.expected }),
-        created_by_id: actorId,
-        note: `import ${input.batchId}`,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
     await tx
-      .updateTable('process_definition')
-      .set({ current_version_id: version.id })
-      .where('id', '=', def.id)
+      .insertInto('case_import_batch')
+      .values({
+        batch_id: input.batchId,
+        expected: JSON.stringify(input.expected),
+        created_by_id: actorId,
+      })
       .execute();
 
     let notices = 0;
@@ -260,23 +269,7 @@ export async function undoImport(
       .where('import_batch_id', '=', batchId)
       .executeTakeFirst();
 
-    const def = await tx
-      .selectFrom('process_definition')
-      .select('id')
-      .where('key', '=', batchDefinitionKey(batchId))
-      .executeTakeFirst();
-    if (def) {
-      await tx
-        .updateTable('process_definition')
-        .set({ current_version_id: null })
-        .where('id', '=', def.id)
-        .execute();
-      await tx
-        .deleteFrom('process_definition_version')
-        .where('definition_id', '=', def.id)
-        .execute();
-      await tx.deleteFrom('process_definition').where('id', '=', def.id).execute();
-    }
+    await tx.deleteFrom('case_import_batch').where('batch_id', '=', batchId).execute();
     return { cases: Number(undone.numUpdatedRows) };
   });
 }
@@ -306,14 +299,12 @@ export async function batchCounts(
   batchId: string,
   { pii, db = casesDb() }: { pii: boolean; db?: CasesDb }
 ) {
-  const def = await db
-    .selectFrom('process_definition as d')
-    .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
-    .select('v.definition')
-    .where('d.key', '=', batchDefinitionKey(batchId))
+  const batch = await db
+    .selectFrom('case_import_batch')
+    .select('expected')
+    .where('batch_id', '=', batchId)
     .executeTakeFirst();
-  const expected = ((def?.definition as { expected?: Record<string, number> } | undefined)
-    ?.expected ?? {}) as Record<string, number>;
+  const expected = (batch?.expected ?? {}) as Record<string, number>;
 
   const rows = await noticesOfBatch(db, batchId)
     .select([

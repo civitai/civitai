@@ -140,8 +140,9 @@ export type HookInput = {
   app: { blockId: string };
   from: string | null;
   /**
-   * On a viewer-keyed collection only (`keyedBy`): the parent key the viewer's `@me` write names,
-   * or null under `keyedBy: "viewer"`, so a hook can check it without parsing the derived key.
+   * On a viewer-keyed collection only (`keyedBy`): the parent key (under `"author"`, the key) the
+   * viewer's `@me` write names, or null under `keyedBy: "viewer"`, so a hook can check it without
+   * parsing the derived key.
    * Absent on every other collection, so their hooks are called exactly as before.
    */
   parent?: string | null;

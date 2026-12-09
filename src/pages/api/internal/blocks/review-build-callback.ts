@@ -19,6 +19,7 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 import { redactBuildFailureExcerpt } from '~/server/services/blocks/build-failure-reason';
 import { settleFailedReviewBuild } from '~/server/services/blocks/review-autodeploy.service';
 import {
@@ -102,27 +103,6 @@ type CallbackBody = {
   // as the production build-callback; an invalid one is dropped, never fatal).
 };
 
-const TS_TOLERANCE_SECONDS = 300;
-
-/** Pure replay-freshness check on the HMAC-bound `ts` (enforce-if-present).
- *  Exported so the skew window is unit-tested without driving the handler. */
-export function checkCallbackTimestamp(
-  ts: unknown,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): { ok: true } | { ok: false; reason: string } {
-  if (ts === undefined || ts === null) return { ok: true };
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) {
-    return { ok: false, reason: 'ts present but not a finite number' };
-  }
-  if (Math.abs(nowSec - ts) > TS_TOLERANCE_SECONDS) {
-    return {
-      ok: false,
-      reason: `ts skew ${Math.abs(nowSec - ts)}s exceeds ${TS_TOLERANCE_SECONDS}s`,
-    };
-  }
-  return { ok: true };
-}
-
 function safeEqualHex(a: string, b: string): boolean {
   const A = Buffer.from(a, 'hex');
   const B = Buffer.from(b, 'hex');
@@ -166,7 +146,7 @@ export function expectedReviewImageRef(slug: string, sha: string): string {
 // `setNxKeepTtlWithEx` primitive (a single Lua SET NX + EXPIRE returning a typed
 // boolean — true = newly set). Keyed on publishRequestId (not appBlockId — a
 // PENDING request has no appBlockId yet) + the review sha. Complementary to the
-// HMAC-bound `ts` freshness check above: the `ts` window bounds replay to ±300s
+// required HMAC-bound `ts` freshness check: the `ts` window bounds replay
 // without Redis; this dedups concurrent/duplicate authentic callbacks for the
 // same review.
 //
