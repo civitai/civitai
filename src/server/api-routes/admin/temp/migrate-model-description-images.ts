@@ -15,6 +15,7 @@ import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { offSiteImageSources } from '~/server/utils/article-body-media';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { handleLogError } from '~/server/utils/errorHandling';
 import { createLogger } from '~/utils/logging';
 import { booleanString } from '~/utils/zod-helpers';
 
@@ -416,6 +417,7 @@ export default WebhookEndpoint(async (req, res) => {
     });
   } catch (error) {
     log('Backfill failed:', error);
-    res.status(500).json({ ok: false, error: (error as Error).message });
+    handleLogError(error as Error, 'migrate-model-description-images');
+    res.status(500).json({ ok: false, error: 'Backfill failed; the reason is in the server log.' });
   }
 });
