@@ -660,10 +660,14 @@ export async function refreshLineCache({
   send = sendLineChanged,
   openRungs = openRungsIfReached,
 } = {}) {
+  // Taken before the read: a count read just before the start includes preview play, so its rung gate
+  // must judge it as preview too.
+  const readAt = new Date();
   const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
   send(line?.treesShipped ?? null, false, shipped);
+  // Not awaited: a cold rung cache can wait on its refill lock, which must not hold up the line job.
   if (line)
-    await openRungs(line.treesShipped).catch((e) =>
+    void openRungs(line.treesShipped, readAt).catch((e) =>
       logToAxiom({ type: 'error', name: 'tree-farm-rung-on-ship', error: safeError(e) })
     );
 }
