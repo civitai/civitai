@@ -677,9 +677,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `log` | `enforce`; any other answer, a missing flag or an error included, is off.
   // Read by bearer-scope-tighten.ts.
   BEARER_SCOPE_TIGHTEN = 'bearer-scope-tighten',
-  // Variant: `off` | `enforce`; any other answer (`log`, a disabled or missing flag, an
-  // uninitialized client, an error) is log-only: counted and logged, never refused. Read by
-  // src/server/trpc/caller-rate-limit.ts. Turning it off takes the `off` variant, not disabling.
+  // Variant: `off`/`off-…` | `enforce`/`enforce-…`; any other answer (`log`, a disabled or missing
+  // flag, an uninitialized client, an error) is log-only: counted and logged, never refused. The
+  // matched variant's attachment may set the limits (`callerRateLimitsFromAttachment`); none, or a
+  // malformed one, is the CALLER_RATE_LIMITS defaults. EVALUATED PER CALL with entityId = the
+  // caller's user id and context = `buildFliptContext(user, host)`, so a rule may pick a site
+  // (`domain-red`, `domain-green`), a group (any context segment) or a percentage of users. Read
+  // by src/server/trpc/caller-rate-limit.ts. Turning it off takes an `off` variant, not disabling.
   TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
