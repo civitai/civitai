@@ -327,6 +327,16 @@ test('a song with no lyrics shows the instrumental stage', async () => {
   await expect.element(lyricsBox()).not.toBeInTheDocument();
 });
 
+test('lyrics that are only bracketed directions show the instrumental stage', async () => {
+  lyrics.lines = [
+    { t: null, text: '[Instrumental Intro]' },
+    { t: null, text: '[Acoustic guitar, bass, and percussion enter]' },
+  ];
+  await render();
+  await expect.element(page.getByText('No lyrics on this one.')).toBeInTheDocument();
+  await expect.element(lyricsBox()).not.toBeInTheDocument();
+});
+
 test('lyrics still loading show placeholder lines, not the instrumental card', async () => {
   lyrics.status = 'loading';
   await render();

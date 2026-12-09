@@ -386,15 +386,10 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
   return changes;
 }
 
-export async function updateArticleNsfwLevels(
-  articleIds: number[],
-  tx?: Prisma.TransactionClient,
-  /** Leave out images a kept delete hid, as if deleted. */
-  { excludeKeptHidden = false }: { excludeKeptHidden?: boolean } = {}
-) {
+/** Images a kept delete hid are left out, as if deleted. */
+export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.TransactionClient) {
   if (!articleIds.length) return;
-  const visible = (alias: string) =>
-    excludeKeptHidden ? Prisma.raw(`AND NOT ${keptHiddenSqlText(alias)}`) : Prisma.empty;
+  const visible = (alias: string) => Prisma.raw(`AND NOT ${keptHiddenSqlText(alias)}`);
   // Run the UPDATE under the caller's transaction when one is supplied so the
   // write participates in any advisory lock / snapshot the caller established
   // (see updateArticleImageScanStatus). The search index queue call below is

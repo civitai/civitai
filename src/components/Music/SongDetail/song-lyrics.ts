@@ -28,6 +28,11 @@ export function toLyricRows(lines: LyricLine[]): LyricRow[] {
 
 const isSung = (line: LyricLine) => sectionLabel(line.text) == null;
 
+/** False for an instrumental's lyrics, which are only bracketed directions ("[Guitar solo]"). */
+export function hasSungLines(lines: LyricLine[]) {
+  return lines.some(isSung);
+}
+
 /** True when any sung line has a time: only then do lines highlight and seek. */
 export function isSyncedLyrics(lines: LyricLine[]) {
   return lines.some((line) => line.t != null && isSung(line));
