@@ -94,7 +94,7 @@ describe.each(VIEWPORTS)('/apps/build request mode @$width', (viewport) => {
     const g = await renderAndMeasure(viewport);
     expect(g.cascadeLoaded).toBe(true);
     expect(Math.abs(g.titleLeft - g.pitchLeft)).toBeLessThanOrEqual(1);
-    // …and that edge is not the column's own left edge (which is where it sat before).
+    // …and that edge is inset from the column's own left edge.
     expect(g.leftGap).toBeGreaterThan(100);
   });
 });

@@ -142,9 +142,6 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
     // account with no store flag gets no rail and no nav query; one with the store (but no build
     // access) gets only the store rows it can use, never Build. Decided from the SSR props, so the
     // first paint is already this view.
-    //
-    // CENTRED, unlike the other modes (see `AppsBuildRequestLayout`). Not the full-measure note
-    // below: that is the workbench and assistant modes.
     return (
       <>
         <Meta title="Build on Civitai" deIndex />
