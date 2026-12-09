@@ -912,6 +912,7 @@ describe('"more like this" steered by text', () => {
   const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
   const SAFE = [1, 2];
   const MINOR_TEXT = 'judged minor';
+  const POI_TEXT = 'judged poi';
   const run = (
     over: Partial<SemanticImageSearchInput>,
     user: SessionUser = VIEWER,
@@ -975,6 +976,19 @@ describe('"more like this" steered by text', () => {
     const { calls, audited } = await run({ steerText: MINOR_TEXT });
     expect(calls[0].filter.gate.nsfwLevels).toEqual(SAFE);
     expect(audited).toMatchObject({ searchPath: 'narrowed' });
+  });
+
+  it.each([
+    ['a narrowing more-of', { steerText: MINOR_TEXT, steerNotText: POI_TEXT }],
+    ['a narrowing less-of', { steerText: POI_TEXT, steerNotText: MINOR_TEXT }],
+  ])('refuses a non-moderator when %s sits beside a refused text', async (_, texts) => {
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === MINOR_TEXT ? 'minor' : prompt === POI_TEXT ? 'poi' : false
+    );
+    const { result, calls, audited } = await run(texts);
+    expect(result).toMatchObject({ items: [], refused: true });
+    expect(calls).toHaveLength(0);
+    expect(audited).toMatchObject({ searchPath: 'refused_steer' });
   });
 
   it('caps the steered search at its anchor, as "more like this" does', async () => {

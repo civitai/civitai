@@ -40,7 +40,6 @@ export type SemanticSearchPath =
   | 'refused_correction'
   | 'refused_own_images'
   | 'refused_upload_level'
-  // "More like this" steered by text: served, or refused for a steer text.
   | 'steered'
   | 'refused_steer';
 export type RefusedSearchPath = Extract<SemanticSearchPath, `refused_${string}`>;

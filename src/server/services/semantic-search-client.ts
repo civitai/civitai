@@ -240,7 +240,7 @@ async function searchServiceRequest<T>(
   }).catch((err) => {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Search is unavailable', cause: err });
   });
-  // Only "more like this" can 404: the source is not in the index.
+  // A 404 is a missing source only when `notFound` names it; any other 404 is a service error.
   if (res.status === 404) {
     const message = typeof notFound === 'string' ? notFound : await notFound(res);
     if (message) throw new TRPCError({ code: 'NOT_FOUND', message });

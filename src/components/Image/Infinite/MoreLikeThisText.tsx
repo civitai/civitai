@@ -22,7 +22,7 @@ export function MoreLikeThisText(texts: SteerTexts) {
   return <SteerTextRow key={`${texts.steer}\n${texts.steerNot}`} {...texts} onSteer={setTexts} />;
 }
 
-/** The More of / Less of inputs. A search runs on Enter only, never per keystroke. */
+/** The More of / Less of inputs. */
 export function SteerTextRow({
   steer,
   steerNot,
