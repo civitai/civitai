@@ -231,8 +231,9 @@ const q = (id: string) =>
   document.body.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 const sheet = () => q('image-detail-sheet');
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  // Awaited: an unfinished unmount leaves the last case's tree for the next (test/component-setup.tsx).
+  await cleanup();
   ctx.active = false;
   ctx.flags = {};
   document.documentElement.style.removeProperty('--safe-area-inset-bottom');

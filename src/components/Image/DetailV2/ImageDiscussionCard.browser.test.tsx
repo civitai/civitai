@@ -133,7 +133,7 @@ describe("everyone else: today's Discussion card", () => {
   test('the comments, with no tabs and no read of who reacted', async () => {
     render({ likedBy: false });
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
-    // The body rendered: the comment section's own panel element.
+    // The comments rendered: the card's body, below its header, is not empty.
     await expect
       .poll(() => !!document.querySelector('.mantine-Card-root > div:last-child *'))
       .toBe(true);
