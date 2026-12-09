@@ -280,8 +280,8 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Ships go out between boards runs (every 2 minutes); a count past the target with the rung still
-// locked read as "51/50" on the page until the next run (2026-12-09).
+// Ships go out between boards runs: a count past the target with the rung still locked reads as
+// "51/50" on the page until the next run.
 describe('openRungsIfReached, after a ship', () => {
   const launched = async () => true;
 
