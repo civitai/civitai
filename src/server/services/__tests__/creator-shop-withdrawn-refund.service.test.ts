@@ -1223,6 +1223,34 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(sent()).toEqual([]);
     });
 
+    it('previews a holding this listing already stamped on its stored terms, as the real run pays it', async () => {
+      // The job froze it without clawback; this call asks for clawback.
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 0, data = $1 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`,
+        [
+          JSON.stringify({
+            topUpRefund: {
+              trigger: 'archive',
+              clawback: false,
+              userId: CREATOR,
+              at: '2026-11-01T00:00:00.000Z',
+              shopItemId: ITEM,
+              unspent: 3,
+            },
+          }),
+        ]
+      );
+
+      const planned = await manual({ includeTopUps: true, dryRun: true });
+      expect(planned.results[0].topUp).toEqual({
+        uses: 3,
+        legs: [expect.objectContaining({ id: `sticker-topup-refund:${P}-yellow`, amount: 60 })],
+      });
+
+      await manual({ includeTopUps: true });
+      expect(sent()).toEqual([{ from: 0, to: 101, colour: 'yellow', amount: 60 }]);
+    });
+
     it('refunds the top-up when a purchase refunded without it is named again', async () => {
       await manual();
       expect(sent()).toEqual([]);

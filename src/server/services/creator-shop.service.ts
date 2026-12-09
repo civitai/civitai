@@ -3251,7 +3251,6 @@ export const takedownCosmeticShopItem = async ({
 
   let topUpValue = 0;
   for (const failure of topUps.failures) {
-    // Still frozen and owed: the withdrawn-refund job, or a retried takedown, pays it.
     failures.push({ stage: 'refund', userId: failure.userId, error: `Top-up: ${failure.error}` });
     await logTakedown('error', 'Top-up refund failed', { shopItemId: id, ...failure });
   }

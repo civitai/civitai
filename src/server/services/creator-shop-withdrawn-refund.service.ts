@@ -911,10 +911,17 @@ async function planTopUp(
   shopItemId: number
 ): Promise<TopUpRefundResult> {
   const [holding] = await dbWrite.$queryRaw<
-    { remaining: number | null; frozenBy: number | null }[]
+    {
+      remaining: number | null;
+      frozenBy: number | null;
+      stampedClawback: boolean | null;
+      plan: { legs: TopUpLeg[] } | null;
+    }[]
   >`
     SELECT coalesce((data->'topUpRefund'->>'unspent')::int, "remaining") AS remaining,
-      (data->'topUpRefund'->>'shopItemId')::int AS "frozenBy"
+      (data->'topUpRefund'->>'shopItemId')::int AS "frozenBy",
+      (data->'topUpRefund'->>'clawback')::boolean AS "stampedClawback",
+      data->'topUpRefund'->'plan' AS plan
     FROM "UserCosmetic"
     WHERE "userId" = ${userId}
       AND "cosmeticId" = ${cosmeticId}
@@ -925,7 +932,14 @@ async function planTopUp(
   // A real run settles only this listing's stamps; another's is settled by that listing's run.
   if (holding.frozenBy != null && holding.frozenBy !== shopItemId)
     return { uses: 0, error: `frozen by listing ${holding.frozenBy}; its refund settles it` };
-  const planned = await planHoldingRefund(userId, cosmeticId, uses, clawback);
+  // A stamped holding is paid on its stored terms and plan, whatever this call asks.
+  if (holding.plan) return { uses, legs: holding.plan.legs };
+  const planned = await planHoldingRefund(
+    userId,
+    cosmeticId,
+    uses,
+    holding.stampedClawback ?? clawback
+  );
   return 'error' in planned ? { uses, error: planned.error } : { uses, legs: planned.plan.legs };
 }
 
