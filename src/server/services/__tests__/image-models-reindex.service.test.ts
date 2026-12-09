@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { scanMinorCounts } from '~/server/metrics/__tests__/scan-minor-counts';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
 import { articlesSearchIndex } from '~/server/search-index/articles.search-index';
@@ -100,6 +101,16 @@ describe('queueDocumentsForImageMinorChanges', () => {
     await queueDocumentsForImageMinorChanges({ levelImageIds: [9] });
 
     expect(modelsSearchIndex.queueUpdate).not.toHaveBeenCalled();
+  });
+
+  // A rollout alert reads this counter.
+  it('counts a fan-out that queues an image, and only that', async () => {
+    const before = await scanMinorCounts();
+    arm({ models: [600], minorFlagged: [] });
+    await queueDocumentsForImageMinorChanges({ levelImageIds: [9] });
+    arm({ models: [500] });
+    await queueDocumentsForImageMinorChanges({ minorImageIds: [7] });
+    expect(await scanMinorCounts()).toEqual({ ...before, reindex: before.reindex + 1 });
   });
 
   // The minor rule reads the level, so a re-rate of a minor-flagged image counts.

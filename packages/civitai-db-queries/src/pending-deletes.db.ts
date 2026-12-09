@@ -14,6 +14,7 @@ import {
   type CsamReportFilter,
 } from '@civitai/shared/held-media';
 import { MINOR_TAGS_DISABLED_ACTIVITY } from '@civitai/shared/minor-review-activity';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 
 // The `PendingDelete` queue: a delete a child-safety case keeps, or a parent's cleanup, until the main
 // app's `pending-deletes` job can carry it out. How the pieces fit: docs/features/pending-deletes.md.
@@ -30,20 +31,16 @@ export const PENDING_DELETES_ACTOR = { system: 'pending-deletes' } as const;
  */
 export const KEPT_HIDE_PRIOR = 'prior';
 
-/**
- * The key of an image's `metadata` that the kept-delete hide sets to its `hide` id. The table's
- * `KEPT_HIDE_TRIGGER` drops it from any later write that names a block column (migration
- * `20271203120000_image_kept_hide_marker_drop`).
- */
-export const KEPT_HIDE_MARKER = 'keptHide';
+export { KEPT_HIDE_MARKER };
 
 /**
- * An image a kept delete hid, for the "Image" row aliased `alias`: its `metadata` carries
- * `KEPT_HIDE_MARKER`. Rated as if deleted where a rating must not tell its owner of the hide.
+ * An image a kept delete hid, for the "Image" row aliased `alias`: Blocked, with `metadata` carrying
+ * `KEPT_HIDE_MARKER`, as the hide writes them together. Rated as if deleted where a rating must not
+ * tell its owner of the hide.
  */
 export function keptHiddenSqlText(alias: string): string {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error(`Not an alias: ${alias}`);
-  return `COALESCE(jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
+  return `COALESCE(${alias}.ingestion = 'Blocked' AND jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
 }
 
 /** The "Image" trigger that drops `KEPT_HIDE_MARKER`. Without it enabled, nothing is lifted. */

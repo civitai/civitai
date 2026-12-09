@@ -39,7 +39,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 1,
       "blockedFor" text, "needsReview" text, url text NOT NULL,
       "userId" int NOT NULL DEFAULT ${OWNER}, "tosViolation" boolean NOT NULL DEFAULT false,
-      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
+      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false, metadata jsonb
     );
     CREATE TABLE "CsamQueueSetAside" ("imageId" int PRIMARY KEY, outcome text NOT NULL);
     CREATE TABLE "CsamReport" (

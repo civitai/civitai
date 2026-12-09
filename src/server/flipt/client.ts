@@ -768,6 +768,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
 
+  // The image scan's minor decision reads the age classifier's verdict. DEFAULT-OFF: created
+  // disabled; turning it on is a product decision. Evaluated with the imageId; read as off when
+  // unreadable.
+  SCAN_AGE_VERDICT = 'scan-age-verdict',
+
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
   // Evaluated with the imageId, so ramp by percentage.
