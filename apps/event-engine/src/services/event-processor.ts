@@ -14,7 +14,8 @@ import {
   KafkaOffsetMeta,
 } from '@/types/events';
 import { MetricEventBatcher } from '@/services/metric-event-batcher';
-import { createSecondaryMetricTee } from '@/services/secondary-metric-tee';
+import { createSecondaryMetricTee, MetricEventRow } from '@/services/secondary-metric-tee';
+import { createHandlerMetricTee } from '@/services/handler-metric-tee';
 import { RedisCache } from '@/services/redis-cache';
 import { QueryCacheManager } from '@/services/query-cache-manager';
 import { metricSignals } from '@/services/metric-signals';
@@ -45,6 +46,8 @@ export class EventProcessor {
   private redisCache: RedisCache;
   private queryCacheManager: QueryCacheManager | null = null;
   private metricBatcher: MetricEventBatcher;
+  /** Set only when handler rows are teed (METRICS_TEE_HANDLER_INSERTS on and the tee enabled). */
+  private teeMetricRows: ((rows: MetricEventRow[]) => void) | undefined;
   private cacheDriftMonitor: CacheDriftMonitor | null = null;
   private excludedUsers: MetricExcludedUsers;
   private outboxService: OutboxService;
@@ -84,13 +87,17 @@ export class EventProcessor {
     this.redisCache = new RedisCache(config.redis.url, this.excludedUsers);
     // Off by default: createSecondaryMetricTee returns null (and creates no client) unless the
     // secondary destination is both configured and switched on.
+    const secondaryTee = createSecondaryMetricTee();
     this.metricBatcher = new MetricEventBatcher(
       this.chClient,
       undefined,
       undefined,
       undefined,
-      createSecondaryMetricTee()
+      secondaryTee
     );
+    // Rows handlers insert themselves reach the same tee only behind their own switch. The
+    // batcher owns the tee's shutdown; after it stops, enqueue is a no-op.
+    this.teeMetricRows = createHandlerMetricTee(config.clickhouse.teeHandlerInserts, secondaryTee);
     this.outboxService = new OutboxService(this.pgPool);
 
     this.buildHandlerMap();
@@ -356,6 +363,7 @@ export class EventProcessor {
       operation,
       eventTimestamp,
       actions: this.createActions(kafkaMeta, eventTimestamp),
+      ...(this.teeMetricRows ? { teeMetricRows: this.teeMetricRows } : {}),
     };
   }
 
