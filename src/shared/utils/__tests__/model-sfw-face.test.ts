@@ -269,22 +269,27 @@ describe('comFaceRemovedMessage', () => {
 describe('a mature model on .com', () => {
   const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null };
   const viewer = { kind: 'viewer', showSfwFace: true } as const;
-  const checked = { comTitleChecked: { name: 'Real title' } };
+  const LIST = 'L1';
+  const checked = { comTitleChecked: { name: 'Real title', list: LIST } };
   // The listing's title was checked clean as 'Real title', plus whatever `meta` adds.
   const text = (meta: object | null, extra: object = {}) => {
     const row = { ...mature, ...extra, name: 'Real title', meta: { ...checked, ...meta } };
     return servedModelText(
       { name: 'Real title', description: '<p>Body</p>' },
-      servedModelFace(row, 'com', viewer)
+      servedModelFace(row, 'com', viewer, LIST)
     );
   };
 
   it.each([
     ['never checked', null],
     ['an empty meta', {}],
-    ['retitled since the check', { comTitleChecked: { name: 'An older title' } }],
+    ['retitled since the check', { comTitleChecked: { name: 'An older title', list: LIST } }],
+    [
+      'checked against another list version',
+      { comTitleChecked: { name: 'Real title', list: 'L0' } },
+    ],
   ])('keeps the neutral name for a model %s, with nothing recorded against it', (_why, meta) => {
-    const face = servedModelFace({ ...mature, name: 'Real title', meta }, 'com', viewer);
+    const face = servedModelFace({ ...mature, name: 'Real title', meta }, 'com', viewer, LIST);
     expect(face).toBe('neutral');
   });
 
@@ -323,25 +328,34 @@ describe('a mature model on .com', () => {
   it("serves the creator's own .com title ahead of the real one, even for a held model", () => {
     const meta = { systemNsfwLock: { source: 'com-face-intent', at: 'x' } };
     const complete = { sfwName: 'Com title', sfwCoverImageId: 5, nsfwLevel: 1 | 28 };
-    const face = servedModelFace({ ...mature, ...complete, meta }, 'com', viewer);
+    const face = servedModelFace({ ...mature, ...complete, meta }, 'com', viewer, LIST);
     expect(face).toBe('face');
   });
 
   it('leaves .red as it was', () => {
     const meta = { systemNsfwLock: { source: 'com-face-intent', at: 'x' } };
     expect(
-      servedModelFace({ ...mature, meta: null }, 'red', { kind: 'viewer', showSfwFace: false })
+      servedModelFace(
+        { ...mature, meta: null },
+        'red',
+        { kind: 'viewer', showSfwFace: false },
+        LIST
+      )
     ).toBe('own');
-    expect(servedModelFace({ ...mature, meta }, 'red', viewer)).toBe('neutral');
-    expect(servedModelFace({ ...mature, meta: null }, 'red', viewer)).toBe('neutral');
+    expect(servedModelFace({ ...mature, meta }, 'red', viewer, LIST)).toBe('neutral');
+    expect(servedModelFace({ ...mature, meta: null }, 'red', viewer, LIST)).toBe('neutral');
   });
 
   it('holds the title of an absent or malformed meta, and only a clean record frees it', () => {
-    expect(isComTitleHeld(undefined, 'T')).toBe(true);
-    expect(isComTitleHeld('x', 'T')).toBe(true);
-    expect(isComTitleHeld({ comTitleChecked: { name: 'T' }, systemNsfwLock: null }, 'T')).toBe(
-      false
-    );
+    expect(isComTitleHeld(undefined, 'T', LIST)).toBe(true);
+    expect(isComTitleHeld('x', 'T', LIST)).toBe(true);
+    expect(
+      isComTitleHeld(
+        { comTitleChecked: { name: 'T', list: LIST }, systemNsfwLock: null },
+        'T',
+        LIST
+      )
+    ).toBe(false);
   });
 
   // The same table runs against modelface.TitleHeld in apps/feed-go, so the two holds cannot drift.
@@ -350,7 +364,10 @@ describe('a mature model on .com', () => {
       path.join(__dirname, '../../../../apps/feed-go/internal/modelface/title-held-cases.json'),
       'utf8'
     )
-  ) as { cases: { name: string; meta: Record<string, unknown>; held: boolean }[] };
+  ) as {
+    cases: { name: string; meta: Record<string, unknown>; held: boolean; currentList?: string }[];
+    listVersionVectors: { blocked: string[]; allowed: string[] | null; version: string }[];
+  };
 
   it('reads the shared table', () => {
     expect(titleHeldCases.length).toBeGreaterThan(5);
@@ -359,6 +376,13 @@ describe('a mature model on .com', () => {
   });
 
   it.each(titleHeldCases)('holds the title as the shared table says: $name', (c) => {
-    expect(isComTitleHeld({ comTitleChecked: { name: 'T' }, ...c.meta }, 'T')).toBe(c.held);
+    const current = c.currentList ?? LIST;
+    expect(
+      isComTitleHeld(
+        { comTitleChecked: { name: 'T', list: LIST }, ...c.meta },
+        'T',
+        current === '' ? null : current
+      )
+    ).toBe(c.held);
   });
 });

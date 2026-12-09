@@ -949,6 +949,7 @@ func servedNames(ctx context.Context, q Querier, resources []resource, req Reque
 		return nil, err
 	}
 	defer rows.Close()
+	listVersion := modelface.CurrentListVersion(ctx)
 	names := map[float64]string{}
 	for rows.Next() {
 		var (
@@ -974,7 +975,7 @@ func servedNames(ctx context.Context, q Querier, resources []resource, req Reque
 			}
 		}
 		switch modelface.Served(modelface.Model{Nsfw: nsfw, NsfwLevel: nsfwLevel, SfwName: sfwName,
-			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed, TitleHeld: modelface.TitleHeldJSON(metaText, name)}, req.Red, showSfwFace) {
+			SfwCoverImageID: sfwCoverImageID, ComFaceRemoved: removed, TitleHeld: modelface.TitleHeldJSON(metaText, name, listVersion)}, req.Red, showSfwFace) {
 		case modelface.Neutral, modelface.Title:
 			return nil, fallback.New(ReasonModelNeutral)
 		case modelface.Com:

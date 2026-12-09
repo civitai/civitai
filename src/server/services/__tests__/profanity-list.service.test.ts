@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { blockedWords } from '@civitai/mod-utils/profanity/lists';
 import {
   cleanWord,
@@ -41,6 +43,7 @@ import {
   createProfanityListReader,
   getServerProfanityFilter,
   profaneSearchCheck,
+  profanityListVersion,
   setProfanityListReaderForTests,
 } from '~/server/services/profanity-list.service';
 
@@ -89,6 +92,39 @@ beforeEach(() => {
   h.flagOn = true;
   h.rows.clear();
   freshReader();
+});
+
+describe('the list version a title stamp is keyed to', () => {
+  const { listVersionVectors } = JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, '../../../../apps/feed-go/internal/modelface/title-held-cases.json'),
+      'utf8'
+    )
+  ) as { listVersionVectors: { blocked: string[]; allowed: string[] | null; version: string }[] };
+
+  // apps/feed-go's profanity.ListVersion runs the same vectors, so a stamp reads alike in both.
+  it.each(listVersionVectors)('matches the shared vector %#', ({ blocked, allowed, version }) => {
+    expect(profanityListVersion(blocked, allowed)).toBe(version);
+  });
+
+  it('is read for the managed list, and changes when the list does', async () => {
+    setBlocked({ id: 1, data: MANAGED });
+    const first = (await getServerProfanityFilter()).version;
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    freshReader();
+    setBlocked({ id: 1, data: [...MANAGED, 'zqvoxextra'] });
+    expect((await getServerProfanityFilter()).version).not.toBe(first);
+  });
+
+  it('is null on every list that is not the managed one', async () => {
+    h.flagOn = false;
+    setBlocked({ id: 1, data: MANAGED });
+    expect((await getServerProfanityFilter()).version).toBeNull();
+    h.flagOn = true;
+    freshReader();
+    setBlocked({ id: 1, data: [] });
+    expect((await getServerProfanityFilter()).version).toBeNull();
+  });
 });
 
 describe('getServerProfanityFilter', () => {

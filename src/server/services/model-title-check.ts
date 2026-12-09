@@ -1,35 +1,50 @@
 import type { ModelMeta } from '~/server/schema/model.schema';
 import { getServerProfanityFilter } from '~/server/services/profanity-list.service';
 
-export type TitleVerdict = 'clean' | 'unchecked';
+/** A title the managed list cleared, and which version of the list did. */
+export type TitleCheck = { list: string } | null;
 
 /**
  * Only the managed list clears a title. 'shipped' is also what an unreachable flag service yields,
- * so it cannot tell a flag turned off from an outage, and a stamp is never re-read.
+ * so it cannot tell a flag turned off from an outage.
  */
-export async function readTitleVerdict(name: string): Promise<TitleVerdict> {
+export async function readTitleCheck(name: string): Promise<TitleCheck> {
   try {
-    const { filter, source } = await getServerProfanityFilter();
-    if (source !== 'managed') return 'unchecked';
+    const { filter, version } = await getServerProfanityFilter();
+    if (!version) return null;
     const evaluation = filter.evaluateContent(name);
-    return evaluation.shouldMarkNSFW || evaluation.metrics.matchCount > 0 ? 'unchecked' : 'clean';
+    return evaluation.shouldMarkNSFW || evaluation.metrics.matchCount > 0
+      ? null
+      : { list: version };
   } catch {
-    return 'unchecked';
+    return null;
   }
 }
 
 /**
- * `meta` with the title stamp for exactly `name`: a clean verdict records it, anything else drops
- * whatever stamp was there. The stamp is keyed to the text, so a retitle never carries one over.
+ * The version of the managed list in force now, or null when it is not the managed list: a stamp
+ * from any other version, or any stamp while this is null, holds the title back.
+ */
+export async function readTitleListVersion(): Promise<string | null> {
+  try {
+    return (await getServerProfanityFilter()).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `meta` with the title stamp for exactly `name`: a clean check records it, anything else drops
+ * whatever stamp was there, so a retitle never carries one over.
  */
 export function withTitleStamp<T extends ModelMeta>(
   meta: T,
   name: string,
-  verdict: TitleVerdict,
+  check: TitleCheck,
   now = new Date()
 ): T {
   const { comTitleChecked: _previous, ...rest } = meta;
-  return verdict === 'clean'
-    ? ({ ...rest, comTitleChecked: { name, at: now.toISOString() } } as T)
+  return check
+    ? ({ ...rest, comTitleChecked: { name, list: check.list, at: now.toISOString() } } as T)
     : (rest as T);
 }

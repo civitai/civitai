@@ -30,8 +30,11 @@ The face follows the viewer's browsing level, not only the site:
 - On civitai.com a mature model never shows its .red description outside the editor read below. It
   shows its .com face only while that face lists it there. Otherwise it shows its own stored title
   with no description, and the rest served as under the neutral name (`servedModelFace` returns
-  `title`), but only when `meta.comTitleChecked.name` records a clean check of exactly that title:
-  a model never checked, or retitled since, gets the neutral name. The neutral name also stays when
+  `title`), but only when `meta.comTitleChecked` records a clean check of exactly that title
+  against the managed list in force now (`comTitleChecked.list` is a hash of that list): a model
+  never checked, retitled since, or checked before the list last changed, gets the neutral name,
+  and so does every model while no managed list is in force. The backfill re-stamps under the
+  current list. The neutral name also stays when
   `isComTitleHeld` reads a hold in `meta`: the listing check's lock or its stored detection while
   nobody has overturned it (lock applied or not), a text-filter record for the
   title (any recorded `profanityMatches` counts, a conservative read of legacy rows with no
@@ -40,7 +43,8 @@ The face follows the viewer's browsing level, not only the site:
   model mature. A save stamps a title
   only when the filter it read is the moderators' managed list; the shipped list (flag off or
   flag service unreachable), a fallback or a stale copy stamps nothing. feed-go mirrors the rule
-  (`modelface.TitleHeld`).
+  (`modelface.TitleHeld`, with the list hash from `profanity.Checker.ListVersion`; one shared
+  vector table pins both hashes).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 

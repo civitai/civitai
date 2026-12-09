@@ -1,3 +1,4 @@
+import { readTitleListVersion } from '~/server/services/model-title-check';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -346,10 +347,16 @@ export const getModelHandler = async ({
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
     const { site, showSfwFace } = modelFaceReader(ctx);
-    const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
+    const titleListVersion = await readTitleListVersion();
+    const servedFace = servedModelFace(
+      model,
+      site,
+      { kind: 'viewer', showSfwFace, editorRead },
+      titleListVersion
+    );
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
-    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
+    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' }, titleListVersion);
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -574,7 +581,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // Only the stored .red pair shows version notes; a .com face, a neutral name or a title name must not carry them.
+        // Version notes are .red text; no other face may carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,

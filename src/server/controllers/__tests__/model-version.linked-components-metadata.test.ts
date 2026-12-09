@@ -1,5 +1,5 @@
 import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/env.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -39,6 +39,13 @@ vi.mock('~/server/services/creator-membership.service', async (importOriginal) =
 }));
 
 import { getModelVersionHandler } from '~/server/controllers/model-version.controller';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+// A .com title shows only against the managed list version it was stamped under.
+const LIST = 'list-v1';
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'managed', version: LIST }),
+});
+afterAll(() => setProfanityListReaderForTests());
 
 const EPOCH_URL = 'https://orchestration.example.test/blobs/epoch-3.safetensors';
 const LINKED_FILE = 55;
@@ -202,7 +209,7 @@ describe('getModelVersionHandler linked component names', () => {
     const version = await linkedTo(undefined, 'civitai.com', {
       nsfw: true,
       nsfwLevel: 28,
-      meta: { comTitleChecked: { name: 'm' } },
+      meta: { comTitleChecked: { name: 'm', list: LIST } },
       modelVersions: [{ id: 10, status: 'Published', publishedAt: new Date(0) }],
     });
     expect(version.name).toBe('V1');

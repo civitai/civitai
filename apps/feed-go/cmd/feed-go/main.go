@@ -43,6 +43,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
@@ -1234,6 +1235,8 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// A .com title shows only against the managed list version it was checked under.
+	modelface.CurrentListVersion = searchProfanity.ListVersion
 	if sc.Host != "" {
 		cl, err := newSiteSearchClient(sc, log)
 		if err != nil {

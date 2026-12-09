@@ -41,7 +41,12 @@ vi.mock('~/server/flipt/client', () => ({ isFlipt: vi.fn(() => false), FLIPT_FEA
 // The title stamp needs the managed list; the real service answers 'shipped' with the flag mocked off.
 const listSource = { value: 'managed' as ProfanityListSource };
 setProfanityListReaderForTests({
-  read: async () => ({ blocked: null, allowed: null, source: listSource.value }),
+  read: async () => ({
+    blocked: null,
+    allowed: null,
+    source: listSource.value,
+    version: listSource.value === 'managed' ? 'list-v1' : undefined,
+  }),
 });
 afterAll(() => setProfanityListReaderForTests());
 vi.mock('~/server/metrics', () => ({ modelMetrics: {} }));
@@ -427,7 +432,7 @@ describe('moderation-flow meta keys', () => {
 });
 
 describe('the civitai.com title stamp at save', () => {
-  const stamp = (name: string) => ({ name, at: expect.any(String) });
+  const stamp = (name: string) => ({ name, list: 'list-v1', at: expect.any(String) });
   const hit = {
     shouldMarkNSFW: true,
     reason: 'x',

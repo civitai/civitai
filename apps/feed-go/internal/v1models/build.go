@@ -583,6 +583,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 	for _, id := range in.ExcludedTagIDs {
 		excluded[id] = true
 	}
+	listVersion := modelface.CurrentListVersion(ctx)
 	items := make([]*rawItem, 0, len(rows))
 	for _, r := range rows {
 		md := data[r.ID]
@@ -591,7 +592,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		}
 		face := modelface.Model{
 			Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
-			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]), TitleHeld: modelface.TitleHeld(r.Meta, r.Name),
+			ComFaceRemoved: modelface.Truthy(r.Meta["comFaceRemoved"]), TitleHeld: modelface.TitleHeld(r.Meta, r.Name, listVersion),
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
 		served := modelface.Served(face, !showSfwFace, showSfwFace)

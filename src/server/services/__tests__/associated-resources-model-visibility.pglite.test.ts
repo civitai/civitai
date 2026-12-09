@@ -14,6 +14,13 @@ import {
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { SessionUser } from '~/types/session';
 import type { ModelFaceSite } from '~/shared/utils/model-sfw-face';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+// A .com title shows only against the managed list version it was stamped under.
+const LIST = 'list-v1';
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'managed', version: LIST }),
+});
+afterAll(() => setProfanityListReaderForTests());
 
 const FROM_OWNER = 7;
 const ITEM_OWNER = 20;
@@ -59,7 +66,7 @@ const MODELS = {
     id: 41,
     nsfw: true,
     nsfwLevel: NsfwLevel.PG | NsfwLevel.R,
-    meta: { comTitleChecked: { name: 'matureClean' } },
+    meta: { comTitleChecked: { name: 'matureClean', list: LIST } },
   },
 } satisfies Record<string, Seed>;
 

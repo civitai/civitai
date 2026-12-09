@@ -547,7 +547,7 @@ export type ModelMeta = Partial<{
   comFaceHeldVerdict: { at: string; level: number };
   /** The title text (`name`) a clean check last read, which lets a mature model show that title on
    *  civitai.com; a retitle makes it stale. Server-owned and hidden from clients. */
-  comTitleChecked: { name: string; at: string };
+  comTitleChecked: { name: string; list: string; at: string };
   /** The one-off nsfw lock backfill lifted the text scan's lock (`priorLockedProperties` is what it
    *  replaced), and `revertedAt` when a revert put it back. Server-owned and hidden from clients. */
   nsfwLockBackfill: {

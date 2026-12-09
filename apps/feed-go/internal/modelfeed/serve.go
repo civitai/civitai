@@ -736,7 +736,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
-	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now, listVersion: modelface.CurrentListVersion(ctx)}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
@@ -852,7 +852,7 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	}
 	it := &feedItem{row: r, name: r.Name, showSfwFace: showSfwFace}
 	it.hasSfwFace = modelface.HasComplete(r.SfwName, r.SfwCoverImageID, r.ModelNsfwLevel)
-	removed, titleHeld := modelface.MetaFlagsJSON(r.Meta, r.Name)
+	removed, titleHeld := modelface.MetaFlagsJSON(r.Meta, r.Name, face.listVersion)
 	served := modelface.Served(modelface.Model{
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
 		ComFaceRemoved: removed, TitleHeld: titleHeld,
@@ -1019,8 +1019,9 @@ var legacyHideKeys = [3]string{"hideBuzz", "hideDownloads", "hideGenerations"}
 
 // faceOptions is what buildFeedItem's served face reads from the request.
 type faceOptions struct {
-	red bool
-	now time.Time
+	red         bool
+	now         time.Time
+	listVersion string // modelface.CurrentListVersion when the request began
 }
 
 func parseMetaPrivacy(raw []byte) metaPrivacy {

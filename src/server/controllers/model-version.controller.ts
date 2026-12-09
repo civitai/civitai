@@ -1,3 +1,4 @@
+import { readTitleListVersion } from '~/server/services/model-title-check';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -472,7 +473,8 @@ const loadModelVersion = async ({
     const servedFace = servedModelFace(
       { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
       modelFaceSite(getRequestBoardDomainColor(ctx.req)),
-      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
+      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod },
+      await readTitleListVersion()
     );
 
     // A neutral or title name renames every linked component; the editor keeps what the owner linked.

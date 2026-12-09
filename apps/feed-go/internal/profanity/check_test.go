@@ -2,8 +2,12 @@ package profanity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,5 +153,107 @@ func TestPatterns(t *testing.T) {
 		if err == nil {
 			t.Errorf("%q: accepted", raw)
 		}
+	}
+}
+
+// TestListVersionVectors runs the vectors profanityListVersion (src/server/services/profanity-list.service.ts)
+// also runs, so a stamp reads alike in Node and here.
+func TestListVersionVectors(t *testing.T) {
+	raw, err := os.ReadFile("../modelface/title-held-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Vectors []struct {
+			Blocked []string  `json:"blocked"`
+			Allowed *[]string `json:"allowed"`
+			Version string    `json:"version"`
+		} `json:"listVersionVectors"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Vectors) < 3 {
+		t.Fatalf("shared table has %d vectors", len(table.Vectors))
+	}
+	for i, v := range table.Vectors {
+		var allowed []string
+		if v.Allowed != nil {
+			allowed = *v.Allowed
+			if allowed == nil {
+				allowed = []string{}
+			}
+		}
+		if got := ListVersion(v.Blocked, allowed); got != v.Version {
+			t.Errorf("vector %d: got %s, want %s", i, got, v.Version)
+		}
+	}
+}
+
+// ListVersion is the managed lists' version, and "" whenever they are not what Node enforces.
+func TestCheckerListVersion(t *testing.T) {
+	d, err := Shipped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Letters only, so every entry stays distinct once cleaned.
+	letters := func(i int) string {
+		out := ""
+		for n := i + 1; n > 0; n = (n - 1) / 26 {
+			out = string(rune('a'+(n-1)%26)) + out
+		}
+		return out
+	}
+	words := func(n int) string {
+		var b strings.Builder
+		b.WriteString(`{"id":1,"data":[`)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `"zqvox%s"`, letters(i))
+		}
+		b.WriteString(`]}`)
+		return b.String()
+	}
+	now := time.Unix(2_000_000, 0)
+	cache := &countingCache{rows: map[string]string{
+		KeyPrefix + TypeBenign:  `{"data":[]}`,
+		KeyPrefix + TypeBlocked: words(5000),
+	}}
+	flag := &fakeFlag{on: true}
+	ck := &Checker{Data: d, Redis: cache, Flag: flag, Now: func() time.Time { return now }}
+	ctx := context.Background()
+
+	first := ck.ListVersion(ctx)
+	if len(first) != 16 {
+		t.Fatalf("a managed list has a version, got %q", first)
+	}
+	cache.rows[KeyPrefix+TypeBlocked] = words(5001)
+	if got := ck.ListVersion(ctx); got != first {
+		t.Fatalf("a read is shared for ShareInterval, got %q want %q", got, first)
+	}
+	now = now.Add(ShareInterval)
+	if got := ck.ListVersion(ctx); got == first || len(got) != 16 {
+		t.Fatalf("an edited list has a new version, got %q after %q", got, first)
+	}
+	cache.rows[KeyPrefix+TypeBlocked] = words(1)
+	now = now.Add(ShareInterval)
+	if got := ck.ListVersion(ctx); got != "" {
+		t.Fatalf("a list below the floor is not the managed list, got %q", got)
+	}
+	cache.rows[KeyPrefix+TypeBlocked] = words(5000)
+	now = now.Add(ShareInterval)
+	*flag = fakeFlag{off: true}
+	if got := ck.ListVersion(ctx); got != "" {
+		t.Fatalf("flag off, got %q", got)
+	}
+	*flag = fakeFlag{}
+	if got := ck.ListVersion(ctx); got != "" {
+		t.Fatalf("flag unknown, got %q", got)
+	}
+	var nilChecker *Checker
+	if got := nilChecker.ListVersion(ctx); got != "" {
+		t.Fatalf("nil checker, got %q", got)
 	}
 }

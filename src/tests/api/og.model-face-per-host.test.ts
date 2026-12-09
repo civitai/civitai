@@ -1,9 +1,16 @@
 import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as LagHelpers from '~/server/db/db-lag-helpers';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+// A .com title shows only against the managed list version it was stamped under.
+const LIST = 'list-v1';
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'managed', version: LIST }),
+});
+afterAll(() => setProfanityListReaderForTests());
 
 // As in production: civitai.red is both the blue and the red domain.
 vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
@@ -71,7 +78,7 @@ const matureClean = {
   ...base,
   nsfw: true,
   nsfwLevel: 28,
-  meta: { comTitleChecked: { name: RED_TITLE } },
+  meta: { comTitleChecked: { name: RED_TITLE, list: LIST } },
 };
 const matureListed = { ...matureNoCover, nsfwLevel: 29, sfwCoverImageId: 5 };
 const matureRemoved = {

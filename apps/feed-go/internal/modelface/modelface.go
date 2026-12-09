@@ -3,6 +3,7 @@
 package modelface
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"regexp"
@@ -78,15 +79,20 @@ func Served(m Model, red, showSfwFace bool) Face {
 // intentLockSource is `meta.systemNsfwLock.source` of the listing intent check's lock.
 const intentLockSource = "com-face-intent"
 
+// CurrentListVersion is the managed profanity list version in force now (profanityListVersion),
+// "" when none is. Set once at startup, before serving; unset, no title is clean.
+var CurrentListVersion = func(context.Context) string { return "" }
+
 // TitleHeld is isComTitleHeld: whether a mature model's title stays neutral on .com. It does when
 // any of these holds:
-//   - meta has no clean-check record for this exact title (comTitleChecked);
+//   - meta has no clean-check record for this exact title (comTitleChecked), or the record was made
+//     against another version of the managed list than listVersion (always, when that is "");
 //   - the listing intent check's lock marker is set, or its stored detection is not overturned;
 //   - the profanity filter's marker names the title, or any profanityMatches are recorded (a
 //     conservative read of legacy rows that carry no per-field marker);
 //   - the .com face was removed.
-func TitleHeld(meta map[string]any, name string) bool {
-	if checked, ok := meta["comTitleChecked"].(map[string]any); !ok || checked["name"] != name {
+func TitleHeld(meta map[string]any, name, listVersion string) bool {
+	if checked, ok := meta["comTitleChecked"].(map[string]any); !ok || checked["name"] != name || listVersion == "" || checked["list"] != listVersion {
 		return true
 	}
 	if marker, ok := meta["systemNsfwLock"].(map[string]any); ok {
@@ -114,22 +120,22 @@ func TitleHeld(meta map[string]any, name string) bool {
 }
 
 // TitleHeldJSON is TitleHeld for a raw meta column; an unreadable or null one holds the title.
-func TitleHeldJSON(raw []byte, name string) bool {
+func TitleHeldJSON(raw []byte, name, listVersion string) bool {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return true
 	}
-	return TitleHeld(m, name)
+	return TitleHeld(m, name, listVersion)
 }
 
 // MetaFlagsJSON decodes a raw meta column once for both flags the served face reads. An
 // unreadable or null column holds the title and does not mark the face removed.
-func MetaFlagsJSON(raw []byte, name string) (comFaceRemoved, titleHeld bool) {
+func MetaFlagsJSON(raw []byte, name, listVersion string) (comFaceRemoved, titleHeld bool) {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return false, true
 	}
-	return Truthy(m["comFaceRemoved"]), TitleHeld(m, name)
+	return Truthy(m["comFaceRemoved"]), TitleHeld(m, name, listVersion)
 }
 
 // Truthy is JavaScript truthiness of a decoded JSON value.

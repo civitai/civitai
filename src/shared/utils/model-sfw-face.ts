@@ -301,8 +301,9 @@ export const COM_FACE_INTENT_LOCK_SOURCE = 'com-face-intent';
 
 /**
  * Whether a mature model's stored title is held back on .com. It is shown only on a positive
- * record: `meta.comTitleChecked.name` equals the title served, so a model never checked, or retitled
- * since, stays neutral. On top of that record, each read fails closed:
+ * record: `meta.comTitleChecked.name` equals the title served and `.list` equals `listVersion`, the
+ * version of the managed profanity list in force now (null when none is: nothing is clean then). A
+ * model never checked, retitled since, or checked against another list version stays neutral. On top of that record, each read fails closed:
  * - the listing intent check's lock marker, even if a moderator has since lifted the lock, or its
  *   stored detection while nobody has overturned it, lock applied or not;
  * - the save-time profanity filter's marker for the title, or any recorded `profanityMatches`.
@@ -310,9 +311,13 @@ export const COM_FACE_INTENT_LOCK_SOURCE = 'com-face-intent';
  *   recorded over title and description together;
  * - a .com face the re-check removed.
  */
-export function isComTitleHeld(meta: unknown, name: string | null | undefined): boolean {
+export function isComTitleHeld(
+  meta: unknown,
+  name: string | null | undefined,
+  listVersion: string | null
+): boolean {
   const m = meta as {
-    comTitleChecked?: { name?: unknown } | null;
+    comTitleChecked?: { name?: unknown; list?: unknown } | null;
     comFaceIntent?: { detected?: unknown; overturnedAt?: unknown } | null;
     systemNsfwLock?: { source?: unknown; fields?: unknown } | null;
     profanityMatches?: unknown;
@@ -320,6 +325,7 @@ export function isComTitleHeld(meta: unknown, name: string | null | undefined): 
   } | null;
   if (!m || typeof m !== 'object') return true;
   if (name == null || m.comTitleChecked?.name !== name) return true;
+  if (listVersion == null || m.comTitleChecked.list !== listVersion) return true;
   const marker = m.systemNsfwLock;
   if (marker && typeof marker === 'object') {
     if (marker.source === COM_FACE_INTENT_LOCK_SOURCE) return true;
@@ -361,6 +367,8 @@ export type ModelFaceAudience =
  * or the neutral name when it has none or the re-check took it off .com. A link preview of a
  * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
  * The owner's or a moderator's editor read keeps the stored .red pair on either host.
+ * `titleListVersion` is `readTitleListVersion()`: the managed list version a .com title must have
+ * been checked against.
  */
 export function servedModelFace(
   model: {
@@ -372,7 +380,8 @@ export function servedModelFace(
     name?: string;
   },
   site: ModelFaceSite,
-  audience: ModelFaceAudience
+  audience: ModelFaceAudience,
+  titleListVersion: string | null
 ): ServedModelFace {
   if (audience.kind === 'viewer' && audience.editorRead) return 'own';
   const showSfwFace = audience.kind === 'linkPreview' || audience.showSfwFace;
@@ -384,7 +393,7 @@ export function servedModelFace(
     return model.sfwName != null && !removed ? 'face' : 'neutral';
   }
   if (showSfwFace && !removed && hasCompleteSfwFace(model)) return 'face';
-  return isComTitleHeld(model.meta, model.name) ? 'neutral' : 'title';
+  return isComTitleHeld(model.meta, model.name, titleListVersion) ? 'neutral' : 'title';
 }
 
 /** The title and description a served face shows, for a model read with its stored pairs. */

@@ -1,5 +1,5 @@
 import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as HotReads3 from '@civitai/db-queries/hot-reads-3';
 import type * as Caches from '~/server/redis/caches';
@@ -10,6 +10,13 @@ import type * as SystemCache from '~/server/services/system-cache';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType, ModelStatus } from '~/shared/utils/prisma/enums';
 import { installUserCosmeticCacheFake } from '~/test-utils/userCosmeticCacheFake';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+// A .com title shows only against the managed list version it was stamped under.
+const LIST = 'list-v1';
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'managed', version: LIST }),
+});
+afterAll(() => setProfanityListReaderForTests());
 
 // As in production: civitai.red is both the blue and the red domain.
 vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
@@ -235,7 +242,7 @@ const matureClean = {
   ...base,
   nsfw: true,
   nsfwLevel: 28,
-  meta: { comTitleChecked: { name: RED_TITLE } },
+  meta: { comTitleChecked: { name: RED_TITLE, list: LIST } },
 };
 // Mature and listed on .com: a .com cover, and the safe bit it puts in the level.
 const matureListed = { ...matureNoCover, nsfwLevel: 29, sfwCoverImageId: 5 };

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   managedProfanityEntries,
   MIN_MANAGED_PROFANITY_ENTRIES,
@@ -31,7 +32,29 @@ export type ProfanityLists = {
   /** Flag off only: the moderators' benign words, which a search check allows as the browser does. */
   benign?: string[] | null;
   source: ProfanityListSource;
+  /** `managed` only: `profanityListVersion` of the lists enforced. */
+  version?: string;
 };
+
+/**
+ * Identifies the enforced managed lists, so a stamp made against one list is not read as clean
+ * against another. Apps/feed-go `Checker.build` hashes the same bytes; `title-held-cases.json`
+ * pins one vector both sides must reproduce.
+ */
+export function profanityListVersion(blocked: string[], allowed: string[] | null): string {
+  const h = createHash('sha256');
+  for (const list of [blocked, allowed]) {
+    if (list === null) {
+      h.update(Buffer.from([0]));
+      continue;
+    }
+    h.update(Buffer.from([1]));
+    for (const entry of list)
+      h.update(Buffer.concat([Buffer.from(entry, 'utf8'), Buffer.from([0xff])]));
+    h.update(Buffer.from([0xfe]));
+  }
+  return h.digest('hex').slice(0, 16);
+}
 
 type Held = { blocked: string[] | null; allowed: string[] | null };
 
@@ -124,7 +147,12 @@ export function createProfanityListReader({
       }
       held = { blocked: usable, allowed };
       metrics().fallback.set(0);
-      return { blocked: usable, allowed, source: 'managed' };
+      return {
+        blocked: usable,
+        allowed,
+        source: 'managed',
+        version: profanityListVersion(usable, allowed),
+      };
     },
   };
 }
@@ -158,6 +186,8 @@ export function setProfanityListReaderForTests(next?: ProfanityListReader, share
 export type ServerProfanityFilter = {
   filter: SimpleProfanityFilter;
   source: ProfanityListSource;
+  /** `profanityListVersion` of the lists enforced; null unless `source` is `managed`. */
+  version?: string | null;
   /** Flag off only: the moderators' benign words a search check allows. */
   benign?: string[] | null;
   /** Counts a match against this filter's list source; `entry` is a `profanityEntryId`. */
@@ -213,6 +243,7 @@ export async function getServerProfanityFilter(): Promise<ServerProfanityFilter>
   return {
     filter,
     source,
+    version: source === 'managed' ? lists.version ?? null : null,
     benign: lists.benign ?? null,
     countHit: (surface, entry = 'none') => metrics.hits.inc({ surface, source, entry }),
   };

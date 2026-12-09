@@ -1,3 +1,4 @@
+import { readTitleListVersion } from '~/server/services/model-title-check';
 import type {
   ChatCompletionMessage,
   ChatCompletionStepTemplate,
@@ -124,8 +125,9 @@ export async function servedNamesForModels(
     titleShown: new Set<number>(),
     neutralTypes: new Map<number, string>(),
   };
+  const titleListVersion = await readTitleListVersion();
   for (const model of models) {
-    const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
+    const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace }, titleListVersion);
     if (face === 'own') continue;
     served.models.set(model.id, servedModelText(model, face).name);
     if (isBodyHiddenFace(face)) {

@@ -187,7 +187,11 @@ import { modelFileSelect } from '~/server/selectors/modelFile.selector';
 import { simpleUserSelect } from '~/server/selectors/user.selector';
 import { evaluateAutoNsfw, writeAutoNsfw } from '~/server/services/auto-nsfw';
 import { getServerProfanityFilter } from '~/server/services/profanity-list.service';
-import { readTitleVerdict, withTitleStamp } from '~/server/services/model-title-check';
+import {
+  readTitleCheck,
+  readTitleListVersion,
+  withTitleStamp,
+} from '~/server/services/model-title-check';
 import { holdRestrictedVerdict } from '~/server/services/text-scan/actions/hold-restricted-verdict';
 import { deleteBidsForModel, getLastAuctionReset } from '~/server/services/auction.service';
 import {
@@ -4712,14 +4716,14 @@ export const upsertModel = async (
   }
 
   // A retitle of a model that is not mature drops the old stamp unread, so a stamp for an earlier
-  // title cannot come back when the title does.
-  const titleVerdict =
+  // title cannot come back when the title does. `undefined`: the title is not being saved.
+  const titleCheck =
     data.name != null
       ? data.nsfw ?? beforeUpdate?.nsfw
-        ? await readTitleVerdict(data.name)
-        : 'unchecked'
-      : null;
-  if (titleVerdict) meta = withTitleStamp(meta ?? {}, data.name as string, titleVerdict);
+        ? await readTitleCheck(data.name)
+        : null
+      : undefined;
+  if (titleCheck !== undefined) meta = withTitleStamp(meta ?? {}, data.name as string, titleCheck);
 
   // Validate NSFW + restricted base model combination
   if (data.nsfw && 'modelVersions' in input && input.modelVersions) {
@@ -4974,8 +4978,8 @@ export const upsertModel = async (
           throw throwBadRequestError('A model’s availability changes only through its own flows.');
         const flags = locked ? assertAllowedContentFlags(locked, data) : undefined;
         let mergedMeta: ModelMeta = { ...prevMeta, ...meta };
-        if (titleVerdict)
-          mergedMeta = withTitleStamp(mergedMeta, data.name as string, titleVerdict);
+        if (titleCheck !== undefined)
+          mergedMeta = withTitleStamp(mergedMeta, data.name as string, titleCheck);
         // The cover gate compared against the first read; a cover written since then (the listing
         // re-check clearing it) would be overwritten without the gate running.
         // The showcase writes both covers too, so either one changing since the first read conflicts.
@@ -6758,9 +6762,19 @@ export const getAssociatedResourcesSimple = async (
     viewer,
     browsingLevel
   );
+  const titleListVersion = await readTitleListVersion();
   const items = associations
     .map(({ id, toModel, toArticle }) => {
-      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, site, addons);
+      if (toModel)
+        return associatedModelItem(
+          id,
+          toModel,
+          viewer,
+          browsingLevel,
+          site,
+          addons,
+          titleListVersion
+        );
       if (!toArticle || !shown.has(toArticle.id)) return null;
       const { userId, publishedAt, status, ingestion, availability, ...item } = toArticle;
       return { id, item, resourceType: 'article' as const };
@@ -6776,13 +6790,16 @@ function associatedModelItem<T extends AssociatedModelVisibility & ModelFaceRow>
   viewer: ArticleReader,
   browsingLevel: number,
   site: ModelFaceSite,
-  addons: AssociatedModelAddons
+  addons: AssociatedModelAddons,
+  titleListVersion: string | null
 ) {
   if (!canListAssociatedModel(model, viewer, browsingLevel, addons)) return null;
-  const face = servedModelFace(model, site, {
-    kind: 'viewer',
-    showSfwFace: showsSfwFace(browsingLevel),
-  });
+  const face = servedModelFace(
+    model,
+    site,
+    { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel) },
+    titleListVersion
+  );
   const {
     userId,
     status,

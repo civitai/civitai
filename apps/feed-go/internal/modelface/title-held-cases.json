@@ -1,5 +1,5 @@
 {
-  "note": "Every case carries comTitleChecked.name == 'T' and is read for the title 'T'. Read by isComTitleHeld's test and modelface.TitleHeld's test so the two rules cannot drift.",
+  "note": "Every case carries comTitleChecked {name: 'T', list: 'L1'} unless its meta overrides it, and is read for the title 'T' while the managed list in force is 'L1' unless it sets currentList. Read by isComTitleHeld's test and modelface.TitleHeld's test so the two rules cannot drift.",
   "cases": [
     {
       "name": "detected, no lock, not overturned",
@@ -100,6 +100,64 @@
         }
       },
       "held": true
+    },
+    {
+      "name": "stamped under an older list version",
+      "meta": {
+        "comTitleChecked": {
+          "name": "T",
+          "list": "L0"
+        }
+      },
+      "held": true
+    },
+    {
+      "name": "stamp carries no list version",
+      "meta": {
+        "comTitleChecked": {
+          "name": "T"
+        }
+      },
+      "held": true
+    },
+    {
+      "name": "no managed list in force",
+      "meta": {},
+      "currentList": "",
+      "held": true
+    },
+    {
+      "name": "stamped under the list in force and nothing else holds it",
+      "meta": {},
+      "held": false
+    }
+  ],
+  "listVersionVectors": [
+    {
+      "blocked": [
+        "alpha",
+        "beta"
+      ],
+      "allowed": null,
+      "version": "c0bdcc4987ca1a04"
+    },
+    {
+      "blocked": [
+        "alpha",
+        "beta"
+      ],
+      "allowed": [
+        "gamma"
+      ],
+      "version": "939f52ce3be9e391"
+    },
+    {
+      "blocked": [
+        "alpha",
+        "beta"
+      ],
+      "allowed": [],
+      "version": "0c7cfab3c26d8205"
     }
   ]
 }

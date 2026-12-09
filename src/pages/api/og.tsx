@@ -34,6 +34,7 @@ import { removeTags } from '~/utils/string-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { hasPurgeZone } from '~/server/cloudflare/client';
 import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
+import { readTitleListVersion } from '~/server/services/model-title-check';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -376,9 +377,12 @@ async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityDa
       ].filter(isDefined)
     : [];
 
-  const served = servedModelFace(model, modelFaceSite(getRequestBoardDomainColor(req)), {
-    kind: 'linkPreview',
-  });
+  const served = servedModelFace(
+    model,
+    modelFaceSite(getRequestBoardDomainColor(req)),
+    { kind: 'linkPreview' },
+    await readTitleListVersion()
+  );
   const description =
     served === 'face'
       ? model.sfwDescription ?? ''

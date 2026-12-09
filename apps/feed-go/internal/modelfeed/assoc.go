@@ -10,6 +10,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelface"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -310,7 +311,7 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 	if d.Now != nil {
 		now = d.Now()
 	}
-	face := faceOptions{red: red, now: now}
+	face := faceOptions{red: red, now: now, listVersion: modelface.CurrentListVersion(ctx)}
 	// `ids` is set, so hidePrivateModels is off: Private versions are listed.
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {

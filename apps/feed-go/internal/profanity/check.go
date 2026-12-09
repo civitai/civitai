@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -118,6 +119,8 @@ type sharedRead struct {
 	at     time.Time
 	filter *Filter
 	reason string
+	// version is ListVersion of the lists the filter enforces; "" unless they are the managed list.
+	version string
 }
 
 type builtFilter struct {
@@ -210,31 +213,49 @@ func (c *Checker) filter(ctx context.Context) (*Filter, string) {
 
 // filterFor is the filter Node enforces with the flag in the state on, shared for ShareInterval.
 func (c *Checker) filterFor(ctx context.Context, on bool) (*Filter, string) {
+	s := c.sharedFor(ctx, on)
+	return s.filter, s.reason
+}
+
+func (c *Checker) sharedFor(ctx context.Context, on bool) sharedRead {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	if s, ok := c.shared[on]; ok && now.Sub(s.at) < ShareInterval && !now.Before(s.at) {
-		return s.filter, s.reason
+		return s
 	}
-	f, reason := c.read(ctx, on)
+	f, version, reason := c.read(ctx, on)
 	if c.shared == nil {
 		c.shared = map[bool]sharedRead{}
 	}
-	c.shared[on] = sharedRead{at: now, filter: f, reason: reason}
-	return f, reason
+	s := sharedRead{at: now, filter: f, reason: reason, version: version}
+	c.shared[on] = s
+	return s
+}
+
+// ListVersion identifies the managed lists Node enforces now (profanityListVersion in
+// src/server/services/profanity-list.service.ts). "" when they are not the managed lists, or are
+// not known: the flag is off or unread, the rows are unreadable or below the floor, or the checker
+// is unconfigured. A title stamped against another version, or against none, is not clean.
+func (c *Checker) ListVersion(ctx context.Context) string {
+	if c == nil || c.Data == nil || c.Redis == nil || c.Flag == nil || !c.Flag.On() {
+		return ""
+	}
+	return c.sharedFor(ctx, true).version
 }
 
 // read is one read of the rows the flag state names, and the filter they build.
-func (c *Checker) read(ctx context.Context, on bool) (*Filter, string) {
+func (c *Checker) read(ctx context.Context, on bool) (*Filter, string, string) {
 	benign, err := c.row(ctx, TypeBenign)
 	if err != nil {
-		return nil, reasonOf(err)
+		return nil, "", reasonOf(err)
 	}
 	var blocked []string // nil: the shipped list
+	version := ""
 	if on {
 		row, err := c.row(ctx, TypeBlocked)
 		if err != nil {
-			return nil, reasonOf(err)
+			return nil, "", reasonOf(err)
 		}
 		var entries []string
 		if row != nil {
@@ -242,23 +263,38 @@ func (c *Checker) read(ctx context.Context, on bool) (*Filter, string) {
 		}
 		for _, e := range entries {
 			if !isASCII(e) {
-				return nil, ReasonListBuild
+				return nil, "", ReasonListBuild
 			}
 		}
 		if usable, enforced := c.Data.rules.managed(entries); enforced {
 			blocked = usable
+			version = ListVersion(usable, benign)
 		}
 	}
 	f, err := c.build(blocked, benign)
 	if err != nil {
-		return nil, ReasonListBuild
+		return nil, "", ReasonListBuild
 	}
-	return f, ""
+	return f, version, ""
 }
 
 // build reuses the filter one pair of lists built: a read every ShareInterval rebuilds nothing until
 // a list changes.
 func (c *Checker) build(blocked, allowed []string) (*Filter, error) {
+	key := listDigest(blocked, allowed)
+	if b, ok := c.built[key]; ok {
+		return b.filter, b.err
+	}
+	f, err := Build(c.Data, blocked, allowed)
+	if c.built == nil || len(c.built) >= 4 {
+		c.built = map[[32]byte]builtFilter{}
+	}
+	c.built[key] = builtFilter{f, err}
+	return f, err
+}
+
+// listDigest hashes one pair of lists: nil is the shipped list, which differs from an empty one.
+func listDigest(blocked, allowed []string) [32]byte {
 	h := sha256.New()
 	for _, list := range [][]string{blocked, allowed} {
 		if list == nil {
@@ -274,15 +310,14 @@ func (c *Checker) build(blocked, allowed []string) (*Filter, error) {
 	}
 	var key [32]byte
 	copy(key[:], h.Sum(nil))
-	if b, ok := c.built[key]; ok {
-		return b.filter, b.err
-	}
-	f, err := Build(c.Data, blocked, allowed)
-	if c.built == nil || len(c.built) >= 4 {
-		c.built = map[[32]byte]builtFilter{}
-	}
-	c.built[key] = builtFilter{f, err}
-	return f, err
+	return key
+}
+
+// ListVersion is profanityListVersion: the first 8 bytes of listDigest, in hex, of the enforced
+// managed block list and the allow list (nil: the shipped allow list).
+func ListVersion(blocked, allowed []string) string {
+	d := listDigest(blocked, allowed)
+	return hex.EncodeToString(d[:8])
 }
 
 var (
