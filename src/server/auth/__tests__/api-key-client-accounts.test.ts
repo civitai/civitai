@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { recordApiKeyClientAccount } from '~/server/auth/api-key-client-accounts';
-import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-accounts.metrics';
+import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-signals.metrics';
 
 /**
  * The multi-account client signal: one client address presenting personal API keys of several

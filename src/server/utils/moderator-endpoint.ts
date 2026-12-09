@@ -18,6 +18,7 @@ import { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
@@ -432,11 +433,14 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       res,
       exchange ? { exchange: { path: exchange.path, clientId: exchange.clientId } } : undefined
     );
-    if ('error' in authorized)
+    if ('error' in authorized) {
+      recordPrivilegedRouteRejection(req);
       return res.status(authorized.status).json({ error: authorized.error });
+    }
 
     const { actor, apiKeyId, exchangeJti, exchangeImageId } = authorized;
     if (def.privileged && !actor.permissions?.includes(def.privileged)) {
+      recordPrivilegedRouteRejection(req);
       return res
         .status(403)
         .json({ error: `Permission "${def.privileged}" required for this action` });
@@ -467,8 +471,10 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
     // Last before the write, so a refusal above never uses the token up.
     if (exchangeJti) {
       const claim = await claimExchangeJti(exchangeJti);
-      if (claim === 'replay')
+      if (claim === 'replay') {
+        recordPrivilegedRouteRejection(req);
         return res.status(401).json({ error: 'Exchanged token already used' });
+      }
       if (claim === 'unavailable') return res.status(503).json({ error: 'exchange-unavailable' });
     }
 

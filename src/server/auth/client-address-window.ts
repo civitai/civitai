@@ -1,0 +1,49 @@
+import type { NextApiRequest } from 'next';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import type { RedisKeyTemplateCache } from '~/server/redis/client';
+import { ClusterCacheUnavailableError } from '~/server/redis/cluster-cache-guard';
+import { resolveClientIp, UNRESOLVED_CLIENT_IP } from '~/server/utils/client-ip';
+
+/**
+ * The per-client-address, fixed-window plumbing shared by the API-key client signals
+ * (api-key-client-accounts.ts, privileged-route-rejections.ts). Signals only: nothing built on this
+ * refuses, challenges or revokes anything.
+ *
+ * The address is `resolveClientIp`, the attribution derivation the analytics tracker uses. A request
+ * whose address does not resolve is skipped: that label is shared by every such caller, so it would
+ * read as one client.
+ *
+ * Windows are fixed (the hour since the epoch), not sliding, so a busy shared address cannot carry
+ * one window's state into the next. Each key also carries a TTL of one window.
+ */
+export const CLIENT_WINDOW_SECONDS = 60 * 60;
+
+/** The cluster cache guard's `fn` for every call these signals make. */
+export const CLIENT_SIGNAL_GUARD_FN = 'apiKeyClientSignals';
+
+export type ClientWindow = { ip: string; window: number };
+
+/** The request's client address and current window, or null when the address does not resolve. */
+export function clientWindow(req: unknown, now = Date.now()): ClientWindow | null {
+  const ip = resolveClientIp(req as NextApiRequest);
+  if (ip === UNRESOLVED_CLIENT_IP) return null;
+  return { ip, window: Math.floor(now / (CLIENT_WINDOW_SECONDS * 1000)) };
+}
+
+/** `<prefix>:<window>:<address>[:<suffix>…]` on the cache cluster. */
+export function clientWindowKey(
+  prefix: string,
+  { ip, window }: ClientWindow,
+  ...suffix: Array<string | number>
+) {
+  return [prefix, window, ip, ...suffix].join(':') as RedisKeyTemplateCache;
+}
+
+/**
+ * Swallow a signal's error. The cluster cache guard has already counted and logged a Redis failure,
+ * timeout or open breaker; anything else is logged here. Never rethrows.
+ */
+export function reportClientSignalError(name: string, error: unknown) {
+  if (error instanceof ClusterCacheUnavailableError) return;
+  logToAxiom({ type: 'error', name, error: safeError(error) });
+}

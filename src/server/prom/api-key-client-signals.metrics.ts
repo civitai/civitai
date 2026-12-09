@@ -1,8 +1,8 @@
 import client from 'prom-client';
 
-// Clients (one address, one window) that presented personal API keys belonging to at least
-// API_KEY_MULTI_ACCOUNT_CLIENT_THRESHOLD different accounts. Counted once per client per window. No
-// labels: the address, accounts and key ids go to the log line, never to a series.
+// The API-key client signals (src/server/auth/api-key-client-accounts.ts,
+// src/server/auth/privileged-route-rejections.ts). No labels: the address, accounts and key ids go
+// to the log line, never to a series.
 //
 // 🔴 Same invariant as `http-errors.ts`: import only from the request webpack graph, which is the
 // registry `/api/metrics` scrapes.
@@ -10,11 +10,20 @@ import client from 'prom-client';
 declare global {
   // eslint-disable-next-line no-var
   var __civitaiApiKeyMultiAccountClientCounter: client.Counter<string> | undefined;
+  // eslint-disable-next-line no-var
+  var __civitaiApiKeyUsedByRejectedClientCounter: client.Counter<string> | undefined;
 }
 
 export const apiKeyMultiAccountClientCounter: client.Counter<string> =
   globalThis.__civitaiApiKeyMultiAccountClientCounter ??
   (globalThis.__civitaiApiKeyMultiAccountClientCounter = new client.Counter({
     name: 'civitai_api_key_multi_account_client_total',
-    help: 'Client addresses that presented personal API keys of API_KEY_MULTI_ACCOUNT_CLIENT_THRESHOLD or more different accounts within one window, counted once per address per window. UNSAMPLED.',
+    help: 'Client addresses that presented personal API keys of 3 or more different accounts within one hourly window, counted once per address per window. UNSAMPLED.',
+  }));
+
+export const apiKeyUsedByRejectedClientCounter: client.Counter<string> =
+  globalThis.__civitaiApiKeyUsedByRejectedClientCounter ??
+  (globalThis.__civitaiApiKeyUsedByRejectedClientCounter = new client.Counter({
+    name: 'civitai_api_key_used_by_rejected_client_total',
+    help: 'Personal API keys that authenticated from a client address the app refused on privileged routes 5 or more times in the same hourly window, counted once per address and key per window. UNSAMPLED.',
   }));

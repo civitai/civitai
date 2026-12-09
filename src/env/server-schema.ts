@@ -148,10 +148,6 @@ export const serverSchema = z
     REDIS_SYS_READ_BREAKER_ENABLED: zc.booleanString.default(false),
     REDIS_SYS_READ_BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5),
     REDIS_SYS_READ_BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(5000),
-    // How many different accounts' personal API keys one client address presents within one window
-    // before `civitai_api_key_multi_account_client_total` counts it and one line is logged
-    // (src/server/auth/api-key-client-accounts.ts). A signal only: nothing is refused.
-    API_KEY_MULTI_ACCOUNT_CLIENT_THRESHOLD: z.coerce.number().int().min(2).default(3),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),

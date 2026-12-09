@@ -3677,6 +3677,12 @@ const REDIS_KEYS_UNPREFIXED = {
     // presented from that address in the window. One fixed window per key, with a TTL; see
     // src/server/auth/api-key-client-accounts.ts.
     API_KEY_CLIENT_ACCOUNTS: 'caches:api-key-client-accounts',
+    // `<prefix>:<window>:<client address>` -> count of privileged-route refusals the app issued to
+    // that address in the window, with a TTL; see src/server/auth/privileged-route-rejections.ts.
+    PRIVILEGED_ROUTE_REJECTIONS: 'caches:privileged-route-rejections',
+    // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
+    // a key from an address once per window. Plain string value, with a TTL.
+    API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

@@ -48,6 +48,7 @@ import {
   type AdminAuditOutcome,
 } from '~/server/utils/admin-endpoint-audit';
 import { recordWebhookTokenMatch } from '~/server/prom/webhook-token.metrics';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import { distinctAdminToken, type AdminEndpointTokenName } from '~/server/utils/admin-token';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
@@ -362,6 +363,7 @@ export function TokenSecuredEndpoint(
     const bearerOk = timingSafeEqualStrings(token, bearer);
     const queryOk = timingSafeEqualStrings(token, queryToken);
     if (header !== undefined ? !headerOk : !bearerOk && !queryOk) {
+      recordPrivilegedRouteRejection(req);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -411,6 +413,7 @@ export function HeaderTokenSecuredEndpoint(
 
     const presented = req.headers['x-admin-token'];
     if (typeof presented !== 'string' || !timingSafeEqualStrings(token, presented)) {
+      recordPrivilegedRouteRejection(req);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -452,6 +455,7 @@ export function AdminTokenEndpoint(
         return;
       }
       if (typeof adminHeader !== 'string' || !timingSafeEqualStrings(token, adminHeader)) {
+        recordPrivilegedRouteRejection(req);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -532,6 +536,7 @@ function webhookTokenEndpoint(
             matchWebhookToken(queryToken) ??
             (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
       if (!slot) {
+        recordPrivilegedRouteRejection(req);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -927,11 +932,18 @@ export function ModEndpoint(
     // the full-session 403 below rather than a 401. Only a full credential gets past it.
     const session = await getServerAuthSession({ req, res, scope: 'defer' });
     // An impersonated session's user is the impersonated account: it acts as them, never as a moderator.
-    if (session?.impersonatedBy != null)
+    if (session?.impersonatedBy != null) {
+      recordPrivilegedRouteRejection(req);
       return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
-    if (!session || !session.user?.isModerator || !!session.user.bannedAt)
+    }
+    if (!session || !session.user?.isModerator || !!session.user.bannedAt) {
+      recordPrivilegedRouteRejection(req);
       return res.status(401).json({ error: 'Unauthorized' });
-    if (!requireFullScopeSession(req, res)) return;
+    }
+    if (!requireFullScopeSession(req, res)) {
+      recordPrivilegedRouteRejection(req);
+      return;
+    }
 
     await handler(req, res, session.user);
   });

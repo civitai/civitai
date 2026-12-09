@@ -16,6 +16,7 @@ import { isPageRenderAuthContext } from './page-render-auth-context';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
 import { recordApiKeyClientAccount } from './api-key-client-accounts';
+import { checkApiKeyFromRejectedClient } from './privileged-route-rejections';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
@@ -124,16 +125,15 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
         // Personal API keys only. Not awaited: a detection signal must not hold up authentication,
-        // and it never throws.
+        // and neither throws.
         if (
           result.user &&
           result.apiKeyType === ApiKeyType.User &&
           result.subject.type === 'apiKey'
         ) {
-          void recordApiKeyClientAccount(req, {
-            userId: result.user.id,
-            apiKeyId: result.apiKeyId,
-          });
+          const credential = { userId: result.user.id, apiKeyId: result.apiKeyId };
+          void recordApiKeyClientAccount(req, credential);
+          void checkApiKeyFromRejectedClient(req, credential);
         }
       }
     }
