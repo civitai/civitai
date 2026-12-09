@@ -32,7 +32,8 @@ const {
         status: string;
       } | null)
   ),
-  // The agent teardown's "did a review run" lookup.
+  // Every report lookup but the release-notes one: the handler's newer-run check (where status
+  // 'running') and the teardown's "did a review run" read. Tests steer it by `where.status`.
   mockReportFindFirst: vi.fn(
     async (_args: unknown) =>
       ({ id: 'arar_TEST' } as {
