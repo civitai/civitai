@@ -1,23 +1,13 @@
 import { CloseButton, Text, TextInput } from '@mantine/core';
-import { useRouter } from 'next/router';
 import { useState } from 'react';
 import { SEMANTIC_STEER_MAX_LENGTH } from '~/server/schema/semantic-image-search.schema';
-import { removeEmpty } from '~/utils/object-helpers';
+import { useSetMoreLikeThisQuery } from '~/components/Image/Infinite/useSetMoreLikeThisQuery';
 
 export type SteerTexts = { steer?: string; steerNot?: string };
 
-/**
- * "More like this" steered by typed text: `?steer=` / `?steerNot=`. A new search is a history
- * entry, so Back undoes it.
- */
+/** "More like this" steered by typed text: `?steer=` / `?steerNot=`. */
 export function MoreLikeThisText(texts: SteerTexts) {
-  const router = useRouter();
-  const setTexts = (next: SteerTexts) =>
-    void router.push(
-      { pathname: router.pathname, query: removeEmpty({ ...router.query, ...next }) },
-      undefined,
-      { shallow: true }
-    );
+  const setTexts = useSetMoreLikeThisQuery();
   // Keyed on the URL's texts, so Back shows what is searched.
   return <SteerTextRow key={`${texts.steer}\n${texts.steerNot}`} {...texts} onSteer={setTexts} />;
 }

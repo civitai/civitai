@@ -322,8 +322,7 @@ describe('semanticSearchAudit row ↔ DDL parity', () => {
     expect(columns.length).toBeGreaterThan(10);
     expect(added).toEqual(['resultsServed', 'searchPath', 'negativeQuery']);
     // Every row writes searchPath, so its column goes in before the deploy; only a computed row
-    // writes resultsServed, and only a search steered away from a text writes negativeQuery. The
-    // insert skips unknown keys, so this is what catches a misspelled one.
+    // writes resultsServed, and only a search steered away from a text writes negativeQuery.
     expect(new Set(Object.keys(row(entry())))).toEqual(new Set([...columns, 'searchPath']));
     const fullRow = row(
       entry({ resultsServed: false, wordVerdict: 'blocked', negativeQuery: 'people' })
