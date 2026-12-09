@@ -1393,8 +1393,8 @@ async function run(
       // Every write that sets `data` (create and put are the only two), before the trust lookup,
       // the write budget and the moderation scan — the manifest schema documents a refusal as
       // spending no write budget and no scan.
-      // Stamped once, here: the schema check, the hook and the store all see the body the row
-      // will hold.
+      // Stamped before the schema check and the hook, so both see the body the row will hold.
+      // Idempotent: `write` re-stamps what it sends on.
       const stamp = (data: Record<string, unknown>) =>
         stampOriginField(coll.config.stampOrigin, ctx.writerOrigin, data);
       const sent = created?.data ?? putIn?.data;
