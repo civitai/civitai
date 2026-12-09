@@ -19,7 +19,10 @@ import {
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
 import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
-import { TREE_LINE_SLOTS_MAX } from '~/shared/constants/treefarm2026.constants';
+import {
+  TREE_LINE_SLOTS_MAX,
+  TREE_LOAD_IN_SECONDS_MAX,
+} from '~/shared/constants/treefarm2026.constants';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
@@ -148,6 +151,7 @@ export const treeFarmBoardProcedures = {
     .input(
       z.object({
         lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
+        loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
         pace: paceKnobsSchema.partial().optional(),
       })
     )
