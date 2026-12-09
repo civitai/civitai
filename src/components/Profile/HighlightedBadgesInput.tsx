@@ -19,6 +19,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { Box, Divider, Group, Paper, Stack, Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { IconEyeOff } from '@tabler/icons-react';
+import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { getBadgeImageUrl, keepOwnedBadgeIds } from '~/shared/utils/badge-visibility';
@@ -129,6 +130,7 @@ export function HighlightedBadgesInput({
   onChange,
   variant = 'highlight',
   hiddenIds,
+  getBlockedReason,
 }: {
   badges: BadgeItem[];
   value: number[];
@@ -136,19 +138,27 @@ export function HighlightedBadgesInput({
   variant?: 'highlight' | 'hide';
   // highlight only: badges the user currently hides. Pinning one shows it again.
   hiddenIds?: number[];
+  // Why an unselected tile (all ids sharing its image) can't be picked; such a tile is greyed out
+  // and clicking it shows the reason instead of changing the value.
+  getBlockedReason?: (ids: number[]) => string | undefined;
 }) {
+  // The tile last refused; its message is re-derived so it goes once the conflict is fixed elsewhere.
+  const [refusedIds, setRefusedIds] = useState<number[]>();
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
   const tiles = groupBadgesByImage(badges);
-  const toggle = (groupIds: number[]) =>
+  const toggle = (groupIds: number[], blockedReason: string | undefined) => {
+    setRefusedIds(blockedReason ? groupIds : undefined);
+    if (blockedReason) return;
     onChange(
       groupIds.some((id) => value.includes(id))
         ? value.filter((x) => !groupIds.includes(x))
         : [...value, groupIds[0]]
     );
+  };
 
   if (!tiles.length)
     return (
@@ -158,6 +168,10 @@ export function HighlightedBadgesInput({
     );
 
   const accent = variant === 'hide' ? 'red' : 'yellow';
+  const notice =
+    refusedIds && !refusedIds.some((id) => value.includes(id))
+      ? getBlockedReason?.(refusedIds)
+      : undefined;
   // Number only the pins that have a tile, so a stale id can't leave a gap.
   const shownValue = keepOwnedBadgeIds(
     value,
@@ -221,23 +235,31 @@ export function HighlightedBadgesInput({
           );
           const selected = Number.isFinite(order);
           const hidden = variant === 'highlight' && !selected && !!hiddenIds?.includes(ids[0]);
+          const blockedReason = selected ? undefined : getBlockedReason?.(ids);
           const name = badge.name ?? 'Badge';
           return (
             <Tooltip
               key={ids[0]}
-              label={hidden ? `${name} (hidden: pinning shows it)` : name}
+              label={
+                blockedReason
+                  ? `${name}: ${blockedReason}`
+                  : hidden
+                  ? `${name} (hidden: pinning shows it)`
+                  : name
+              }
               withArrow
             >
               <Box
                 role="button"
                 aria-label={name}
                 aria-pressed={selected}
+                aria-disabled={blockedReason ? true : undefined}
                 tabIndex={0}
-                onClick={() => toggle(ids)}
+                onClick={() => toggle(ids, blockedReason)}
                 onKeyDown={(e: KeyboardEvent) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    toggle(ids);
+                    toggle(ids, blockedReason);
                   }
                 }}
                 style={{
@@ -246,8 +268,16 @@ export function HighlightedBadgesInput({
                   height: 56,
                   padding: 4,
                   borderRadius: 'var(--mantine-radius-md)',
-                  cursor: 'pointer',
-                  opacity: hidden ? 0.4 : selected ? (variant === 'hide' ? 0.45 : 1) : 0.65,
+                  cursor: blockedReason ? 'not-allowed' : 'pointer',
+                  opacity:
+                    hidden || blockedReason
+                      ? 0.4
+                      : selected
+                      ? variant === 'hide'
+                        ? 0.45
+                        : 1
+                      : 0.65,
+                  filter: blockedReason ? 'grayscale(1)' : undefined,
                   border: `2px solid ${
                     selected ? `var(--mantine-color-${accent}-5)` : 'transparent'
                   }`,
@@ -286,6 +316,11 @@ export function HighlightedBadgesInput({
           );
         })}
       </Group>
+      {notice && (
+        <Text size="xs" c="orange" role="status">
+          {notice}
+        </Text>
+      )}
     </Stack>
   );
 }
