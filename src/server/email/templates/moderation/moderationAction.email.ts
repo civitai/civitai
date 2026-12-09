@@ -29,6 +29,12 @@ export type ModerationActionEmailData = {
 // Fixed public address, not getBaseUrl(): an email can render where the base is not the public site.
 export const SUPPORT_URL = 'https://civitai.com/support';
 
+// A banned signed-in user sees the ban screen on every site page, /support included, so the
+// ban email points at the support mailbox instead (also named on src/pages/region-blocked.tsx).
+export const SUPPORT_EMAIL = 'support@civitai.com';
+const defaultCtaUrl = (kind: ModerationActionKind) =>
+  kind === 'account-banned' ? `mailto:${SUPPORT_EMAIL}` : SUPPORT_URL;
+
 type ModerationActionConfig = {
   subject: string;
   heading: string;
@@ -163,7 +169,7 @@ export const moderationActionEmail = createEmail({
       body,
       ...(positive
         ? {}
-        : { btnUrl: escapeHtml(ctaUrl ?? SUPPORT_URL), btnLabel: 'Contact Support' }),
+        : { btnUrl: escapeHtml(ctaUrl ?? defaultCtaUrl(kind)), btnLabel: 'Contact Support' }),
     });
   },
 
@@ -184,7 +190,8 @@ export const moderationActionEmail = createEmail({
         `For more information, review our Terms of Service: ${getBaseUrl()}/content/tos`
       );
     // The HTML's Contact Support button, so a plain-text reader gets its link too.
-    if (!positive) lines.push('', SUPPORT_LINE, `Contact Support: ${ctaUrl ?? SUPPORT_URL}`);
+    if (!positive)
+      lines.push('', SUPPORT_LINE, `Contact Support: ${ctaUrl ?? defaultCtaUrl(kind)}`);
     lines.push('', `— ${SIGNATURE}`);
 
     return lines.join('\n') + '\n';

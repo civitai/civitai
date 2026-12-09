@@ -59,7 +59,7 @@ type ModerationActionEmailData = {
 - `header` → subject per `kind`.
 - `html` → `simpleEmailWithTemplate()` with per-kind heading, reason block (rendered only
   when `reason` present), and CTA button.
-- Negative kinds → **Contact Support** button (`https://civitai.com/support`).
+- Negative kinds → **Contact Support** button (`https://civitai.com/support`); `account-banned` instead gets `mailto:support@civitai.com`, because a signed-in banned user sees the ban screen on every page, `/support` included.
 - Positive kinds → reinstatement copy, no CTA (or a link back to the site).
 
 **Edit** `src/server/email/templates/index.ts`:
