@@ -3,10 +3,7 @@ import { signEmailLink, verifyEmailLinkSignature } from '~/server/email/link-sig
 import { notificationEmail } from '~/server/email/templates/notification.email';
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import {
-  OFF_SITE_READER,
-  populateNotificationDetails,
-} from '~/server/notifications/detail-fetchers';
+import { offSiteReader, populateNotificationDetails } from '~/server/notifications/detail-fetchers';
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import {
   getMissedDigestEmailOn,
@@ -110,7 +107,7 @@ async function underUserCap(userId: number) {
   return count <= NOTIFICATION_EMAIL_USER_DAILY_CAP;
 }
 
-type Recipient = { id: number; email: string };
+type Recipient = { id: number; email: string; browsingLevel: number | null };
 
 export type NotificationEmailOutcome = {
   sent: number;
@@ -134,15 +131,23 @@ export async function sendNotificationEmails({
   if (!(await isNotificationEmailEnabled())) return { ...outcome, skipped: 'disabled' };
   if (userIds.length === 0) return outcome;
 
-  const [bare]: BareNotification[] = [{ id: 0, type, details }];
-  await populateNotificationDetails([bare], OFF_SITE_READER);
-  const prepared = getNotificationMessage(bare);
-  if (!prepared?.message) return { ...outcome, skipped: 'unrenderable' };
+  // Rendered once per distinct recipient level: what a line may name depends on who reads it.
+  const rendered = new Map<number, ReturnType<typeof getNotificationMessage>>();
+  const render = async (browsingLevel: number | null) => {
+    const reader = offSiteReader(browsingLevel);
+    if (!rendered.has(reader.browsingLevel)) {
+      const bare: BareNotification = { id: 0, type, details: { ...details } };
+      await populateNotificationDetails([bare], reader);
+      rendered.set(reader.browsingLevel, getNotificationMessage(bare));
+    }
+    return rendered.get(reader.browsingLevel);
+  };
+  if (!(await render(null))?.message) return { ...outcome, skipped: 'unrenderable' };
   const typeName = notificationProcessors[type]?.displayName ?? 'Civitai';
 
   // Primary, not replica: an opt-out written a moment ago must already hold.
   const recipients = await dbWrite.$queryRaw<Recipient[]>`
-    SELECT u.id, u.email
+    SELECT u.id, u.email, u."browsingLevel"
     FROM "User" u
     WHERE u.id = ANY(${userIds}::int[])
       AND u.email IS NOT NULL
@@ -158,6 +163,8 @@ export async function sendNotificationEmails({
         outcome.capped++;
         continue;
       }
+      const prepared = await render(recipient.browsingLevel);
+      if (!prepared?.message) continue;
       await notificationEmail.send({
         to: recipient.email,
         typeName,

@@ -24,6 +24,7 @@ type Row = {
     articleTitle: string;
     username: string;
     articleCategory: string | null;
+    articleNsfwLevel: number;
   };
 };
 
@@ -182,6 +183,7 @@ describe('new-article-from-following — who gets what, executed', () => {
         articleTitle: 'Article 11',
         username: 'author',
         articleCategory: 'announcement',
+        articleNsfwLevel: 1,
       },
     });
   });
@@ -248,14 +250,14 @@ describe('new-article-from-following — who gets what, executed', () => {
     });
   });
 
-  it("an article outside a follower's browsing level reaches only the followers who browse it", async () => {
-    // F2 browses PG only; the article is rated R.
+  it("an article outside a follower's browsing level still reaches them, carrying its rating (Justin, 2026-12-09)", async () => {
+    // F2 browses PG only; the article is rated R. Whether its title is shown is decided when the
+    // notification is read, at the reader's level then.
     await db.exec(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = ${F2}`);
     await article(11, '2026-10-16 10:00:10', { nsfwLevel: 4 });
-    await article(12, '2026-10-16 10:00:10', { nsfwLevel: 1 });
     const rows = await run();
-    expect(recipientsOf(rows, 11)).toEqual([F1]);
-    expect(recipientsOf(rows, 12)).toEqual([F1, F2]);
+    expect(recipientsOf(rows, 11)).toEqual([F1, F2]);
+    expect(rows.find((r) => r.userId === F2)?.details.articleNsfwLevel).toBe(4);
   });
 
   it('a future-dated publishedAt is not announced until it arrives', async () => {

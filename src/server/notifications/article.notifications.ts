@@ -27,8 +27,11 @@ export function newArticleFromFollowingMessage(details: {
   username?: string;
   articleCategory?: string | null;
   articleTitle?: string;
+  articleHidden?: boolean;
 }) {
   const kind = details.articleCategory ? `new ${details.articleCategory} article` : 'new article';
+  if (details.articleHidden)
+    return `${details.username} published a ${kind}. It's hidden at your current browsing level.`;
   return `${details.username} published a ${kind}: "${details.articleTitle}"`;
 }
 
@@ -41,7 +44,8 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
             'articleId', a.id,
             'articleTitle', a.title,
             'username', u.username,
-            'articleCategory', ac.name
+            'articleCategory', ac.name,
+            'articleNsfwLevel', a."nsfwLevel"
           ) "details"
         FROM "Article" a
         -- LEFT: an article published before its author picks a category still reaches followers,
@@ -62,7 +66,6 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
         ) ac ON true
         JOIN "User" u ON u.id = a."userId"
         JOIN "UserEngagement" ue ON ue."targetUserId" = a."userId" AND a."publishedAt" >= ue."createdAt" AND ue.type = 'Follow'
-        JOIN "User" fu ON fu.id = ue."userId"
         WHERE GREATEST(a."publishedAt", a."contentScannedAt") > '${lastSent}'::timestamp - INTERVAL '${PUBLISHED_LOOKBACK}'
           AND a."publishedAt" > now() - INTERVAL '${SCANNED_AFTER_PUBLISH_WINDOW}'
           AND a."publishedAt" <= now()
@@ -71,7 +74,6 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
           AND a.ingestion = 'Scanned'
           AND NOT a.unlisted
           AND a.availability <> 'Private'
-          AND (a."nsfwLevel" & fu."browsingLevel") <> 0
           AND NOT a."tosViolation"
           AND u."bannedAt" IS NULL
           AND NOT u.muted

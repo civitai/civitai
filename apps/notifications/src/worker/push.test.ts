@@ -123,8 +123,8 @@ function statusError(statusCode: number): Error {
   return err;
 }
 
-function sub(id: number, userId: number) {
-  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' };
+function sub(id: number, userId: number, browsingLevel: number | null = 31) {
+  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a', browsingLevel };
 }
 
 const realFetch = global.fetch;
@@ -367,6 +367,59 @@ describe('dispatchPush', () => {
 
     await expect(dispatchPush('new-mention', {}, [10, 20, 30])).resolves.toBeUndefined();
     expect(h.state.sends).toHaveLength(3);
+  });
+
+  describe('per browsing level', () => {
+    // The render endpoint answers each entry with a body naming the level it was rendered at.
+    beforeEach(() => {
+      global.fetch = vi.fn(async (url: any, init: any) => {
+        const body = JSON.parse(init.body);
+        h.state.fetchCalls.push({ url: String(url), body, signal: init.signal });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: body.notifications.map((n: { browsingLevel: number }) => ({
+              title: 'T',
+              body: `level ${n.browsingLevel}`,
+              url: '/x',
+            })),
+          }),
+        };
+      }) as any;
+    });
+
+    it('renders once per distinct level in one request, and each user gets their level’s payload', async () => {
+      h.state.subscriptionRows = [sub(1, 10, 31), sub(2, 10, 31), sub(3, 20, 1), sub(4, 30, 31)];
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20, 30]);
+
+      expect(h.state.fetchCalls).toHaveLength(1);
+      expect(h.state.fetchCalls[0].body.notifications.map((n: any) => n.browsingLevel)).toEqual([
+        31, 1,
+      ]);
+      expect(h.state.sends.map((s) => [s.endpoint, JSON.parse(s.body).body])).toEqual([
+        ['https://push.test/1', 'level 31'],
+        ['https://push.test/2', 'level 31'],
+        ['https://push.test/3', 'level 1'],
+        ['https://push.test/4', 'level 31'],
+      ]);
+    });
+
+    it('a user with no saved level (NULL or 0) is rendered at 0, which hides everything gated', async () => {
+      h.state.subscriptionRows = [sub(1, 10, null), sub(2, 20, 0)];
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20]);
+
+      expect(h.state.fetchCalls[0].body.notifications.map((n: any) => n.browsingLevel)).toEqual([
+        0,
+      ]);
+      expect(h.state.sends.map((s) => JSON.parse(s.body).body)).toEqual(['level 0', 'level 0']);
+    });
+
+    it('reads each subscriber’s level with the subscription', async () => {
+      h.state.subscriptionRows = [sub(1, 10)];
+      await dispatchPush('new-mention', {}, [10]);
+      expect(h.state.readQueries[0]!.sql).toMatch(/u\."browsingLevel"/);
+    });
   });
 
   describe('render request', () => {

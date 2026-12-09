@@ -25,12 +25,16 @@ const detailFetchers = [
   appReviewReplyDetailFetcher,
 ];
 
-/** Email and push: read off-site, where a host with no known site gets .com's answer. */
-export const OFF_SITE_READER = { site: 'com', showSfwFace: true } as const;
+/**
+ * Email, push and digest: read off-site, where a host with no known site gets .com's answer, at the
+ * recipient's saved browsing level.
+ */
+export const offSiteReader = (browsingLevel: number | null | undefined) =>
+  ({ site: 'com', showSfwFace: true, browsingLevel: browsingLevel ?? 0 } as const);
 
 /**
- * The face is the reader's: from their host and browsing level in the app; email and push have no
- * site and are shown off-site, so they get `OFF_SITE_READER`.
+ * What is shown is the reader's: from their host and browsing level in the app; email, push and
+ * digest have no site and are shown off-site, so they get `offSiteReader`.
  */
 export async function populateNotificationDetails(
   notifications: BareNotification[],

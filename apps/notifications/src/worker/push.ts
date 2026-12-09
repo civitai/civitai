@@ -61,6 +61,7 @@ type SubscriptionRow = {
   endpoint: string;
   p256dh: string;
   auth: string;
+  browsingLevel: number | null;
 };
 
 type PushPayload = { title: string; body: string; url: string | null };
@@ -92,10 +93,16 @@ async function checkQuota(userId: number): Promise<'send' | 'summary' | 'skip'> 
   }
 }
 
-async function renderPayload(
+/**
+ * One payload per browsing level, in the order given: what a push may name depends on who reads it
+ * (an article above a recipient's level is named as hidden). A level-less recipient gets 0, which
+ * hides everything gated by level.
+ */
+async function renderPayloads(
   type: string,
-  details: Record<string, any>
-): Promise<PushPayload | null> {
+  details: Record<string, any>,
+  browsingLevels: number[]
+): Promise<(PushPayload | null)[] | null> {
   try {
     const res = await fetch(
       // encodeURIComponent, not raw: a token containing `&`, `#`, `+` or `%` would otherwise be
@@ -107,7 +114,9 @@ async function renderPayload(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notifications: [{ type, details }] }),
+        body: JSON.stringify({
+          notifications: browsingLevels.map((browsingLevel) => ({ type, details, browsingLevel })),
+        }),
         signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
       }
     );
@@ -120,7 +129,7 @@ async function renderPayload(
       return null;
     }
     const data = (await res.json()) as { results: (PushPayload | null)[] };
-    return data.results[0] ?? null;
+    return browsingLevels.map((_, i) => data.results[i] ?? null);
   } catch (e) {
     logAxiomError(e as Error);
     return null;
@@ -130,9 +139,10 @@ async function renderPayload(
 /** Affected users who hold a UserPushSetting row for this type, with their live subscriptions. */
 async function getTargetSubscriptions(userIds: number[], type: string): Promise<SubscriptionRow[]> {
   const query = await mainDbRead().cancellableQuery<SubscriptionRow>(
-    `SELECT ps.id, ps."userId", ps.endpoint, ps.p256dh, ps.auth
+    `SELECT ps.id, ps."userId", ps.endpoint, ps.p256dh, ps.auth, u."browsingLevel"
      FROM "PushSubscription" ps
      JOIN "UserPushSetting" ups ON ups."userId" = ps."userId" AND ups."type" = $2
+     JOIN "User" u ON u.id = ps."userId"
      WHERE ps."userId" = ANY($1::int[])`,
     [userIds, type]
   );
@@ -272,8 +282,11 @@ export async function dispatchPush(
     const subscriptions = await getTargetSubscriptions(affectedUserIds, type);
     if (subscriptions.length === 0) return;
 
-    const payload = await renderPayload(type, details);
-    if (!payload) return;
+    const levelOf = (sub: SubscriptionRow) => sub.browsingLevel ?? 0;
+    const levels = [...new Set(subscriptions.map(levelOf))];
+    const rendered = await renderPayloads(type, details, levels);
+    if (!rendered) return;
+    const payloadByLevel = new Map(levels.map((level, i) => [level, rendered[i]]));
 
     const byUser = new Map<number, SubscriptionRow[]>();
     for (const sub of subscriptions) {
@@ -284,6 +297,8 @@ export async function dispatchPush(
 
     const jobs: { sub: SubscriptionRow; payload: PushPayload }[] = [];
     for (const [userId, subs] of byUser) {
+      const payload = payloadByLevel.get(subs[0]?.browsingLevel ?? 0);
+      if (!payload) continue;
       const quota = await checkQuota(userId);
       if (quota === 'skip') {
         pushDeliveryTotal.inc({ outcome: 'capped', type });

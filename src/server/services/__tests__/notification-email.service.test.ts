@@ -97,6 +97,18 @@ describe('sendNotificationEmails', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  // Its title depends on the reader's level (article.detail-fetcher); email renders per recipient
+  // level, and this pins that the type is not emailed at all today.
+  it('never emails a new article from a followed creator', async () => {
+    const outcome = await sendNotificationEmails({
+      type: 'new-article-from-following',
+      details: { articleId: 11, articleTitle: 'A mature title', articleNsfwLevel: 4 },
+      userIds: [1],
+    });
+    expect(outcome.skipped).toBe('not-email-type');
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it('stops a user at the daily cap', async () => {
     for (let i = 0; i < NOTIFICATION_EMAIL_USER_DAILY_CAP + 5; i++)
       await sendNotificationEmails({ ...deal, userIds: [1] });

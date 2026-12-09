@@ -96,13 +96,20 @@ export const getRequestBrowsingLevel = ({
     ? publicBrowsingLevelsFlag
     : getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
 
-/** The host and browsing level a request serves a model's face by (`servedModelFace`). */
+/**
+ * The host and browsing level a request serves a model's face by (`servedModelFace`), and the level
+ * notification details are rendered at.
+ */
 export const modelFaceReader = (
   request: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
-) => ({
-  site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
-  showSfwFace: showsSfwFace(getRequestBrowsingLevel(request)),
-});
+) => {
+  const browsingLevel = getRequestBrowsingLevel(request);
+  return {
+    site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
+    showSfwFace: showsSfwFace(browsingLevel),
+    browsingLevel,
+  };
+};
 
 /**
  * What the viewer may see, with the SFW domain applied.

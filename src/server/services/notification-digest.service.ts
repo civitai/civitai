@@ -14,10 +14,7 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { notifications } from '~/server/notifications/client';
-import {
-  OFF_SITE_READER,
-  populateNotificationDetails,
-} from '~/server/notifications/detail-fetchers';
+import { offSiteReader, populateNotificationDetails } from '~/server/notifications/detail-fetchers';
 import {
   DIGEST_ALL_POSITION,
   DIGEST_FALLBACK_PATH,
@@ -111,6 +108,7 @@ type Candidate = MissedDigestState & {
   email: string | null;
   hasEmail: boolean;
   isModerator: boolean;
+  browsingLevel: number | null;
   lastSentAt: Date | null;
 };
 
@@ -143,6 +141,7 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL) AS "hasEmail",
       ${digestStateColumns},
       coalesce(u."isModerator", false) AS "isModerator",
+      u."browsingLevel",
       d."lastSentAt"
     FROM "User" u
     LEFT JOIN "UserNotificationDigest" d ON d."userId" = u.id
@@ -231,13 +230,16 @@ async function unclaimSend(db: Kysely<DB>, userId: number, at: Date, previous: D
 type RenderedItem = MissedNotificationsDigestItem & { type: string };
 
 /** The listed lines, rendered the way the bell renders them; a type with no message is left out. */
-async function renderItems(user: UnseenNotifications): Promise<RenderedItem[]> {
+async function renderItems(
+  user: UnseenNotifications,
+  browsingLevel: number | null
+): Promise<RenderedItem[]> {
   const bare: BareNotification[] = user.items.map((item) => ({
     id: item.id,
     type: item.type,
     details: { ...item.details },
   }));
-  await populateNotificationDetails(bare, OFF_SITE_READER);
+  await populateNotificationDetails(bare, offSiteReader(browsingLevel));
   const items: RenderedItem[] = [];
   for (const notification of bare) {
     const prepared = getNotificationMessage(notification);
@@ -428,7 +430,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['none-unseen']++;
           continue;
         }
-        const items = await renderItems(missed);
+        const items = await renderItems(missed, user.browsingLevel);
         if (items.length === 0) {
           result.skipped['unrenderable']++;
           continue;
