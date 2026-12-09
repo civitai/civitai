@@ -33,6 +33,10 @@ const MAX_TUPLE_ELEMENTS = 64;
 const MAX_DIMS = 8;
 const MAX_TENSORS = 50_000;
 const MAX_ZIP_ENTRIES = 50_000;
+// The archive is read in blocks this size, so its directory costs a GET or two, not two per entry.
+const READ_BLOCK_BYTES = 256 * 1024;
+// Bounds what yauzl holds while it walks a directory: names and extra fields, as well as GETs.
+const MAX_ARCHIVE_READ_BYTES = 8 * 1024 * 1024;
 
 /** How an opcode's argument is encoded (pickletools' names). */
 type ArgKind =
@@ -406,6 +410,8 @@ function matchStateDict(tokens: Iterable<PickleToken>): ModelTensorInfo[] {
     if (!isRecord(fn, 'global') || !isRecord(args, 'tuple'))
       throw new PickleReadError('pickle call not allowed');
     const [first, offset, shape, stride] = args.items;
+    if (fn.module !== (fn.name === 'OrderedDict' ? 'collections' : 'torch._utils'))
+      throw new PickleReadError(`pickle call not allowed: ${fn.module} ${fn.name}`);
     switch (fn.name) {
       case '_rebuild_tensor_v2': {
         if (!isRecord(first, 'storage') || !isNonNegativeInt(offset))
@@ -554,7 +560,12 @@ function matchStateDict(tokens: Iterable<PickleToken>): ModelTensorInfo[] {
   if (stack.length || marks.length) throw new PickleReadError('pickle leaves values behind');
   if (!isRecord(result, 'dict')) throw new PickleReadError('pickle is not a state dict');
 
+  // ComfyUI's load_torch_file unwraps first; spandrel's canonicalize_state_dict then runs on that.
   let dict = result;
+  const loaded = dict.entries.get('state_dict');
+  const [lone] = dict.entries.size === 1 ? dict.entries.values() : [];
+  if (loaded !== undefined && isRecord(loaded, 'dict')) dict = loaded;
+  else if (lone !== undefined && isRecord(lone, 'dict')) dict = lone;
   for (const key of STATE_DICT_KEYS) {
     const value = dict.entries.get(key);
     if (value !== undefined && isRecord(value, 'dict')) {
@@ -642,12 +653,34 @@ export async function readTorchPickleTensors({
   const size = await fileSize(url, signal, fetchImpl);
   // yauzl reports any failed read as a bad archive; a host failure must stay one.
   let fetchFailure: unknown;
-  const source = rangeZipSource(size, (start, end) =>
-    fetchByteRange(url, start, end - 1, { signal, fetchImpl }).catch((error) => {
-      fetchFailure ??= error;
-      throw error;
-    })
-  );
+  let requested = 0;
+  const blocks = new Map<number, Promise<Uint8Array>>();
+  const block = (index: number) => {
+    let bytes = blocks.get(index);
+    if (!bytes) {
+      const start = index * READ_BLOCK_BYTES;
+      const end = Math.min(size, start + READ_BLOCK_BYTES);
+      requested += end - start;
+      if (requested > MAX_ARCHIVE_READ_BYTES)
+        throw new PickleReadError('archive too large to read');
+      bytes = fetchByteRange(url, start, end - 1, { signal, fetchImpl }).catch((error) => {
+        fetchFailure ??= error;
+        throw error;
+      });
+      blocks.set(index, bytes);
+    }
+    return bytes;
+  };
+  const source = rangeZipSource(size, async (start, end) => {
+    const first = Math.floor(start / READ_BLOCK_BYTES);
+    const parts = await Promise.all(
+      Array.from({ length: Math.floor((end - 1) / READ_BLOCK_BYTES) - first + 1 }, (_, i) =>
+        block(first + i)
+      )
+    );
+    const offset = start - first * READ_BLOCK_BYTES;
+    return Buffer.concat(parts).subarray(offset, offset + end - start);
+  });
   const failed = (error: unknown) =>
     fetchFailure ??
     (error instanceof PickleReadError ? error : new PickleReadError('not a torch zip'));

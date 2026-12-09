@@ -127,6 +127,16 @@ describe('readTorchStateDict picks one dict the way spandrel does', () => {
     expect(summary).toMatchObject({ upscalerArchitecture: 'HAT', precision: 'fp16' });
   });
 
+  it("takes state_dict before spandrel's keys, as the loader does", () => {
+    const bytes = pickle(
+      dict([
+        ['model_state_dict', dict([['body.0.weight', tensor('FloatStorage', [int(4)])]])],
+        ['state_dict', dict(HAT.map((name) => [name, tensor('FloatStorage', [int(4)])]))],
+      ])
+    );
+    expect(read(bytes).map(({ name }) => name)).toEqual(HAT);
+  });
+
   it('unwraps a dict holding a single dict', () => {
     const bytes = pickle(
       dict([['generator', dict([['body.0.weight', tensor('FloatStorage', [int(4)])]])]])
@@ -138,7 +148,6 @@ describe('readTorchStateDict picks one dict the way spandrel does', () => {
 describe('readTorchStateDict refuses anything else', () => {
   it.each([
     ['a call to os.system', pickle(global('os', 'system'), tuple(str('id')), 'R')],
-    ['an unlisted global left in a dict', pickle(dict([['x', global('builtins', 'eval')]]))],
     ['a stack global', pickle(str('os'), str('system'), 0x93, tuple(str('id')), 'R')],
     ['a call to a storage class', pickle(global('torch', 'FloatStorage'), ')', 'R')],
     ['a top level that is not a dict', pickle(tuple(int(1)))],
@@ -153,12 +162,50 @@ describe('readTorchStateDict refuses anything else', () => {
       pickle(dict([['w', tensor('FloatStorage', [op('G', Buffer.alloc(8))])]])),
     ],
     ['a nested shape', pickle(dict([['w', tensor('FloatStorage', [tuple(int(1))])]]))],
-    ['a stack 10,001 deep', op(0x80, 2, Buffer.alloc(10_001, 'N'), '.')],
+  ])('%s', (_case, bytes) => expectRefused(bytes));
+
+  // Each cap is asserted by its own reason: another check refusing the same input must not hide
+  // the cap's removal.
+  it.each([
+    ['an unlisted global', pickle(dict([['x', global('builtins', 'eval')]])), /global not allowed/],
+    ['a stack 10,001 deep', op(0x80, 2, Buffer.alloc(10_001, 'N'), '.'), /stack too deep/],
     [
       '9 nested dicts',
       pickle(Array.from({ length: 8 }).reduce<Buffer>((inner) => dict([['k', inner]]), op('}'))),
+      /nested too deep/,
     ],
-  ])('%s', (_case, bytes) => expectRefused(bytes));
+    ['an unknown protocol', op(0x80, 6, '}', '.'), /protocol unknown/],
+    ['input over 1 MiB', Buffer.alloc(1024 * 1024 + 1, 'N'), /pickle too large/],
+  ])('refuses %s for that reason', (_case, bytes, reason) => expectRefused(bytes, reason));
+
+  it('refuses a pickle of more than 50,000 tensors', () => {
+    const rebuild = op(
+      global('torch._utils', '_rebuild_tensor_v2'),
+      'q',
+      0,
+      tuple(
+        op(
+          tuple(str('storage'), global('torch', 'FloatStorage'), str('0'), str('cpu'), int(1)),
+          'Q'
+        ),
+        int(0),
+        tuple(int(1)),
+        tuple(int(1)),
+        0x89,
+        orderedDict
+      ),
+      'q',
+      1,
+      '}',
+      str('w'),
+      'q',
+      2
+    );
+    const tensors = Buffer.concat(
+      Array.from({ length: 50_001 }, () => op('h', 0, 'h', 1, 'R', 's', 'h', 2))
+    );
+    expectRefused(op(0x80, 2, rebuild, tensors, '.'), /too many tensors/, 1000);
+  });
 
   it('refuses a memo past 200,000 entries', () => {
     const puts = Array.from({ length: 200_001 }, (_, i) => op('r', u32(i)));
@@ -189,8 +236,9 @@ describe('readTorchStateDict refuses anything else', () => {
 
 /** A host that serves `bytes` to ranged GETs, or fails the ones `fail` picks. */
 const host =
-  (bytes: Buffer, fail: (start: number) => boolean = () => false) =>
+  (bytes: Buffer, fail: (start: number) => boolean = () => false, gets = { count: 0 }) =>
   async (_url: string | URL | Request, init?: RequestInit) => {
+    gets.count++;
     const [start, end] = (new Headers(init?.headers).get('range') ?? '')
       .replace('bytes=', '')
       .split('-')
@@ -217,9 +265,20 @@ describe('readTorchPickleTensors', () => {
   const readZip = (bytes: Buffer, fail?: (start: number) => boolean) =>
     readTorchPickleTensors({ url: 'https://host.test/f', fetchImpl: host(bytes, fail) });
 
-  it("reads a torch zip's data.pkl with ranged GETs", async () => {
-    const tensors = await readZip(torchZip([dataPkl, ...others]));
+  it("reads a torch zip's data.pkl in a few ranged GETs, however many entries it has", async () => {
+    const storages = Array.from({ length: 700 }, (_, i) => ({
+      name: `archive/data/${i}`,
+      data: Buffer.alloc(16),
+      method: 'store' as const,
+    }));
+    const gets = { count: 0 };
+    const bytes = torchZip([dataPkl, others[0], ...storages]);
+    const tensors = await readTorchPickleTensors({
+      url: 'https://host.test/f',
+      fetchImpl: host(bytes, undefined, gets),
+    });
     expect(tensors).toHaveLength(53);
+    expect(gets.count).toBeLessThanOrEqual(4);
   });
 
   it.each([
@@ -237,7 +296,8 @@ describe('readTorchPickleTensors', () => {
 
   it('reports a host failure mid-read as one, so the file is read again', async () => {
     const bytes = torchZip([dataPkl, ...others]);
-    const failure = await readZip(bytes, (start) => start > 0).catch((error) => error);
+    let reads = 0;
+    const failure = await readZip(bytes, () => ++reads > 1).catch((error) => error);
     expect(failure).not.toBeInstanceOf(PickleReadError);
     expect(isTransientTensorReadError(failure)).toBe(true);
   });
