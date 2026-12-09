@@ -78,7 +78,7 @@ describe('cases/schema.sql', () => {
       `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)`,
       [TABLES]
     );
-    expect(rows[0].n).toBe(7);
+    expect(rows[0].n).toBe(TABLES.length);
   });
 
   it('has exactly the columns cases-tables.ts declares, and the header states their count', async () => {
@@ -105,7 +105,7 @@ describe('cases/schema.sql', () => {
     const total = Object.values(CASES_COLUMNS).reduce((n, cols) => n + cols.length, 0);
     expect(rows).toHaveLength(total);
     // The read-back in the file's header prints this count as its 5th column.
-    const header = RAW.match(/Expected: 7 \| 7 \| 2 \| t \| (\d+)/);
+    const header = RAW.match(/Expected: 8 \| 8 \| 2 \| t \| (\d+)/);
     expect(header?.[1]).toBe(String(total));
   });
 
@@ -731,7 +731,7 @@ describe('cases/schema.sql', () => {
     expect(await headerReadBack()).toEqual([0, 0, 0, false, 0]);
     await db.exec(DDL);
     // PGlite connects as postgres, so the owner column reads 0 here and 7 under internal_tools.
-    expect(await headerReadBack()).toEqual([7, 0, 2, true, 84]);
+    expect(await headerReadBack()).toEqual([8, 0, 2, true, 88]);
     expect(await lockdown()).toBe('ok');
   });
 });

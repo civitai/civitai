@@ -24,7 +24,7 @@
 -- read-only role gets nothing on that view. No role yet means the view has no reader; create it, then
 -- re-run the file.
 --
--- Read back after applying (one row). Expected: 7 | 7 | 2 | t | 84
+-- Read back after applying (one row). Expected: 8 | 8 | 2 | t | 88
 --   SELECT count(*) FILTER (WHERE c.relkind = 'r') AS tables,
 --          count(*) FILTER (WHERE c.relkind = 'r' AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned,
 --          (SELECT count(*) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
@@ -42,18 +42,18 @@
 --               AND (COALESCE(has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES'), true)
 --                 OR COALESCE(has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER'), true)))))
 --             FROM pg_roles r, unnest(ARRAY['process_definition', 'process_definition_version', 'case_record',
---               'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v', 'case_target_feed_v',
---               'case_legal_dmca_notice_v']) t
+--               'case_target', 'case_event', 'case_notice', 'case_party', 'case_import_batch', 'case_feed_v',
+--               'case_target_feed_v', 'case_legal_dmca_notice_v']) t
 --            WHERE r.rolname = 'internal_tools_ro') AS ro_ok,
 --          (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN
 --            ('process_definition', 'process_definition_version', 'case_record', 'case_target',
---             'case_event', 'case_notice', 'case_party')) AS columns
+--             'case_event', 'case_notice', 'case_party', 'case_import_batch')) AS columns
 --   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 --   WHERE n.nspname = 'public' AND c.relname IN ('process_definition', 'process_definition_version',
---     'case_record', 'case_target', 'case_event', 'case_notice', 'case_party');
+--     'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_import_batch');
 -- Before the apply it prints 0 | 0 | 0 | f | 0. `ro_ok` is t only when the read-only role can read the
--- two definition tables, can't read any of the other five or the Legal view, and can't write any of the
--- seven or any view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
+-- two definition tables, can't read any of the other six or the Legal view, and can't write any of the
+-- eight or any view: not directly, through PUBLIC, or through a role it can SET ROLE to. Null means the role doesn't exist yet.
 -- f after a re-run means a grant this file can't revoke (a role membership, PUBLIC from another owner,
 -- or pg_read_all_data): find it with `\dp case_record` and `\du internal_tools_ro`, and ask an infra
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
@@ -83,7 +83,7 @@
 -- Read back the Legal view (one row; none before the role exists). Expected: t | t | 1
 --   SELECT COALESCE(has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'SELECT'), false) AS reads,
 --          NOT EXISTS (SELECT 1 FROM pg_roles g, unnest(ARRAY['process_definition', 'process_definition_version',
---              'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v',
+--              'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_import_batch', 'case_feed_v',
 --              'case_target_feed_v', 'case_legal_dmca_notice_v']) t
 --            WHERE pg_has_role(r.oid, g.oid, 'MEMBER') AND to_regclass(t) IS NOT NULL
 --              AND (has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES')
@@ -261,6 +261,15 @@ CREATE INDEX IF NOT EXISTS case_party_case_idx ON case_party (case_id);
 CREATE UNIQUE INDEX IF NOT EXISTS case_party_user_key ON case_party (case_id, role, user_id)
   WHERE user_id IS NOT NULL;
 
+-- An imported batch's expected message count per notice id, from the approved list, so the counts panel
+-- can tell a batch that dropped rows from a finished one. Closed like the case tables.
+CREATE TABLE IF NOT EXISTS case_import_batch (
+  batch_id      text        PRIMARY KEY,
+  expected      jsonb       NOT NULL,
+  created_by_id integer     NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
 -- Dropped and added on every run, so a changed value set reaches every environment on its next re-run.
 -- 🔴 Each pair is one DO block, which is atomic: psql -f commits statement by statement, so a bare DROP
 -- followed by an ADD that fails (rows that break the new rule) would leave the table with no constraint.
@@ -388,7 +397,7 @@ CREATE OR REPLACE VIEW case_legal_dmca_notice_v WITH (security_barrier) AS
   WHERE r.process_key IN ('dmca-notice', 'dmca-counter-notice') AND NOT r.is_test;
 
 REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-  case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM PUBLIC;
+  case_notice, case_party, case_import_batch, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM PUBLIC;
 REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
   case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM PUBLIC;
 
@@ -397,7 +406,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'internal_tools_ro') THEN
     -- Everything first, so a write or a broad grant made earlier doesn't survive the re-run.
     REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-      case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_ro;
+      case_notice, case_party, case_import_batch, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_ro;
     REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
       case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_ro;
     GRANT SELECT ON process_definition, process_definition_version TO internal_tools_ro;
@@ -410,7 +419,7 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'internal_tools_legal') THEN
     REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
-      case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_legal;
+      case_notice, case_party, case_import_batch, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM internal_tools_legal;
     REVOKE ALL ON SEQUENCE process_definition_id_seq, process_definition_version_id_seq, case_record_id_seq,
       case_target_id_seq, case_event_id_seq, case_notice_id_seq, case_party_id_seq FROM internal_tools_legal;
     GRANT SELECT ON case_legal_dmca_notice_v TO internal_tools_legal;

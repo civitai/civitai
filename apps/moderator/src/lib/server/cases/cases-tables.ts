@@ -66,6 +66,13 @@ export type CasesTables = {
     created_at: Generated<Timestamp>;
     note: string | null;
   };
+  case_import_batch: {
+    batch_id: string;
+    /** Expected messages per notice id, `T1`, `T2`, ... */
+    expected: Json;
+    created_by_id: number;
+    created_at: Generated<Timestamp>;
+  };
   case_record: {
     id: Generated<number>;
     public_ref: string;
@@ -164,6 +171,7 @@ export const CASE_CLOSED_TABLES = [
   'case_party',
   'case_notice',
   'case_event',
+  'case_import_batch',
 ] as const;
 
 type ColumnList<T> = { readonly [K in keyof T]: readonly (keyof T[K] & string)[] };
@@ -261,6 +269,7 @@ export const CASES_COLUMNS = {
     'created_at',
   ],
   case_party: ['id', 'case_id', 'role', 'user_id', 'address_hash', 'verified_at', 'created_at'],
+  case_import_batch: ['batch_id', 'expected', 'created_by_id', 'created_at'],
 } as const satisfies ColumnList<CasesTables>;
 
 const _exhaustive: Exhaustive<CasesTables, typeof CASES_COLUMNS> = {
@@ -271,5 +280,6 @@ const _exhaustive: Exhaustive<CasesTables, typeof CASES_COLUMNS> = {
   case_event: true,
   case_notice: true,
   case_party: true,
+  case_import_batch: true,
 };
 void _exhaustive;

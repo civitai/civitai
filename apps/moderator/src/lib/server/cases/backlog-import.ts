@@ -25,10 +25,15 @@ import { hashAddress } from './send-notice';
  * Imported cases pin no definition: each message is stored and sent exactly as approved.
  */
 
+/** `T1`, `T2`, ... or `C1`, `C2`, ...: the import file's own numbering. Anything else is refused. */
+const noticeIdSchema = z
+  .string()
+  .regex(/^[TC]\d{1,6}$/, 'notice ids are T1, T2, ... or C1, C2, ...');
+
 const noticeSchema = z.object({
   /** `0` for a message about the whole case, otherwise the `key` of one of the case's targets. */
   target: z.number().int().min(0),
-  noticeId: z.string().min(1).max(24),
+  noticeId: noticeIdSchema,
   recipientRole: z.enum(['claimant', 'uploader']),
   to: z.email(),
   subject: z.string().min(1),
@@ -78,7 +83,7 @@ export const importInputSchema = z.object({
    * from this file. The counts panel compares `sent` with these, so an import that dropped rows
    * can't read as finished.
    */
-  expected: z.record(z.string(), z.number().int().positive()),
+  expected: z.record(noticeIdSchema, z.number().int().positive()),
   cases: z.array(caseSchema).min(1),
 });
 export type ImportInput = z.infer<typeof importInputSchema>;
@@ -114,27 +119,13 @@ export async function importBatch(
     if (existing)
       throw new ImportRefusedError(`batch ${input.batchId} is already imported; undo it first`);
 
-    // The expected counts live on a disabled definition named after the batch, so they are stored
-    // with the batch and not in the code.
-    const def = await tx
-      .insertInto('process_definition')
-      .values({ key: batchDefinitionKey(input.batchId), enabled: false })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    const version = await tx
-      .insertInto('process_definition_version')
-      .values({
-        definition_id: def.id,
-        definition: JSON.stringify({ kind: 'import-batch', expected: input.expected }),
-        created_by_id: actorId,
-        note: `import ${input.batchId}`,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
     await tx
-      .updateTable('process_definition')
-      .set({ current_version_id: version.id })
-      .where('id', '=', def.id)
+      .insertInto('case_import_batch')
+      .values({
+        batch_id: input.batchId,
+        expected: JSON.stringify(input.expected),
+        created_by_id: actorId,
+      })
       .execute();
 
     let notices = 0;
@@ -260,6 +251,8 @@ export async function undoImport(
       .where('import_batch_id', '=', batchId)
       .executeTakeFirst();
 
+    await tx.deleteFrom('case_import_batch').where('batch_id', '=', batchId).execute();
+    // A batch imported before case_import_batch kept its counts on a disabled definition.
     const def = await tx
       .selectFrom('process_definition')
       .select('id')
@@ -306,14 +299,23 @@ export async function batchCounts(
   batchId: string,
   { pii, db = casesDb() }: { pii: boolean; db?: CasesDb }
 ) {
-  const def = await db
-    .selectFrom('process_definition as d')
-    .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
-    .select('v.definition')
-    .where('d.key', '=', batchDefinitionKey(batchId))
+  const batch = await db
+    .selectFrom('case_import_batch')
+    .select('expected')
+    .where('batch_id', '=', batchId)
     .executeTakeFirst();
-  const expected = ((def?.definition as { expected?: Record<string, number> } | undefined)
-    ?.expected ?? {}) as Record<string, number>;
+  // Until the backfill moves them, older batches keep their counts on a disabled definition.
+  const legacy = batch
+    ? undefined
+    : await db
+        .selectFrom('process_definition as d')
+        .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
+        .select('v.definition')
+        .where('d.key', '=', batchDefinitionKey(batchId))
+        .executeTakeFirst();
+  const expected = (batch?.expected ??
+    (legacy?.definition as { expected?: Record<string, number> } | undefined)?.expected ??
+    {}) as Record<string, number>;
 
   const rows = await noticesOfBatch(db, batchId)
     .select([
