@@ -10,7 +10,7 @@ import {
 } from '@civitai/shared/rated-entity-sql';
 import { collectionRatingLevel } from '@civitai/shared/rating-review';
 
-/** The main app's `computeArticleDerivedNsfwLevel` (auto-approve), not the level the article is written with. */
+/** The Scanned-only auto-approve reading, as the main app's `computeArticleDerivedNsfwLevel`; not the level the article is written with. */
 export async function computeArticleDerivedNsfwLevel(
   db: Kysely<DB> | Transaction<DB>,
   articleId: number

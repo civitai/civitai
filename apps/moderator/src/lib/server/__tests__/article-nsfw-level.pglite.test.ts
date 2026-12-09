@@ -8,10 +8,8 @@ import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 import { computeArticleDerivedNsfwLevel } from '../rated-entity-derivation';
 import { freshRatingReviewDb, ratingReviewKysely, rows } from './rating-review-pglite.harness';
 
-// The level SQL as `updateArticleNsfwLevels` and the auto-approve `computeArticleDerivedNsfwLevel`
-// held it before both moved to the shared builders, kept verbatim: the builders change neither level.
-// (The moderator restore, which also moved, now leaves out an image a kept delete hid, as
-// `updateArticleNsfwLevels` already did.)
+// Frozen copies of the level SQL from before the shared builders. The equality tests compare the
+// builders against them, so replacing them with the builders would make those tests prove nothing.
 const kept = (alias: string) =>
   `AND NOT COALESCE(${alias}.ingestion = 'Blocked' AND jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
 const PRIOR_WRITTEN = `SELECT a.id, GREATEST(COALESCE(max(cover."nsfwLevel"), 0), COALESCE(max(banner."nsfwLevel"), 0),
