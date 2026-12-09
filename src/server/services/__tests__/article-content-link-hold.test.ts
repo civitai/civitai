@@ -387,10 +387,16 @@ describe('linking a url whose key cannot be proved', () => {
     expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
   });
 
-  it('🔴 releases a refused url whose key turns out to have no record', async () => {
+  it('🔴 keeps a refused url refused once the record it was refused on is gone', async () => {
     await recordUploadKeyOwner(KEY, OTHER);
     await link();
     redis.clear();
+    await link({ now: at(MINUTE) });
+    expect(await rows()).toEqual([]);
+    expect((await hold())?.refused).toEqual([KEY]);
+  });
+
+  it('holds nothing for a url never held whose key has no record', async () => {
     await link({ now: at(MINUTE) });
     expect(await rows()).toEqual([]);
     expect(await hold()).toBeNull();

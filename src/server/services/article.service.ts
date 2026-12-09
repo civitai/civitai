@@ -2769,6 +2769,7 @@ export async function linkArticleContentImages({
         urls: unlinked.filter((url) => !unsettled.has(url)),
         ownerId,
         editorId: userId,
+        wasRefused,
         now,
       });
       unrecordedUrls = unrecorded;

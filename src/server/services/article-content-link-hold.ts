@@ -70,17 +70,21 @@ export async function getContentLinkHold(
  * Sorts `urls` (content urls with no `Image` row) by what their keys' issue records say: issued to
  * someone other than `ownerId` and `editorId` is refused; unresolved while either issue store could
  * not be read is deferred; with no record at all, once unrecorded keys are refused on save, it is
- * `unrecorded`: no row and no hold, so readers never see it. The rest may be linked.
+ * `unrecorded`: no row and no hold, so readers never see it, unless it was refused before. The rest
+ * may be linked.
  */
 export async function classifyUnlinkedContentUrls({
   urls,
   ownerId,
   editorId,
+  wasRefused = new Set(),
   now,
 }: {
   urls: string[];
   ownerId: number;
   editorId: number;
+  /** A refusal outlives the record it was made on: an issue record expires. */
+  wasRefused?: ReadonlySet<string>;
   now: Date;
 }) {
   const refuseUnrecorded = now >= UNRECORDED_KEYS_ACCEPTED_UNTIL;
@@ -109,7 +113,8 @@ export async function classifyUnlinkedContentUrls({
       const anyUnrecorded = keys.some((key) => unrecorded.has(key));
       if (keys.some((key) => others.has(key))) refused.push(url);
       else if (anyUnrecorded && lookupFailed) deferred.push(url);
-      else if (anyUnrecorded && refuseUnrecorded) unrecordedUrls.push(url);
+      else if (anyUnrecorded && refuseUnrecorded)
+        (wasRefused.has(url) ? refused : unrecordedUrls).push(url);
     }
   }
   return { refused, deferred, unrecorded: unrecordedUrls };
