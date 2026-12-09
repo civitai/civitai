@@ -221,6 +221,18 @@ describe('removeCrucibleEntry', () => {
     );
   });
 
+  it('refuses an entry withdrawn or with its image deleted, before any money moves', async () => {
+    findEntry.mockResolvedValue(entry({ imageId: null }));
+
+    await expect(remove()).rejects.toThrow('withdrawn');
+    await expect(
+      removeCrucibleEntryAsOwner({ entryId: 5, ownerId: OWNER, reason: 'off-topic' })
+    ).rejects.toThrow('withdrawn');
+    expect(refundMultiAccountTransaction).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
   it("refuses a moderator's own entry", async () => {
     findEntry.mockResolvedValue(entry({ userId: MODERATOR }));
 
@@ -478,14 +490,6 @@ describe('removeCrucibleEntry — entry post', () => {
     executeRaw.mockResolvedValue(0);
 
     await expect(remove()).rejects.toThrow();
-    expect(revealQuery()).toBeUndefined();
-  });
-
-  it('reveals nothing for an entry whose image was deleted', async () => {
-    findEntry.mockResolvedValue(entry({ imageId: null }));
-
-    await remove();
-
     expect(revealQuery()).toBeUndefined();
   });
 });

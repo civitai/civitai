@@ -34,6 +34,9 @@ const { getFlaggedCrucibleEntriesHandler } = await import(
   '~/server/controllers/crucible.controller'
 );
 const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
+// The Buzz ledger is a network service: its client is stubbed where the HTTP call would go.
+const { buzzService } = await import('~/server/services/buzz-client');
+const refundMultiTransaction = vi.spyOn(buzzService, 'refundMultiTransaction');
 
 const PG = 1;
 const R = 4;
@@ -41,6 +44,19 @@ const OWNER = 5; // a creator, not a moderator
 const OTHER_OWNER = 6;
 const MODERATOR = 3;
 const AT = '2026-12-08T00:00:00.000Z';
+const REFUNDED = {
+  refundedTransactions: [
+    {
+      originalTransactionId: 'leg',
+      refundTransactionId: 'refund-leg',
+      accountType: 'user',
+      amount: 50,
+      originalExternalTransactionId: 'crucible-entry-7-43-x-User',
+    },
+  ],
+  totalRefunded: 50,
+  externalTransactionIdPrefix: 'crucible-entry-7-43-x',
+};
 
 const SCHEMA = `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -164,6 +180,8 @@ beforeEach(async () => {
   isFlipt.mockResolvedValue(true);
   readFliptBoolean.mockResolvedValue(true);
   createNotification.mockResolvedValue(undefined);
+  refundMultiTransaction.mockReset();
+  refundMultiTransaction.mockResolvedValue(REFUNDED as never);
   await seed();
 });
 
@@ -305,6 +323,59 @@ describe('reviewFlaggedEntry', () => {
     const [row] = await h.prisma.$queryRaw<{ imageId: number | null }[]>`
       SELECT "imageId" FROM "CrucibleEntry" WHERE id = 12`;
     expect(row.imageId).toBe(102);
+  });
+
+  describe('a Remove that fails part-way, on an entry with a fee', () => {
+    const setEnd = (interval: string) =>
+      h.pg.exec(`UPDATE "Crucible" SET "endAt" = now() + interval '${interval}' WHERE id = 7`);
+    const poolOf7 = async () =>
+      (
+        await h.prisma.$queryRaw<{ prizePool: number }[]>`
+        SELECT "prizePool" FROM "Crucible" WHERE id = 7`
+      )[0].prizePool;
+
+    beforeEach(async () => {
+      await h.pg.exec(`
+        UPDATE "Crucible" SET "entryFee" = 50, "prizePool" = 100 WHERE id = 7;
+        UPDATE "CrucibleEntry" SET "buzzTransactionId" = 'crucible-entry-7-43-x' WHERE id = 12;
+      `);
+    });
+
+    it('keeps a Remove that failed after its refund claimed, so neither a Keep nor a withdrawal leaves the refunded fee in the pool', async () => {
+      // The crucible ends while the fee is being refunded, so the removal fails after paying it.
+      refundMultiTransaction.mockImplementationOnce(async () => {
+        await setEnd('-1 minute');
+        return REFUNDED as never;
+      });
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).toHaveBeenCalledTimes(1);
+      expect((await detailOf(12)).flag.review).toMatchObject({
+        decision: 'remove',
+        state: 'removing',
+      });
+      await expect(review(12, 'keep')).rejects.toThrow('Already reviewed');
+      await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+        'Entry not found'
+      );
+      // Retrying the Remove finishes it: the fee leaves the pool with the entry.
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+    });
+
+    it('puts a Remove that failed before its refund back in the queue', async () => {
+      await setEnd('-1 minute');
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+
+      expect(refundMultiTransaction).not.toHaveBeenCalled();
+      expect((await detailOf(12)).flag.review).toBeUndefined();
+      await review(12, 'keep');
+      expect((await detailOf(12)).flag.review).toMatchObject({ decision: 'keep' });
+      expect(await poolOf7()).toBe(100);
+    });
   });
 
   it("refuses a moderator's decision on their own flagged entry", async () => {

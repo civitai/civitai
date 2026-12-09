@@ -153,8 +153,9 @@ function removalReasonText(
 /**
  * Keeps or removes one check-flagged entry. Only a flag with no review yet can be decided, by the
  * crucible's owner or a moderator: the decision is claimed on the flag first, so of two concurrent
- * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal; if it throws, the
- * claim is taken back, and a Remove left half-done by a crashed process is resumed by the next one.
+ * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal. If it throws before its
+ * refund is attempted, the claim is taken back; from then on the claim stays 'removing', and the next
+ * Remove or `resumeStaleRemovals` finishes it.
  */
 export async function reviewFlaggedEntry({
   entryId,
@@ -221,6 +222,7 @@ export async function reviewFlaggedEntry({
   }
   if (decision === 'keep') return { entryId, check, decision, refundedAmount: 0 };
 
+  let refundAttempted = false;
   try {
     const removed = await removeCrucibleEntryFromReviewQueue({
       entryId,
@@ -228,9 +230,14 @@ export async function reviewFlaggedEntry({
       isOwner,
       check,
       reasonText: reasonText!,
+      onRefund: () => {
+        refundAttempted = true;
+      },
     });
     return { entryId, check, decision, refundedAmount: removed.refundedAmount };
   } catch (error) {
+    // A released claim lets a Keep or a withdrawal leave a refunded fee counted in the pool.
+    if (refundAttempted) throw error;
     await releaseReview(entryId, key, { state: 'removing' }).catch((releaseError) =>
       logToAxiom({
         type: 'error',

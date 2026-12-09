@@ -5598,8 +5598,11 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
   }
 }
 
-/** A removal from the check review queue, recorded in `CrucibleEntryRemoval`. */
-type QueueRemoval = { check: CrucibleReviewCheck; reasonText?: string };
+/**
+ * A removal from the check review queue, recorded in `CrucibleEntryRemoval`. `onRefund` runs just
+ * before the fee refund is attempted: from then on the fee may have been paid back.
+ */
+type QueueRemoval = { check: CrucibleReviewCheck; reasonText?: string; onRefund?: () => void };
 
 type EntryRemover =
   | { role: 'moderator'; userId: number; fromQueue?: QueueRemoval }
@@ -5664,18 +5667,20 @@ export const removeCrucibleEntryFromReviewQueue = ({
   isOwner,
   check,
   reasonText,
+  onRefund,
 }: {
   entryId: number;
   userId: number;
   isOwner: boolean;
   check: CrucibleReviewCheck;
   reasonText: string;
+  onRefund?: () => void;
 }) =>
   removeEntry(
     entryId,
     isOwner
-      ? { role: 'owner', userId, reasonText, fromQueue: { check } }
-      : { role: 'moderator', userId, fromQueue: { check, reasonText } }
+      ? { role: 'owner', userId, reasonText, fromQueue: { check, onRefund } }
+      : { role: 'moderator', userId, fromQueue: { check, reasonText, onRefund } }
   );
 
 async function removeEntry(entryId: number, remover: EntryRemover) {
@@ -5710,6 +5715,9 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
     },
   });
   if (!entry) throw throwNotFoundError('Entry not found');
+  // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
+  if (entry.imageId === null)
+    throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   const { crucible, crucibleId } = entry;
   if (remover.role === 'owner' && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
@@ -5760,6 +5768,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   };
 
   if (entry.buzzTransactionId) {
+    fromQueue?.onRefund?.();
     try {
       await refundCrucibleTransactionOnce({
         externalTransactionIdPrefix: entry.buzzTransactionId,
