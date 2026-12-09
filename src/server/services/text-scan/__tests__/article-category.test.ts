@@ -110,6 +110,35 @@ describe('scanEntity: the article category call', () => {
     expect(body.callbacks![0].url).toContain('token=test-webhook-token');
   });
 
+  it('tells the category call where the article had media, and leaves the scan text as it was', async () => {
+    dbMock.dbWrite.article.findMany.mockResolvedValue([
+      {
+        ...ARTICLE,
+        title: 'Macro',
+        content:
+          '<edge-media url="0b1c" type="image" filename="a.jpg"></edge-media><p>Shot on my phone.</p>' +
+          '<edge-media url="2d3e" type="video"></edge-media>',
+      },
+    ] as any);
+    const subject = (await getTextScanProfile('Article')!.load([5])).get(5)!;
+    // The scan, its content hash and every hold compare read these fields: they must not move.
+    expect(subject.fields).toEqual([
+      { heading: 'Title', text: 'Macro' },
+      { heading: 'Content', text: 'Shot on my phone.' },
+    ]);
+
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+
+    const [category] = categoryCalls();
+    expect((category.steps![0] as any).input.messages[1].content).toMatch(
+      /\[image\] Shot on my phone\. \[video\]/
+    );
+    const scanBodies = submitted().filter((b) => !b.tags?.includes('text-category'));
+    expect(scanBodies.length).toBeGreaterThan(0);
+    expect(JSON.stringify(scanBodies)).toContain('Shot on my phone.');
+    expect(JSON.stringify(scanBodies)).not.toMatch(/\[(image|video)\]/);
+  });
+
   const isCategoryBody = (arg: unknown) =>
     !!(arg as { body?: { tags?: string[] } }).body?.tags?.includes('text-category');
   it.each([
@@ -168,7 +197,7 @@ describe('scanEntity: the article category call', () => {
     expect(await submit()).toBe('submitted');
     vi.mocked(submitWorkflow).mockResolvedValueOnce({ error: 'bad request' } as any);
     expect(await submit()).toBe('failed');
-    expect(await submit({ fields: [] })).toBe('empty');
+    expect(await submit({ fields: [], categoryFields: [] })).toBe('empty');
     vi.mocked(getCategoryTags).mockResolvedValueOnce([]);
     expect(await submit()).toBe('no-categories');
   });

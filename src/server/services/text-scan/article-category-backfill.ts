@@ -1,7 +1,10 @@
 import pLimit from 'p-limit';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { ARTICLE_CATEGORY_BACKFILL_SQL } from '~/server/services/text-scan/article-category-backfill-query';
+import {
+  ARTICLE_CATEGORY_BACKFILL_SQL,
+  SHORT_MEDIA_STORY_RESCAN_SQL,
+} from '~/server/services/text-scan/article-category-backfill-query';
 import type { TextCategorySubmitOutcome } from '~/server/services/text-scan/category';
 import { submitTextCategoryScan } from '~/server/services/text-scan/category';
 import { getTextScanProfile } from '~/server/services/text-scan/profiles';
@@ -91,24 +94,38 @@ export async function submitArticleCategoryCalls(
   );
 }
 
-export async function runArticleCategoryBackfill({
+export async function selectShortMediaStoryArticles({
   afterId,
   limit,
-  concurrency,
-  dryRun,
-  includeMature,
+  maxChars,
+  client = dbWrite,
 }: {
   afterId: number;
   limit: number;
-  concurrency: number;
-  dryRun: boolean;
-  includeMature: boolean;
+  maxChars: number;
+  client?: Pick<typeof dbWrite, '$queryRawUnsafe'>;
 }) {
-  const ids = await selectUncategorizedArticles({ afterId, limit, includeMature });
+  const rows = await client.$queryRawUnsafe<{ id: number }[]>(
+    SHORT_MEDIA_STORY_RESCAN_SQL,
+    afterId,
+    limit,
+    maxChars
+  );
+  return rows.map((r) => r.id);
+}
+
+async function runCategoryCalls(
+  ids: number[],
+  {
+    concurrency,
+    dryRun,
+    logged,
+  }: { concurrency: number; dryRun: boolean; logged: Record<string, unknown> }
+) {
   const nextAfterId = ids.length ? ids[ids.length - 1] : null;
   const summary = (results: ArticleCategoryResult[]) => ({
     dryRun,
-    includeMature,
+    ...logged,
     selected: ids.length,
     nextAfterId,
     byStatus: countByStatus(results),
@@ -126,13 +143,46 @@ export async function runArticleCategoryBackfill({
     type: 'info',
     message: 'backfill chunk',
     failed,
-    payload: {
-      afterId,
-      includeMature,
-      selected: result.selected,
-      nextAfterId,
-      ...otherStatuses,
-    },
+    payload: { ...logged, selected: result.selected, nextAfterId, ...otherStatuses },
   });
   return result;
+}
+
+export async function runArticleCategoryBackfill({
+  afterId,
+  limit,
+  concurrency,
+  dryRun,
+  includeMature,
+}: {
+  afterId: number;
+  limit: number;
+  concurrency: number;
+  dryRun: boolean;
+  includeMature: boolean;
+}) {
+  const ids = await selectUncategorizedArticles({ afterId, limit, includeMature });
+  return runCategoryCalls(ids, { concurrency, dryRun, logged: { afterId, includeMature } });
+}
+
+/** Re-asks the category call for short story articles with media; the callback writes the answer. */
+export async function runShortMediaStoryRescan({
+  afterId,
+  limit,
+  concurrency,
+  dryRun,
+  maxChars,
+}: {
+  afterId: number;
+  limit: number;
+  concurrency: number;
+  dryRun: boolean;
+  maxChars: number;
+}) {
+  const ids = await selectShortMediaStoryArticles({ afterId, limit, maxChars });
+  return runCategoryCalls(ids, {
+    concurrency,
+    dryRun,
+    logged: { selection: 'short-media-story', afterId, maxChars },
+  });
 }

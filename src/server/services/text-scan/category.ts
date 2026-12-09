@@ -78,6 +78,11 @@ type TextCategoryWorkflowMetadata = {
   categories?: string[];
 };
 
+/** The subject as the category call reads it: its `categoryFields` when the profile gives them. */
+function categorySubject(subject: TextScanSubject): TextScanSubject {
+  return subject.categoryFields ? { ...subject, fields: subject.categoryFields } : subject;
+}
+
 export type TextCategorySubmitOutcome = 'submitted' | 'no-categories' | 'empty' | 'failed';
 
 /**
@@ -107,18 +112,19 @@ export async function submitTextCategoryScan({
     await log('warning', 'no categories to offer', { entityType, entityId });
     return 'no-categories';
   }
+  const input = categorySubject(subject);
   // One segment: the opening suffices and cost stays flat.
-  const [user] = segmentUserText(subject, { budget: maxInputChars, maxSegments: 1 }).segments;
+  const [user] = segmentUserText(input, { budget: maxInputChars, maxSegments: 1 }).segments;
   if (!user?.trim()) return 'empty';
 
   const metadata: TextCategoryWorkflowMetadata = {
     entityType,
     entityId,
-    textHash: textScanTextHash(subject),
+    textHash: textScanTextHash(input),
     categories: names,
   };
   // The generated ChatCompletionMessage type declares only `role`; content is untyped upstream.
-  const input: Record<string, unknown> = {
+  const stepInput: Record<string, unknown> = {
     model,
     messages: [
       { role: 'system', content: buildTextCategorySystemPrompt(names) },
@@ -132,7 +138,7 @@ export async function submitTextCategoryScan({
   const step = {
     $type: 'chatCompletion',
     name: 'textCategory',
-    input,
+    input: stepInput,
   } as ChatCompletionStepTemplate;
 
   const { data, error } = await submitWorkflow({
@@ -189,7 +195,7 @@ export async function handleTextCategoryCallback(event: { workflowId: string; st
     const subject = (await profile.load([entityId])).get(entityId);
     if (!subject) return log('info', 'subject gone', ctx);
     // An edit since submit has its own call in flight; this answer is about the old text.
-    if (metadata.textHash && textScanTextHash(subject) !== metadata.textHash)
+    if (metadata.textHash && textScanTextHash(categorySubject(subject)) !== metadata.textHash)
       return log('info', 'text changed since submit', ctx);
     // From here the answer is about the current text, so no answer clears the old text's category.
     const clear = async (message: string, extra: Record<string, unknown> = {}) => {

@@ -2,7 +2,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ARTICLE_CATEGORY_BACKFILL_SQL } from '~/server/services/text-scan/article-category-backfill-query';
+import {
+  ARTICLE_CATEGORY_BACKFILL_SQL,
+  SHORT_MEDIA_STORY_RESCAN_SQL,
+} from '~/server/services/text-scan/article-category-backfill-query';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -39,7 +42,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL, "publishedAt" timestamp,
     nsfw boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
     "tosViolation" boolean NOT NULL, unlisted boolean NOT NULL, availability text NOT NULL,
-    "systemCategoryId" int, "updatedAt" timestamp NOT NULL DEFAULT now()
+    "systemCategoryId" int, "updatedAt" timestamp NOT NULL DEFAULT now(), content text
   );
   CREATE TABLE "TagsOnArticle" ("articleId" int NOT NULL, "tagId" int NOT NULL);
   CREATE TABLE "ArticleMetric" (
@@ -83,6 +86,7 @@ type ArticleFixture = {
   availability?: string;
   userDeleted?: boolean;
   userBanned?: boolean;
+  content?: string;
   views?: number;
   likes?: number;
   bookmarks?: number;
@@ -96,8 +100,8 @@ async function seedArticles(pg: PGlite, articles: ArticleFixture[]) {
       [a.userId, a.userDeleted ?? false, a.userBanned ?? false]
     );
     await pg.query(
-      `INSERT INTO "Article" (id, "userId", status, "publishedAt", "nsfwLevel", ingestion, "tosViolation", unlisted, availability, "systemCategoryId")
-       VALUES ($1, $2, $3, now() - make_interval(days => $4), $5, $6, $7, $8, $9, $10)`,
+      `INSERT INTO "Article" (id, "userId", status, "publishedAt", "nsfwLevel", ingestion, "tosViolation", unlisted, availability, "systemCategoryId", content)
+       VALUES ($1, $2, $3, now() - make_interval(days => $4), $5, $6, $7, $8, $9, $10, $11)`,
       [
         a.id,
         a.userId,
@@ -109,6 +113,7 @@ async function seedArticles(pg: PGlite, articles: ArticleFixture[]) {
         a.unlisted ?? false,
         a.availability ?? 'Public',
         a.systemCategory === undefined ? a.tag : a.systemCategory,
+        a.content ?? null,
       ]
     );
     await pg.query(`INSERT INTO "TagsOnArticle" VALUES ($1, $2)`, [a.id, a.tag]);
@@ -485,5 +490,56 @@ describe('article category backfill selection', () => {
           !c.includes('$4')
       )
     ).toEqual(conditions(board).filter((c) => !c.startsWith('am.'))); // the metric join, not eligibility
+  });
+});
+
+describe('short media story re-scan selection', () => {
+  const db = { pg: null as unknown as PGlite };
+  const select = async (afterId: number, limit: number, maxChars: number) =>
+    (
+      await db.pg.query<{ id: number }>(SHORT_MEDIA_STORY_RESCAN_SQL, [afterId, limit, maxChars])
+    ).rows.map((r) => r.id);
+  const picture = '<edge-media url="0b1c" type="image" filename="a.jpg"></edge-media>';
+  const caption = '<p>Shot on my phone with a micro lens.</p>';
+
+  beforeAll(async () => {
+    db.pg = new PGlite();
+    await db.pg.exec(SCHEMA + WRITER_BOARD + CATEGORIES);
+    await seedArticles(db.pg, [
+      { id: 1, userId: 10, tag: STORY, content: picture + caption },
+      {
+        id: 2,
+        userId: 11,
+        tag: STORY,
+        content: '<edge-media url="2d3e" type="video"></edge-media>' + caption,
+      },
+      {
+        id: 3,
+        userId: 12,
+        tag: STORY,
+        content: '<p><img src="https://example.com/a.jpg"></p>' + caption,
+      },
+      // Each of these is left alone.
+      { id: 4, userId: 13, tag: STORY, content: caption },
+      { id: 5, userId: 14, tag: STORY, content: picture + `<p>${'word '.repeat(500)}</p>` },
+      { id: 6, userId: 15, tag: NEWS, content: picture + caption },
+      { id: 7, userId: 16, tag: STORY, daysAgo: 40, content: picture + caption },
+      { id: 8, userId: 17, tag: STORY, unlisted: true, content: picture + caption },
+      { id: 9, userId: 18, tag: STORY, content: '<p>An image of a <edge-mediator> quote</p>' },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.pg.close();
+  });
+
+  it('selects short story articles the board can score that carry a picture or video, paged by id', async () => {
+    expect(await select(0, 100, 2000)).toEqual([1, 2, 3]);
+    expect(await select(1, 1, 2000)).toEqual([2]);
+  });
+
+  it('counts the text with tags stripped against maxChars', async () => {
+    expect(await select(0, 100, 35)).toEqual([]); // the caption is 35 characters
+    expect(await select(0, 100, 36)).toEqual([1, 2, 3]);
   });
 });

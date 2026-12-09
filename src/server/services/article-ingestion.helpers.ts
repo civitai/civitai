@@ -85,6 +85,22 @@ export function articleTextScanFields(title: string | null, content: string | nu
   ];
 }
 
+const BODY_MEDIA_TAG = /<(edge-media|img)\b[^>]*>/gi;
+
+/**
+ * The category call's input: `articleTextScanFields` with a marker where each picture or video was,
+ * so a caption under a picture reads as one. Only the category call gets it; the moderation scan and
+ * every text hash keep `articleTextScanFields`.
+ */
+export function articleCategoryTextFields(title: string | null, content: string | null) {
+  const marked = content?.replace(BODY_MEDIA_TAG, (tag, name: string) =>
+    name.toLowerCase() === 'edge-media' && /\btype\s*=\s*["']?video\b/i.test(tag)
+      ? ' [video] '
+      : ' [image] '
+  );
+  return articleTextScanFields(title, marked ?? null);
+}
+
 /**
  * `Article.metadata.ingestionError`: one Error episode of an article, kept until it reaches Scanned
  * or Blocked. A retry round sends its images back to Rescan, which can recompute the article
