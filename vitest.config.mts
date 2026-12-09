@@ -308,10 +308,27 @@ const clientPrebundledDeps = ['lodash-es', ...mantineFamily];
 
 // Shared by `unit` and `unit-native`, which differ ONLY in pool and in which files they claim.
 // Every other setting has to stay identical or the split changes behaviour as well as scheduling.
+// Left out of the clock-shift run (VITEST_CLOCK_SHIFT_DAYS, src/__tests__/clock-shift.ts) only:
+// each compares the shifted Date with a clock the shift cannot reach, so it fails there whatever the
+// date. They still run in every other unit run.
+const clockShiftExempt = process.env.VITEST_CLOCK_SHIFT_DAYS
+  ? [
+      // file mtimes from the real filesystem
+      'scripts/__tests__/test-cache-core.test.ts',
+      // a child process (real clock) mints the session the test dates
+      'scripts/__tests__/lighthouse-mint-cookie.test.ts',
+      // worker threads keep the real clock
+      'src/server/__tests__/eventloop-watchdog.capture.test.ts',
+      'src/server/__tests__/eventloop-watchdog.worker.test.ts',
+      // the AWS SDK corrects its clock skew against the stub server's real Date header and retries
+      'src/server/services/__tests__/resource-intent-tags.objects.test.ts',
+    ]
+  : [];
+
 const unitTestConfig = {
   globals: true,
   environment: 'node' as const,
-  exclude: ['node_modules', 'tests/**/*'], // Exclude Playwright tests
+  exclude: ['node_modules', 'tests/**/*', ...clockShiftExempt], // Exclude Playwright tests
   // Stands in for a shell exporting real notifications credentials, so the guard on setup.ts
   // deleting them (notifications-client-stub.test.ts) can fail in CI too.
   env: { NOTIFICATIONS_ENDPOINT: 'http://127.0.0.1:9', NOTIFICATIONS_TOKEN: 'unit-test-sentinel' },
