@@ -288,11 +288,31 @@ function balancedObjectEnd(text: string, start: number): number {
   return -1;
 }
 
-export const callReleaseNotesModel: ReleaseNotesModelCall = async ({ system, user }) => {
-  const { openrouter, AI_MODELS } = await import('~/server/services/ai/openrouter');
+/** The slice of the model client the release-notes call uses; a test passes a fake. */
+export type ReleaseNotesModelClient = {
+  getTextCompletion: (params: {
+    model: string;
+    temperature: number;
+    maxTokens: number;
+    signal: AbortSignal;
+    messages: Array<{ role: 'system' | 'user'; content: string }>;
+  }) => Promise<{ content: string; finishReason: string | null }>;
+};
+
+export const callReleaseNotesModel: ReleaseNotesModelCall = async (messages) => {
+  const { openrouter } = await import('~/server/services/ai/openrouter');
   if (!openrouter) throw new Error('no model client configured');
+  return callReleaseNotesModelWith(openrouter, messages);
+};
+
+/** {@link callReleaseNotesModel} against a given client. */
+export async function callReleaseNotesModelWith(
+  client: ReleaseNotesModelClient,
+  { system, user }: { system: string; user: string }
+): Promise<unknown> {
+  const { AI_MODELS } = await import('~/server/services/ai/openrouter');
   // A text completion, parsed here: the JSON-mode helper refuses a fenced or prose-wrapped object.
-  const { content, finishReason } = await openrouter.getTextCompletion({
+  const { content, finishReason } = await client.getTextCompletion({
     model: AI_MODELS.CLAUDE_HAIKU,
     temperature: 0,
     maxTokens: 2048,
@@ -304,7 +324,7 @@ export const callReleaseNotesModel: ReleaseNotesModelCall = async ({ system, use
   });
   if (finishReason === 'length') throw new Error('model reply was cut off');
   return parseReleaseNotesModelReply(content);
-};
+}
 
 /**
  * How every release-notes prompt reads the diff `describeReleaseNotesDiff` renders. The live test

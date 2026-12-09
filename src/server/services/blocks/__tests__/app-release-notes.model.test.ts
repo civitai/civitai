@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  callReleaseNotesModel,
+  callReleaseNotesModelWith,
   parseReleaseNotesModelReply,
+  type ReleaseNotesModelClient,
 } from '~/server/services/blocks/app-release-notes.service';
 
 /**
@@ -10,20 +11,8 @@ import {
  * only `JSON.parse` accepts would fail every check and every generation.
  */
 
-const { getTextCompletion, getJsonCompletionWithUsage } = vi.hoisted(() => ({
-  getTextCompletion: vi.fn(),
-  getJsonCompletionWithUsage: vi.fn(async () => {
-    throw new Error('the release-notes call must not use the JSON-mode completion');
-  }),
-}));
-
-vi.mock('~/server/services/ai/openrouter', () => ({
-  AI_MODELS: {
-    GPT_4O_MINI: 'openai/gpt-4o-mini',
-    CLAUDE_HAIKU: 'anthropic/claude-haiku-5.5',
-  },
-  openrouter: { getTextCompletion, getJsonCompletionWithUsage },
-}));
+const getTextCompletion = vi.fn<ReleaseNotesModelClient['getTextCompletion']>();
+const client: ReleaseNotesModelClient = { getTextCompletion };
 
 const REPLY = { findings: [{ problem: 'unsupported', claim: 'dark mode {toggle}' }], summary: 'x' };
 const JSON_TEXT = JSON.stringify(REPLY);
@@ -55,16 +44,15 @@ describe('parseReleaseNotesModelReply', () => {
   });
 });
 
-describe('callReleaseNotesModel', () => {
+describe('callReleaseNotesModelWith (the client the service passes in is a fake)', () => {
   beforeEach(() => getTextCompletion.mockReset());
 
   it('asks Claude Haiku and parses a prose-wrapped reply', async () => {
     getTextCompletion.mockResolvedValue({
       content: `Here is the JSON:\n\`\`\`json\n${JSON_TEXT}\n\`\`\``,
-      usage: { promptTokens: 1, completionTokens: 1 },
       finishReason: 'stop',
     });
-    expect(await callReleaseNotesModel({ system: 'S', user: 'U' })).toEqual(REPLY);
+    expect(await callReleaseNotesModelWith(client, { system: 'S', user: 'U' })).toEqual(REPLY);
     expect(getTextCompletion).toHaveBeenCalledTimes(1);
     expect(getTextCompletion.mock.lastCall?.[0]).toMatchObject({
       model: 'anthropic/claude-haiku-5.5',
@@ -79,10 +67,9 @@ describe('callReleaseNotesModel', () => {
   it('fails a reply that hit the token limit, naming why', async () => {
     getTextCompletion.mockResolvedValue({
       content: '{"findings": [',
-      usage: { promptTokens: 1, completionTokens: 1 },
       finishReason: 'length',
     });
-    await expect(callReleaseNotesModel({ system: 'S', user: 'U' })).rejects.toThrow(
+    await expect(callReleaseNotesModelWith(client, { system: 'S', user: 'U' })).rejects.toThrow(
       'model reply was cut off'
     );
   });
