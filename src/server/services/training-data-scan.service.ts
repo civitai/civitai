@@ -69,8 +69,9 @@ export async function resolveTrainingDataSource(fileId: number, url: string) {
 }
 
 /**
- * About the largest zip the copy can move inside UPLOAD_TIMEOUT_MS. A copy that times out never
- * counts toward a give-up, so a bigger zip would stay Pending for good.
+ * About the largest zip the copy can move inside UPLOAD_TIMEOUT_MS. A bigger zip is not copied and
+ * stays Pending (hidden) until the copy can take it; a copy that times out would never count toward
+ * a give-up.
  */
 export const TRAINING_DATA_MAX_SCAN_BYTES = 4 * 1024 ** 3;
 
@@ -83,24 +84,6 @@ async function markTrainingDataScanError(fileId: number, url: string, message: s
       virusScanMessage: message,
       scannedAt: new Date(),
     },
-  });
-}
-
-async function markTooLargeToScan({
-  fileId,
-  url,
-  size,
-}: {
-  fileId: number;
-  url: string;
-  size: number;
-}) {
-  await markTrainingDataScanError(fileId, url, 'This file is too large to scan.');
-  logToAxiom({
-    type: 'warning',
-    name: 'training-data-scan-too-large',
-    fileId,
-    payload: { size },
   });
 }
 
@@ -174,7 +157,12 @@ export async function submitTrainingDataScan(
       throw new TrainingDataSourceUnreadable('Training data source has no ETag or B2 file id');
     if (size > TRAINING_DATA_MAX_SCAN_BYTES) {
       await source.body.cancel().catch(() => undefined);
-      await markTooLargeToScan({ fileId, url, size });
+      logToAxiom({
+        type: 'warning',
+        name: 'training-data-scan-too-large',
+        fileId,
+        payload: { size },
+      });
       return false;
     }
     blobId = await uploadConsumerBlob({ body: source.body, size, timeoutMs: UPLOAD_TIMEOUT_MS });
@@ -546,8 +534,7 @@ export async function healStalledTrainingDataScans() {
       if (outcome === 'unreadable') unreadableRuns++;
       try {
         await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
-        // The heal can take longer than the TTL to come back to a zip; a count it lets lapse
-        // between turns would never reach the cap.
+        // The heal can come back to a zip after more than the TTL.
         await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
       } catch {
         // An uncounted resubmit only allows one more.

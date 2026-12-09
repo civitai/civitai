@@ -155,17 +155,21 @@ describe('submitTrainingDataScan', () => {
     expect(h.submitWorkflow).not.toHaveBeenCalled();
   });
 
-  it('marks a zip too large to copy in time as Error, and copies nothing', async () => {
+  it('leaves a zip too large to copy in time Pending, and copies nothing', async () => {
     h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
 
     expect(await submitTrainingDataScan(TARGET)).toBe(false);
 
     expect(h.fetch).toHaveBeenCalledTimes(1);
     expect(h.submitWorkflow).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith({
-      where: { id: 56, url: TARGET.url, type: 'Training Data', virusScanResult: 'Pending' },
-      data: expect.objectContaining({ virusScanResult: 'Error' }),
-    });
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'training-data-scan-too-large',
+        fileId: 56,
+        payload: { size: 5 * 1024 ** 3 },
+      })
+    );
   });
 
   it("doesn't rate a Studio dataset's zip, whose rating the archive writes", async () => {
@@ -327,7 +331,6 @@ describe('trainingDataObjectUnchanged', () => {
       ],
       ['another length', { 'x-bz-file-id': B2_FILE_ID, 'content-range': 'bytes 0-0/4096' }],
       ['no file id', { 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
-      // An ETag never stands in for the file id a B2 scan recorded.
       ['an ETag in its place', { etag: B2_FILE_ID, 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
     ])('does not confirm %s', async (_, headers) => {
       answer(206, headers);
@@ -710,8 +713,7 @@ describe('healStalledTrainingDataScans', () => {
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
   });
 
-  // A backlog the heal takes a zip from about every 11 days must still reach the cap within the
-  // count's 14-day TTL, so each count has to keep the count alive.
+  // The heal comes back to a zip about every 11 days; each count must renew the 14-day TTL.
   it('reaches the cap when the zip comes round only every 11 days', async () => {
     const DAY = 24 * 60 * 60_000;
     const store = new Map<string, { value: number; expiresAt: number }>();
