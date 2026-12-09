@@ -672,16 +672,20 @@ describe('Training Data scan requeues', () => {
   const zip = (id: number) => `https://bucket/${id}.zip`;
   const REQUEUE_ZIP_BYTES = 118_392_703;
 
-  /** A stored orchestrator scan result whose summary reports these MiB scanned and read. */
-  const stored = (scannedMB: string, readMB: string) => ({
+  /**
+   * A stored orchestrator scan result whose summary reports these MiB scanned and read, with the zip
+   * size the scan recorded (none on a result stored before it did).
+   */
+  const stored = (scannedMB: string, readMB: string, size?: number) => ({
     source: 'orchestrator',
     workflowId: 'wf-0',
+    ...(size !== undefined && { size }),
     steps: [
       {
         $type: 'modelClamScan',
         output: {
           status: 'clean',
-          output: `Scanned files: 1\nInfected files: 0\nData scanned: ${scannedMB} MB\nData read: ${readMB} MB (ratio 0.00:1)`,
+          output: `blob.bin: OK\n----------- SCAN SUMMARY -----------\nScanned files: 1\nInfected files: 0\nData scanned: ${scannedMB} MB\nData read: ${readMB} MB (ratio 0.00:1)`,
         },
       },
     ],
@@ -730,21 +734,14 @@ describe('Training Data scan requeues', () => {
       message = null,
       raw = null,
       scannedAt = OUTSIDE,
-    }: { message?: string | null; raw?: object | null; scannedAt?: Date } = {}
+      sizeKB = REQUEUE_ZIP_BYTES / 1024,
+    }: { message?: string | null; raw?: object | null; scannedAt?: Date; sizeKB?: number } = {}
   ) =>
     db.pg.query(
       `INSERT INTO "ModelFile" (id, url, type, "modelVersionId", "sizeKB", "virusScanResult",
          "virusScanMessage", "scanRequestedAt", "scannedAt", "rawScanResult")
        VALUES ($1, $2, 'Training Data', 7, $3, $4, $5, now() - interval '2 days', $6, $7)`,
-      [
-        id,
-        zip(id),
-        REQUEUE_ZIP_BYTES / 1024,
-        virusScanResult,
-        message,
-        scannedAt,
-        raw && JSON.stringify(raw),
-      ]
+      [id, zip(id), sizeKB, virusScanResult, message, scannedAt, raw && JSON.stringify(raw)]
     );
   const row = async (id: number) =>
     (
@@ -869,9 +866,52 @@ describe('Training Data scan requeues', () => {
         dryRun: true,
         read: 1,
         due: 1,
+        dueOverCopyLimit: 0,
         nextAfterId: null,
       });
       expect((await row(1)).virusScanResult).toBe('Success');
+    });
+
+    it("judges a short read by the size the scan recorded, not the row's own", async () => {
+      // The row claims a tiny zip; the scan recorded the real one, which it read only part of.
+      await insert(1, 'Success', { raw: stored('50.00', '50.00', REQUEUE_ZIP_BYTES), sizeKB: 1 });
+      // Stored before scans recorded a size: judged on its totals alone, which show it inspected.
+      await insert(2, 'Success', { raw: stored('50.00', '50.00') });
+      pageRead([await read(1), await read(2)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect(submittedIds()).toEqual([1]);
+    });
+
+    it('leaves a Success with no orchestrator summary, unless it is in the window', async () => {
+      await insert(1, 'Success', { raw: null });
+      await insert(2, 'Success', { raw: { source: 'model-scanner', steps: [] } });
+      await insert(3, 'Success', { raw: { source: 'model-scanner' }, scannedAt: INSIDE });
+      // The window's end is not in it.
+      await insert(4, 'Success', { raw: null, scannedAt: WINDOW.to });
+      pageRead([await read(1), await read(2), await read(3), await read(4)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false, window: WINDOW });
+
+      expect(submittedIds()).toEqual([3]);
+    });
+
+    it('pages without skipping a row, and counts the zips too large to copy', async () => {
+      await insert(1, 'Success', { raw: HOLLOW });
+      await insert(2, 'Success', { raw: HOLLOW, sizeKB: 5 * 1024 ** 2 });
+      pageRead([await read(1), await read(2)]);
+
+      const first = await reverifyTrainingDataScans({ limit: 1, dryRun: true });
+      expect(first).toMatchObject({ due: 1, dueOverCopyLimit: 0, nextAfterId: 1 });
+
+      pageRead([await read(2)]);
+      const second = await reverifyTrainingDataScans({ limit: 1, afterId: 1, dryRun: true });
+      expect(second).toMatchObject({ due: 1, dueOverCopyLimit: 1 });
+      expect(
+        (dbMock.dbRead.modelFile.findMany.mock.calls[0][0] as never as { where: { id: unknown } })
+          .where.id
+      ).toEqual({ gt: 1 });
     });
   });
 });

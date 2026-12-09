@@ -1057,8 +1057,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       : undefined;
 
   const steps = (data.steps ?? []) as unknown as ModelScanStep[];
-  // A failed workflow keeps the result of a step that finished: a zip's rating step failing must not
-  // discard its virus verdict, it only leaves the zip unrated.
+  // A failed workflow keeps the result of a step that finished.
   const finished = (step: { status?: string } | undefined) =>
     event.status === 'succeeded' || step?.status === 'succeeded';
   const clamScan = steps.find((x) => x.$type === 'modelClamScan') as ModelClamScanStep | undefined;

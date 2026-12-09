@@ -49,10 +49,41 @@ const CLAM_BLOCK_BYTES = 4 * 1024;
 /** The summary prints sizes in MiB to two decimals and counts what it read in whole blocks. */
 const CLAM_SUMMARY_ROUNDING_SLACK_BYTES = 0.01 * MIB;
 
-const clamSummaryBytes = (output: string, label: string) => {
-  const line = new RegExp(`^${label}:\\s*(\\d+(?:\\.\\d+)?) MB\\b`, 'm').exec(output);
-  return line ? Number(line[1]) * MIB : undefined;
+const UNIT_BYTES: Record<string, number> = {
+  B: 1,
+  KB: 1024,
+  KIB: 1024,
+  MB: MIB,
+  MIB: MIB,
+  GB: 1024 * MIB,
+  GIB: 1024 * MIB,
 };
+
+/** A total from the summary, in bytes: its last line after the summary header, in a known unit. */
+const clamSummaryBytes = (output: string, label: string) => {
+  const header = output.lastIndexOf('SCAN SUMMARY');
+  if (header < 0) return undefined;
+  const lines = [
+    ...output
+      .slice(header)
+      .matchAll(new RegExp(`^${label}:\\s*(\\d+(?:\\.\\d+)?)\\s*([A-Za-z]+)\\b`, 'gm')),
+  ];
+  const line = lines.at(-1);
+  const unit = line && UNIT_BYTES[line[2].toUpperCase()];
+  return unit ? Number(line[1]) * unit : undefined;
+};
+
+/**
+ * Whether a scan's summary shows totals, and that it inspected something when it read more than the
+ * rounding: what a stored summary can still say when the zip's size is not known.
+ */
+export function clamInspectedBlob(output: string | null | undefined) {
+  if (!output) return false;
+  const read = clamSummaryBytes(output, 'Data read');
+  const scanned = clamSummaryBytes(output, 'Data scanned');
+  if (read === undefined || scanned === undefined) return false;
+  return scanned > 0 || read <= CLAM_SUMMARY_ROUNDING_SLACK_BYTES + CLAM_BLOCK_BYTES;
+}
 
 /**
  * Whether a scan's summary shows it read all `size` bytes of the blob and inspected what is inside.
@@ -87,16 +118,8 @@ export function extractedEntryBytes(extraction: ArchiveExtractionOutput) {
 
 /**
  * Whether a scan inspected at least as many bytes as the zip's entries hold, by the zip's finished
- * extraction. A missing extraction proves nothing, nor does one that rejected an entry as too large:
- * that entry is in no sum, and the scanner's own size limit may have skipped it too.
- *
- * Neither check sees every skip. The scanner also counts the zip's own bytes, so the sum catches only
- * a skipped entry about as large as the rest of the archive; a tighter bound would hold datasets the
- * scanner legitimately counts less for (it does not rescan a byte-identical entry). Other rejections
- * (over the entry cap, a type or path it won't unpack) are not held: they are routine in datasets, and
- * the cap's reason can't be told apart from the extraction's own limits. What closes the rest is the
- * scanner reporting the entries its limits skip, which marks the scan unverified; zips cleared before
- * it does are rescanned.
+ * extraction, within the summary's rounding and block counting. A missing extraction, or one that
+ * rejected an entry as too large, fails it.
  */
 export function clamScannedEveryEntry(
   output: string | null | undefined,

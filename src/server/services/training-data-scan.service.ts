@@ -13,6 +13,7 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
   blobAir,
+  clamInspectedBlob,
   clamReadWholeBlob,
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
@@ -329,9 +330,17 @@ async function resetAndSubmit(
       },
     });
     if (!count) continue;
+    // A run that stops between this reset and the claim leaves the zip Pending and never submitted,
+    // which the Pending requeue picks up.
     reset.push(file);
     await Promise.all([redis.del(healAttemptsKey(file)), redis.del(healUnreadableKey(file))]).catch(
-      () => undefined
+      (error) =>
+        logToAxiom({
+          type: 'warning',
+          ...safeError(error),
+          name: 'training-data-scan-requeue-uncleared',
+          fileId: file.id,
+        })
     );
   }
   return claimAndSubmit(reset, op, { neverSubmitted: true });
@@ -378,18 +387,27 @@ export async function requeueGivenUpTrainingDataScans({
   return { dryRun, total, page: claimed.length, submitted, failed, nextAfterId };
 }
 
+type StoredScan = { source?: string; size?: unknown; steps?: unknown } | null;
+
 /**
- * Whether a stored clean verdict would still clear its zip: the scan's summary shows it read all of
- * it. Only a scan result the orchestrator wrote has a summary to check.
+ * Whether a stored clean verdict would still clear its zip, by its scan's summary. Only a scan result
+ * the orchestrator wrote has one. The zip's size is the one the scan recorded, never the row's own:
+ * without it, the summary is judged on its totals alone.
  */
-function storedVerdictHolds(rawScanResult: Prisma.JsonValue, sizeKB: number) {
-  const raw = rawScanResult as { source?: string; steps?: unknown } | null;
+function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
+  const raw = rawScanResult as StoredScan;
   if (raw?.source !== 'orchestrator' || !Array.isArray(raw.steps)) return true;
   const clam = (raw.steps as { $type?: string; output?: { output?: string | null } }[]).find(
     (step) => step?.$type === 'modelClamScan'
   );
-  return clamReadWholeBlob(clam?.output?.output, sizeKB * 1024);
+  const summary = clam?.output?.output;
+  return typeof raw.size === 'number'
+    ? clamReadWholeBlob(summary, raw.size)
+    : clamInspectedBlob(summary);
 }
+
+/** The largest zip the copy to the scan takes; a larger one put back to Pending stays there. */
+const COPY_LIMIT_BYTES = 4 * 1024 ** 3;
 
 /**
  * Rescans Training Data zips that are Success but may not have been read in full, one batch of rows
@@ -431,10 +449,12 @@ export async function reverifyTrainingDataScans({
     lastRead = row.id;
     const inWindow =
       !!window && !!row.scannedAt && row.scannedAt >= window.from && row.scannedAt < window.to;
-    if (inWindow || !storedVerdictHolds(row.rawScanResult, row.sizeKB)) due.push(row);
+    if (inWindow || !storedVerdictHolds(row.rawScanResult)) due.push(row);
   }
   const nextAfterId = rows.length === REVERIFY_BATCH || due.length === limit ? lastRead : null;
-  if (dryRun) return { dryRun, read: rows.length, due: due.length, nextAfterId };
+  // Counted apart for the run's approval: these stay Pending until the copy can take them.
+  const dueOverCopyLimit = due.filter((row) => row.sizeKB * 1024 > COPY_LIMIT_BYTES).length;
+  if (dryRun) return { dryRun, read: rows.length, due: due.length, dueOverCopyLimit, nextAfterId };
 
   const { claimed, submitted, failed } = await resetAndSubmit(
     due.map(({ id, url, modelVersionId, rawScanResult }) => ({
@@ -453,6 +473,7 @@ export async function reverifyTrainingDataScans({
     dryRun,
     read: rows.length,
     due: due.length,
+    dueOverCopyLimit,
     page: claimed.length,
     submitted,
     failed,

@@ -1911,6 +1911,53 @@ describe('model-file-scan.service', () => {
         });
       });
 
+      describe("the scanner's summary", () => {
+        /** A stored Training Data scan summary, as the scanner printed it. */
+        const STORED_SUMMARY = [
+          '/scratch/resources/urn:air:other:other:orchestrator:blob@dcb742135bf1c881663854da315523a1.bin: OK',
+          '----------- SCAN SUMMARY -----------',
+          'Known viruses: 3628216',
+          'Engine version: 1.4.6',
+          'Scanned directories: 0',
+          'Scanned files: 1',
+          'Infected files: 0',
+          'Data scanned: 0.03 MB',
+          'Data read: 0.00 MB (ratio 7.00:1)',
+          'Time: 6.454 sec (0 m 6 s)',
+          'Start Date: 2026:12:05 16:07:02',
+          'End Date:   2026:12:05 16:07:09',
+        ].join('\n');
+        const TINY = { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 5823 };
+        const withTotals = (scanned: string, read: string) =>
+          `blob.bin: OK\n----------- SCAN SUMMARY -----------\nData scanned: ${scanned}\nData read: ${read} (ratio 1.00:1)`;
+
+        it.each([
+          ['a stored summary', STORED_SUMMARY],
+          ['totals in KiB', withTotals('30.00 KiB', '0.00 KiB')],
+          ['totals in bytes', withTotals('30720 B', '5823 B')],
+          ['totals in GiB', withTotals('0.01 GiB', '0.00 GiB')],
+        ])('is a Success for %s', async (_, output) => {
+          scanned({ scannedFileCount: 1, output }, TINY, extraction([2600, 3400]));
+          expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
+        });
+
+        it.each([
+          ['in a unit it does not know', withTotals('30.00 XB', '0.00 XB')],
+          ['only before the summary header', `Data scanned: 230.40 MB\nData read: 112.91 MB`],
+          [
+            'last as nothing scanned, after a member line that looks like a total',
+            `Data scanned: 99.00 MB\n----------- SCAN SUMMARY -----------\nData scanned: 1.00 MB\nData scanned: 0.00 MB\nData read: 112.91 MB`,
+          ],
+        ])('stays Pending when the totals are %s', async (_, output) => {
+          scanned(
+            { scannedFileCount: 1, output },
+            { ...TINY, size: 118_392_703 },
+            extraction([2600])
+          );
+          expect((await verdict()).result).toBe(ScanResultCode.Pending);
+        });
+      });
+
       it.each([
         [
           'a scan of the zip it held before',
