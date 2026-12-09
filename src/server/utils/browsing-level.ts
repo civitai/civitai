@@ -108,7 +108,7 @@ export const modelFaceReader = (
     site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
     showSfwFace: showsSfwFace(browsingLevel),
     browsingLevel,
-    domainCap: requestDomainBrowsingLevelCap(request),
+    domainCap: requestDomainBrowsingLevelCap(request) ?? null,
   };
 };
 

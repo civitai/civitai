@@ -67,10 +67,10 @@ export const articleDetailFetcher = createDetailFetcher({
         const nsfwLevel = article?.nsfwLevel ?? n.details.articleNsfwLevel;
         dropTitle(n);
         // In the app the list decides from the viewer's current level (`withArticleVisibility`),
-        // within what the domain may be sent.
+        // within what the domain may be sent. Only an explicit `null` cap lifts the check.
         const level = offSite ? browsingLevel : domainCap;
         if (!offSite) n.details.articleNsfwLevel = nsfwLevel;
-        if (level !== undefined && !isArticleVisibleAtLevel(nsfwLevel, level)) {
+        if (level !== null && !isArticleVisibleAtLevel(nsfwLevel, level)) {
           n.details.articleHidden = true;
         } else if (article && isListed(article)) n.details.articleTitle = article.title;
       }

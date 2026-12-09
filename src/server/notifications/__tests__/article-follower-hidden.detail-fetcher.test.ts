@@ -47,7 +47,7 @@ const row = (
   },
 });
 
-const IN_APP = { site: 'com', showSfwFace: true, browsingLevel: PG } as const;
+const IN_APP = { site: 'com', showSfwFace: true, browsingLevel: PG, domainCap: null } as const;
 
 /** In the app: details enriched once, then the list renders them at the viewer's current level. */
 async function inApp(n: BareNotification) {
@@ -105,6 +105,24 @@ describe('new-article-from-following, read at the reader’s browsing level', ()
 
     it('fails closed: an article with no rating anywhere is hidden at every level', async () => {
       expect((await inApp(row(98)))(ALL)?.message).toBe(HIDDEN);
+    });
+
+    it('fails closed: a reader that names no domain cap gets no title', async () => {
+      const n = row(12, PG, { legacy: true });
+      await populateNotificationDetails([n], {
+        site: 'com',
+        showSfwFace: true,
+        browsingLevel: ALL,
+      });
+      expect(JSON.stringify(n.details)).not.toContain('A PG title');
+
+      const offSiteNoLevel = row(12, PG, { legacy: true });
+      await populateNotificationDetails([offSiteNoLevel], {
+        site: 'com',
+        showSfwFace: true,
+        offSite: true,
+      });
+      expect(JSON.stringify(offSiteNoLevel.details)).not.toContain('A PG title');
     });
 
     // A domain that caps what it may be sent never gets an above-cap title in the response body.

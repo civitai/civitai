@@ -7,15 +7,15 @@ export type DetailFetcherContext = {
   /** The reader's site and whether their browsing level admits a .com face (`servedModelFace`). */
   site: ModelFaceSite;
   showSfwFace: boolean;
-  /** The reader's browsing level. Absent means it admits nothing. */
+  /** The reader's browsing level (off-site, it decides what is named). Absent admits nothing. */
   browsingLevel?: number;
   /**
    * Email, push and digest: rendered once at send time. In the app the list re-reads the viewer's
    * level as it changes, so a fetcher may leave the level decision to it.
    */
   offSite?: boolean;
-  /** In the app, the most this domain may be sent (`requestDomainBrowsingLevelCap`); absent, no cap. */
-  domainCap?: number;
+  /** In the app, the most this domain may be sent (`requestDomainBrowsingLevelCap`); `null` is no cap, absent admits nothing. */
+  domainCap?: number | null;
 };
 
 export function createDetailFetcher(fetcher: {

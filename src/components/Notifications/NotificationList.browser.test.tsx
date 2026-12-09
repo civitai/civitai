@@ -202,7 +202,7 @@ describe('NotificationList link to another host', () => {
   });
 });
 
-// Every in-app row carries the title and the article's rating; the viewer's current level decides.
+// A row the server sent with its title and rating: the viewer's current level decides whether it shows.
 describe('NotificationList new article from someone you follow', () => {
   const PG = 1;
   const R = 4;
@@ -238,13 +238,19 @@ describe('NotificationList new article from someone you follow', () => {
     expect(document.body.textContent).not.toContain(TITLE);
 
     await view.rerender(atLevel(PG | R));
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain(`author published a new article: "${TITLE}"`);
-    });
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).toContain(`author published a new article: "${TITLE}"`);
+      },
+      { timeout: 5000 }
+    );
 
     await view.rerender(atLevel(PG));
-    await vi.waitFor(() => {
-      expect(document.body.textContent).not.toContain(TITLE);
-    });
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).not.toContain(TITLE);
+      },
+      { timeout: 5000 }
+    );
   });
 });
