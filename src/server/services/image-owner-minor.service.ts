@@ -1,8 +1,8 @@
 import { Prisma } from '@prisma/client';
 import {
   MINOR_REVIEW_QUEUE,
+  minorClearedSql,
   minorKeptSql,
-  minorReleasedSql,
   minorRuledSql,
   OWNER_ACTOR,
   OWNER_MINOR_FLAG_ACTIVITY,
@@ -320,9 +320,9 @@ type DueRefund = {
 
 /**
  * Paid review requests owed their fee back, and not yet marked refunded:
- * - released: a moderator's release ruling on the image after the request. Only the actors
- *   `minorReleasedSql` counts: the minor queue's clear (Mod Studio, or the main app's unblock) and a
- *   moderator's own `minor:false`; never a row the owner wrote, and never the owner's own account
+ * - released: a moderator's not-a-minor ruling on the image after the request, through any door
+ *   `minorClearedSql` counts (the queue's clear, a queue accept that left the image unflagged, a
+ *   moderator's own `minor:false`); never a row the owner wrote, and never the owner's own account
  *   even when it is a moderator's. A kept ruling, or a release dated before the request, is not one.
  *   Nothing the owner does alone (delete, re-upload, edit) writes a release.
  * - unruled: no moderator ruling of any kind on the image `MINOR_REVIEW_UNRULED_REFUND_DAYS` after
@@ -349,7 +349,7 @@ async function getDueMinorReviewRefunds(lookbackDays: number): Promise<DueRefund
     JOIN "ModActivity" r ON r."entityType" = 'image' AND r."entityId" = ruled."entityId"
       AND r."createdAt" < ruled."createdAt"
     WHERE ruled."createdAt" > now() - ${Prisma.raw(`interval '${lookbackDays} days'`)}
-      AND ruled."entityType" = 'image' AND ${Prisma.raw(minorReleasedSql('ruled'))}
+      AND ruled."entityType" = 'image' AND ${Prisma.raw(minorClearedSql('ruled'))}
       AND ruled."userId" IS DISTINCT FROM r."userId"
       AND ${paidRequest('r')} AND ${notRefunded('r')}
       -- No ruling that kept the flag between the request and the release: a request a moderator

@@ -328,6 +328,18 @@ describe('the fee refund sweep', () => {
     }
   );
 
+  it('refunds once when a minor-queue accept leaves the image unflagged, with no clearMinor row', async () => {
+    await paidRequest(1);
+    await ruling('minorQueueAccept', { daysAgo: 0.5, details: `'{"minor":false}'` });
+    expect(await refundDueMinorReviewFees(fakeLedger)).toEqual({
+      due: 1,
+      refunded: 1,
+      failed: 0,
+    });
+    expect(ledger.refunded).toEqual([prefix()]);
+    expect((await refundDueMinorReviewFees(fakeLedger)).due).toBe(0);
+  });
+
   it("refunds the main app's unblock, whose queue review row lands just before its release", async () => {
     await paidRequest(1);
     await ruling('review', { daysAgo: 0.5001, details: `'{"queue":"minor"}'` });
