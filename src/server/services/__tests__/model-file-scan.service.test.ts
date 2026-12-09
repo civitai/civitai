@@ -1448,7 +1448,7 @@ describe('model-file-scan.service', () => {
         type Written = { pickleScanResult?: ScanResultCode; virusScanResult?: ScanResultCode };
         mockDbWrite.modelFile.update.mockImplementation((async ({ data }: { data: Written }) => ({
           pickleScanResult: data.pickleScanResult ?? ScanResultCode.Success,
-          virusScanResult: data.virusScanResult ?? ScanResultCode.Success,
+          virusScanResult: data.virusScanResult ?? stored,
         })) as never);
         mockDbWrite.modelVersion.findUnique.mockResolvedValue({
           status: 'Published',
@@ -1864,6 +1864,32 @@ describe('model-file-scan.service', () => {
         const output = '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n';
         scanned({ status: null, exitCode: 0, output, scannedFileCount: 1 });
         expect((await verdict()).result).toBe(ScanResultCode.Pending);
+      });
+
+      it('stores Danger when an unverified status names a real signature', async () => {
+        const output =
+          '/m/a.zip: Heuristics.Encrypted.Zip FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n';
+        scanned({ status: 'encrypted', output, scannedFileCount: 1 });
+        expect((await verdict()).result).toBe(ScanResultCode.Danger);
+      });
+
+      it('keeps a Danger verdict over a later unverified one', async () => {
+        mockDbWrite.modelFile.findUnique.mockResolvedValue({
+          id: 1,
+          type: 'Training Data',
+          url: ZIP,
+          virusScanResult: ScanResultCode.Danger,
+          modelVersionId: 100,
+          modelVersion: { modelId: 200 },
+        });
+        scanned({
+          status: 'limitsExceeded',
+          output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n',
+        });
+
+        await deliver();
+
+        expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
       });
 
       it.each([
