@@ -102,7 +102,6 @@ describe('the reviews a moderator excluded', () => {
   const whereFor = async (asModerator: boolean) => {
     dbMock.dbRead.model3DReview.findMany.mockResolvedValue([] as never);
     dbMock.dbRead.model3DReview.count.mockResolvedValue(0 as never);
-    // A model anyone may reach by id.
     dbMock.dbRead.model3D.findFirst.mockResolvedValue({ id: 3 } as never);
     await getModel3DReviews({ input: { model3dId: 3 } as never, user: MOD, asModerator });
     return JSON.stringify(dbMock.dbRead.model3DReview.findMany.mock.calls.at(-1)![0]!.where);

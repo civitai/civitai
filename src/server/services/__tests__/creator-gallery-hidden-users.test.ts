@@ -175,7 +175,6 @@ function installDb() {
       userId: CREATOR,
       gallerySettings: { users: [MODEL_HIDDEN], tags: [], images: [] },
     }));
-    // A 3D model anyone may reach by id.
     root.model3D.findFirst.mockImplementation(async () => ({ id: MODEL3D_ID }));
     root.model.findMany.mockImplementation(async ({ where }: { where: { userId: number } }) =>
       where.userId === CREATOR ? creatorModelIds.map((id) => ({ id })) : []

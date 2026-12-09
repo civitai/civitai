@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
 import { canServeModel3DById } from '~/server/services/model3d.service';
+import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -208,11 +209,14 @@ export const getModel3DReviews = async ({
   input,
   user,
   asModerator = false,
+  asOwner = false,
 }: {
   input: GetModel3DReviewsInput;
   user?: SessionUser | null;
   /** `actsAsModerator(ctx)`: excluded reviews are listed. */
   asModerator?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held review images are listed. */
+  asOwner?: boolean;
 }) => {
   try {
     const { model3dId, username, hasDetails } = input;
@@ -240,7 +244,24 @@ export const getModel3DReviews = async ({
       dbRead.model3DReview.count({ where }),
     ]);
 
-    return getPagingData({ items, count }, take, input.page);
+    const visibleImageIds = await getImageIdsVisibleToViewer({
+      ids: items.flatMap((review) => review.post?.images.map((image) => image.id) ?? []),
+      userId: asOwner ? user?.id : undefined,
+      isModerator: asModerator,
+    });
+    const visibleItems = items.map((review) =>
+      review.post
+        ? {
+            ...review,
+            post: {
+              ...review.post,
+              images: review.post.images.filter((image) => visibleImageIds.has(image.id)),
+            },
+          }
+        : review
+    );
+
+    return getPagingData({ items: visibleItems, count }, take, input.page);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

@@ -262,14 +262,7 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
-/** Whether a 3D model may be served by id to someone other than its owner or a moderator. */
-const isModel3DReachableById = async (id: number) =>
-  !!(await dbRead.model3D.findFirst({
-    where: { id, ...model3dReachableByIdWhere },
-    select: { id: true },
-  }));
-
-/** Whether reads keyed by a 3D model's id answer this viewer, as its page (getModel3DById) would load. */
+/** Whether reads keyed by a 3D model's id answer this viewer: moderators and the owner always; others only for a published, undeleted, reachable model below the Blocked level. */
 export const canServeModel3DById = async (
   id: number,
   { userId, isModerator }: { userId?: number; isModerator?: boolean }
@@ -280,7 +273,12 @@ export const canServeModel3DById = async (
       id,
       OR: [
         ...(userId ? [{ userId }] : []),
-        { status: Model3DStatus.Published, deletedAt: null, ...model3dReachableByIdWhere },
+        {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          nsfwLevel: { not: NsfwLevel.Blocked },
+          ...model3dReachableByIdWhere,
+        },
       ],
     },
     select: { id: true },
@@ -307,19 +305,8 @@ export const getModel3DById = async ({
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${id}`);
 
-    // Visibility rules:
-    // - Mods see everything.
-    // - Owner sees their own (any status).
-    // - Public sees Published and not-Deleted.
-    const isOwner = !!user && model3d.userId === user.id;
-    if (!isModerator && !isOwner) {
-      if (model3d.status !== Model3DStatus.Published) {
-        throw throwNotFoundError(`No 3D model with id ${id}`);
-      }
-      if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${id}`);
-      if (!(await isModel3DReachableById(id)))
-        throw throwNotFoundError(`No 3D model with id ${id}`);
-    }
+    if (!(await canServeModel3DById(id, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${id}`);
 
     // The signed-in user's own recommend (thumbs-up), so the detail page can
     // render the gold thumbs-up toggle in its correct state.
@@ -1401,8 +1388,6 @@ export const getModel3DFiles = async ({
     select: {
       id: true,
       userId: true,
-      status: true,
-      deletedAt: true,
       files: {
         select: model3dFileSelect,
         orderBy: [
@@ -1414,15 +1399,8 @@ export const getModel3DFiles = async ({
   });
   if (!model3d) throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
-  const isOwner = !!user && model3d.userId === user.id;
-  if (!isModerator && !isOwner) {
-    if (model3d.status !== Model3DStatus.Published) {
-      throw throwNotFoundError(`No 3D model with id ${input.id}`);
-    }
-    if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${input.id}`);
-    if (!(await isModel3DReachableById(input.id)))
-      throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  }
+  if (!(await canServeModel3DById(input.id, { userId: user?.id, isModerator })))
+    throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
   // Sign each file URL. Two URL shapes can land in Model3DFile.url:
   //   - **Full URL** (e.g. https://civitai-media-uploads.s3.../key.glb) — this
@@ -1489,8 +1467,6 @@ export const getModel3DByPostId = async ({
           id: true,
           name: true,
           userId: true,
-          status: true,
-          deletedAt: true,
           thumbnailImage: {
             select: {
               id: true,
@@ -1509,18 +1485,7 @@ export const getModel3DByPostId = async ({
   const model3d = post?.model3d;
   if (!model3d) return null;
 
-  if (
-    !canViewModel3d({
-      status: model3d.status,
-      deletedAt: model3d.deletedAt,
-      ownerId: model3d.userId,
-      userId,
-      isModerator,
-    })
-  )
-    return null;
-  const isOwner = !!userId && model3d.userId === userId;
-  if (!isModerator && !isOwner && !(await isModel3DReachableById(model3d.id))) return null;
+  if (!(await canServeModel3DById(model3d.id, { userId, isModerator }))) return null;
 
   const { thumbnailImage: thumbnail } = withServableImage(
     model3d,

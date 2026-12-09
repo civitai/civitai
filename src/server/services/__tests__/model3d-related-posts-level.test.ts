@@ -119,7 +119,6 @@ type Args = {
 };
 beforeEach(() => {
   dbMock.dbRead.model3D.findUnique.mockResolvedValue({ id: MODEL3D, userId: OWNER } as never);
-  // A model anyone may reach by id.
   dbMock.dbRead.model3D.findFirst.mockResolvedValue({ id: MODEL3D } as never);
   dbMock.dbRead.post.findMany.mockImplementation((async (args: Args) => {
     const ordered = POSTS.filter((p) => matches(p, args.where)).sort(
