@@ -80,6 +80,8 @@ export async function finaliseOnsiteApprove(
     holdDecision: { slug: string; overrideReason?: string | null; shownHoldIds?: number[] | null };
     reviewerUserId: number;
     approvalNotes?: string | null;
+    /** Re-check the agent-review gate here: a re-run started after the approve read it must refuse. */
+    agentReviewRequired?: boolean;
     agentReviewOverrideReason?: string | null;
     publishRequestId: string;
     appBlockId: string;
@@ -102,6 +104,13 @@ export async function finaliseOnsiteApprove(
   // Compare-and-set on `pending`: a version its author replaced (or withdrew) after the approve's
   // claim lapsed is never marked approved; the throw rolls this transaction back.
   if (!late.length) {
+    if (input.agentReviewRequired)
+      await (
+        await import('./publish-request-holds.service')
+      ).checkAgentReviewBeforeApprove(tx, {
+        publishRequestId: input.publishRequestId,
+        overrideReason: input.agentReviewOverrideReason,
+      });
     const { count } = await tx.appBlockPublishRequest.updateMany({
       where: { id: input.publishRequestId, status: 'pending' },
       data: {

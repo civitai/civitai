@@ -4,11 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // The on-site approve's last step runs after the code is committed, so its hold check must be
 // told so (afterSideEffects) and a late hold must re-suspend the block rather than refuse.
 
-const { resolveHoldsAtApprove } = vi.hoisted(() => ({ resolveHoldsAtApprove: vi.fn() }));
+const { resolveHoldsAtApprove, checkAgentReviewBeforeApprove } = vi.hoisted(() => ({
+  resolveHoldsAtApprove: vi.fn(),
+  checkAgentReviewBeforeApprove: vi.fn(),
+}));
 
 vi.mock('~/env/server', () => ({ env: {} }));
 vi.mock('~/server/services/blocks/publish-request-holds.service', () => ({
   resolveHoldsAtApprove,
+  checkAgentReviewBeforeApprove,
 }));
 
 import {
@@ -309,5 +313,33 @@ describe('finaliseOnsiteApprove', () => {
       /no longer waiting for review/
     );
     expect(tx.appBlock.update).not.toHaveBeenCalled();
+  });
+
+  // A re-run started after the approve's first gate read (the real SQL of the gate is in
+  // approve-agent-gate.pglite.test.ts): re-read inside the transaction, before the flip.
+  it('🔴 re-checks the agent-review gate in the transaction: a run started since refuses the approve', async () => {
+    resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+    checkAgentReviewBeforeApprove.mockRejectedValue(new Error('review still running'));
+    const tx = fakeTx();
+    await expect(
+      finaliseOnsiteApprove(tx as never, {
+        ...input,
+        agentReviewRequired: true,
+        agentReviewOverrideReason: null,
+      })
+    ).rejects.toThrow('review still running');
+    expect(checkAgentReviewBeforeApprove).toHaveBeenCalledWith(tx, {
+      publishRequestId: 'pubreq_a',
+      overrideReason: null,
+    });
+    expect(tx.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('skips the gate re-check when the lane is off for the reviewer', async () => {
+    resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+    const tx = fakeTx();
+    await finaliseOnsiteApprove(tx as never, input);
+    expect(checkAgentReviewBeforeApprove).not.toHaveBeenCalled();
+    expect(tx.appBlockPublishRequest.updateMany).toHaveBeenCalledTimes(1);
   });
 });

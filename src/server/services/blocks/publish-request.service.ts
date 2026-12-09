@@ -4174,8 +4174,9 @@ export type ApproveRequestParams = {
   holdOverrideIds?: number[] | null;
   /**
    * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
-   * the request's newest agent review complete, or {@link agentReviewOverrideReason}. The caller
-   * reads the lane flag with the session user, which this service does not have.
+   * the request's newest agent review complete, or {@link agentReviewOverrideReason} when it failed
+   * or none exists. A review still running refuses, reason or not. The caller reads the lane flag
+   * with the session user, which this service does not have.
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;
@@ -5745,6 +5746,7 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
+      agentReviewRequired: params.agentReviewRequired,
       agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,

@@ -1379,7 +1379,8 @@ approval**, never on a git push:
      while the newest agent review report is running, and otherwise needs a typed override reason
      unless the newest report completed with every analysis producing a result (so a failed,
      cost-capped or errored-analysis newest report needs one, as does no report at all).
-     The reason is stored in `app_block_publish_requests.agent_review_override_reason` (never in
+     The gate is read again inside the final approve transaction, so a re-run started after the
+     first read refuses the approve. The reason is stored in `app_block_publish_requests.agent_review_override_reason` (never in
      the developer-visible approval notes) and logged as a `publishRequestAgentReviewOverride`
      ModActivity row.
 3. **git-push webhook** (`/api/internal/blocks/git-push`) — fires on every push

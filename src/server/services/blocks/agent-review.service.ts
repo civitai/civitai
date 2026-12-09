@@ -1,9 +1,12 @@
 import type { AppReviewAgentReport } from '@prisma/client';
+import type * as Crypto from 'crypto';
 // Type-only: the client itself is imported lazily inside each function, as before.
 import type { dbRead as dbReadClient } from '~/server/db/client';
 import type { ConnectCivitaiChecks } from '~/shared/constants/connect-agent-review.constants';
 import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
+import { logToAxiom } from '~/server/logging/client';
 import {
   assertAppsNamespaceWritable,
   getDp1Target,
@@ -70,7 +73,7 @@ export function agentReviewName(publishRequestId: string): string {
   // Lazy require: crypto is node-builtin, kept off the module top so this stays
   // import-cheap for the (dark) importers.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { createHash } = require('crypto') as typeof import('crypto');
+  const { createHash } = require('crypto') as typeof Crypto;
   const hash = createHash('sha1').update(publishRequestId).digest('hex').slice(0, 12);
   return `review-agent-${hash}`;
 }
@@ -171,6 +174,35 @@ export async function startAgentReview(
       throw err;
     }
   }
+  // A teardown of this request (its last report landing, or the sweep) holds the same lock, so a
+  // run started here is never torn down by the run it replaces. Any failure after the lock may
+  // leave a decided request's staged bundle and Job behind, so the same teardown runs then.
+  const started = await withDistributedLock(
+    { key: agentReviewRequestLockKey(publishRequestId), ...AGENT_REVIEW_START_LOCK },
+    async () => {
+      try {
+        return await dispatchAgentReview(args, { targeted, requested, latest, analysisModel });
+      } catch (err) {
+        await teardownIfDecided(publishRequestId).catch(() => undefined);
+        throw err;
+      }
+    }
+  );
+  if (!started) throw new TRPCError({ code: 'CONFLICT', message: AGENT_REVIEW_REQUEST_BUSY });
+  return started;
+}
+
+async function dispatchAgentReview(
+  args: StartAgentReviewArgs,
+  run: {
+    targeted: boolean;
+    requested: AgentReviewSection[];
+    latest: AppReviewAgentReport | null;
+    analysisModel: AgentReviewModelOption | null;
+  }
+): Promise<StartAgentReviewResult> {
+  const { publishRequestId } = args;
+  const { targeted, requested, latest, analysisModel } = run;
   const { dbRead, dbWrite } = await import('~/server/db/client');
 
   // ONE DISPATCHER, TWO LANES. The id says which publish request this is: an on-site
@@ -280,6 +312,56 @@ export async function startAgentReview(
         }
       : undefined,
   });
+}
+
+const AGENT_REVIEW_START_LOCK = { ttl: 30, autoRenew: true, retryDelay: 250, maxRetries: 20 };
+export const agentReviewRequestLockKey = (publishRequestId: string) =>
+  `agent-review-request:${publishRequestId}`;
+export const AGENT_REVIEW_REQUEST_BUSY =
+  'This review is being started or torn down right now. Try again in a moment.';
+
+/**
+ * Tear down the agent review of a request a moderator already decided, once no run of it is
+ * running: such a request has no later decision to do it. Called when a report lands, when the
+ * sweep fails a run that never reported, and (via `startAgentReview`) when a start fails. Skipped
+ * while a start of the same request holds the lock: that run's own report tears it down. Never
+ * throws.
+ */
+export async function teardownAgentReviewIfDecided(publishRequestId: string): Promise<void> {
+  try {
+    await withDistributedLock(
+      { key: agentReviewRequestLockKey(publishRequestId), ttl: 30, autoRenew: true, maxRetries: 0 },
+      () => teardownIfDecided(publishRequestId)
+    );
+  } catch (err) {
+    logToAxiom({
+      name: 'agent-report-teardown-failed',
+      type: 'error',
+      message: err instanceof Error ? err.message : String(err),
+      payload: { publishRequestId },
+    });
+  }
+}
+
+/** Unlocked: the caller holds {@link agentReviewRequestLockKey}. */
+async function teardownIfDecided(publishRequestId: string): Promise<void> {
+  // A connect listing request is not an AppBlockPublishRequest; its lane tears down on its own.
+  if (agentReviewLaneFor(publishRequestId) === 'connect') return;
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: a replica can lag behind the decision this teardown depends on.
+  const request = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: { status: true },
+  });
+  if (!request || request.status === 'pending') return;
+  // primary: a run started a moment ago must be seen, or this tears it down.
+  const running = await dbWrite.appReviewAgentReport.findFirst({
+    where: { publishRequestId, status: 'running' },
+    select: { id: true },
+  });
+  if (running) return;
+  const { teardownAgentReviewForRequest } = await import('./publish-request.service');
+  await teardownAgentReviewForRequest(publishRequestId);
 }
 
 const RERUN_ALL_HINT =
@@ -594,7 +676,6 @@ async function provisionAndRecordStart(opts: {
 
   // AUDIT: who started this run. An automatic start (no moderator) is recorded as `system`.
   // Fire-and-forget: the audit must never fail the start.
-  const { logToAxiom } = await import('~/server/logging/client');
   logToAxiom(
     {
       name: 'app-blocks.review.agent-start',

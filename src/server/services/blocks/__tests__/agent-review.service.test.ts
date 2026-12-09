@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * AGENTIC MOD CODE-REVIEW (App Blocks P1) — provisioning service.
@@ -37,6 +38,7 @@ const {
   mockCheckCreate,
   mockPendingFindFirst,
   mockDeleteStaged,
+  mockTeardown,
   mockSiblingFindMany,
 } = vi.hoisted(() => ({
   mockEnv: {
@@ -67,6 +69,7 @@ const {
   mockCheckCreate: vi.fn(async (_args: unknown) => undefined),
   mockPendingFindFirst: vi.fn(async () => ({ id: 'still-pending' } as { id: string } | null)),
   mockDeleteStaged: vi.fn(async (_id: string) => undefined),
+  mockTeardown: vi.fn(async (_id: string) => undefined),
   // Other approved listings on the same OAuth client (the review's sibling-declaration check).
   mockSiblingFindMany: vi.fn(async (_a: unknown) => [] as Array<Record<string, unknown>>),
 }));
@@ -82,7 +85,13 @@ vi.mock('~/server/db/client', () => ({
     appListing: { findUnique: mockListingFindUnique, findMany: mockSiblingFindMany },
   },
   dbWrite: {
-    appReviewAgentReport: { create: mockCreate, updateMany: mockUpdateMany },
+    // The teardown after a failed start reads both from the primary.
+    appBlockPublishRequest: { findUnique: mockFindUnique },
+    appReviewAgentReport: {
+      create: mockCreate,
+      updateMany: mockUpdateMany,
+      findFirst: mockReportFindFirst,
+    },
     appReviewAgentReportCheck: { create: mockCheckCreate },
     appListingPublishRequest: { findFirst: mockPendingFindFirst },
   },
@@ -95,6 +104,7 @@ vi.mock('~/utils/bundle-s3', () => ({
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   reconstructBundleFromForgejo: mockReconstruct,
+  teardownAgentReviewForRequest: mockTeardown,
 }));
 vi.mock('~/server/services/blocks/app-review-report.service', () => ({
   getPriorAgentReport: mockGetPrior,
@@ -113,6 +123,7 @@ import {
   deleteAgentReviewResources,
   buildAgentReviewApplyScript,
   agentReviewName,
+  AGENT_REVIEW_REQUEST_BUSY,
 } from '~/server/services/blocks/agent-review.service';
 import {
   getAgentReviewModelOptions,
@@ -501,6 +512,33 @@ describe('startAgentReview — provisioning failure', () => {
     const upd = mockUpdateMany.mock.calls.at(-1)![0];
     expect(upd.where).toMatchObject({ id: 'arar_TEST', status: 'running' });
     expect(upd.data.status).toBe('failed');
+    // Pending: the decision tears it down.
+    expect(mockTeardown).not.toHaveBeenCalled();
+  });
+
+  it('🔴 tears down a failed start on an APPROVED request (no decision will)', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    stubFetch(false);
+    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow();
+    expect(mockTeardown).toHaveBeenCalledWith(PUBREQ);
+  });
+});
+
+describe('startAgentReview — per-request lock', () => {
+  it('🔴 refuses with a retryable CONFLICT while a teardown of the request holds the lock', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    redisMock.redis.set.mockImplementation(async (key: string) =>
+      key.endsWith(`agent-review-request:${PUBREQ}`) ? null : 'OK'
+    );
+    try {
+      await expect(
+        startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: AGENT_REVIEW_REQUEST_BUSY });
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    } finally {
+      redisMock.redis.set.mockImplementation(async () => 'OK');
+    }
   });
 });
 
