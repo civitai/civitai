@@ -15,6 +15,7 @@ import {
   showsSfwFace,
   neutralVersionName,
   withServedModelNames,
+  NEUTRAL_MODEL_NAME,
 } from '~/shared/utils/model-sfw-face';
 
 const model = {
@@ -76,7 +77,7 @@ describe('withServedModelNames', () => {
   const served = {
     models: new Map([
       [1, 'Com title'],
-      [3, 'LoRA on Civitai'],
+      [3, NEUTRAL_MODEL_NAME],
     ]),
     versions: new Map([[31, 'V2']]),
     neutral: new Set([3]),
@@ -87,8 +88,8 @@ describe('withServedModelNames', () => {
     expect(withServedModelNames(rows, served, version)).toEqual([
       { modelId: 1, modelName: 'Com title', versionId: 11, versionName: 'Red v1' },
       rows[1],
-      { modelId: 3, modelName: 'LoRA on Civitai', versionId: 31, versionName: 'V2' },
-      { modelId: 3, modelName: 'LoRA on Civitai', versionId: 39, versionName: 'V1' },
+      { modelId: 3, modelName: NEUTRAL_MODEL_NAME, versionId: 31, versionName: 'V2' },
+      { modelId: 3, modelName: NEUTRAL_MODEL_NAME, versionId: 39, versionName: 'V1' },
     ]);
   });
 
@@ -105,6 +106,14 @@ describe('withServedModelNames', () => {
     withServedModelNames(rows, served, version);
     expect(rows[0].modelName).toBe('Red title');
     expect(rows[2].versionName).toBe('Red version');
+  });
+});
+
+describe('NEUTRAL_MODEL_NAME', () => {
+  // A wire value: the API and the og card serve it, and feed-go serves a copy of it. The wording
+  // is the one in docs/features/model-com-face.md; changing it also means regenerating modelface.json.
+  it('is the wording the product agreed', () => {
+    expect(NEUTRAL_MODEL_NAME).toBe('Mature model (hidden by your browsing settings)');
   });
 });
 

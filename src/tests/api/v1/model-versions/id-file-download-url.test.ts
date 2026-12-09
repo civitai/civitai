@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import { assertDownloadUrlsResolve } from '~/tests/api/v1/download-url-seam.helper';
@@ -470,7 +471,7 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       region.restricted = true;
       const res = await invokeByHash();
 
-      expect(res.body.model.name).toBe('Checkpoint on Civitai');
+      expect(res.body.model.name).toBe(NEUTRAL_MODEL_NAME);
       expect(res.body.trainedWords).toEqual([]);
       expect(res.body.files.length).toBeGreaterThan(0);
       for (const file of res.body.files) expect(file.name).toMatch(/^Checkpoint( |\.)/);

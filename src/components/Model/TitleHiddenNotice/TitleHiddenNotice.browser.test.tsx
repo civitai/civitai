@@ -2,14 +2,17 @@ import { expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 
 import { renderWithProviders } from '../../../../test/component-setup';
-import { TitleHiddenNotice } from '~/components/Model/TitleHiddenNotice/TitleHiddenNotice';
+import {
+  TITLE_HIDDEN_NO_REVEAL_TEXT,
+  TitleHiddenNotice,
+} from '~/components/Model/TitleHiddenNotice/TitleHiddenNotice';
 
 /** The notice beside a sentinel: once the sentinel is in, so is whatever the notice renders. */
 async function renderBeside(props: Partial<Parameters<typeof TitleHiddenNotice>[0]>) {
   const { container } = await renderWithProviders(
     <>
       <div data-testid="render-barrier" />
-      <TitleHiddenNotice titleHidden signedIn returnUrl="/models/1/x" {...props} />
+      <TitleHiddenNotice titleHidden canReveal signedIn returnUrl="/models/1/x" {...props} />
     </>
   );
   await expect.element(page.getByTestId('render-barrier')).toBeInTheDocument();
@@ -37,3 +40,12 @@ test('signed out: links to sign in, returning to the page', async () => {
   expect(container.textContent).not.toContain('content level');
   expect(page.getByRole('link', { name: 'Turn on a mature level' }).elements()).toHaveLength(0);
 });
+
+test.each([true, false])(
+  'civitai.com (cannot reveal), signed in %s: no settings or sign-in link',
+  async (signedIn) => {
+    const container = await renderBeside({ canReveal: false, signedIn });
+    expect(container.textContent).toContain(TITLE_HIDDEN_NO_REVEAL_TEXT);
+    expect(page.getByRole('link').elements()).toHaveLength(0);
+  }
+);

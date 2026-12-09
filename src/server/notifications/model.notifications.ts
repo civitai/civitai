@@ -6,10 +6,14 @@ import {
   createNotificationProcessor,
   notBlockedBetween,
 } from '~/server/notifications/base.notifications';
-import { getDisplayName, slugit, withDefiniteArticle } from '~/utils/string-helpers';
+import { getDisplayName, modelSlugPath, withDefiniteArticle } from '~/utils/string-helpers';
 
 const modelDownloadMilestones = [5, 10, 20, 50, 100, 500] as const;
 const modelLikeMilestones = [100, 500, 1000, 10000, 50000] as const;
+
+/** The message for a model served under its stand-in name: no title, just the type. */
+export const NEW_MODEL_HIDDEN_MESSAGE = (username: string, typeName: string) =>
+  `${username} released a new ${typeName}`;
 
 export const modelNotifications = createNotificationProcessor({
   'model-download-milestone': {
@@ -188,9 +192,11 @@ export const modelNotifications = createNotificationProcessor({
     displayName: 'New models from followed users',
     category: NotificationCategory.Update,
     prepareMessage: ({ details }) => ({
-      message: `${details.username} released a new ${getDisplayName(details.modelType)}: ${
-        details.modelName
-      }`,
+      message: details.modelNameHidden
+        ? NEW_MODEL_HIDDEN_MESSAGE(details.username, getDisplayName(details.modelType))
+        : `${details.username} released a new ${getDisplayName(details.modelType)}: ${
+            details.modelName
+          }`,
       url: `/models/${details.modelId}`,
     }),
     prepareQuery: ({ lastSent }) => `
@@ -289,7 +295,7 @@ export const modelNotifications = createNotificationProcessor({
     toggleable: false,
     prepareMessage: ({ details }) => ({
       message: `Your ${details.modelName} model that is in draft mode will be deleted in ${OLD_DRAFT_LEAD_TEXT}.`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}`,
+      url: modelSlugPath(details),
     }),
     /**
      * Selects models the reaper in `src/server/jobs/remove-old-drafts.ts` is
@@ -419,9 +425,7 @@ export const modelNotifications = createNotificationProcessor({
     toggleable: false,
     prepareMessage: ({ details }) => ({
       message: `The hash in the metadata of your resource "${details.modelName}: ${details.versionName}" has been corrected. Please redownload it to ensure that your images report the correct hash going forward.`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.versionId
-      }`,
+      url: `${modelSlugPath(details)}?modelVersionId=${details.versionId}`,
     }),
   },
   'model-version-showcase-featured': {
@@ -432,9 +436,7 @@ export const modelNotifications = createNotificationProcessor({
       message: `${details.username ?? 'A creator'} featured your image in the ${
         details.modelName
       } showcase`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `${modelSlugPath(details)}?modelVersionId=${details.modelVersionId}`,
     }),
   },
   'model-gallery-post-pinned': {
@@ -445,9 +447,7 @@ export const modelNotifications = createNotificationProcessor({
       message: `${details.username ?? 'A creator'} pinned your post to the ${
         details.modelName
       } gallery`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `${modelSlugPath(details)}?modelVersionId=${details.modelVersionId}`,
     }),
   },
 });

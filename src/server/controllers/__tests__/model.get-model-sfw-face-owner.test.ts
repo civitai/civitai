@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as HotReads3 from '@civitai/db-queries/hot-reads-3';
@@ -201,7 +202,7 @@ describe('model.getById .com face', () => {
 const RED_TITLE = 'Red title';
 const RED_DESCRIPTION = '<p>Red description</p>';
 const COM_TITLE = 'Com title';
-const NEUTRAL = 'LoRA on Civitai';
+const NEUTRAL = NEUTRAL_MODEL_NAME;
 
 const base = {
   id: 1,
@@ -351,7 +352,7 @@ describe('model.getById face by host, signed out', () => {
     it.each([
       ['signed out', undefined],
       ['signed in with mature content off', sfwViewer],
-    ])('is true on civitai.red when a %s viewer is served the neutral name', async (_, user) => {
+    ])('is true when a %s viewer is served the neutral name', async (_, user) => {
       const shown = await getByHost(matureNoComText, 'civitai.red', RED, user);
       expect(shown.servedFace).toBe('neutral');
       expect(shown.titleHidden).toBe(true);
@@ -371,9 +372,20 @@ describe('model.getById face by host, signed out', () => {
       expect(shown.titleHidden).toBe(false);
     });
 
-    it('is false on civitai.com, which also serves the neutral name', async () => {
+    it('is true on civitai.com too, but the viewer cannot reveal the title there', async () => {
       const shown = await getByHost(matureNoCover, 'civitai.com', COM);
       expect(shown.servedFace).toBe('neutral');
+      expect(shown.titleHidden).toBe(true);
+      expect(shown.titleHiddenCanReveal).toBe(false);
+    });
+
+    it('control: civitai.red viewers can reveal it', async () => {
+      const shown = await getByHost(matureNoComText, 'civitai.red', RED);
+      expect(shown.titleHiddenCanReveal).toBe(true);
+    });
+
+    it('is false on civitai.com when the .com face is served', async () => {
+      const shown = await getByHost(matureListed, 'civitai.com', COM);
       expect(shown.titleHidden).toBe(false);
     });
   });
@@ -618,7 +630,7 @@ describe('model.getById face by host, signed out', () => {
       expect(version.linkedComponents).toEqual([
         expect.objectContaining({
           modelId: 900,
-          modelName: 'VAE on Civitai',
+          modelName: NEUTRAL_MODEL_NAME,
           versionName: 'V1',
           fileName: 'VAE.safetensors',
         }),

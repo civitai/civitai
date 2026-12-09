@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -119,12 +120,12 @@ describe('/api/og?type=model face by host', () => {
     ['without any .com text', matureNoComText],
   ])('the civitai.com card names a mature model %s neutrally', async (_, model) => {
     const drawnCard = await card(model, 'civitai.com');
-    expect(drawnCard.title).toBe('LoRA on Civitai');
+    expect(drawnCard.title).toBe(NEUTRAL_MODEL_NAME);
     expect(drawnCard.description).toBe('');
   });
 
   it('a request with no host gets the civitai.com card', async () => {
-    expect((await card(matureNoCover)).title).toBe('LoRA on Civitai');
+    expect((await card(matureNoCover)).title).toBe(NEUTRAL_MODEL_NAME);
   });
 
   it('the civitai.com card shows a mature model listed there its .com pair', async () => {

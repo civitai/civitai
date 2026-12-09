@@ -2,7 +2,7 @@ import { isEmpty } from 'lodash-es';
 import { NotificationCategory } from '~/server/common/enums';
 import { type UnpublishReason, unpublishReasons } from '~/server/common/moderation-helpers';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
-import { slugit } from '~/utils/string-helpers';
+import { modelSlugPath } from '~/utils/string-helpers';
 
 export const unpublishNotifications = createNotificationProcessor({
   // Moveable (maybe)
@@ -19,9 +19,7 @@ export const unpublishNotifications = createNotificationProcessor({
           : `Your ${details.modelName} - ${details.modelVersionName} model has been unpublished: ${
               details.customMessage ?? ''
             }`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `${modelSlugPath(details)}?modelVersionId=${details.modelVersionId}`,
     }),
     prepareQuery: ({ lastSent }) => `
       WITH unpublished AS (
@@ -63,7 +61,7 @@ export const unpublishNotifications = createNotificationProcessor({
                 : `Your ${details.modelName} model has been unpublished: ${
                     details.customMessage ?? ''
                   }`,
-            url: `/models/${details.modelId}/${slugit(details.modelName)}`,
+            url: modelSlugPath(details),
           }
         : undefined,
     prepareQuery: ({ lastSent }) => `
@@ -97,7 +95,7 @@ export const unpublishNotifications = createNotificationProcessor({
       if (details.reason) message += `: ${details.reason}`;
       return {
         message,
-        url: `/models/${details.modelId}/${slugit(details.modelName)}`,
+        url: modelSlugPath(details),
       };
     },
     prepareQuery: ({ lastSent }) => `

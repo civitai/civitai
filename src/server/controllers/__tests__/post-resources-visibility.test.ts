@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -211,9 +212,9 @@ describe('post.getResources: the names the model page serves', () => {
     const resources = await read(mature);
     expect(resources).toEqual([
       expect.objectContaining({
-        modelName: 'LoRA on Civitai',
+        modelName: NEUTRAL_MODEL_NAME,
         modelVersionName: 'V1',
-        name: 'LoRA on Civitai - V1',
+        name: `${NEUTRAL_MODEL_NAME} - V1`,
       }),
     ]);
     expect(JSON.stringify(resources)).not.toContain('Red');
