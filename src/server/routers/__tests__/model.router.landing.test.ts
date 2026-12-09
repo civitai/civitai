@@ -43,7 +43,10 @@ const signedIn = { id: 5, showNsfw: true };
 
 describe('model landing procedures with modelsLanding off', () => {
   it('getLanding answers empty', async () => {
-    expect(await callerFor(undefined).getLanding({ browsingLevel: 1 })).toEqual({ hot: [] });
+    expect(await callerFor(undefined).getLanding({ browsingLevel: 1 })).toEqual({
+      spotlight: [],
+      hot: [],
+    });
   });
 
   it('getForYouShelf answers empty', async () => {

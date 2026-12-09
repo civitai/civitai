@@ -3,7 +3,7 @@ import { NavCustomizeNotice } from '~/components/Alerts/NavCustomizeNotice';
 import { HomeTabs } from '~/components/HomeContentToggle/HomeContentToggle';
 import { SubNavSettingsButton } from '~/components/HomeContentToggle/SubNavSettingsButton';
 import type { SubNavPageOption } from '~/components/HomeContentToggle/SubNavSettingsButton';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 
 // The filter group is the wrapper's first child. It gives up its full-width rule to leave room for
@@ -28,13 +28,14 @@ const PHONE_FILTER_ROW = [
  */
 export function SubNav2({ filters }: { filters?: React.ReactNode }) {
   const router = useRouter();
-  const features = useFeatureFlags();
+  // Optional: the sub-nav also renders outside the app's providers (a page's `subNav` option).
+  const features = useOptionalFeatureFlags();
   const pageOption: SubNavPageOption | undefined =
     router.pathname === '/'
       ? 'home'
-      : router.pathname === '/models' && features.modelsLanding
+      : router.pathname === '/models' && features?.modelsLanding
       ? 'models'
-      : router.pathname === '/music' && features.music
+      : router.pathname === '/music' && features?.music
       ? 'music'
       : undefined;
 
