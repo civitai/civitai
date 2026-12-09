@@ -116,6 +116,17 @@ async function seedTwoRuns() {
 const ruledIds = async () =>
   (await allFindings(db)).filter((r) => r.verdict !== null).map((r) => r.id);
 
+describe('isUserInRun', () => {
+  it('answers for this run only', async () => {
+    const ids = await seedTwoRuns();
+
+    expect(await service.isUserInRun(ids.today, 15)).toBe(true);
+    // 15 was reported today, not yesterday; 999 never.
+    expect(await service.isUserInRun(ids.yesterday, 15)).toBe(false);
+    expect(await service.isUserInRun(ids.today, 999)).toBe(false);
+  });
+});
+
 describe('recordAbuseVerdict — which rows move', () => {
   it('rules exactly ONE finding when it carries no group key', async () => {
     const ids = await seedTwoRuns();

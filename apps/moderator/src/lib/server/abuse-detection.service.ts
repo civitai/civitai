@@ -767,6 +767,18 @@ export async function getAbuseFindingsForUser(
   return { findings: rows.slice(0, limit).map(toFinding), truncated: rows.length > limit };
 }
 
+/** Whether `runId` reported any finding for `userId`. */
+export async function isUserInRun(runId: number, userId: number): Promise<boolean> {
+  const row = await abuseDb()
+    .selectFrom('abuse_detection_finding')
+    .select('id')
+    .where('run_id', '=', runId)
+    .where('user_id', '=', userId)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 /** The distinct detectors that have ever reported, for the board's filter. */
 export async function getAbuseDetectors(): Promise<string[]> {
   const rows = await abuseDb()

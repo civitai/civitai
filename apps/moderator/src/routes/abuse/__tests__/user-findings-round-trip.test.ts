@@ -321,3 +321,40 @@ describe('the endpoint returns what the panel expects', () => {
     });
   });
 });
+
+describe("the endpoint's exclusion state", () => {
+  const getWith = async (listReply: Response) => {
+    vi.resetModules();
+    vi.doMock('$lib/server/abuse-detection.service', () => ({
+      getAbuseFindingsForUser: vi.fn().mockResolvedValue({ findings: [], truncated: false }),
+    }));
+    vi.doMock('$lib/server/api-guard', () => ({ requireUserIdParam: () => 7 }));
+    vi.doMock('$env/dynamic/private', () => ({
+      env: { WEBHOOK_TOKEN: 't', CIVITAI_APP_URL: 'https://main.test' },
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => listReply)
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { GET } = await import('../../api/user-abuse-findings/[userId]/+server');
+      const res = await (GET as (e: unknown) => Promise<Response>)({
+        params: { userId: '7' },
+        locals: {},
+      });
+      return ((await res.json()) as { excluded: boolean | null }).excluded;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+
+  it('is false when the list does not name the account', async () => {
+    expect(await getWith(Response.json({ count: 1, excluded: [{ userId: 8 }] }))).toBe(false);
+  });
+
+  // A failed read must not render as "not excluded" — the panel would hide the undo control.
+  it('is null, not false, when the list cannot be read', async () => {
+    expect(await getWith(Response.json({ error: 'x' }, { status: 500 }))).toBeNull();
+  });
+});

@@ -5,13 +5,14 @@ import {
   getAbuseFindings,
   getAbuseRun,
   getAbuseVerdictSummary,
+  isUserInRun,
   recordAbuseVerdict,
 } from '$lib/server/abuse-detection.service';
 import { isAbuseVerdict } from '$lib/abuse-verdicts';
 import { canAccess } from '$lib/server/access';
 import {
   REACTION_ABUSE_DETECTOR,
-  getExcludedUserIds,
+  getExclusionState,
   liftReactionExclusions,
 } from '$lib/server/reaction-exclusion';
 import type { ExclusionOutcome } from '$lib/reaction-exclusion';
@@ -50,18 +51,19 @@ export const load: PageServerLoad = async ({ params }) => {
     if (!run) throw error(404, 'No such run.');
     // Which accounts on this run are excluded now, for the "Undo exclusion" control. Only a
     // reaction-abuse run has exclusions to undo; `null` means the read failed and the page says so.
-    const excludedUserIds =
+    const exclusion: Awaited<ReturnType<typeof getExclusionState>> =
       run.detector === REACTION_ABUSE_DETECTOR
-        ? await getExcludedUserIds(findings.findings.map((f) => f.userId)).then((set) =>
-            set === null ? null : [...set]
-          )
-        : [];
+        ? await getExclusionState(findings.findings.map((f) => f.userId))
+        : { excluded: new Set(), unchecked: [] };
+    const excludedUserIds: number[] | null = exclusion === null ? null : [...exclusion.excluded];
+    const exclusionUncheckedIds: number[] = exclusion?.unchecked ?? [];
     return {
       run,
       findings: findings.findings,
       truncated: findings.truncated,
       verdicts,
       excludedUserIds,
+      exclusionUncheckedIds,
     };
   } catch (e) {
     // A SvelteKit `error()` carries a numeric status; rethrow it rather than reporting a missing run
@@ -160,9 +162,8 @@ export const actions: Actions = {
   },
 
   /**
-   * "Undo exclusion" on one account, from the finding card. `hooks.server.ts` already gates this
-   * path on `/abuse`; the check is repeated because this action writes to the main app, and that
-   * write must not come to depend on where the route happens to live.
+   * "Undo exclusion" on one account, from the finding card. The grant is re-checked here because
+   * this action writes to the main app.
    */
   undoExclusion: async ({ request, params, locals }) => {
     if (!canAccess(locals.user, '/abuse')) return fail(403, { error: 'Not permitted.' });
@@ -173,6 +174,10 @@ export const actions: Actions = {
     const userId = Number(form.get('userId'));
     if (!Number.isSafeInteger(userId) || userId <= 0)
       return fail(400, { error: 'Missing user id.' });
+    // This card lifts only accounts this run reported. Any excluded account can be lifted from User
+    // Lookup; from here, a foreign id is a forged or stale post.
+    if (!(await isUserInRun(runId, userId)))
+      return fail(400, { error: 'That account is not part of this run.' });
 
     const exclusion = await liftReactionExclusions([userId], locals.user.id);
     if (exclusion.state === 'none')

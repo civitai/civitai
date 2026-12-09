@@ -17,6 +17,7 @@
     canRule,
     submit,
     excluded,
+    unchecked,
   }: {
     decision: Decision<RenderableFinding>;
     shown: AbuseVerdict | 'mixed' | null;
@@ -26,6 +27,8 @@
     submit: (verdict: AbuseVerdict) => SubmitFunction;
     /** This decision's accounts excluded from reaction metrics now; `null` when unknown. */
     excluded: number[] | null;
+    /** This decision's accounts whose exclusion could not be checked. */
+    unchecked: number[];
   } = $props();
 
   const lead = $derived(decision.lead);
@@ -127,5 +130,5 @@
     {submit}
   />
 
-  <ExclusionControl {excluded} />
+  <ExclusionControl {excluded} {unchecked} />
 </article>

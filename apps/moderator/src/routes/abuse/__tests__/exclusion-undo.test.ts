@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * actually sends — path, action, actor — is what gets asserted.
  */
 
-const { getAbuseRun, recordAbuseVerdict, canAccess } = vi.hoisted(() => ({
+const { getAbuseRun, recordAbuseVerdict, isUserInRun, canAccess } = vi.hoisted(() => ({
   getAbuseRun: vi.fn(),
   recordAbuseVerdict: vi.fn(),
+  isUserInRun: vi.fn(),
   canAccess: vi.fn(() => true),
 }));
 
@@ -20,6 +21,7 @@ vi.mock('$lib/server/abuse-detection.service', () => ({
   getAbuseFindings: vi.fn(),
   getAbuseVerdictSummary: vi.fn(),
   getAbuseFindingsForUser: vi.fn(),
+  isUserInRun,
   recordAbuseVerdict,
 }));
 vi.mock('$lib/server/access', () => ({ canAccess }));
@@ -36,7 +38,11 @@ const { POST: panelUndo } = await import(
 const mainApp = {
   excluded: new Set<number>(),
   listFails: false,
-  unexcludeFails: new Set<number>(),
+  /** Account → the status the main app answers its `unexclude` with: 403 refuses, 500 is a lost
+   *  response that may have written. */
+  unexcludeFails: new Map<number, number>(),
+  /** What the main app reports back: rows written, and whether its audit row was confirmed. */
+  unexcludeReply: { unexcluded: 1, auditRecorded: true },
   unexcludeBodies: [] as Record<string, unknown>[],
 };
 
@@ -53,10 +59,10 @@ const fakeFetch = vi.fn(async (url: string, init?: RequestInit) => {
   if (body.action === 'unexclude') {
     mainApp.unexcludeBodies.push(body);
     const [userId] = body.userIds as number[];
-    if (mainApp.unexcludeFails.has(userId))
-      return Response.json({ error: 'Request failed' }, { status: 500 });
+    const failStatus = mainApp.unexcludeFails.get(userId);
+    if (failStatus) return Response.json({ error: 'Request failed' }, { status: failStatus });
     mainApp.excluded.delete(userId);
-    return Response.json({ unexcluded: 1, userIds: [userId], auditRecorded: true });
+    return Response.json({ ...mainApp.unexcludeReply, userIds: [userId] });
   }
   throw new Error(`unexpected action ${String(body.action)}`);
 });
@@ -79,12 +85,15 @@ const unexcludeCalls = () => mainApp.unexcludeBodies;
 beforeEach(() => {
   mainApp.excluded = new Set([501, 502]);
   mainApp.listFails = false;
-  mainApp.unexcludeFails = new Set();
+  mainApp.unexcludeFails = new Map();
+  mainApp.unexcludeReply = { unexcluded: 1, auditRecorded: true };
   mainApp.unexcludeBodies = [];
   fakeFetch.mockClear();
   getAbuseRun.mockReset();
   recordAbuseVerdict.mockReset();
   canAccess.mockClear();
+  isUserInRun.mockReset();
+  isUserInRun.mockResolvedValue(true);
   vi.stubGlobal('fetch', fakeFetch);
   canAccess.mockReturnValue(true);
   getAbuseRun.mockResolvedValue({ id: 4, detector: 'reaction-abuse' });
@@ -105,6 +114,8 @@ describe('an fp verdict on a reaction-abuse finding', () => {
       state: 'done',
       cleared: [501],
       failed: [],
+      uncertain: [],
+      unchecked: [],
       warning: undefined,
     });
   });
@@ -142,15 +153,34 @@ describe('an fp verdict on a reaction-abuse finding', () => {
     expect(out.exclusion).toEqual({ state: 'none' });
   });
 
-  it('keeps the verdict and reports the exclusion still active when the lift fails', async () => {
-    mainApp.unexcludeFails.add(501);
+  it('keeps the verdict and reports the exclusion still active when the lift is refused', async () => {
+    mainApp.unexcludeFails.set(501, 403);
 
     const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
 
     expect(out.success).toBe(true);
     expect(recordAbuseVerdict).toHaveBeenCalledOnce();
     expect(mainApp.excluded.has(501)).toBe(true);
-    expect(out.exclusion).toMatchObject({ state: 'done', cleared: [], failed: [{ userId: 501 }] });
+    expect(out.exclusion).toMatchObject({
+      state: 'done',
+      cleared: [],
+      failed: [{ userId: 501 }],
+      uncertain: [],
+    });
+  });
+
+  it('reports the outcome unknown, not "still active", when the response was lost', async () => {
+    mainApp.unexcludeFails.set(501, 500);
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
+
+    expect(out.success).toBe(true);
+    expect(out.exclusion).toMatchObject({
+      state: 'done',
+      cleared: [],
+      failed: [],
+      uncertain: [501],
+    });
   });
 
   it('sends no unexclude and reports unknown when the exclusion list cannot be read', async () => {
@@ -163,13 +193,14 @@ describe('an fp verdict on a reaction-abuse finding', () => {
     expect(out.exclusion).toEqual({ state: 'unknown' });
   });
 
-  it('reports unknown, not "not excluded", when the list is capped and the account is not in it', async () => {
-    mainApp.excluded = new Set(Array.from({ length: 5000 }, (_, i) => 10_000 + i));
+  it('on a capped list, lifts the accounts it names and reports the rest unchecked', async () => {
+    mainApp.excluded = new Set([501, ...Array.from({ length: 4999 }, (_, i) => 10_000 + i)]);
+    recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 503] });
 
     const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
 
-    expect(unexcludeCalls()).toEqual([]);
-    expect(out.exclusion).toEqual({ state: 'unknown' });
+    expect(unexcludeCalls().map((b) => b.userIds)).toEqual([[501]]);
+    expect(out.exclusion).toMatchObject({ state: 'done', cleared: [501], unchecked: [503] });
   });
 });
 
@@ -193,8 +224,46 @@ describe('the run page "Undo exclusion"', () => {
     expect(fakeFetch).not.toHaveBeenCalled();
   });
 
+  it('treats an unconfirmed write as a failure', async () => {
+    mainApp.unexcludeReply = { unexcluded: 0, auditRecorded: true };
+
+    const out = await runAction('undoExclusion', { userId: '502' });
+
+    expect(out.exclusion).toMatchObject({ cleared: [], failed: [{ userId: 502 }] });
+  });
+
+  it('lifts it but warns when the audit row is not confirmed', async () => {
+    mainApp.unexcludeReply = { unexcluded: 1, auditRecorded: false };
+
+    const out = await runAction('undoExclusion', { userId: '502' });
+
+    expect(out.exclusion).toMatchObject({
+      cleared: [502],
+      failed: [],
+      warning: expect.stringMatching(/log entry/),
+    });
+  });
+
+  it('refuses an account this run did not report, before calling the main app', async () => {
+    isUserInRun.mockResolvedValue(false);
+
+    const out = await runAction('undoExclusion', { userId: '999' });
+
+    expect(isUserInRun).toHaveBeenCalledWith(4, 999);
+    expect(out.status).toBe(400);
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  it('ignores an actorUserId in the form and names the session moderator', async () => {
+    await runAction('undoExclusion', { userId: '502', actorUserId: '1' });
+
+    expect(unexcludeCalls()).toEqual([
+      { action: 'unexclude', userIds: [502], actorUserId: MOD.id },
+    ]);
+  });
+
   it('surfaces a failed call instead of claiming success', async () => {
-    mainApp.unexcludeFails.add(502);
+    mainApp.unexcludeFails.set(502, 403);
 
     const out = await runAction('undoExclusion', { userId: '502' });
 
@@ -203,14 +272,14 @@ describe('the run page "Undo exclusion"', () => {
 });
 
 describe("User Lookup's undo endpoint", () => {
-  const post = (opts: { user?: typeof MOD | null; contentType?: string } = {}) =>
+  const post = (opts: { user?: typeof MOD | null; contentType?: string; body?: string } = {}) =>
     panelUndo({
       params: { userId: '501' },
       locals: { user: opts.user === undefined ? MOD : opts.user },
       request: new Request('https://moderator.example/api/user-abuse-findings/501/undo-exclusion', {
         method: 'POST',
         headers: { 'content-type': opts.contentType ?? 'application/json' },
-        body: '{}',
+        body: opts.body ?? '{}',
       }),
     } as never);
 
@@ -232,10 +301,19 @@ describe("User Lookup's undo endpoint", () => {
     expect(await res.json()).toMatchObject({ exclusion: { state: 'done', cleared: [501] } });
   });
 
+  it('ignores an actorUserId in the body and names the session moderator', async () => {
+    await post({ body: JSON.stringify({ actorUserId: 1 }) });
+
+    expect(unexcludeCalls()).toEqual([
+      { action: 'unexclude', userIds: [501], actorUserId: MOD.id },
+    ]);
+  });
+
   it('refuses a caller without the /abuse grant', async () => {
-    canAccess.mockReturnValue(false);
+    canAccess.mockImplementation(((_user: unknown, path: string) => path !== '/abuse') as never);
 
     expect(await statusOf(post())).toBe(403);
+    expect(canAccess).toHaveBeenCalledWith(MOD, '/abuse');
     expect(fakeFetch).not.toHaveBeenCalled();
   });
 
@@ -245,7 +323,40 @@ describe("User Lookup's undo endpoint", () => {
   });
 
   it('refuses a form-encoded post', async () => {
-    expect(await statusOf(post({ contentType: 'text/plain' }))).toBe(415);
+    expect(
+      await statusOf(post({ contentType: 'application/x-www-form-urlencoded', body: 'a=1' }))
+    ).toBe(415);
     expect(fakeFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('what the moderator is told', () => {
+  it('never says "still active" for a lost response, and never claims success for one', async () => {
+    const { exclusionMessage } = await import('$lib/reaction-exclusion');
+    const note = exclusionMessage({
+      state: 'done',
+      cleared: [],
+      failed: [],
+      uncertain: [501],
+      unchecked: [],
+    });
+    expect(note?.tone).toBe('warn');
+    expect(note?.text).toMatch(/Outcome unknown for account 501.*Reload/);
+    expect(note?.text).not.toMatch(/still active|lifted/);
+  });
+
+  it('says "still active" for a refusal', async () => {
+    const { exclusionMessage } = await import('$lib/reaction-exclusion');
+    const note = exclusionMessage({
+      state: 'done',
+      cleared: [502],
+      failed: [{ userId: 501, error: 'no' }],
+      uncertain: [],
+      unchecked: [],
+    });
+    expect(note?.tone).toBe('warn');
+    expect(note?.text).toMatch(
+      /Exclusion lifted for 1 user\..*Exclusion still active for account 501/
+    );
   });
 });

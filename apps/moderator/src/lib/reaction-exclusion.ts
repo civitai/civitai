@@ -10,7 +10,12 @@ export type ExclusionOutcome =
   | {
       state: 'done';
       cleared: number[];
+      /** Refused: the exclusion is still active. */
       failed: { userId: number; error: string }[];
+      /** The request may have been applied (lost response): the state is unknown until a reload. */
+      uncertain: number[];
+      /** Not lifted because whether they are excluded could not be checked. */
+      unchecked: number[];
       warning?: string;
     };
 
@@ -30,6 +35,17 @@ export function exclusionMessage(
   if (outcome.cleared.length) parts.push(`Exclusion lifted for ${users(outcome.cleared.length)}.`);
   for (const f of outcome.failed)
     parts.push(`Exclusion still active for account ${f.userId}: ${f.error}`);
+  for (const id of outcome.uncertain)
+    parts.push(
+      `Outcome unknown for account ${id}: the change may have gone through. Reload to check.`
+    );
+  for (const id of outcome.unchecked)
+    parts.push(`Could not check whether account ${id} is excluded, so it was not lifted.`);
   if (outcome.warning) parts.push(outcome.warning);
-  return { tone: outcome.failed.length || outcome.warning ? 'warn' : 'ok', text: parts.join(' ') };
+  const clean =
+    !outcome.failed.length &&
+    !outcome.uncertain.length &&
+    !outcome.unchecked.length &&
+    !outcome.warning;
+  return { tone: clean ? 'ok' : 'warn', text: parts.join(' ') };
 }

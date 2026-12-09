@@ -35,6 +35,11 @@
     excludedSet === null
       ? null
       : [...new Set(d.members.map((m) => m.userId))].filter((id) => excludedSet.has(id));
+  /** The decision's accounts the capped exclusion list could not speak for. */
+  const uncheckedIn = (d: Decision): number[] =>
+    [...new Set(d.members.map((m) => m.userId))].filter((id) =>
+      data.exclusionUncheckedIds.includes(id)
+    );
 
   const exclusionNote = $derived(
     form && 'exclusion' in form ? exclusionMessage(form.exclusion) : null
@@ -154,6 +159,7 @@
         canRule={data.verdicts !== null}
         submit={(verdict) => submit(d, verdict)}
         excluded={excludedIn(d)}
+        unchecked={uncheckedIn(d)}
       />
     {/each}
   </div>

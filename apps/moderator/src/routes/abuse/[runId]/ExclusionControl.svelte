@@ -3,12 +3,22 @@
 
   let {
     excluded,
+    unchecked,
   }: {
     /** This card's accounts that are excluded now; `null` when the exclusion read failed. */
     excluded: number[] | null;
+    /** Accounts the capped exclusion list could not speak for. */
+    unchecked: number[];
   } = $props();
 </script>
 
+{#if unchecked.length}
+  <p class="text-dark-2 mt-4 text-sm">
+    Could not check whether {unchecked.length === 1 ? 'account' : 'accounts'}
+    {unchecked.join(', ')}
+    {unchecked.length === 1 ? 'is' : 'are'} excluded from reaction metrics.
+  </p>
+{/if}
 {#if excluded === null}
   <p class="text-dark-2 mt-4 text-sm">
     Could not check whether these accounts are excluded from reaction metrics.
