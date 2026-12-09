@@ -8,8 +8,7 @@ export function withHotSortGate<T extends { sort?: string }>(
   input: T,
   features: { imageHotSort?: boolean }
 ): T {
-  if (input.sort !== ImageSort.Hot || features.imageHotSort) return input;
-  return { ...input, sort: ImageSort.MostReactions };
+  return features.imageHotSort ? input : withoutHotSort(input);
 }
 
 /**
