@@ -140,6 +140,16 @@ describe('image.getImagesAsPostsInfinite through the forwarder', () => {
     expect(seen.headers.host).toBe('civitai.example');
   });
 
+  it('forwards a Hot sort as Most Reactions, and every other sort as sent', async () => {
+    go.answer = goResult(PAGE);
+    await call({ ...INPUT, sort: 'Hot' });
+    await call({ ...INPUT, sort: 'Newest' });
+    expect(go.seen.map((seen) => (seen.input as { json: { sort: string } }).json.sort)).toEqual([
+      'Most Reactions',
+      'Newest',
+    ]);
+  });
+
   it("throws the Go service's hand-back-off 503 as SERVICE_UNAVAILABLE, never NOT_FOUND", async () => {
     go.answer = goError(503, 'SERVICE_UNAVAILABLE', {
       'x-feed-go-handback-reason': 'gallery-settings-miss',
