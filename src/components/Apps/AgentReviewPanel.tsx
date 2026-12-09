@@ -34,7 +34,7 @@ import { trpc } from '~/utils/trpc';
 
 /**
  * App Blocks — AGENTIC MOD CODE-REVIEW panel (P2). Rendered in the on-site review
- * modal's PENDING flow, next to the Review-preview + Screenshots panels.
+ * modal for a pending or approved request, next to the Review-preview + Screenshots panels.
  *
  * DARK: the modal only mounts this when the `app-blocks-agentic-review` CLIENT
  * feature flag is enabled (see the gate in OnsiteReviewModal). That flag has

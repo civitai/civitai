@@ -114,7 +114,8 @@ export type StartAgentReviewResult = {
 };
 
 /**
- * Dispatch an ephemeral review agent for a PENDING publish request of either lane.
+ * Dispatch an ephemeral review agent for a publish request of either lane: pending, or (on-site
+ * only) approved, for a moderator re-run.
  *
  * Steps (mirroring the review-sandbox lane's shape):
  *   a. Load the AppBlockPublishRequest (slug, bundle pointers, version, app key,
@@ -429,7 +430,7 @@ async function finishConnectInsert(
   await assertConnectStillPending(publishRequestId);
 }
 
-/** On-site lane (a)–(b): the pending AppBlockPublishRequest and the ONE object the pod pulls. */
+/** On-site lane (a)–(b): the pending or approved AppBlockPublishRequest and the ONE object the pod pulls. */
 async function prepareOnsiteSubject(
   publishRequestId: string,
   modUserId: number | null,
