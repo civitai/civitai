@@ -10,7 +10,7 @@
  *
  * Verdicts (see EntryFeeVerdict): charge-threw, paid-never-entered, withdrawn, cannot-tell. A
  * candidate is not an orphan until a withdrawal is ruled out; acting on one is a separate decision.
- * Order around a deploy: migration 20280111120000_challenge_entry_fee, then the deploy. Run
+ * Order around a deploy: migration 20280112120000_challenge_entry_fee, then the deploy. Run
  * `--backfill --write` after the migration and again once no old pods remain; prize pools do not
  * depend on it, the withdrawal verdicts do.
  */

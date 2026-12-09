@@ -12,7 +12,7 @@ const migrationSql = () =>
   readFileSync(
     path.resolve(
       __dirname,
-      '../../../../packages/civitai-db-schema/prisma/migrations/20280111120000_challenge_entry_fee/migration.sql'
+      '../../../../packages/civitai-db-schema/prisma/migrations/20280112120000_challenge_entry_fee/migration.sql'
     ),
     'utf8'
   );
@@ -73,7 +73,7 @@ describe('classifyEntryFees', () => {
   });
 });
 
-describe('the removal stamp (migration 20280111120000_challenge_entry_fee)', () => {
+describe('the removal stamp (migration 20280112120000_challenge_entry_fee)', () => {
   it('stamps a paid entry when its row is deleted, by any statement, and nothing else', async () => {
     const db = new PGlite();
     await db.exec(`

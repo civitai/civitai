@@ -9716,7 +9716,7 @@ model Challenge {
 // inert — nothing outside the store reads standings, and the challenge cascade cleans both tables.
 // Full reasoning in migrations/20260811090000_challenge_judging_engines/migration.sql.
 /// A (challenge, image) whose entry fee is fully paid. Written with the prizePool credit; a
-/// trigger on CollectionItem stamps entryRemovedAt (migration 20280111120000_challenge_entry_fee).
+/// trigger on CollectionItem stamps entryRemovedAt (migration 20280112120000_challenge_entry_fee).
 model ChallengeEntryFee {
   challengeId    Int
   challenge      Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
