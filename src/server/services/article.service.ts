@@ -2720,9 +2720,11 @@ export async function linkArticleContentImages({
 }): Promise<void> {
   const contentImages = getContentMedia(content);
 
-  // A url whose key's issuer is unknown or someone else gets no row; the article is held instead.
+  // A url whose key's issuer is unknown or someone else gets no row and holds the article; one with
+  // no record at all gets no row and no hold.
   let hold: ContentLinkHold | null = null;
   let previousHold: ContentLinkHold | null = null;
+  let unrecordedUrls: string[] = [];
   if (!cleanupOnly) {
     previousHold = await getContentLinkHold(dbWrite, articleId);
     const unlinked = await contentUrlsWithoutRows(content);
@@ -2763,24 +2765,25 @@ export async function linkArticleContentImages({
           !released.has(url) && (absent.has(url) || (wasDeferred.has(url) && !present.has(url)))
       );
       const unsettled = new Set(stillDeferred);
-      const classified = await classifyUnlinkedContentUrls({
+      const { refused, deferred, unrecorded } = await classifyUnlinkedContentUrls({
         urls: unlinked.filter((url) => !unsettled.has(url)),
         ownerId,
         editorId: userId,
-        // Held, an unrecorded key is refused; a released one with no record is not.
-        wasHeld: new Set(
-          [...wasDeferred, ...wasRefused].filter((url) => !released.has(url) || recorded.has(url))
-        ),
         now,
       });
+      unrecordedUrls = unrecorded;
       hold = nextContentLinkHold(
         previousHold,
-        { ...classified, deferred: [...classified.deferred, ...stillDeferred], editorId: userId },
+        { refused, deferred: [...deferred, ...stillDeferred], editorId: userId },
         now
       );
     }
   }
-  const held = new Set([...(hold?.deferred ?? []), ...(hold?.refused ?? [])]);
+  const getsNoRow = new Set([
+    ...(hold?.deferred ?? []),
+    ...(hold?.refused ?? []),
+    ...unrecordedUrls,
+  ]);
   const holdChanged = !cleanupOnly && !sameContentLinkHold(previousHold, hold);
 
   const { imagesToIngest, holdWritten } = await dbWrite.$transaction(async (tx) => {
@@ -2827,7 +2830,9 @@ export async function linkArticleContentImages({
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
         (media) =>
-          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
+          !urlsWithRows.has(media.url) &&
+          !getsNoRow.has(media.url) &&
+          !isUnfinishedUploadUrl(media.url)
       );
       const newlyCreatedImages: { id: number; url: string }[] = [];
 
