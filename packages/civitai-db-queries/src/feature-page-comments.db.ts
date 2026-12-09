@@ -195,9 +195,14 @@ export function readFpVisibility(db: Kysely<DB>, commentIds: number[]) {
   );
 }
 
-/** Every thread subject civitai holds a comment topic for. */
-export async function readFpTopicUrns(db: Kysely<DB>) {
-  return (await rows<{ urn: string }>(db, `SELECT urn FROM "FeaturePageTopic"`)).map((r) => r.urn);
+/** Whether civitai holds a comment topic for the thread subject `urn`. */
+export async function fpTopicExists(db: Kysely<DB>, urn: string) {
+  const [row] = await rows<{ present: boolean }>(
+    db,
+    `SELECT EXISTS (SELECT 1 FROM "FeaturePageTopic" WHERE urn = $1) AS present`,
+    [urn]
+  );
+  return !!row?.present;
 }
 
 /**

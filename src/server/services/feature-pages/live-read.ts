@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { readFpTopicUrns, readFpVisibility } from '@civitai/db-queries/feature-page-comments';
+import { fpTopicExists, readFpVisibility } from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
 import { kyselyRead } from '~/server/db/kyselyDb';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -270,9 +270,9 @@ async function moderate(page: LivePage) {
   return { entities, authors, topicId, next: page.next, missing };
 }
 
-/** The subjects civitai holds a comment topic for: no other subject has a comment it shows. */
-const knownSubjects = async () =>
-  new Set(await cachedRead('subjects', () => readFpTopicUrns(kyselyRead)));
+/** Whether civitai holds a comment topic for the subject: no other subject has a comment it shows. */
+const isKnownSubject = (subject: string) =>
+  cachedRead(`topic:${subject}`, () => fpTopicExists(kyselyRead, subject));
 
 /**
  * The subject's comments as the connector signed them, in answer order, each entity exactly as the
@@ -291,7 +291,7 @@ export async function listLiveComments(
     const { subject, after } = input;
     const limit =
       input.viewerId === undefined ? Math.min(input.limit, SIGNED_OUT_LIMIT_MAX) : input.limit;
-    if (!(await knownSubjects()).has(subject)) return { entities: [], next: null };
+    if (!(await isKnownSubject(subject))) return { entities: [], next: null };
     const moderationFailed = (error: unknown) => {
       log('error', 'list', started, { code: 'refused', reason: 'moderation_lookup' }, error);
       return new FpLiveReadError('refused', 'moderation_lookup');
