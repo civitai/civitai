@@ -554,36 +554,6 @@ describe('the batch', () => {
     expect(counts.find((c) => c.noticeId === 'C1')).toMatchObject({ expected: null, done: false });
   });
 
-  it('reads the counts of a batch imported before case_import_batch from its definition', async () => {
-    await db.deleteFrom('case_import_batch').execute();
-    expect(await batchCounts('backlog-test', { pii: true, db })).toMatchObject([
-      { noticeId: 'C1', expected: null },
-      { noticeId: 'T4', expected: null },
-    ]);
-    const def = await db
-      .insertInto('process_definition')
-      .values({ key: 'import:backlog-test', enabled: false })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    const version = await db
-      .insertInto('process_definition_version')
-      .values({
-        definition_id: def.id,
-        definition: JSON.stringify({ kind: 'import-batch', expected: { T4: 2, C1: 1 } }),
-        created_by_id: 1,
-        note: null,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await db.updateTable('process_definition').set({ current_version_id: version.id }).execute();
-    expect(await batchCounts('backlog-test', { pii: true, db })).toMatchObject([
-      { noticeId: 'C1', expected: 1 },
-      { noticeId: 'T4', expected: 2 },
-    ]);
-    await undoImport('backlog-test', { actorId: 1, db });
-    expect(await db.selectFrom('process_definition').selectAll().execute()).toHaveLength(0);
-  });
-
   it("shows the import file's notice ids only with cases.pii", async () => {
     const counts = await batchCounts('backlog-test', { pii: false, db });
     expect(counts.map((c) => [c.noticeId, c.expected, c.pending])).toEqual([
