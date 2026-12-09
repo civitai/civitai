@@ -1,6 +1,6 @@
 export const UNTITLED_SONG = 'Untitled song';
 
-/** Height over width: square, like album art, on every surface. */
+/** Height over width. */
 export const SONG_COVER_RATIO = 1;
 /**
  * The Song Card's height below the cover; the feed adds it to the cover height. Its four rows

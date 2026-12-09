@@ -183,7 +183,6 @@ test('the music feed lays Song Cards six across at 1440 (Pencil `xNZ0Z`)', async
   const cards = many.slice(0, 6).map((s) => cardOf(title(`Song ${s.id}`)).getBoundingClientRect());
   expect(new Set(cards.map((c) => Math.round(c.top))).size).toBe(1);
   expect(cards.map((c) => c.width)).toEqual(Array(6).fill(MUSIC_FEED_COLUMN_WIDTH));
-  // Square, like album art.
   const cover = cardOf(title('Song 1')).firstElementChild!.getBoundingClientRect();
   expect(cover.height).toBe(cover.width);
 });

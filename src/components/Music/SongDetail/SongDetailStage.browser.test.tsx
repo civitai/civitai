@@ -356,12 +356,16 @@ describe('the song stage below md', () => {
   test('shows the cover, and a toggle swaps the lyrics into its spot', async () => {
     await render(true, 390);
     await expect.element(cover()).toBeVisible();
+    const art = cover().element().parentElement!.getBoundingClientRect();
     await expect.element(lyricsBox()).not.toBeVisible();
     await expect.element(toggle('Cover')).toBeChecked();
 
     await choose('Lyrics');
     await expect.element(lyricsBox()).toBeVisible();
     await expect.element(cover()).not.toBeVisible();
+    // At the cover's size.
+    const box = lyricsBox().element().closest('[data-lyrics-scroll]')!.getBoundingClientRect();
+    expect([box.width, box.height]).toEqual([art.width, art.height]);
     // In the cover's spot: above the title, not below it.
     expect(lyricsBox().element().getBoundingClientRect().top).toBeLessThan(
       heading().element().getBoundingClientRect().top
