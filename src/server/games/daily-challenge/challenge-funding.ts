@@ -85,6 +85,7 @@ export async function chargeInitialPrize({
     fromAccountId: userId,
     toAccountId: 0,
     fromAccountType,
+    toAccountType: fromAccountType,
     type: TransactionType.Purchase,
     amount,
     description: 'Challenge initial prize pool',

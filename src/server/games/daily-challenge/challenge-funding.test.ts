@@ -469,21 +469,29 @@ describe('chargeEntryFees — pool legs charged before this code', () => {
   });
 });
 
-describe('chargeInitialPrize fromAccountType', () => {
-  it('forwards fromAccountType to createBuzzTransaction', async () => {
-    mockCreateBuzzTransaction.mockResolvedValueOnce({});
+describe('chargeInitialPrize account colour', () => {
+  it.each(['green', 'yellow'] as const)(
+    'debits the creator and credits account 0 in %s',
+    async (colour) => {
+      mockCreateBuzzTransaction.mockResolvedValueOnce({});
 
-    await chargeInitialPrize({
-      challengeId: 3,
-      userId: 1,
-      amount: 1000,
-      fromAccountType: 'green',
-    });
+      await chargeInitialPrize({
+        challengeId: 3,
+        userId: 1,
+        amount: 1000,
+        fromAccountType: colour,
+      });
 
-    expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-      expect.objectContaining({ fromAccountType: 'green', amount: 1000 })
-    );
-  });
+      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toAccountId: 0,
+          fromAccountType: colour,
+          toAccountType: colour,
+          amount: 1000,
+        })
+      );
+    }
+  );
 });
 
 describe('chargeInitialPrize externalTransactionId', () => {
