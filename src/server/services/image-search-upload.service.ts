@@ -26,6 +26,7 @@ import {
   readSearchUploadScan,
   searchUploadFaceAnimeMin,
   searchUploadVerdict,
+  type SearchUploadBlobState,
   type SearchUploadDecision,
   type SearchUploadRefusal,
   type SearchUploadScan,
@@ -416,6 +417,24 @@ export async function purgeNoSourceRefusalAlerts() {
   return Number(numDeletedRows);
 }
 
+function noSourceAlertReason(
+  reason: SearchUploadRefusal,
+  scan: SearchUploadScan,
+  blob: SearchUploadBlobState
+) {
+  const content =
+    reason === 'timed-out' && scan.state === 'done'
+      ? searchUploadVerdict(scan, blob, {
+          isModerator: true,
+          faceAnimeMin: undefined,
+          timedOut: true,
+        })
+      : { verdict: 'refused' as const, reason };
+  return content.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(content.reason)
+    ? content.reason
+    : undefined;
+}
+
 async function decide(uploadId: string, record: SearchUploadRecord, isModerator: boolean) {
   const kept = await redis.packed.get<SearchUploadRefusal>(refusedKey(uploadId));
   if (kept) return { scan: record.scan, decision: { verdict: 'refused' as const, reason: kept } };
@@ -438,9 +457,10 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
         EX: secondsLeft(record.createdAt),
         NX: true,
       })) !== null;
-    if (first && record.source.kind === 'none' && NO_SOURCE_ALERT_REASONS.has(decision.reason))
+    const alertReason = noSourceAlertReason(decision.reason, scan, blob);
+    if (first && record.source.kind === 'none' && alertReason)
       void alertNoSourceRefusal({
-        reason: decision.reason,
+        reason: alertReason,
         userId: record.userId,
         workflowId: record.workflowId,
         at: new Date().toISOString(),

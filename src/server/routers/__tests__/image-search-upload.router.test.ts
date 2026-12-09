@@ -79,7 +79,7 @@ describe('imageSearchUpload', () => {
     expect(h.prepare).not.toHaveBeenCalled();
   });
 
-  it('reads the undelivered no-source alerts for a moderator only', async () => {
+  it('reads the kept no-source alerts for a moderator only', async () => {
     const alert = { reason: 'minor', userId: 5, workflowId: 'wf-1', at: new Date().toISOString() };
     h.alerts.mockResolvedValue([alert]);
     await expect(caller(USER).noSourceRefusalAlerts()).rejects.toMatchObject({ code: 'FORBIDDEN' });

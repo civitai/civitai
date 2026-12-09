@@ -882,6 +882,45 @@ describe('a refused upload with no source', () => {
     expect(await ownKept()).toEqual([]);
   });
 
+  describe('whose scan finished after the timeout', () => {
+    const lateScan = (flags?: Parameters<typeof scanned>[0]) => {
+      const late = scanned(flags);
+      (late.steps[0] as { completedAt: string }).completedAt = new Date(
+        Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 60_000
+      ).toISOString();
+      wf.getWorkflow.mockResolvedValue(late);
+    };
+    const LATE_FLAGS: [string, Parameters<typeof scanned>[0]][] = [
+      ['minor', { jointAgeClassification: { ran: true, minorDetected: true, detections: [] } }],
+      ['blocked', { blockedReason: 'refused' }],
+    ];
+
+    it.each(LATE_FLAGS)(
+      'is refused timed-out and alerted once for its %s flag',
+      async (reason, flags) => {
+        lateScan(flags);
+        await expect(status()).resolves.toMatchObject({ status: 'refused' });
+        expect(store.get(`packed:caches:search-upload:${uploadId}:refused`)).toBe('timed-out');
+        await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+        await status();
+        await barrier();
+        expect(alertBodies()).toHaveLength(2);
+        expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
+        expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      }
+    );
+
+    it.each(LATE_FLAGS)('is alerted by the sweep for its %s flag', async (reason, flags) => {
+      lateScan(flags);
+      await expect(
+        sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS)
+      ).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+      await barrier();
+      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+    });
+  });
+
   it.each<[string, () => void]>([
     ['unconfigured', () => setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: undefined })],
     ['rejected', () => fetchMock.mockResolvedValue(new Response(null, { status: 500 }))],
