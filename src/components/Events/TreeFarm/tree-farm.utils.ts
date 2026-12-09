@@ -38,9 +38,9 @@ export function goalProgress(
  * and the ornament size ceiling the line reports. The server's own space for the tree post is
  * `off`, so a tree the client has not marked would show "not accepting stickers" instead.
  */
-export const treePlacementSpace = (maxScale: number) =>
+export const treePlacementSpace = (maxScale: number, open = true) =>
   ({
-    mode: 'auto',
+    mode: open ? 'auto' : 'off',
     price: 0,
     settings: { [STICKER_MAX_SCALE_KEY]: maxScale },
     freeSlotsRemaining: 0,

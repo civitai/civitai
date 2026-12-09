@@ -25,9 +25,9 @@ export function TreeFarmLineSection() {
   } = useTreeFarmLine();
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   useRefreshAfterHang(trees);
-  const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
+  const { syncLine, setOrnamentScale } = useTreeFarmImagesStore.getState();
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
-  useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
+  useEffect(() => syncLine(trees), [trees, syncLine]);
   useEffect(() => setOrnamentScale(ornamentScale), [ornamentScale, setOrnamentScale]);
   return (
     <section
