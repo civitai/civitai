@@ -234,6 +234,22 @@ Code: `src/shared/constants/block-storage.constants.ts` (`parseCollectionSchema`
 collection and schema text). The published shape is the `storage.collections.*.schema`
 property of `public/schemas/app-block/v1.json` (`$defs.storageCollectionSchema`).
 
+### Document store: host-stamped origin (`stampOrigin`)
+
+A collection may name one top-level field with `stampOrigin`; the host sets it on every write
+(`withStampedOrigin` in `src/server/services/apps/doc-store.ts`). It holds `"red"` when the writer's
+token was minted on civitai.red, when it is a hub OAuth bearer, or when the client sent `"red"`, and
+`"com"` otherwise (`writerOriginOf` in `doc-store-access.ts`, `stampedOrigin` in
+`block-storage.constants.ts`). A client can move it to `"red"` but never off it.
+
+- **Migrations keep the stamp.** A schema migration has no writer, so `migrateDocuments` puts the
+  field back as the document stored it (`keepOriginStamp`), and the manifest refuses a migration op
+  whose path covers the field.
+- **No backfill.** Declaring `stampOrigin` on a collection that already holds documents stamps only
+  later writes; the older ones carry no field until they are written again. Read an absent stamp as
+  unknown: a reader that serves only `.com` content filters on `origin === "com"`, not
+  `origin !== "red"`.
+
 ### Document store: viewer-keyed documents
 
 Plan: `docs/app-storage-generic-core.md` (#10203). A shared `write: "own"` collection may declare

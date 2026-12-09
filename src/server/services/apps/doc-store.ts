@@ -111,7 +111,7 @@
 // charges the quota and therefore row-locked until commit: per-(app, ns) seq
 // order equals commit order, which is what a future change-feed poller needs.
 
-import { stampOriginField } from '~/shared/constants/block-storage.constants';
+import { keepOriginStamp, stampOriginField } from '~/shared/constants/block-storage.constants';
 import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
@@ -3457,7 +3457,7 @@ function buildDocStore(deps: DocStoreDeps) {
             ).rows[0];
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
-            const next = opts.stamped
+            const transformed = opts.stamped
               ? transform(before, {
                   scopeUid: scope,
                   key,
@@ -3468,6 +3468,10 @@ function buildDocStore(deps: DocStoreDeps) {
                   updatedAt: new Date(row.updated_at as string | Date),
                 })
               : transform(before);
+            const next =
+              transformed === null
+                ? null
+                : keepOriginStamp(coll.config.stampOrigin, before, transformed);
             if (next === null) {
               if (!opts.reindex) return { changed: false, invalid: stillInvalid(before) };
               // REINDEX: the body stays as it is (no new version, seq or charge: index rows are

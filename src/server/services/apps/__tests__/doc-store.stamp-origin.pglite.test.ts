@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { DocStore } from '~/server/services/apps/doc-store';
-import { createDocStore } from '~/server/services/apps/doc-store';
+import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
 import type { DocCollection, DocStoreContext } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness, type Harness } from './doc-store.harness';
 import {
@@ -94,6 +94,30 @@ describe('stampOrigin: the host sets the origin field on every write', () => {
       >),
       'invalid_request'
     );
+  });
+
+  it('🔴 a migration keeps each stamp as stored, and an unstamped document stays unstamped', async () => {
+    const UNSTAMPED: DocCollection = { name: 'clips', config: { ...CLIPS.config } };
+    delete (UNSTAMPED.config as { stampOrigin?: string }).stampOrigin;
+    await store.put(as('red'), CLIPS, 'm1', { url: 'u' });
+    await store.put(as('com'), CLIPS, 'm2', { url: 'u' });
+    // Written before the collection declared stampOrigin.
+    await store.put(as('red'), UNSTAMPED, 'm3', { url: 'u' });
+    const maint = createDocStoreMaintenance({ db: h.db });
+    let next: Awaited<ReturnType<typeof maint.migrateDocuments>>['next'] = null;
+    do {
+      const page = await maint.migrateDocuments(
+        app,
+        CLIPS,
+        (data) => (data.seen ? null : { ...data, seen: true, origin: 'com' }),
+        { after: next, limit: 1000 }
+      );
+      expect(page.failed).toBe(0);
+      next = page.next;
+    } while (next);
+    expect(await stored('m1')).toEqual({ url: 'u', seen: true, origin: 'red' });
+    expect(await stored('m2')).toEqual({ url: 'u', seen: true, origin: 'com' });
+    expect(await stored('m3')).toEqual({ url: 'u', seen: true });
   });
 
   it('leaves a collection without stampOrigin untouched', async () => {
