@@ -257,7 +257,8 @@ describe('songs in an image feed', () => {
     await renderWithProviders(<ImagesInfiniteContent songListName="All music" />);
     await expect.poll(() => feed.masonry).toBeDefined();
     const wide = { ...songs[0], width: 1920, height: 1080 };
-    expect(sized(wide, 213)).toBeCloseTo(200 + SONG_CARD_TEXT_HEIGHT);
+    // A square cover, as wide as the column.
+    expect(sized(wide, 213)).toBeCloseTo(213 + SONG_CARD_TEXT_HEIGHT);
     expect(sized(songs[1], 320)).toBeCloseTo(320 * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
   });
 

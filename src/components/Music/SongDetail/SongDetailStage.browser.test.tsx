@@ -372,6 +372,14 @@ describe('the song stage below md', () => {
     await expect.element(lyricsBox()).not.toBeVisible();
   });
 
+  test('shows the cover square, like album art', async () => {
+    await render(true, 390);
+    await expect.element(cover()).toBeVisible();
+    const art = cover().element().parentElement!.getBoundingClientRect();
+    expect(art.width).toBeGreaterThan(0);
+    expect(art.height).toBe(art.width);
+  });
+
   test('in the lyrics view a play button is still there, and plays the song', async () => {
     await render(true, 390);
     await choose('Lyrics');
@@ -436,6 +444,13 @@ describe('the song stage below md', () => {
       noFade.remove();
     }
   });
+});
+
+test('from md up the cover is square too', async () => {
+  await render();
+  await expect.element(cover()).toBeVisible();
+  const art = cover().element().parentElement!.getBoundingClientRect();
+  expect(art.height).toBe(art.width);
 });
 
 test('from md up the cover and lyrics show side by side, with no toggle', async () => {
