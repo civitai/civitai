@@ -43,7 +43,7 @@ func imageTagFixture(n, perImage int) (ids []int, rows [][]any) {
 
 // imageTagVotes are a viewer's votes on the fixture: the first tag of every image up, the second down.
 func imageTagVotes(ids []int) []ImageTagVote {
-	var out []ImageTagVote
+	out := make([]ImageTagVote, 0, 2*len(ids))
 	for _, id := range ids {
 		out = append(out, ImageTagVote{ImageID: id, TagID: 20_000, Vote: 1}, ImageTagVote{ImageID: id, TagID: 20_001, Vote: -1})
 	}
@@ -145,14 +145,16 @@ func tagsHeapCost(run func() any) (alloc, live uint64) {
 // What a page's image tags cost per tag, computed (a miss: the lookup through imageTagsFrom) and
 // cached (a hit: the entry's decode through imageTagsFrom): the bytes allocated, and the bytes the
 // request still holds once its tags are built (its entries, its wire tags, and for a computed page the
-// records kept for recentTTL). Generic maps per tag cost about twice the typed path (rows scanned into
-// imageTagRow, entries decoded into imageTagRec slots); each bound sits between the two.
+// records kept for recentTTL). With a map per tag (a row through Values, its record, its decoded
+// entry) a computed tag cost 3317 B allocated and 2087 B live, a cached one 1299 B and 1298 B (CI,
+// 2026-12-09); the typed path (rows scanned into imageTagRow, entries decoded into imageTagRec slots)
+// costs well under each bound.
 func TestImageTagsHeapPerTag(t *testing.T) {
 	const images, perImage = 40, 150
 	const (
 		maxComputedAlloc = 1700
 		maxComputedLive  = 1300
-		maxCachedAlloc   = 1300
+		maxCachedAlloc   = 1000
 		maxCachedLive    = 1000
 	)
 	ids, rows := imageTagFixture(images, perImage)
