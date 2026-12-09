@@ -34,7 +34,9 @@ The face follows the viewer's browsing level, not only the site:
   a model never checked, or retitled since, gets the neutral name. The neutral name also stays when
   `isComTitleHeld` reads a hold in `meta`: the listing check's lock, a text-filter record for the
   title (any recorded `profanityMatches` counts, a conservative read of legacy rows with no
-  per-field marker), or a removed .com face. Every hold fails closed. A save stamps a title
+  per-field marker), or a removed .com face. Every hold fails closed. A title that passed the
+  managed filter at save time is shown unless one of those holds applies, whichever scan rated the
+  model mature. A save stamps a title
   only when the filter it read is the moderators' managed list; the shipped list (flag off or
   flag service unreachable), a fallback or a stale copy stamps nothing. feed-go mirrors the rule
   (`modelface.TitleHeld`).
