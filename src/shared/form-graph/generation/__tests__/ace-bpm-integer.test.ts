@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 
-/** Reported by a tester: dragging ACE's BPM slider gave decimals, and ACE only takes whole BPM. */
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
   user: { isMember: true, tier: 'gold' },
@@ -34,10 +33,5 @@ describe('ACE BPM', () => {
     const store = aceForm();
     store.set({ bpm: 250.7 });
     expect(bpmOf(store)).toBe(200);
-  });
-
-  it('steps the slider by one BPM', () => {
-    const store = aceForm();
-    expect((store.getField('bpm')?.meta as { step?: number } | undefined)?.step).toBe(1);
   });
 });

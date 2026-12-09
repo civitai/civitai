@@ -63,11 +63,6 @@ const ACE_AUDIO_DEFAULT_DURATION = 60;
 const ACE_AUDIO_MIN_BPM = 40;
 const ACE_AUDIO_MAX_BPM = 200;
 const ACE_AUDIO_DEFAULT_BPM = 120;
-const clampBpm = clampCoerce({
-  min: ACE_AUDIO_MIN_BPM,
-  max: ACE_AUDIO_MAX_BPM,
-  fallback: ACE_AUDIO_DEFAULT_BPM,
-});
 
 const MAX_DESCRIPTION_LENGTH = 1000;
 
@@ -135,17 +130,16 @@ const custom = defineGraph<AceExt>()
     ...textDef('lyrics'),
     meta: editorMeta('lyrics', false, _ext.triggerWords),
   }))
-  .field('bpm', {
-    input: z.coerce.number().optional(),
-    output: z.number().min(ACE_AUDIO_MIN_BPM).max(ACE_AUDIO_MAX_BPM),
-    default: ACE_AUDIO_DEFAULT_BPM,
-    // ACE takes whole BPM: a dragged or stored 97.4 becomes 97.
-    coerce: (raw: unknown) => {
-      const bpm = clampBpm(raw);
-      return typeof bpm === 'number' ? Math.round(bpm) : bpm;
-    },
-    meta: { min: ACE_AUDIO_MIN_BPM, max: ACE_AUDIO_MAX_BPM, step: 1 },
-  })
+  // ACE accepts only whole BPM.
+  .field(
+    'bpm',
+    sliderDef({
+      min: ACE_AUDIO_MIN_BPM,
+      max: ACE_AUDIO_MAX_BPM,
+      step: 1,
+      default: ACE_AUDIO_DEFAULT_BPM,
+    })
+  )
   .field('instrumentalWeight', WEIGHT)
   .field('vocalWeight', WEIGHT);
 
