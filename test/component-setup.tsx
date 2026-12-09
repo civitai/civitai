@@ -19,7 +19,7 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type * as SessionModule from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import type { AuthedUser } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import type * as FeatureFlagsModule from '~/providers/FeatureFlagsContext';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 // Raw text, NOT a stylesheet import — see the block below for why that distinction
 // is the whole point.
@@ -249,11 +249,15 @@ function Providers({ children }: { children: React.ReactNode }) {
 // Loaded after the test file has registered its `vi.mock`s: a setup file's static imports
 // evaluate first, and those mocks would then miss every module this graph pulls in.
 let session: typeof SessionModule;
-// A test that mocks `~/providers/FeatureFlagsProvider` with a factory usually leaves this
-// provider out (reading a missing export off a factory mock can throw). Its mocked
-// `useFeatureFlags` never reads the context, so render without one there. (Not
-// `vi.importActual`: in browser mode that is a second module instance, whose context the
-// component's `useFeatureFlags` never sees.)
+// The flags provider comes from `~/providers/FeatureFlagsContext`, which imports only React,
+// NOT from `~/providers/FeatureFlagsProvider`: loading that module links its imports from
+// `~/utils/trpc` and the transport modules, so every test whose `vi.mock` factory for one of
+// those lacked a named export it imports would fail at load, whatever it renders. It is the
+// same module instance `FeatureFlagsProvider` re-exports `useFeatureFlags` from, so an
+// unmocked `useFeatureFlags` reads this context; a mocked one never reads it. The fallback
+// covers a test that factory-mocks `FeatureFlagsContext` itself (reading a missing export
+// off a factory mock can throw). (Not `vi.importActual`: in browser mode that is a second
+// module instance, whose context the component's `useFeatureFlags` never sees.)
 let FlagsProvider: (props: {
   flags: Partial<FeatureAccess>;
   children: React.ReactNode;
@@ -263,7 +267,7 @@ function NoFlagsProvider({ children }: { children: React.ReactNode }) {
 }
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
-  const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsProvider');
+  const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsContext');
   try {
     FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? NoFlagsProvider;
   } catch {
