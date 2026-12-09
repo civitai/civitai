@@ -54,6 +54,9 @@ export const REMIX_REPLAY_TIMEOUT_MS = 50;
 /** Logs one remix call replays: the base log, then at most this many branches of it. */
 export const MAX_REMIX_BRANCHES = 12;
 
+/** The host's `REMIX_RUN_LIMITS.imageAsks`: a call carries at most one reference per image ask. */
+export const MAX_REMIX_IMAGE_ASKS = 4;
+
 /** An ask's answer, as a string, at most this many characters (the log's and an auto-answer's). */
 export const MAX_REMIX_ANSWER_CHARS = 1000;
 
