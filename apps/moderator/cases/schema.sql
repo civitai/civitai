@@ -13,9 +13,11 @@
 -- party to a claim: names, emails, phone numbers, postal addresses, organisations, the accounts a claim
 -- names, and the messages sent to them. `internal_tools_ro`, the read-only login agents use, gets SELECT
 -- on the two definition tables and nothing on the other five. It reads case state through two views,
--- `case_feed_v` and `case_target_feed_v`, that carry only state, dates and the item a target points at;
--- they run with their owner's rights, so the role reads those columns and no others. PUBLIC gets nothing
--- on any of them. Created the role after this file? Re-run the whole file.
+-- `case_feed_v` and `case_target_feed_v`, that carry only state, dates and the item a target points at,
+-- with an imported case's process key and state masked; they run with their owner's rights, so the role
+-- reads those columns and no others. PUBLIC gets nothing on any of them. The grant on the views is safe
+-- only with the masked definitions in this file: never grant it from an older copy. Created the role
+-- after this file? Re-run this whole file, then the mask read-back below.
 --
 -- The Legal desk's role, `internal_tools_legal`, gets SELECT on one view, `case_legal_dmca_notice_v`: a
 -- DMCA notice's or counter-notice's submitter, statements, fields and targets. Nothing else, and the
@@ -65,6 +67,16 @@
 --   WHERE r.rolname = 'internal_tools_ro';
 -- `readable` is the role's grant; that it can't write them is part of `ro_ok` above. `owned` below 2
 -- means another login created a view; a re-run then stops, naming it, before the grants.
+--
+-- Read back the mask, connected AS internal_tools_ro (one row). Expected: 0 | 0 | the number of imported cases
+--   SELECT (SELECT count(*) FROM case_feed_v
+--            WHERE source = 'import' AND (process_key <> 'import' OR state <> 'Imported')) AS unmasked_cases,
+--          (SELECT count(*) FROM case_target_feed_v
+--            WHERE (entity_type IS NULL AND entity_id IS NOT NULL)
+--               OR entity_type NOT IN ('Model', 'Image', 'Post', 'Article')) AS unmasked_targets,
+--          (SELECT count(*) FROM case_feed_v WHERE source = 'import') AS imported_cases;
+-- The third column is the control: 0 there means the role sees no imported case, so the first two prove
+-- nothing.
 --
 -- Read back the Legal view (one row; none before the role exists). Expected: t | t | 1
 --   SELECT COALESCE(has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'SELECT'), false) AS reads,
@@ -323,16 +335,28 @@ END $$;
 -- its content hash. Not security_invoker: the views
 -- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
 -- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
--- /api/cases/feed also returns case_record.decision and case_target.url through a join; a new column
+-- /api/cases/feed also returns case_record.decision through a join; a new column
 -- there is a new disclosure too, pinned by the key-set test in `case-feed.pglite.test.ts`.
+--
+-- An imported case's process key and state are whatever its import file said, so they can carry names:
+-- here they read 'import' and 'Imported'. A target's item shows only when its type is one of the four
+-- Civitai types, in that spelling; otherwise type and id are both null. The same rule as
+-- `showsStoredText` and `shownEntity` in `cases-tables.ts`, which the pglite test holds these to.
 CREATE OR REPLACE VIEW case_feed_v AS
-  SELECT id, public_ref, process_key, state, is_test, source, (import_batch_id IS NOT NULL) AS imported,
+  SELECT id, public_ref,
+         CASE WHEN source = 'import' THEN 'import' ELSE process_key END AS process_key,
+         CASE WHEN source = 'import' THEN 'Imported' ELSE state END AS state,
+         is_test, source, (import_batch_id IS NOT NULL) AS imported,
          minor_flag, received_at, warn_at, due_at, decided_at, restore_earliest_at,
          restore_latest_at, updated_at
   FROM case_record;
 
 CREATE OR REPLACE VIEW case_target_feed_v AS
-  SELECT id, case_id, entity_type, entity_id, state, acted_at
+  SELECT id, case_id,
+         CASE lower(entity_type) WHEN 'model' THEN 'Model' WHEN 'image' THEN 'Image'
+           WHEN 'post' THEN 'Post' WHEN 'article' THEN 'Article' END AS entity_type,
+         CASE WHEN lower(entity_type) IN ('model', 'image', 'post', 'article') THEN entity_id END AS entity_id,
+         state, acted_at
   FROM case_target;
 
 -- What the Legal desk reads to check a DMCA notice or counter-notice: the submitter's identity and contact

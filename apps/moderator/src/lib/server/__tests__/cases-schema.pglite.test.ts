@@ -7,6 +7,7 @@ import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.harness';
 import { readPiiLockdown } from '../cases/pii-lockdown';
+import { shownEntity } from '../cases/cases-tables';
 import {
   CASE_NOTICE_STATUSES,
   CASE_PARTY_ROLES,
@@ -312,6 +313,13 @@ describe('cases/schema.sql', () => {
         .map((l) => l.replace(/^-- {3}/, ''))
         .join('\n');
     })();
+    const MASK_QUERY = (() => {
+      const block = RAW.match(/-- Read back the mask[^\n]*\n((?:-- {3}.*\n)+)/);
+      return block![1]
+        .split('\n')
+        .map((l) => l.replace(/^-- {3}/, ''))
+        .join('\n');
+    })();
     const viewsReadBack = async () =>
       (await db.query<unknown[]>(VIEWS_QUERY, [], { rowMode: 'array' })).rows[0].map((v) =>
         typeof v === 'bigint' ? Number(v) : v
@@ -360,7 +368,7 @@ describe('cases/schema.sql', () => {
         [caseId]
       );
       expect(await asRo(`SELECT public_ref, state, imported FROM case_feed_v`)).toEqual([
-        { public_ref: 'TD-26-FEEDAA', state: 'Open', imported: false },
+        { public_ref: 'TD-26-FEEDAA', state: 'Imported', imported: false },
       ]);
       expect(await asRo(`SELECT entity_type, entity_id FROM case_target_feed_v`)).toEqual([
         { entity_type: 'Image', entity_id: 1 },
@@ -372,9 +380,68 @@ describe('cases/schema.sql', () => {
       expect(await viewsReadBack()).toEqual([true, 0]);
     });
 
+    it('show the read-only role nothing an import file said, and a form case as stored', async () => {
+      const canary = 'CANARY Jane Doe';
+      const { rows } = await db.query<{ id: string; public_ref: string }>(
+        `INSERT INTO case_record (public_ref, process_key, state, source, received_at)
+         VALUES ('TD-26-IMPAAA', $1, $1, 'import', now()), ('TD-26-FORMAA', 'dmca-notice', 'Open', 'form', now())
+         RETURNING id, public_ref`,
+        [canary]
+      );
+      const imported = rows.find((r) => r.public_ref === 'TD-26-IMPAAA')!.id;
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, $2, $2, 9, 2, 'ph')`,
+        [imported, `https://elsewhere.test/${canary}`]
+      );
+      const cases = await asRo<Record<string, unknown>>(
+        `SELECT * FROM case_feed_v ORDER BY public_ref`
+      );
+      const targets = await asRo<Record<string, unknown>>(`SELECT * FROM case_target_feed_v`);
+      expect(JSON.stringify([cases, targets])).not.toContain('CANARY');
+      expect(cases.map((c) => [c.public_ref, c.process_key, c.state])).toEqual([
+        ['TD-26-FORMAA', 'dmca-notice', 'Open'],
+        ['TD-26-IMPAAA', 'import', 'Imported'],
+      ]);
+      expect(targets.map((t) => [t.entity_type, t.entity_id])).toEqual([[null, null]]);
+    });
+
+    it('show a target item by the same rule as shownEntity', async () => {
+      const caseId = await seedCase();
+      const types = ['Model', 'image', 'POST', 'Article', 'Civitai', '', null];
+      for (const [i, type] of types.entries())
+        await db.query(
+          `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+           VALUES ($1, 'https://example.test/' || $3::int, $2, $3, 2, 'ph')`,
+          [caseId, type, i + 1]
+        );
+      const rows = await asRo<{ entity_type: string | null; entity_id: string | number | null }>(
+        `SELECT entity_type, entity_id FROM case_target_feed_v ORDER BY id`
+      );
+      expect(
+        rows.map((r) => [r.entity_type, r.entity_id === null ? null : Number(r.entity_id)])
+      ).toEqual(
+        types.map((type, i) => {
+          const { entityType, entityId } = shownEntity(type, i + 1, false);
+          return [entityType, entityId];
+        })
+      );
+    });
+
+    it('the mask read-back counts no unmasked row, with imported cases present', async () => {
+      const caseId = await seedCase();
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, 'https://elsewhere.test/x', 'gallery', 5, 2, 'ph')`,
+        [caseId]
+      );
+      const rows = await asRo<Record<string, bigint | number>>(MASK_QUERY);
+      expect(Object.values(rows[0]).map(Number)).toEqual([0, 0, 1]);
+    });
+
     it('do not let the read-only role write through them', async () => {
       await seedCase();
-      await expect(asRo(`UPDATE case_feed_v SET state = 'Closed'`)).rejects.toThrow(
+      await expect(asRo(`UPDATE case_feed_v SET minor_flag = true`)).rejects.toThrow(
         /permission denied/
       );
       await expect(asRo(`DELETE FROM case_target_feed_v`)).rejects.toThrow(/permission denied/);
