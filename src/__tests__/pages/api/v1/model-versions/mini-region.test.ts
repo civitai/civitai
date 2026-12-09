@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -205,7 +206,7 @@ describe('mini/[id] by region', () => {
     ] as never);
     const restricted = await call(versionRow(PG, 'Com Name'), true);
     expect(restricted.body).toMatchObject({
-      modelName: 'Checkpoint on Civitai',
+      modelName: NEUTRAL_MODEL_NAME,
       versionName: 'V1',
       fileName: expect.stringMatching(/^Checkpoint\./),
     });

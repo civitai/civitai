@@ -774,7 +774,7 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
 	case modelface.Neutral:
-		name = modelface.NeutralModelName(modelface.DisplayName(row.Type))
+		name = modelface.NeutralModelName()
 		desc = nil
 	}
 	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)

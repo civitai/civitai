@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { TRPCError } from '@trpc/server';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -335,8 +336,8 @@ describe('the public sibling reads of a version', () => {
       ctx: ctxFor('anon'),
     });
     expect(versions.map((v) => [v.modelName, v.name])).toEqual([
-      ['LoRA on Civitai', 'V2'],
-      ['LoRA on Civitai', 'V1'],
+      [NEUTRAL_MODEL_NAME, 'V2'],
+      [NEUTRAL_MODEL_NAME, 'V1'],
     ]);
   });
 

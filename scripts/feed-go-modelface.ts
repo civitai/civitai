@@ -1,7 +1,7 @@
 /**
- * The tables the Go feed service's model-face port reads (apps/feed-go/internal/modelface): the
- * display name `getDisplayName` gives every model type (the neutral model and file names), and the
- * file metadata values a neutral file name's variant suffix is built from.
+ * The tables the Go feed service's model-face port reads (apps/feed-go/internal/modelface):
+ * the neutral model name, the display name `getDisplayName` gives every model type (the neutral
+ * file names), and the file metadata values a neutral file name's variant suffix is built from.
  *
  * Writes apps/feed-go/internal/modelface/modelface.json:
  *
@@ -13,6 +13,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelType } from '@civitai/db-schema/enums';
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { constants } from '~/server/common/constants';
 import { getDisplayName } from '~/utils/string-helpers';
 
@@ -24,6 +25,7 @@ export const FEED_GO_MODELFACE_PATH = join(
 
 export function buildFeedGoModelFace() {
   return {
+    neutralModelName: NEUTRAL_MODEL_NAME,
     displayNames: Object.fromEntries(
       Object.values(ModelType)
         .sort()

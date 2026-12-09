@@ -494,7 +494,7 @@ const loadModelVersion = async ({
       description: servedFace === 'own' ? version.description : null,
       model: {
         ...resolveModelFace(model, servedFace === 'face'),
-        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
+        name: servedModelText(model, servedFace).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },

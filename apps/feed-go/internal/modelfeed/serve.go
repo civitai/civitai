@@ -861,7 +861,7 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	case modelface.Com:
 		it.name = *r.SfwName
 	case modelface.Neutral:
-		it.name = modelface.NeutralModelName(modelface.DisplayName(r.Type))
+		it.name = modelface.NeutralModelName()
 		for _, v := range data.Versions {
 			id, _ := hydrate.Int(recField(v, "id"))
 			status, _ := recField(v, "status").(string)
