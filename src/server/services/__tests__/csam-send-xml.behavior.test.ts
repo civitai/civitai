@@ -34,7 +34,7 @@ const {
   getObject,
   csamBucketObject,
   generatedFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
   cyberTipXmlProblem,
   escape,
   spoolCap,
@@ -47,7 +47,7 @@ const {
   getObject: vi.fn(),
   csamBucketObject: vi.fn(),
   generatedFile: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
   cyberTipXmlProblem: vi.fn(),
   escape: { off: false },
   // The bytes one report's send may write to disk, when a test sets it.
@@ -115,7 +115,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import { buildReport, buildSubmitFileDetails } from '@civitai/cybertipline-tools';
@@ -221,7 +221,7 @@ function serveCsamBucket(zips: Record<string, Buffer>) {
 }
 
 function serveTrainingData(zip: Buffer) {
-  getFileForModelVersion.mockResolvedValue({
+  getReportPackTrainingDataFile.mockResolvedValue({
     status: 'success',
     url: 'https://example.invalid/td.zip',
   });
