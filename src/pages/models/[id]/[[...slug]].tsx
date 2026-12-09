@@ -873,7 +873,7 @@ export default function ModelDetailsV2({
     router.replace(
       getModelUrl({
         modelId: id,
-        modelName: storedModel?.name,
+        modelName: storedModel?.servedFace === 'neutral' ? null : storedModel?.name,
         modelVersionId: selectedVersion.id,
       }),
       undefined,
@@ -1736,7 +1736,10 @@ export default function ModelDetailsV2({
                       router.replace(
                         getModelUrl({
                           modelId: model.id,
-                          modelName: storedModel?.name ?? model.name,
+                          modelName:
+                            (storedModel ?? model).servedFace === 'neutral'
+                              ? null
+                              : storedModel?.name ?? model.name,
                           modelVersionId: version.id,
                         }),
                         undefined,
