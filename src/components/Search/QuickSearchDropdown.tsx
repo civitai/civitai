@@ -49,6 +49,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
 import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
+import { Model3DSearchItem } from '~/components/AutocompleteSearch/renderItems/model3d';
 import { resolveSearchTarget } from '~/components/Search/search-target';
 import classes from './QuickSearchDropdown.module.scss';
 import { truncate } from 'lodash-es';
@@ -622,4 +623,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
   songs: SongsSearchItem,
+  model3d: Model3DSearchItem,
 };

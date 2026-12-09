@@ -7,6 +7,7 @@ import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLev
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
+import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
 import { useMoreFromCreator } from '~/components/Music/SongDetail/useMoreFromCreator';
 import {
@@ -78,7 +79,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
     ? 'loading'
     : lyricsFailed
     ? 'failed'
-    : lyrics?.length
+    : lyrics && hasSungLines(lyrics)
     ? 'lyrics'
     : 'none';
   // On a narrow stage only: from 728px up the cover and the lyrics sit side by side.

@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SessionModule from '~/server/auth/get-server-auth-session';
 
 /**
  * One mock per export, each with its OWN spies. Sharing a single object across all nine made the
@@ -32,9 +33,10 @@ const { indexMocks } = vi.hoisted(() => {
 type IndexExportName = keyof typeof indexMocks;
 const indexExportNames = Object.keys(indexMocks) as IndexExportName[];
 
-// ModEndpoint wraps the handler in mod-auth; the handler itself is what is under test.
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  ModEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+// A moderator session, so requests go through the route's real method and auth gate.
+vi.mock('~/server/auth/get-server-auth-session', async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionModule>()),
+  getServerAuthSession: async () => ({ user: { id: 7, isModerator: true } }),
 }));
 
 vi.mock('~/server/jobs/job', () => ({
@@ -78,7 +80,7 @@ const processQueues = indexMocks.collectionsSearchIndex.processQueues;
 
 const runRequest = async (query: Record<string, string>) => {
   const req = {
-    method: 'GET',
+    method: 'POST',
     query,
     headers: { host: 'localhost:3000' },
   } as unknown as NextApiRequest;
@@ -89,6 +91,7 @@ const runRequest = async (query: Record<string, string>) => {
     status,
     send,
     json: vi.fn().mockReturnThis(),
+    setHeader: vi.fn(),
     on: vi.fn(),
   } as unknown as NextApiResponse;
 

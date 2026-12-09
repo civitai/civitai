@@ -2186,6 +2186,14 @@ export interface KeyValue {
   value: JsonValue;
 }
 
+export interface SearchUploadAlert {
+  id: number;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Date;
+}
+
 export interface Feedback {
   id: number;
   area: string;
@@ -2439,6 +2447,7 @@ export interface AppBlockPublishRequest {
   reviewedAt: Date | null;
   rejectionReason: string | null;
   approvalNotes: string | null;
+  agentReviewOverrideReason: string | null;
   forgejoCommitSha: string | null;
   sourceCommit: string | null;
   sourceDirty: boolean | null;
@@ -2626,6 +2635,20 @@ export interface AppListingMetric {
   visitCount: number;
   tippedCount: number;
   tippedAmountCount: number;
+  updatedAt: Date;
+}
+
+export interface AppReleaseNote {
+  publishRequestId: string;
+  requestKind: string;
+  slug: string;
+  submittedByUserId: number | null;
+  developerNotes: string | null;
+  generatedNotes: string | null;
+  generatedAt: Date | null;
+  editedByUserId: number | null;
+  editedAt: Date | null;
+  createdAt: Date;
   updatedAt: Date;
 }
 
@@ -7809,6 +7832,20 @@ export interface CrucibleEntry {
   referenceAttempts: number;
   referenceCheckedAt: Date | null;
   referenceDetail: JsonValue | null;
+}
+
+export interface CrucibleEntryRemoval {
+  id: number;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: boolean;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: number;
+  createdAt: Date;
 }
 
 export interface Prize {

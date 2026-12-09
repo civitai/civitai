@@ -52,6 +52,64 @@ describe('BlockTokenService.sign — JWT round-trip', () => {
     expect(payload.buzzBudget).toBeUndefined();
   });
 
+  // isHubTokenClaims tells a hub bearer from a signed token by the jti prefix alone, so a signed
+  // token must never carry a jti its caller chose.
+  it.each([
+    ['a hub-prefixed jti', 'hub_forged'],
+    ['an arbitrary jti', 'chosen-by-caller'],
+  ])('🔴 ignores %s on the input and signs its own 32-hex jti', async (_l, jti) => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { HUB_TOKEN_JTI_PREFIX } = await import('../block-token-subject');
+    const result = await BlockTokenService.sign({
+      userId: 42,
+      blockId: 'blk_test',
+      appId: 'app_test',
+      appBlockId: 'apb_test',
+      blockInstanceId: 'bki_test',
+      scopes: ['models:read:self'],
+      ctx: {},
+      jti,
+    } as Parameters<typeof BlockTokenService.sign>[0]);
+    const { payload } = await jwtVerify(result.token, publicKey, {
+      issuer: 'civitai',
+      audience: 'civitai-app-block',
+      algorithms: ['RS256'],
+    });
+    expect(payload.jti).toMatch(/^[0-9a-f]{32}$/);
+    expect(payload.jti?.startsWith(HUB_TOKEN_JTI_PREFIX)).toBe(false);
+    expect(result.jti).toBe(payload.jti);
+  });
+
+  // writerOriginOf stamps a domain-less signed token 'com', which holds only while every such
+  // token is held to the SFW ceiling; sign refuses one that is not.
+  it('🔴 refuses a domain-less token above the SFW ceiling; signs one at it', async () => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { allBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
+      '~/shared/constants/browsingLevel.constants'
+    );
+    const input = {
+      userId: 42,
+      blockId: 'blk_test',
+      appId: 'app_test',
+      appBlockId: 'apb_test',
+      blockInstanceId: 'bki_test',
+      scopes: ['models:read:self'],
+      ctx: {},
+    };
+    await expect(
+      BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).rejects.toThrow('A block token with no domain must carry the SFW browsing ceiling');
+    await expect(
+      BlockTokenService.sign({ ...input, maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).rejects.toThrow('A block token with no domain must carry the SFW browsing ceiling');
+    await expect(
+      BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: sfwBrowsingLevelsFlag })
+    ).resolves.toHaveProperty('token');
+    await expect(
+      BlockTokenService.sign({ ...input, domain: 'red', maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).resolves.toHaveProperty('token');
+  });
+
   it('includes buzzBudget only when supplied', async () => {
     const { BlockTokenService } = await import('../block-token.service');
     const withBudget = await BlockTokenService.sign({

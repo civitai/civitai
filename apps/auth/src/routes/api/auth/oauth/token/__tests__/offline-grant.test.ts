@@ -109,6 +109,8 @@ const RUNNER_CLIENT = 'recipe-runner';
 const UNBOUND_CLIENT = 'system-confidential-app';
 const REDIRECT = 'https://app.example/callback';
 const NOW = new Date('2026-11-20T12:00:00.000Z');
+// How the grant stores NOW: UTC wall-clock text for the zone-less column.
+const NOW_STORED = '2026-11-20 12:00:00.000';
 const DAY = 86_400_000;
 const VERIFIER = 'v'.repeat(64);
 const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
@@ -470,7 +472,7 @@ describe('flag on: the offline grant', () => {
     expect(h.tables.OauthConsent[0]).toMatchObject({
       userId: USER,
       clientId: CLIENT,
-      offlineGrantedAt: NOW,
+      offlineGrantedAt: NOW_STORED,
     });
     expect(JSON.parse(String(h.tables.OauthConsent[0].buzzLimit))).toEqual([
       { type: 'sliding', limit: 2000, window: 'day', unit: 7 },
@@ -508,13 +510,13 @@ describe('flag on: the offline grant', () => {
     const earlier = new Date(NOW.getTime() - 3 * DAY);
     consent();
     // The grant's first read sees the old grant; the decline clears it before the upsert runs.
-    let stored: Date | null = null;
+    let stored: Date | string | null = null;
     let reads = 0;
     Object.defineProperty(h.tables.OauthConsent[0], 'offlineGrantedAt', {
       configurable: true,
       enumerable: true,
       get: () => (reads++ === 0 ? earlier : stored),
-      set: (v: Date | null) => (stored = v),
+      set: (v: Date | string | null) => (stored = v),
     });
     await grantOffline({
       userId: USER,
@@ -525,7 +527,7 @@ describe('flag on: the offline grant', () => {
       submitted: null,
       now: NOW,
     });
-    expect(stored).toEqual(NOW);
+    expect(stored).toEqual(NOW_STORED);
   });
 
   it('re-consent keeps a custom (multi-budget) cap when the fields are left blank, and busts nothing', async () => {
@@ -539,7 +541,8 @@ describe('flag on: the offline grant', () => {
     });
     await authorize(params, { offline: 'true', offline_cap_limit: '' });
     expect(h.tables.OauthConsent[0].buzzLimit).toEqual(custom);
-    expect(h.tables.OauthConsent[0].offlineGrantedAt).toEqual(NOW);
+    expect(h.tables.OauthConsent[0].offlineGrantedAt).toEqual(NOW_STORED);
+    expect(h.tables.OauthConsent[0].updatedAt).toEqual(NOW_STORED);
     expect(h.fetches).toEqual([]);
   });
 
@@ -581,7 +584,7 @@ describe('flag on: the offline grant', () => {
 
     await approve('2000', 'week');
     expect(h.tables.OauthConsent[0]).toMatchObject({
-      offlineGrantedAt: NOW,
+      offlineGrantedAt: NOW_STORED,
       offlineBuzzLimit: 2000,
       offlineBuzzPeriod: 'week',
       buzzLimit: live,
@@ -629,7 +632,7 @@ describe('flag on: the offline grant', () => {
     };
     expect((await authorize(params, null)).searchParams.get('code')).toBeTruthy();
     expect(h.tables.OauthConsent).toMatchObject([
-      { userId: USER, clientId: SYSTEM_CLIENT, offlineGrantedAt: NOW },
+      { userId: USER, clientId: SYSTEM_CLIENT, offlineGrantedAt: NOW_STORED },
     ]);
     const firstRow = { ...h.tables.OauthConsent[0] };
 
@@ -674,7 +677,7 @@ describe('App Store connect clients: offline access only with an approved declar
       const res = await exchangeCode(await authorize(authorizeParams(ASK), { offline: 'true' }));
       expect(res.status).toBe(200);
       expect(typeof res.body.refresh_token).toBe('string');
-      expect(h.tables.OauthConsent[0]).toMatchObject({ offlineGrantedAt: NOW });
+      expect(h.tables.OauthConsent[0]).toMatchObject({ offlineGrantedAt: NOW_STORED });
     });
 
     it('🔴 an UNDECLARED listing: even a posted approval grants nothing, and no refresh token is issued', async () => {
@@ -736,7 +739,7 @@ describe('App Store connect clients: offline access only with an approved declar
         listing(status, { ModelsWrite: 'uploads' });
         const res = await exchangeCode(await authorize(authorizeParams(ASK), { offline: 'true' }));
         expect(typeof res.body.refresh_token).toBe('string');
-        expect(h.tables.OauthConsent[0]).toMatchObject({ offlineGrantedAt: NOW });
+        expect(h.tables.OauthConsent[0]).toMatchObject({ offlineGrantedAt: NOW_STORED });
       }
     );
 

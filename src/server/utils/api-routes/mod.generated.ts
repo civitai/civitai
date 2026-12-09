@@ -29,6 +29,7 @@ export const routes: ApiRoutes = {
   'bounty-poi/resolve-appeal': () => import('~/server/api-routes/mod/bounty-poi/resolve-appeal'),
   'bounty-unpaid-award/resolve': () =>
     import('~/server/api-routes/mod/bounty-unpaid-award/resolve'),
+  'cases/case': () => import('~/server/api-routes/mod/cases/case'),
   'clean-up': () => import('~/server/api-routes/mod/clean-up'),
   'collection/set-item-tag': () => import('~/server/api-routes/mod/collection/set-item-tag'),
   'comment/bulk-delete': () => import('~/server/api-routes/mod/comment/bulk-delete'),
@@ -135,7 +136,6 @@ export const routes: ApiRoutes = {
   'remove-images': () => import('~/server/api-routes/mod/remove-images'),
   'remove-placement': () => import('~/server/api-routes/mod/remove-placement'),
   'reprocess-buzz-purchases': () => import('~/server/api-routes/mod/reprocess-buzz-purchases'),
-  'reprocess-order': () => import('~/server/api-routes/mod/reprocess-order'),
   'reprocess-scan': () => import('~/server/api-routes/mod/reprocess-scan'),
   'requeue-training-data-scans': () =>
     import('~/server/api-routes/mod/requeue-training-data-scans'),

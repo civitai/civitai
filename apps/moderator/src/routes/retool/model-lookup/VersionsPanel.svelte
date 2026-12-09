@@ -2,8 +2,9 @@
   import { getModelVersionFlagLabels } from '@civitai/shared';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, modelVersionUrl } from '$lib/entity-url';
-  import { humanizeUnpublishReason } from '$lib/articles';
+  import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
   import TrainingDataSheet from '$lib/components/TrainingDataSheet.svelte';
+  import TrainingCaptionsPanel from '$lib/components/TrainingCaptionsPanel.svelte';
   import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
   import { previewFileControl } from '$lib/model-preview-file';
@@ -54,7 +55,7 @@
     const by = typeof m.unpublishedBy === 'number' ? (actors[m.unpublishedBy] ?? `#${m.unpublishedBy}`) : null;
     return {
       reason:
-        typeof m.unpublishedReason === 'string' ? humanizeUnpublishReason(m.unpublishedReason) : null,
+        typeof m.unpublishedReason === 'string' ? modelUnpublishReasonLabel(m.unpublishedReason) : null,
       at: typeof m.unpublishedAt === 'string' ? m.unpublishedAt : null,
       by,
       message: typeof m.customMessage === 'string' ? m.customMessage : null,
@@ -144,6 +145,10 @@
                 : undefined}
             />
           {/each}
+
+          {#if v.files.some((f) => f.type === 'Training Data')}
+            <TrainingCaptionsPanel versionId={v.id} />
+          {/if}
 
           {#if u}
             <p class="mt-1 text-xs wrap-break-word text-amber-300">

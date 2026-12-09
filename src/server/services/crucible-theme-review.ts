@@ -11,6 +11,14 @@ import {
 } from '~/server/games/daily-challenge/generative-content';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis } from '~/server/redis/client';
+import {
+  handBackUnreviewedFlags,
+  isReviewQueueOn,
+  notifyOwnersOfFlags,
+  setEntryFlag,
+  withoutPromptEcho,
+  type ThemeFlag,
+} from '~/server/services/crucible-check-review';
 import { acceptCrucibleEntry } from '~/server/services/crucible-entry-accepted';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
@@ -39,6 +47,7 @@ export type ThemeReviewEntry = {
   entryId: number;
   crucibleId: number;
   userId: number;
+  ownerId: number;
   crucibleName: string;
   crucibleNsfwLevel: number;
   imageId: number;
@@ -50,7 +59,8 @@ export type ThemeReviewEntry = {
 /** Image entries of the given running crucibles that judges can see now. */
 export const getThemeReviewEntries = (crucibleIds: number[]) =>
   dbRead.$queryRaw<ThemeReviewEntry[]>`
-    SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c.name AS "crucibleName",
+    SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c."userId" AS "ownerId",
+      c.name AS "crucibleName",
       c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username,
       c."startingImageMode"
     FROM "Crucible" c
@@ -84,7 +94,7 @@ export type ThemeAction = 'accepted' | 'reported' | 'removed' | 'retry';
 
 /**
  * shadow accepts whatever the verdict. flag and enforce accept a pass; enforce removes a fail and
- * flag reports and accepts it, so a moderator who keeps it has nothing to undo (a removal revokes).
+ * flag reports (or queues) and accepts it, so whoever keeps it has nothing to undo (a removal revokes).
  * An unscored entry is retried, then reported and accepted, so a model outage never costs an entrant.
  */
 export function themeActions(
@@ -187,30 +197,63 @@ export const crucibleEntryReviewReport = ({
   },
 });
 
+const themeReport = ({
+  imageId,
+  entryId,
+  crucible,
+  verdict,
+  theme,
+  summary,
+}: {
+  imageId: number;
+  entryId: number;
+  crucible: { id: number; name: string };
+  verdict: string;
+  theme: string;
+  summary: string;
+}) =>
+  crucibleEntryReviewReport({
+    imageId,
+    entryId,
+    crucible,
+    heading: `Crucible theme review: ${verdict === 'fail' ? 'off-theme' : 'could not score'}`,
+    context: `, theme "${theme}"`,
+    removeIf: 'it does not belong',
+    detail: `Review: ${summary}`,
+  });
+
 async function apply(
   action: ThemeAction,
   config: CrucibleThemeReview,
   entry: ThemeReviewEntry,
   verdict: ThemeVerdict,
-  summary: string
+  summary: string,
+  /** Set when the crucible's review queue is on; these prompts are scrubbed from the flag's summary. */
+  queue?: { prompts: string[] }
 ) {
   if (action === 'removed') {
     await removeCrucibleEntryForThemeReview({
       entryId: entry.entryId,
       reasonText: OFF_THEME_REASON,
     });
+  } else if (action === 'reported' && queue) {
+    await setEntryFlag(entry.entryId, 'theme', {
+      verdict: verdict.verdict,
+      mode: config.mode,
+      at: new Date().toISOString(),
+      theme: config.theme,
+      score: verdict.theme ?? null,
+      summary: withoutPromptEcho(summary, queue.prompts),
+    });
   } else if (action === 'reported') {
     await createReport(
-      crucibleEntryReviewReport({
+      themeReport({
         imageId: entry.imageId,
         entryId: entry.entryId,
         crucible: { id: entry.crucibleId, name: entry.crucibleName },
-        heading: `Crucible theme review: ${
-          verdict.verdict === 'fail' ? 'off-theme' : 'could not score'
-        }`,
-        context: `, theme "${config.theme}"`,
-        removeIf: 'it does not belong',
-        detail: `Review: ${summary}`,
+        verdict: verdict.verdict,
+        theme: config.theme,
+        summary,
       })
     );
   } else if (action === 'accepted' && entry.startingImageMode !== 'enforce') {
@@ -224,7 +267,10 @@ async function apply(
   }
 }
 
-export type ThemeReviewRunResult = Record<ThemeVerdict['verdict'] | ThemeAction | 'errors', number>;
+export type ThemeReviewRunResult = Record<
+  ThemeVerdict['verdict'] | ThemeAction | 'errors' | 'handedBack',
+  number
+>;
 
 /**
  * Reviews each judgeable entry of the crucibles with a theme review once, and accepts, reports or
@@ -242,7 +288,20 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
     removed: 0,
     retry: 0,
     errors: 0,
+    handedBack: 0,
   };
+  result.handedBack = await handBackUnreviewedFlags<ThemeFlag>('theme', (row, flag) =>
+    createReport(
+      themeReport({
+        imageId: row.imageId,
+        entryId: row.entryId,
+        crucible: { id: row.crucibleId, name: row.crucibleName },
+        verdict: flag.verdict,
+        theme: flag.theme,
+        summary: flag.summary,
+      })
+    )
+  );
   const configs = (await getCrucibleThemeReviews()) ?? [];
   if (!configs.length) return result;
 
@@ -256,6 +315,12 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
       judges.set(key, await getJudgingConfig(config.judgeId, config.reviewPrompt));
     return judges.get(key)!;
   };
+  const queueOn = new Map(
+    await Promise.all(
+      configs.map(async (c) => [c.crucibleId, await isReviewQueueOn(c.crucibleId)] as const)
+    )
+  );
+  const flagged = new Map<number, { ownerId: number }>();
 
   const save = async (entry: ThemeReviewEntry, record: StoredVerdict & Record<string, unknown>) => {
     await sysRedis.hSet(
@@ -313,7 +378,16 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
       const actions = record.actions ?? [];
       for (const action of actions) {
         if (record.applied?.includes(action)) continue;
-        await apply(action, config, entry, record, record.summary ?? '');
+        const toQueue = action === 'reported' && !!queueOn.get(entry.crucibleId);
+        await apply(
+          action,
+          config,
+          entry,
+          record,
+          record.summary ?? '',
+          toQueue ? { prompts: Object.values((await judgeFor(config)).prompts) } : undefined
+        );
+        if (toQueue) flagged.set(entry.crucibleId, { ownerId: entry.ownerId });
         record.applied = [...(record.applied ?? []), action];
         result[action]++;
         await save(entry, record);
@@ -342,5 +416,6 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
     }
   });
   await limitConcurrency(tasks, REVIEW_CONCURRENCY);
+  notifyOwnersOfFlags(flagged);
   return result;
 }

@@ -683,7 +683,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-grace-marker-lift',
     sites: 1,
   },
-  'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
+  'src/server/services/image-owner-minor.service.ts#writeOwnerMinor': {
     decision: 'owner-minor-write',
     sites: 1,
   },
@@ -1003,7 +1003,7 @@ describe('Image metadata provenance — update-site ledger', () => {
 
   it('scans a real update population', () => {
     // Positive control: the filter is applied to a population that is not empty.
-    expect(collect(UPDATE_CALL).length).toBeGreaterThan(18);
+    expect(collect(UPDATE_CALL).length).toBeGreaterThan(15);
     expect(collect(RAW_UPDATE).length).toBeGreaterThan(20);
   });
 

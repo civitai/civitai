@@ -48,6 +48,15 @@ const TOPUP_SETTLE_MS = 5 * 60 * 1000;
 /** The item's `withdrawnRefund` marker: who started the refund, why, and whether payouts reverse. */
 export type TopUpRefundTerms = NonNullable<CosmeticPurchaseMeta['withdrawnRefund']>;
 
+/** A takedown refunds as a rejection does, whatever the terms said: buyer first, payouts reversed. */
+export const asTakedownTerms = <T extends Omit<TopUpRefundTerms, 'trigger' | 'clawback'>>(
+  terms: T
+) => ({
+  ...terms,
+  trigger: 'reject' as const,
+  clawback: true as const,
+});
+
 export type TopUpLeg = {
   /** External id this leg is filed under; seeing it on the ledger means it was paid. */
   id: string;
@@ -226,7 +235,7 @@ const quantityOf = (details: unknown) => {
  * refunded whole because its grant failed is skipped. Quantities are looked up only for the charges
  * the uses reach, so an older charge that predates recording its quantity does not stop the refund.
  */
-async function readTopUpCharges(
+export async function readTopUpCharges(
   buyerId: number,
   cosmeticId: number,
   unspent: number
@@ -311,8 +320,9 @@ export type TopUpOutcome = {
 };
 export type TopUpFailure = { userId: number; error: string; refunded?: number };
 
-async function stillSold(cosmeticId: number) {
-  // primary: decides whether to freeze holdings; a listing restored inside the replica lag must count.
+export async function topUpsStillSold(cosmeticId: number) {
+  // primary: decides the freeze scope (orphans only while still sold); a listing restored inside the
+  // replica lag must count.
   const listing = await dbWrite.cosmeticShopItem.findFirst({
     where: stickerListingWhere(cosmeticId),
     select: { id: true },
@@ -320,15 +330,96 @@ async function stillSold(cosmeticId: number) {
   return !!listing;
 }
 
+/** Who a freeze reaches; absent, every buyer's top-up holding of the sticker. */
+export type TopUpFreezeScope = {
+  userIds?: number[];
+  /** Only holdings whose owner holds the sticker by no other route: a top-up with nothing to top up. */
+  orphansOnly?: boolean;
+  /** With `orphansOnly`: claim keys about to be revoked, which do not count as another route. */
+  revoking?: string[];
+};
+
 /**
- * Freezes the top-up holdings of a withdrawn sticker under `freezeWith`, then settles every holding
- * a run for this item froze, now or earlier. The caller holds the item's refund lock.
+ * Stamps top-up holdings with `terms` and takes their uses away, before any money moves. The
+ * creator's own holding is never a sale. A holding already stamped keeps the terms it has.
+ */
+export async function freezeStickerTopUps({
+  shopItemId,
+  cosmeticId,
+  creatorId,
+  terms,
+  scope,
+}: {
+  shopItemId: number;
+  cosmeticId: number;
+  creatorId: number | null;
+  terms: TopUpRefundTerms;
+  scope?: TopUpFreezeScope;
+}) {
+  if (scope?.userIds && !scope.userIds.length) return 0;
+  const { trigger, clawback, userId, at } = terms;
+  const stamp = JSON.stringify({ trigger, clawback, userId, at, shopItemId });
+  return dbWrite.$executeRaw`
+    UPDATE "UserCosmetic" uc
+    SET data = jsonb_set(
+          CASE WHEN jsonb_typeof(uc.data) = 'object' THEN uc.data ELSE '{}'::jsonb END,
+          '{topUpRefund}',
+          ${stamp}::jsonb || jsonb_build_object('unspent', coalesce(uc."remaining", 0))
+        ),
+        "remaining" = 0
+    WHERE uc."cosmeticId" = ${cosmeticId}
+      AND uc."claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND uc."userId" IS DISTINCT FROM ${creatorId}
+      AND NOT coalesce(uc.data ? 'topUpRefund', false)
+      ${scope?.userIds ? Prisma.sql`AND uc."userId" = ANY(${scope.userIds})` : Prisma.empty}
+      ${scope?.orphansOnly ? Prisma.sql`AND ${orphanTopUpSql(scope.revoking)}` : Prisma.empty}
+  `;
+}
+
+/** The refund plan for a buyer's unspent uses, from their charges on the ledger. Reads only. */
+export async function planHoldingRefund(
+  userId: number,
+  cosmeticId: number,
+  unspent: number,
+  clawback: boolean
+) {
+  const read = await readTopUpCharges(userId, cosmeticId, unspent);
+  return 'error' in read
+    ? read
+    : planTopUpRefund({ buyerId: userId, unspent, charges: read.charges, clawback });
+}
+
+/**
+ * True for a top-up holding `uc` whose holder has the sticker by no other route (ignoring
+ * `revoking`, holdings about to go). The freeze and the withdrawn-refund sweep must agree on it.
+ */
+export const orphanTopUpSql = (revoking?: string[]) => Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "UserCosmetic" o
+  WHERE o."userId" = uc."userId"
+    AND o."cosmeticId" = uc."cosmeticId"
+    AND o."claimKey" <> ${TOPUP_CLAIM_KEY_SQL}
+    ${
+      revoking?.length
+        ? // One array parameter: a pack's purchases can outnumber the bind-parameter limit.
+          Prisma.sql`AND o."claimKey" <> ALL(${revoking}::text[])`
+        : Prisma.empty
+    }
+)`;
+
+/**
+ * Freezes top-up holdings under `freezeWith` (every buyer's, or `freezeScope`'s), then settles every
+ * holding stamped for this item, now or earlier (with `takenDown`, every stamped holding of the
+ * sticker). Callers normally hold the item's refund lock; a takedown that could not get it runs
+ * without. Whether the sticker is still sold is the caller's call.
  */
 export async function settleStickerTopUps({
   shopItemId,
   cosmeticId,
   creatorId,
   freezeWith,
+  freezeScope,
+  settleUserIds,
+  takenDown = false,
   description,
 }: {
   shopItemId: number;
@@ -336,40 +427,67 @@ export async function settleStickerTopUps({
   creatorId: number | null;
   /** The terms new holdings are frozen on; absent when the item owes no new refunds. */
   freezeWith?: TopUpRefundTerms;
+  freezeScope?: TopUpFreezeScope;
+  /** Settles only these buyers' holdings. */
+  settleUserIds?: number[];
+  /**
+   * The sticker is taken down: every stamped holding of it is settled, whichever item stamped it,
+   * and one not yet planned is planned as a takedown refunds a purchase, buyer first and payouts
+   * reversed. A plan already stamped stands.
+   */
+  takenDown?: boolean;
   description: string;
 }) {
-  if (freezeWith && !(await stillSold(cosmeticId))) {
-    const { trigger, clawback, userId, at } = freezeWith;
-    const stamp = JSON.stringify({ trigger, clawback, userId, at, shopItemId });
-    await dbWrite.$executeRaw`
-      UPDATE "UserCosmetic"
-      SET data = jsonb_set(
-            CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END,
-            '{topUpRefund}',
-            ${stamp}::jsonb || jsonb_build_object('unspent', coalesce("remaining", 0))
-          ),
-          "remaining" = 0
-      WHERE "cosmeticId" = ${cosmeticId}
-        AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
-        AND "userId" IS DISTINCT FROM ${creatorId}
-        AND NOT coalesce(data ? 'topUpRefund', false)
-    `;
-  }
+  if (freezeWith)
+    await freezeStickerTopUps({
+      shopItemId,
+      cosmeticId,
+      creatorId,
+      terms: freezeWith,
+      scope: freezeScope,
+    });
+  if (settleUserIds && !settleUserIds.length) return { settled: [], failures: [] };
 
-  // primary: holdings this run froze a moment ago, read under the item's refund lock.
+  // primary: a holding frozen a moment ago must be visible.
   const owed = await dbWrite.$queryRaw<{ userId: number; stamp: TopUpStamp }[]>`
     SELECT "userId", data->'topUpRefund' AS stamp
     FROM "UserCosmetic"
     WHERE "cosmeticId" = ${cosmeticId}
       AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
-      AND data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}
+      AND ${
+        takenDown
+          ? Prisma.sql`coalesce(data ? 'topUpRefund', false)`
+          : Prisma.sql`data->'topUpRefund'->>'shopItemId' = ${String(shopItemId)}`
+      }
+      ${settleUserIds ? Prisma.sql`AND "userId" = ANY(${settleUserIds})` : Prisma.empty}
     ORDER BY "userId"
   `;
 
   const settled: TopUpOutcome[] = [];
   const failures: TopUpFailure[] = [];
-  for (const { userId, stamp } of owed) {
+  for (const { userId, stamp: stamped } of owed) {
+    // A plan's legs are fixed when stamped; a takedown still settles it buyer first.
+    const stamp: TopUpStamp = !takenDown
+      ? stamped
+      : stamped.plan
+      ? { ...stamped, trigger: 'reject' }
+      : asTakedownTerms(stamped);
     try {
+      // Stored, so a later settle by the stamping listing (not itself taken down) also runs buyer
+      // first and never gives uses back after a refund leg has landed.
+      if (stamp.trigger !== stamped.trigger || stamp.clawback !== stamped.clawback)
+        await dbWrite.$executeRaw`
+          UPDATE "UserCosmetic"
+          SET data = jsonb_set(
+                data,
+                '{topUpRefund}',
+                data->'topUpRefund' || jsonb_build_object('trigger', ${stamp.trigger}::text, 'clawback', ${stamp.clawback}::boolean)
+              )
+          WHERE "userId" = ${userId}
+            AND "cosmeticId" = ${cosmeticId}
+            AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+            AND coalesce(data ? 'topUpRefund', false)
+        `;
       const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
       if ('error' in outcome) failures.push({ userId, ...outcome });
       else settled.push(outcome);
@@ -378,6 +496,24 @@ export async function settleStickerTopUps({
     }
   }
   return { settled, failures };
+}
+
+/**
+ * Gives back the uses of a holding frozen with no plan stamped yet. No leg is sent before its plan is
+ * stored, so such a holding has moved no money.
+ */
+export async function restoreUnplannedTopUp(userId: number, cosmeticId: number) {
+  await dbWrite.$executeRaw`
+    UPDATE "UserCosmetic"
+    SET "remaining" = coalesce("remaining", 0)
+          + coalesce((data->'topUpRefund'->>'unspent')::int, 0),
+        data = data - 'topUpRefund'
+    WHERE "userId" = ${userId}
+      AND "cosmeticId" = ${cosmeticId}
+      AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND coalesce(data ? 'topUpRefund', false)
+      AND NOT coalesce(data->'topUpRefund' ? 'plan', false)
+  `;
 }
 
 async function unfreeze(userId: number, cosmeticId: number, unspent: number) {
@@ -408,16 +544,7 @@ async function settleHolding({
       plan: { uses: 0, refund: 0, legs: [] },
     };
     if (stamp.unspent > 0) {
-      const read = await readTopUpCharges(userId, cosmeticId, stamp.unspent);
-      planned =
-        'error' in read
-          ? read
-          : planTopUpRefund({
-              buyerId: userId,
-              unspent: stamp.unspent,
-              charges: read.charges,
-              clawback: stamp.clawback,
-            });
+      planned = await planHoldingRefund(userId, cosmeticId, stamp.unspent, stamp.clawback);
     }
     // Still frozen and unpaid: the caller reports it as a failed refund, every run, until a person
     // settles it.

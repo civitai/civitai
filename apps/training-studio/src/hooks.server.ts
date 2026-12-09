@@ -1,5 +1,5 @@
-import type { Handle } from '@sveltejs/kit';
-import { dev } from '$app/environment';
+import type { Handle, ServerInit } from '@sveltejs/kit';
+import { building, dev } from '$app/environment';
 import {
   isNavigationRequest,
   spokeReauthResponse,
@@ -7,7 +7,7 @@ import {
   withSetCookies,
   type SessionUser,
 } from '@civitai/auth';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { isTrainingStudioAllowed } from '$lib/server/flipt';
 import { EMBED_FORWARDED_PATHS, mainAppAllowsEmbed } from '$lib/server/main-app-access';
 
@@ -16,6 +16,12 @@ import { EMBED_FORWARDED_PATHS, mainAppAllowsEmbed } from '$lib/server/main-app-
 // is false in the built server, so this is dead code in prod regardless.
 const DEV_LOGIN = dev && process.env.TRAINING_STUDIO_DEV_LOGIN !== '0';
 const DEV_USER = { id: 0, username: 'dev-preview' } as unknown as SessionUser;
+
+// The server listens only after init settles, so the first signed-in request finds the session store
+// already connected. Capped; skipped at build and under the dev login, which never reads the store.
+export const init: ServerInit = async () => {
+  if (!building && !DEV_LOGIN) await isRevoked.warm();
+};
 
 // AUTH ADAPTER — read the Cookie header → ask the shared spoke guard → act. The guard's decision logic is
 // framework-agnostic (@civitai/auth `createSpokeGuard`); only this hook is SvelteKit-specific.

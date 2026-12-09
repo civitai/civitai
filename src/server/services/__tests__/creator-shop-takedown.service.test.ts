@@ -101,10 +101,17 @@ vi.mock('~/server/utils/errorHandling', async (importOriginal) => {
 });
 
 import { takedownCosmeticShopItem, unarchiveCreatorShopItem } from '../creator-shop.service';
-import { refundShopPurchases } from '../creator-shop-withdrawn-refund.service';
+import {
+  refundShopPurchases,
+  refundWithdrawnShopItem,
+} from '../creator-shop-withdrawn-refund.service';
+import { freezeStickerTopUps, settleStickerTopUps } from '../sticker-topup-refund.service';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 dbMock.dbRead.cosmeticShopItem.findUnique.mockImplementation((...args: unknown[]) =>
   (mocks.shopItemFindUnique as (...a: unknown[]) => unknown)(...args)
 );
@@ -112,6 +119,9 @@ dbMock.dbRead.cosmeticShopItem.findFirst.mockImplementation((...args: unknown[])
   (mocks.shopItemFindFirst as (...a: unknown[]) => unknown)(...args)
 );
 dbMock.dbRead.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
+  (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
+);
+dbMock.dbWrite.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
 );
 dbMock.dbRead.userCosmeticShopPurchases.findMany.mockImplementation((...args: unknown[]) =>
@@ -228,9 +238,9 @@ describe('takedownCosmeticShopItem', () => {
     }));
     mocks.purchaseFindMany.mockResolvedValue(purchases);
     mocks.userCosmeticFindMany.mockResolvedValue([
-      { userId: 101 },
-      { userId: 102 },
-      { userId: 11 }, // the creator's own grant
+      { userId: 101, claimKey: 'claimed' },
+      { userId: 102, claimKey: 'claimed' },
+      { userId: 11, claimKey: 'approved' }, // the creator's own grant
     ]);
     mocks.userFindUnique.mockResolvedValue({ settings: {} });
     mocks.resaleFindMany.mockResolvedValue([]);
@@ -380,6 +390,7 @@ describe('takedownCosmeticShopItem', () => {
     expect(mocks.revokeCosmeticsFromUsers).toHaveBeenCalledWith({
       userIds: [101, 102, 11],
       cosmeticIds: [7],
+      claimKeys: ['claimed', 'claimed', 'approved'],
     });
 
     expect(result).toMatchObject({
@@ -1402,5 +1413,608 @@ describe('takedownCosmeticShopItem against a moderator refund of the same item',
     expect(mocks.logToAxiom.mock.calls.map(([entry]) => entry.message)).toContain(
       'Takedown ran without the refund lock'
     );
+  });
+});
+
+// Pins the top-up takedown policy in docs/features/creator-shop.md (Takedown, step 4).
+describe('takedownCosmeticShopItem and sticker top-ups', () => {
+  const TOPUP = 'sticker-topup';
+  const COSMETIC = 7;
+  const CREATOR = 11;
+  const MOD = 999;
+  let db: PGlite;
+  let rows: Map<string, (LedgerRow & { accountType?: string })[]>;
+  let byExternalId: Map<string, { date?: string; amount: number; details?: unknown }>;
+  let refunded: Set<string>;
+
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const sent = () =>
+    mocks.createBuzzTransaction.mock.calls.map(([t]) => ({
+      from: t.fromAccountId,
+      to: t.toAccountId,
+      amount: t.amount,
+    }));
+  const holding = async (userId: number) =>
+    (
+      await db.query<{ remaining: number; data: Record<string, unknown> | null }>(
+        `SELECT remaining, data FROM "UserCosmetic" WHERE "userId" = $1 AND "claimKey" = '${TOPUP}'`,
+        [userId]
+      )
+    ).rows[0];
+  const hold = (userId: number, claimKey: string, remaining: number, data: unknown = null) =>
+    db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2, $3, $4, $5)`, [
+      userId,
+      COSMETIC,
+      claimKey,
+      remaining,
+      data === null ? null : JSON.stringify(data),
+    ]);
+  /** One top-up charge: the buyer's yellow debit and the creator's payout, 5 uses for 100. */
+  const topUp = (buyer: number, n: number, { quantityRecorded = true } = {}) => {
+    const P = `${TOPUP}-${buyer}-${COSMETIC}-${uuid(n)}`;
+    rows.set(P, [
+      {
+        transactionId: `${P}-tx`,
+        externalTransactionId: `${P}-yellow`,
+        accountType: 'yellow',
+        accountId: buyer,
+        amount: 100,
+      },
+      {
+        transactionId: `${P}-payout`,
+        externalTransactionId: `${P}:sell:${CREATOR}:yellow`,
+        accountType: 'yellow',
+        accountId: 0,
+        amount: 70,
+      },
+    ]);
+    const date = '2026-10-05T00:00:00.000Z';
+    byExternalId.set(`${P}-yellow`, {
+      date,
+      amount: 100,
+      details: quantityRecorded ? { quantity: 5 } : {},
+    });
+    byExternalId.set(`${P}:sell:${CREATOR}:yellow`, { date, amount: 70, details: {} });
+    return P;
+  };
+  // 3 of 5 uses unspent: 60 back to the buyer, 42 of the 70 payout back from the creator.
+  const refundOf = (buyer: number) => [
+    { from: 0, to: buyer, amount: 60 },
+    { from: CREATOR, to: 0, amount: 42 },
+  ];
+  const takenDownItem = () => ({
+    ...shopItemRow,
+    meta: mocks.shopItemUpdate.mock.calls[0][0].data.meta,
+  });
+
+  beforeEach(async () => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    // The describe above leaves the refund lock held and exhausted.
+    lockState.held.clear();
+    lockState.onWait = undefined;
+    lockState.exhausted = false;
+    lockState.calls = [];
+    db = new PGlite();
+    await db.exec(`CREATE TABLE "UserCosmetic" (
+      "userId" int, "cosmeticId" int, "claimKey" text, remaining int, data jsonb,
+      PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    )`);
+    const raw = pgliteRaw(db);
+    // Top-up SQL names its claim key; box SQL also names "UserCosmetic", so the table does not route.
+    const isTopUpSql = (strings: unknown, values: unknown[]) =>
+      (Array.isArray(strings)
+        ? Prisma.sql(strings as unknown as TemplateStringsArray, ...values)
+        : (strings as Prisma.Sql)
+      ).text.includes(`'${TOPUP}'`);
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: unknown, ...values: unknown[]) =>
+      isTopUpSql(strings, values) ? raw.queryRaw(strings as never, ...values) : []) as never);
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (strings: unknown, ...values: unknown[]) =>
+      isTopUpSql(strings, values) ? raw.executeRaw(strings as never, ...values) : 1) as never);
+    dbMock.dbWrite.cosmeticShopItem.findFirst.mockImplementation((...args: unknown[]) =>
+      (mocks.shopItemFindFirst as (...a: unknown[]) => unknown)(...args)
+    );
+    dbMock.dbWrite.cosmeticShopItemCosmetic.findMany.mockImplementation((...args: unknown[]) =>
+      (mocks.packMemberFindMany as (...a: unknown[]) => unknown)(...args)
+    );
+
+    mocks.shopItemFindUnique.mockResolvedValue(shopItemRow);
+    mocks.shopItemUpdate.mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
+      id: 42,
+      ...data,
+    }));
+    mocks.purchaseFindMany.mockResolvedValue([]);
+    mocks.userFindUnique.mockResolvedValue({ settings: {} });
+    mocks.resaleFindMany.mockResolvedValue([]);
+    mocks.shopItemFindFirst.mockResolvedValue(null);
+    mocks.packMemberFindMany.mockResolvedValue([]);
+    mocks.shopItemUpdateMany.mockResolvedValue({ count: 0 });
+    mocks.logToAxiom.mockResolvedValue(undefined);
+    mocks.createNotification.mockResolvedValue(undefined);
+    mocks.removePlacementsByCosmetic.mockResolvedValue({
+      considered: 0,
+      settled: 0,
+      failed: [],
+      takenDown: 0,
+      hasMore: false,
+    });
+
+    rows = new Map();
+    byExternalId = new Map();
+    refunded = new Set();
+    mocks.getMultiAccountTransactionsByPrefix.mockImplementation(
+      async (prefix: string) =>
+        rows.get(prefix) ??
+        [...rows.entries()].flatMap(([key, r]) => (key.startsWith(prefix) ? r : []))
+    );
+    mocks.getTransactionByExternalId.mockImplementation(
+      async (externalId: string) =>
+        byExternalId.get(externalId) ??
+        (refunded.has(externalId.replace(/^refund-/, '')) ? { amount: 1 } : null)
+    );
+    mocks.refundTransaction.mockImplementation(async (transactionId: string) => {
+      if (refunded.has(transactionId)) throw new Error('duplicate refund');
+      refunded.add(transactionId);
+      return { transactionId: `refund-${transactionId}` };
+    });
+    // A leg is filed under its external id, and the Buzz service refuses a second one.
+    mocks.createBuzzTransaction.mockImplementation(
+      async (t: { externalTransactionId: string; amount: number }) => {
+        if (byExternalId.has(t.externalTransactionId)) throw new Error('duplicate');
+        byExternalId.set(t.externalTransactionId, { amount: t.amount });
+        return { transactionId: t.externalTransactionId };
+      }
+    );
+
+    mocks.userCosmeticFindMany.mockImplementation(
+      async ({ where }: { where: { cosmeticId: { in: number[] }; claimKey?: { in: string[] } } }) =>
+        (
+          await db.query<{ userId: number; claimKey: string }>(
+            `SELECT "userId", "claimKey" FROM "UserCosmetic"
+             WHERE "cosmeticId" = ANY($1) AND ($2::text[] IS NULL OR "claimKey" = ANY($2))
+             ORDER BY "userId", "claimKey"`,
+            [where.cosmeticId.in, where.claimKey?.in ?? null]
+          )
+        ).rows
+    );
+    mocks.revokeCosmeticsFromUsers.mockImplementation(
+      async ({
+        userIds,
+        cosmeticIds,
+        claimKeys,
+      }: {
+        userIds: number[];
+        cosmeticIds: number[];
+        claimKeys?: string[];
+      }) => {
+        const { affectedRows } = await db.query(
+          `DELETE FROM "UserCosmetic"
+           WHERE "userId" = ANY($1) AND "cosmeticId" = ANY($2)
+             AND ($3::text[] IS NULL OR "claimKey" = ANY($3))`,
+          [userIds, cosmeticIds, claimKeys ?? null]
+        );
+        return { revoked: affectedRows ?? 0 };
+      }
+    );
+  });
+
+  it('leaves a stamped top-up it cannot price frozen and owed, and the refund job pays it once', async () => {
+    // A rejection froze 3 unspent uses under this item; its plan failed and was never written.
+    const P = topUp(101, 1, { quantityRecorded: false });
+    await hold(101, TOPUP, 0, {
+      topUpRefund: {
+        trigger: 'reject',
+        clawback: true,
+        userId: MOD,
+        at: '2026-11-01T00:00:00.000Z',
+        shopItemId: 42,
+        unspent: 3,
+      },
+    });
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
+    expect(result.failures).toEqual([
+      expect.objectContaining({
+        stage: 'refund',
+        userId: 101,
+        error: expect.stringContaining('quantity not recorded'),
+      }),
+    ]);
+
+    // Found on the payout after all: the job, on the taken-down item, refunds it.
+    byExternalId.set(`${P}:sell:${CREATOR}:yellow`, {
+      date: '2026-10-05T00:00:00.000Z',
+      amount: 70,
+      details: { quantity: 5 },
+    });
+    mocks.shopItemFindUnique.mockResolvedValue(takenDownItem());
+    await refundWithdrawnShopItem(42);
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it("refunds a buyer's top-up a pack still sells, and revokes only the creator's own", async () => {
+    mocks.shopItemFindFirst.mockResolvedValue({ id: 77 });
+    topUp(101, 1);
+    await hold(101, TOPUP, 3);
+    await hold(CREATOR, TOPUP, 4);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+    expect(await holding(CREATOR)).toBeUndefined();
+    expect(result).toMatchObject({
+      topUpRefundedValue: 60,
+      refunded: 0,
+      owedBack: 42,
+      clawedBackPct: 70,
+      failures: [],
+    });
+  });
+
+  it('freezes the top-ups again when settling them throws, so none stays placeable', async () => {
+    topUp(101, 1);
+    await hold(101, TOPUP, 3);
+    let failures = 1;
+    const execute = dbMock.dbWrite.$executeRaw.getMockImplementation()!;
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: unknown,
+      ...values: unknown[]
+    ) => {
+      if (failures && Array.isArray(strings) && strings.join('').includes('{topUpRefund}')) {
+        failures--;
+        throw new Error('db blip');
+      }
+      return execute(strings as never, ...values);
+    }) as never);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: expect.objectContaining({ shopItemId: 42, unspent: 3 }) },
+    });
+    expect(result.failures).toEqual([
+      expect.objectContaining({
+        error: expect.stringContaining('frozen for the withdrawn-refund job'),
+      }),
+    ]);
+  });
+
+  it('never revokes a top-up bought while the takedown ran, and the refund job pays it', async () => {
+    const P = topUp(103, 1);
+    // Bought after the top-ups were settled, before the holdings are revoked.
+    mocks.userCosmeticFindMany.mockImplementationOnce(async (args: unknown) => {
+      await hold(103, TOPUP, 3);
+      return mocks.userCosmeticFindMany.getMockImplementation()!(args);
+    });
+
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(sent()).toEqual([]);
+    expect(await holding(103)).toMatchObject({ remaining: 3 });
+
+    mocks.shopItemFindUnique.mockResolvedValue(takenDownItem());
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(103));
+    expect(mocks.createBuzzTransaction.mock.calls[0][0].externalTransactionId).toBe(
+      `sticker-topup-refund:${P}-yellow`
+    );
+    expect(await holding(103)).toBeUndefined();
+  });
+
+  it('revokes only the keys it read, so a top-up granted after the read survives for the job', async () => {
+    topUp(103, 1);
+    await hold(103, 'sticker-1', 0);
+    mocks.userCosmeticFindMany.mockImplementationOnce(async (args: unknown) => {
+      const owners = await mocks.userCosmeticFindMany.getMockImplementation()!(args);
+      await hold(103, TOPUP, 3);
+      return owners;
+    });
+
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(await holding(103)).toMatchObject({ remaining: 3 });
+
+    mocks.shopItemFindUnique.mockResolvedValue(takenDownItem());
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(103));
+    expect(await holding(103)).toBeUndefined();
+  });
+
+  it('settles a top-up another listing froze on archive terms, buyer first and the payout reversed', async () => {
+    // Frozen when listing 43 of the same sticker was archived: no clawback, no plan yet.
+    topUp(101, 1);
+    await hold(101, TOPUP, 0, {
+      topUpRefund: {
+        trigger: 'archive',
+        clawback: false,
+        userId: CREATOR,
+        at: '2026-11-01T00:00:00.000Z',
+        shopItemId: 43,
+        unspent: 3,
+      },
+    });
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+    expect(result).toMatchObject({ topUpRefundedValue: 60, failures: [] });
+  });
+
+  it('keeps a top-up the takedown partly refunded buyer first when the stamping listing settles it', async () => {
+    // Frozen when listing 43 was archived: 8 unspent uses over two charges, so two refund legs.
+    topUp(101, 1);
+    topUp(101, 2);
+    await hold(101, TOPUP, 0, {
+      topUpRefund: {
+        trigger: 'archive',
+        clawback: false,
+        userId: CREATOR,
+        at: '2026-11-01T00:00:00.000Z',
+        shopItemId: 43,
+        unspent: 8,
+      },
+    });
+    const send = mocks.createBuzzTransaction.getMockImplementation()!;
+    const landed: string[] = [];
+    type Leg = { toAccountId: number; fromAccountId: number; externalTransactionId: string };
+    const landing = async (t: Leg) => {
+      const r = await send(t as never);
+      if (t.toAccountId === 101) landed.push(t.externalTransactionId);
+      return r;
+    };
+    // The takedown's second refund leg keeps failing after the first has landed.
+    mocks.createBuzzTransaction.mockImplementation(async (t: Leg) => {
+      if (t.toAccountId === 101 && landed.length && !landed.includes(t.externalTransactionId))
+        throw new Error('buzz down');
+      return landing(t);
+    });
+
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+    expect(landed).toHaveLength(1);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
+
+    // Listing 43's own run: the creator's clawback fails. Archive terms would give the uses back.
+    mocks.createBuzzTransaction.mockImplementation(async (t: Leg) => {
+      if (t.fromAccountId === CREATOR) throw new Error('creator broke');
+      return landing(t);
+    });
+    await settleStickerTopUps({
+      shopItemId: 43,
+      cosmeticId: COSMETIC,
+      creatorId: CREATOR,
+      description: 'withdrawn',
+    });
+
+    expect(await holding(101)).toBeUndefined();
+    expect(landed).toHaveLength(2);
+  });
+
+  it("freezes orphan top-ups for a pack with more purchases than Postgres's bind-parameter limit", async () => {
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    const revoking = Array.from({ length: 70_000 }, (_, i) => `pack-${i + 1}`);
+
+    const frozen = await freezeStickerTopUps({
+      shopItemId: 42,
+      cosmeticId: COSMETIC,
+      creatorId: CREATOR,
+      terms: { trigger: 'reject', clawback: true, userId: MOD, at: '2026-11-01T00:00:00.000Z' },
+      scope: { orphansOnly: true, revoking },
+    });
+
+    expect(frozen).toBe(1);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
+  });
+
+  it('leaves a pack top-up it could not settle to the refund job, which pays it once', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [
+      sale('pack-1', 101)[0],
+      {
+        transactionId: 'pack-1-payout',
+        externalTransactionId: `pack-1:sell:${CREATOR}:yellow:${COSMETIC}`,
+        accountId: 0,
+        amount: 700,
+      },
+    ]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    const P = topUp(101, 1, { quantityRecorded: false });
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(sent()).toEqual([]);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
+    expect(result.failures).toEqual([expect.objectContaining({ stage: 'refund', userId: 101 })]);
+
+    byExternalId.set(`${P}:sell:${CREATOR}:yellow`, {
+      date: '2026-10-05T00:00:00.000Z',
+      amount: 70,
+      details: { quantity: 5 },
+    });
+    await refundWithdrawnShopItem(42);
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('freezes a pack buyer top-up before the revoke, so a takedown that dies there leaves it to the job', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [
+      sale('pack-1', 101)[0],
+      {
+        transactionId: 'pack-1-payout',
+        externalTransactionId: `pack-1:sell:${CREATOR}:yellow:${COSMETIC}`,
+        accountId: 0,
+        amount: 700,
+      },
+    ]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1);
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    mocks.revokeCosmeticsFromUsers.mockRejectedValueOnce(new Error('process died'));
+
+    await expect(
+      takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD })
+    ).rejects.toThrow('process died');
+    expect(await holding(101)).toMatchObject({
+      remaining: 0,
+      data: { topUpRefund: expect.objectContaining({ shopItemId: 42, unspent: 3 }) },
+    });
+
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...takenDownItem(),
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.createNotification.mockClear();
+    await refundWithdrawnShopItem(42);
+
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+    // Settled by the job, not the takedown: the buyer is still told.
+    expect(mocks.createNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'cosmetic-shop-item-refunded', userId: 101 })
+    );
+  });
+
+  it('stops a pack takedown whose top-up freeze fails before refunding anyone, so a retry finishes it', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [sale('pack-1', 101)[0]]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1);
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    let down = true;
+    const execute = dbMock.dbWrite.$executeRaw.getMockImplementation()!;
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (
+      strings: unknown,
+      ...values: unknown[]
+    ) => {
+      if (down && Array.isArray(strings) && strings.join('').includes('{topUpRefund}'))
+        throw new Error('db down');
+      return execute(strings as never, ...values);
+    }) as never);
+
+    await expect(
+      takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD })
+    ).rejects.toThrow('db down');
+    expect(mocks.purchaseUpdate).not.toHaveBeenCalled();
+    expect(mocks.revokeCosmeticsFromUsers).not.toHaveBeenCalled();
+    expect(await holding(101)).toMatchObject({ remaining: 3, data: null });
+
+    down = false;
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...takenDownItem(),
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(mocks.purchaseUpdate).toHaveBeenCalled();
+    expect(mocks.revokeCosmeticsFromUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ userIds: [101], claimKeys: ['pack-1'] })
+    );
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+  });
+
+  it('refunds the top-up of a pack buyer left without the sticker, and keeps one still topping up', async () => {
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: CREATOR } }]
+          : []
+    );
+    const packSale = (P: string, buyer: number): LedgerRow[] => [
+      sale(P, buyer)[0],
+      {
+        transactionId: `${P}-payout`,
+        externalTransactionId: `${P}:sell:${CREATOR}:yellow:${COSMETIC}`,
+        accountId: 0,
+        amount: 700,
+      },
+    ];
+    rows.set('pack-1', packSale('pack-1', 101));
+    rows.set('pack-2', packSale('pack-2', 102));
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+      { userId: 102, buzzTransactionId: 'pack-2', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1);
+    topUp(102, 2);
+    // 101 holds the sticker only through the pack; 102 also bought it on its own.
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+    await hold(102, 'pack-2', 0);
+    await hold(102, 'sticker-1', 0);
+    await hold(102, TOPUP, 2);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    expect(refundedIds()).toEqual([
+      'pack-1-debit',
+      'pack-1-payout',
+      'pack-2-debit',
+      'pack-2-payout',
+    ]);
+    expect(sent()).toEqual(refundOf(101));
+    expect(await holding(101)).toBeUndefined();
+    expect(await holding(102)).toMatchObject({ remaining: 2, data: null });
+    expect(result).toMatchObject({ topUpRefundedValue: 60, failures: [] });
   });
 });

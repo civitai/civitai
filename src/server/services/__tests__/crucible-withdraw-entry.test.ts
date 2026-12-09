@@ -38,9 +38,14 @@ const withdraw = (userId = ENTRANT) => withdrawCrucibleEntry({ entryId: 5, userI
 
 const findEntry = dbMock.dbWrite.crucibleEntry.findUnique;
 // Its own client, so a statement that should run inside the transaction can't pass outside it.
-const tx = { $queryRaw: vi.fn(), crucibleEntry: { updateMany: vi.fn() } };
+const tx = { $queryRaw: vi.fn(), $executeRaw: vi.fn() };
 const lockCrucible = tx.$queryRaw;
-const updateEntries = tx.crucibleEntry.updateMany;
+const updateEntries = tx.$executeRaw;
+
+const detachSql = () => {
+  const [strings, ...values] = updateEntries.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+  return { sql: strings.join('?').replace(/\s+/g, ' ').trim(), values };
+};
 
 const lockSql = () => {
   const [strings] = lockCrucible.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
@@ -54,7 +59,7 @@ beforeEach(() => {
     fn(tx)
   );
   lockCrucible.mockResolvedValue([{ id: 7 }]);
-  updateEntries.mockResolvedValue({ count: 1 });
+  updateEntries.mockResolvedValue(1);
   afterPostsPublish.mockResolvedValue(undefined);
   afterPostsUnpublish.mockResolvedValue(undefined);
   dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 300, userId: ENTRANT }]);
@@ -84,9 +89,9 @@ describe('withdrawCrucibleEntry', () => {
     expect(lockSql()).toBe(
       'SELECT id FROM "Crucible" WHERE id = ? AND status = ?::"CrucibleStatus" AND ("endAt" IS NULL OR "endAt" > statement_timestamp()) FOR UPDATE'
     );
-    expect(updateEntries).toHaveBeenCalledWith({
-      where: { id: 5, userId: ENTRANT, imageId: { not: null } },
-      data: { imageId: null },
+    expect(detachSql()).toEqual({
+      sql: `UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = ? AND "userId" = ? AND "imageId" IS NOT NULL AND "referenceDetail" -> 'flag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing' AND "referenceDetail" -> 'themeFlag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'`,
+      values: [5, ENTRANT],
     });
     expect(lockCrucible.mock.invocationCallOrder[0]).toBeLessThan(
       updateEntries.mock.invocationCallOrder[0]
@@ -135,7 +140,7 @@ describe('withdrawCrucibleEntry', () => {
   });
 
   it('reports not found when a concurrent withdraw got there first', async () => {
-    updateEntries.mockResolvedValue({ count: 0 });
+    updateEntries.mockResolvedValue(0);
 
     await expect(withdraw()).rejects.toThrow('Entry not found');
     expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();

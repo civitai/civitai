@@ -1649,6 +1649,60 @@ describe('image server busy (429)', () => {
     expect((await queued()).n).toBe(ids.length);
   });
 
+  it('counts a refused or held-back retraction as not sent, never as sent', async () => {
+    const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+    for (const id of ids) {
+      await image(id);
+      await moderatorBlock(id);
+    }
+    scripted = ids.map(() => 429);
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 0 });
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({
+        retracts: 0,
+        payload: { retractsNotSent: ids.length, retractsFailed: 0 },
+      }),
+    ]);
+
+    scripted = [];
+    await syncCdnAccess();
+    expect(logsOf('info', 'cdn-access-sync-retracts').at(-1)).toMatchObject({
+      retracts: ids.length,
+      payload: { retractsNotSent: 0, retractsFailed: 0 },
+    });
+  });
+
+  it('still reports a run whose only retraction failed', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    scripted = [500, 500, 500];
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 0, failed: 1 });
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({ retracts: 0, payload: { retractsNotSent: 0, retractsFailed: 1 } }),
+    ]);
+  });
+
+  // The image server took the retraction; only the CDN purge after it was refused.
+  it('counts a retraction whose CDN purge was refused busy as sent', async () => {
+    await image(1);
+    await moderatorBlock(1);
+    const { CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+    let refused = 0;
+    purgeUrlsOrThrow.mockImplementationOnce(async () => {
+      refused++;
+      throw new CloudflarePurgeBusyError([Object.assign(new Error('429'), { statusCode: 429 })]);
+    });
+
+    expect(await syncCdnAccess()).toMatchObject({ retracts: 1, failed: 0 });
+    expect(refused).toBe(1);
+    expect(logsOf('info', 'cdn-access-sync-retracts')).toEqual([
+      expect.objectContaining({ retracts: 1, payload: { retractsNotSent: 0, retractsFailed: 0 } }),
+    ]);
+    expect(await stateOf(u(1))).toBe('Retracted');
+  });
+
   it('the persist retry keeps a busy row for the next run instead of dropping it', async () => {
     combinedOk.add(GONE);
     await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)

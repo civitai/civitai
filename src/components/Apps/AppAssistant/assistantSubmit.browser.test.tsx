@@ -238,6 +238,62 @@ describe('Submit for review', () => {
     }
   });
 
+  // Release notes: the card's optional "What's new" box goes out as `changelog`, and survives a
+  // refused press (the card re-renders). Left empty, the body carries no `changelog` at all.
+  test('the typed "What\'s new" is sent with the bundle, and kept across a refused press', async () => {
+    const replies = [
+      new Response(JSON.stringify({ message: 'slow down' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' },
+      }),
+      new Response(JSON.stringify({ publishRequestId: 'pubreq_2', slug: APP, version: '0.1.0' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ];
+    const fetchImpl = vi.fn<typeof fetch>(async () => replies.shift()!);
+    const { gate } = setup({
+      send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+    });
+    await passChecks(gate);
+    const { output } = await offer(gate);
+    const card = render(gate, output)!;
+    document.body.append(card);
+    try {
+      await expect.poll(() => submitButton(card)).not.toBeNull();
+      const box = () =>
+        card.querySelector<HTMLTextAreaElement>('[data-testid="app-assistant-submit-changelog"]')!;
+      box().value = '  Randomizes negative prompts too.  ';
+      box().dispatchEvent(new Event('input'));
+      submitButton(card)!.click();
+      await expect.poll(() => fetchImpl.mock.calls.length).toBe(1);
+      await expect.poll(() => submitButton(card)).not.toBeNull();
+      expect(box().value).toBe('  Randomizes negative prompts too.  ');
+      submitButton(card)!.click();
+      await expect.poll(() => fetchImpl.mock.calls.length).toBe(2);
+      for (const [, init] of fetchImpl.mock.calls) {
+        expect(JSON.parse(String(init?.body)).changelog).toBe('Randomizes negative prompts too.');
+      }
+    } finally {
+      card.remove();
+    }
+  });
+
+  test('an empty "What\'s new" sends no changelog', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ publishRequestId: 'pubreq_3', slug: APP, version: '0.1.0' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    await sendForReview(
+      { bundle: new Blob(['x']), manifest: MANIFEST, changelog: '   ' },
+      fetchImpl
+    );
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).not.toHaveProperty('changelog');
+  });
+
   /**
    * 🔴 WARN AT SUBMIT. The submit still goes through (the developer can add art while it
    * waits), but when the route says a moderator cannot approve it until the listing has an

@@ -141,7 +141,8 @@ export function FeaturePageFrame({
       title={title}
       sandbox={FEATURE_PAGE_SANDBOX}
       referrerPolicy="no-referrer"
-      className="block w-full border-0"
+      // -mt-3 cancels the sub nav's mb-3 so the banner meets it.
+      className="-mt-3 block w-full border-0"
       style={
         height !== null
           ? { height }

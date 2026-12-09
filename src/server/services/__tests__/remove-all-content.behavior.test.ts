@@ -917,11 +917,11 @@ describe('/api/mod/remove-all-content', () => {
 });
 
 describe('/api/mod/delete-user-images', () => {
-  const call = async (userId: number, extra: Record<string, string> = {}) => {
+  const call = async (userId: number, extra: Record<string, string> = {}, method = 'POST') => {
     const res = fakeRes();
     await deleteUserImages(
       {
-        method: 'GET',
+        method,
         query: { userId: String(userId), ...extra },
         headers: {},
         cookies: {},
@@ -930,6 +930,12 @@ describe('/api/mod/delete-user-images', () => {
     );
     return res;
   };
+
+  it('refuses GET, deleting nothing', async () => {
+    const res = await call(CLEAN, {}, 'GET');
+    expect(res.statusCode).toBe(405);
+    expect(await remaining(CLEAN)).toEqual(seeded(CLEAN));
+  });
 
   it('deletes the account’s images', async () => {
     const res = await call(CLEAN);

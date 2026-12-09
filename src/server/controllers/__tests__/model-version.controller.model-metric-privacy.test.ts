@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -319,7 +320,7 @@ describe('modelVersion.getById: the model face the model page shows', () => {
 
   it('civitai.com names a mature model not listed there neutrally', async () => {
     const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
-    expect(version.model.name).toBe('LoRA on Civitai');
+    expect(version.model.name).toBe(NEUTRAL_MODEL_NAME);
     expect(version.description).toBeNull();
   });
 

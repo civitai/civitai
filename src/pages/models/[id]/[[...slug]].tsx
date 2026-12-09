@@ -138,6 +138,10 @@ import { TrackView } from '~/components/TrackView/TrackView';
 import { env } from '~/env/client';
 import { moderatorModelLookupPath } from '~/shared/constants/moderator-app';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
+import {
+  TitleHiddenNotice,
+  TitleHiddenPill,
+} from '~/components/Model/TitleHiddenNotice/TitleHiddenNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import useIsClient from '~/hooks/useIsClient';
@@ -186,9 +190,9 @@ import { abbreviateNumber } from '~/utils/number-helpers';
 import { buildPassthroughQuery } from '~/utils/query-string-helpers';
 import {
   getDisplayName,
-  getModelUrl,
+  modelSlugRedirect,
+  servedModelUrl,
   removeTags,
-  slugit,
   splitUppercase,
 } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
@@ -342,23 +346,14 @@ export const getServerSideProps = createServerSideProps({
 
       // Redirect to canonical slug URL if slug is missing or incorrect
       if (model) {
-        const correctSlug = slugit(model.name);
-        const currentSlug = params.slug?.join('/');
-        if (correctSlug && currentSlug !== correctSlug) {
-          const queryString = buildPassthroughQuery(ctx.query);
-          // 308 only for bare-id → slug canonical mapping with no query string.
-          // Some browsers cache 308 by path alone and drop the query on
-          // subsequent hits, which strands deep-link params (highlight=,
-          // commentParentType=, etc.). 307 anywhere a query is involved or the
-          // slug differs — request-specific, should not be cached.
-          const permanent = !currentSlug && !queryString;
-          return {
-            redirect: {
-              destination: `/models/${id}/${correctSlug}${queryString}`,
-              permanent,
-            },
-          };
-        }
+        const redirect = modelSlugRedirect({
+          modelId: id,
+          modelName: model.name,
+          servedFace: model.servedFace,
+          currentSlug: params.slug?.join('/'),
+          queryString: buildPassthroughQuery(ctx.query),
+        });
+        if (redirect) return { redirect };
       }
 
       // Every 404, access and redirect decision above is made in both arms of the trial. `skip`
@@ -856,15 +851,24 @@ export default function ModelDetailsV2({
   useEffect(() => {
     if (loadingModel || !selectedVersion || selectedVersion.id === modelVersionId) return;
     router.replace(
-      getModelUrl({
+      servedModelUrl({
         modelId: id,
         modelName: storedModel?.name,
+        servedFace: storedModel?.servedFace,
         modelVersionId: selectedVersion.id,
       }),
       undefined,
       { shallow: true }
     );
   }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
+
+  // A masked model is given no slug. The server cannot redirect it away: a browser that cached the
+  // 308 from the bare id to a slug (seen while the model was served another face) would loop.
+  useEffect(() => {
+    if (loadingModel || storedModel?.servedFace !== 'neutral' || !router.query.slug?.length) return;
+    const search = router.asPath.split('?')[1];
+    router.replace(`/models/${id}${search ? `?${search}` : ''}`, undefined, { shallow: true });
+  }, [id, storedModel?.servedFace, loadingModel, router]);
 
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
@@ -1024,7 +1028,11 @@ export default function ModelDetailsV2({
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
       ogOnViewedHost: true,
-      canonical: `/models/${model.id}/${slugit(model.name)}`,
+      canonical: servedModelUrl({
+        modelId: model.id,
+        modelName: model.name,
+        servedFace: model.servedFace,
+      }),
       alternate: `/models/${model.id}`,
       schema: metaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
@@ -1072,6 +1080,7 @@ export default function ModelDetailsV2({
                       <ModelTitle ds={ds} className={classes.title}>
                         {model?.name}
                       </ModelTitle>
+                      {model.titleHidden && <TitleHiddenPill />}
                       <StatHoverCard
                         label="Unique Reviews"
                         value={model.rank?.thumbsUpCountAllTime ?? 0}
@@ -1572,6 +1581,12 @@ export default function ModelDetailsV2({
                       </Menu>
                     </PageGroup>
                   </PageGroup>
+                  <TitleHiddenNotice
+                    titleHidden={model.titleHidden}
+                    canReveal={model.titleHiddenCanReveal}
+                    signedIn={!!currentUser}
+                    returnUrl={router.asPath}
+                  />
                   <PageGroup ds={ds} gap={4}>
                     <UpdatedText ds={ds}>Updated: {formatDate(model.updatedAt)}</UpdatedText>
                     {category && (
@@ -1709,9 +1724,10 @@ export default function ModelDetailsV2({
                   onVersionClick={(version) => {
                     if (version.id !== selectedVersion?.id) {
                       router.replace(
-                        getModelUrl({
+                        servedModelUrl({
                           modelId: model.id,
                           modelName: storedModel?.name ?? model.name,
+                          servedFace: (storedModel ?? model).servedFace,
                           modelVersionId: version.id,
                         }),
                         undefined,

@@ -279,8 +279,10 @@ import {
   bustFetchThroughCache,
   createCachedObject,
   fetchThroughCache,
+  setFetchThroughCache,
 } from '~/server/utils/cache-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { createTtlMemo } from '~/server/utils/ttl-memoize';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
 import {
   anyMetricHidden,
@@ -362,6 +364,7 @@ import {
   TagTarget,
 } from '~/shared/utils/prisma/enums';
 import { decreaseDate } from '~/utils/date-helpers';
+import { OWNER_ONLY_LISTING_AVAILABILITY } from '~/server/utils/listing-availability';
 import { isPaidAccessActive } from '@civitai/buzz';
 import {
   bustPaidAccessCache,
@@ -379,7 +382,6 @@ import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
-import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 import type {
   GetAssociatedResourcesInput,
@@ -1261,7 +1263,11 @@ export const getModelsRaw = async ({
     AND.push(Prisma.sql`${pSql}."availability" = ${availability}::"Availability"`);
   } else if (!isModerator) {
     // Makes it so that our feeds never contain private stuff by default.
-    AND.push(Prisma.sql`${pSql}."availability" != 'Private'::"Availability"`);
+    AND.push(
+      Prisma.sql`${pSql}."availability" != ${Prisma.raw(
+        `'${OWNER_ONLY_LISTING_AVAILABILITY}'`
+      )}::"Availability"`
+    );
   }
 
   if (supportsGeneration) {
@@ -1651,11 +1657,7 @@ export const getModelsRaw = async ({
       models
         .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
           const face = servedFaceOf(served, rawModel.id);
-          const text = servedModelText(
-            { ...rawModel, sfwName, sfwDescription },
-            face,
-            getDisplayName(rawModel.type)
-          );
+          const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
           const model = {
             ...rawModel,
             name: text.name,
@@ -6782,7 +6784,7 @@ function associatedModelItem<T extends AssociatedModelVisibility & ModelFaceRow>
     meta,
     ...item
   } = model;
-  const { name } = servedModelText(model, face, getDisplayName(model.type));
+  const { name } = servedModelText(model, face);
   return { id, item: { ...item, name }, resourceType: 'model' as const };
 }
 
@@ -8340,51 +8342,111 @@ export async function migrateResourceToCollection({
   return { ok: true };
 }
 
+/**
+ * The featured list is one global value, the same for every caller, and it sits on hot per-call
+ * paths: the mini endpoint (`/api/v1/model-versions/mini/[id]`) reads it for every resource the
+ * orchestrator resolves, and generation reads it per submit. Each pod keeps the decoded list for
+ * FEATURED_MODELS_MEMO_MS rather than pulling and unpacking the shared Redis entry on every read.
+ *
+ * 🔴 A bust must reach EVERY pod at once, not after the memo window. The busting jobs rebuild
+ * downstream caches straight after the bust (the featured home block, an hour in Redis; the
+ * orchestrator's re-fetch of mini, whose `isFeatured` decides the additional-resource fee), and any
+ * pod can serve that rebuild. So each read first GETs FEATURED_MODELS_STAMP (a small integer) and
+ * drops this pod's copy when it moved; `bustFeaturedModelsCache` refills the shared entry from the
+ * origin BEFORE bumping the stamp, so a pod that sees the new stamp reads the new list, never the
+ * old entry a peer's refresh lock would hand back (when the refill fails, it bumps the stamp again
+ * after FEATURED_MODELS_REBUMP_MS, so that window is the lock's, as before). Without a bust, a pod serves a copy at most
+ * FEATURED_MODELS_MEMO_MS old, on top of the shared entry's own CacheTTL.sm and refresh. A failed
+ * stamp read keeps the copy (bounded by the same window). Only a resolved read is kept
+ * (createTtlMemo), so a failure is retried on the next call.
+ */
+const FEATURED_MODELS_MEMO_MS = CacheTTL.xs * 1000;
+const featuredModelsMemo = createTtlMemo(
+  () => fetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS, loadFeaturedModels),
+  FEATURED_MODELS_MEMO_MS,
+  () => Date.now(),
+  // One array is handed to every caller on the pod for the whole window.
+  { freeze: true }
+);
+// The stamp this pod's copy belongs to. A load already running when the copy is dropped cannot
+// write it back (createTtlMemo's clear generation), so a copy is never older than its stamp.
+let featuredModelsMemoStamp: string | null = null;
+
+async function readFeaturedModelsStamp(): Promise<string | null | undefined> {
+  try {
+    const stamp = await clusterCacheGuard.call('featured-models stamp get (cache cluster)', () =>
+      redis.get(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP)
+    );
+    return stamp == null ? null : String(stamp);
+  } catch {
+    return undefined;
+  }
+}
+
 export type GetFeaturedModels = AsyncReturnType<typeof getFeaturedModels>;
 export async function getFeaturedModels() {
   try {
-    return await fetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS, async () => {
-      // was trying to subtract 2 minutes
-      const now = dayjs();
+    const stamp = await readFeaturedModelsStamp();
+    if (stamp !== undefined && stamp !== featuredModelsMemoStamp) {
+      featuredModelsMemo.clear();
+      featuredModelsMemoStamp = stamp;
+    }
+    return await featuredModelsMemo();
+  } catch (e) {
+    const error = e as Error;
+    logToAxiom({
+      name: 'featured-models',
+      type: 'error',
+      message: error.message,
+      stack: error.stack,
+      cause: error.cause,
+    });
+    return [];
+  }
+}
 
-      let retries = 0;
-      while (retries < 3) {
-        const nowDate = now.subtract(retries, 'day').toDate();
-        const data = await dbRead.featuredModelVersion.findMany({
-          where: {
-            validFrom: { lte: nowDate },
-            validTo: { gt: nowDate },
-          },
+async function loadFeaturedModels() {
+  // was trying to subtract 2 minutes
+  const now = dayjs();
+
+  let retries = 0;
+  while (retries < 3) {
+    const nowDate = now.subtract(retries, 'day').toDate();
+    const data = await dbRead.featuredModelVersion.findMany({
+      where: {
+        validFrom: { lte: nowDate },
+        validTo: { gt: nowDate },
+      },
+      select: {
+        position: true,
+        modelVersion: {
           select: {
-            position: true,
-            modelVersion: {
-              select: {
-                id: true,
-                modelId: true,
-                baseModel: true,
-                model: { select: { type: true } },
-              },
-            },
+            id: true,
+            modelId: true,
+            baseModel: true,
+            model: { select: { type: true } },
           },
-          orderBy: { position: 'asc' },
-        });
-        if (data.length === 0) {
-          retries++;
-        } else {
-          return data.map((row) => ({
-            modelId: row.modelVersion.modelId,
-            modelVersionId: row.modelVersion.id,
-            position: row.position,
-            baseModel: row.modelVersion.baseModel as BaseModel,
-            type: row.modelVersion.model.type,
-          }));
-        }
-      }
+        },
+      },
+      orderBy: { position: 'asc' },
+    });
+    if (data.length === 0) {
+      retries++;
+    } else {
+      return data.map((row) => ({
+        modelId: row.modelVersion.modelId,
+        modelVersionId: row.modelVersion.id,
+        position: row.position,
+        baseModel: row.modelVersion.baseModel as BaseModel,
+        type: row.modelVersion.model.type,
+      }));
+    }
+  }
 
-      // if nothing found, get from the collection
-      const query = await dbWrite.$queryRaw<
-        { modelId: number; modelVersionId: number; baseModel: string; type: string }[]
-      >`
+  // if nothing found, get from the collection
+  const query = await dbWrite.$queryRaw<
+    { modelId: number; modelVersionId: number; baseModel: string; type: string }[]
+  >`
         SELECT
           ci."modelId",
           mv.id AS "modelVersionId",
@@ -8399,29 +8461,51 @@ export async function getFeaturedModels() {
         ORDER BY ci."createdAt" desc, mv."createdAt" desc
         LIMIT 500
       `;
-      return query.map((row) => ({
-        modelId: row.modelId,
-        modelVersionId: row.modelVersionId,
-        position: 0,
-        baseModel: row.baseModel as BaseModel,
-        type: row.type as ModelType,
-      }));
-    });
+  return query.map((row) => ({
+    modelId: row.modelId,
+    modelVersionId: row.modelVersionId,
+    position: 0,
+    baseModel: row.baseModel as BaseModel,
+    type: row.type as ModelType,
+  }));
+}
+
+/**
+ * When the bust's refill does not land, how long until the stamp moves again: past the shared
+ * entry's refresh lock (fetchThroughCache's default lockTTL, 10 s), by when one reader has refreshed
+ * it from the origin.
+ */
+export const FEATURED_MODELS_REBUMP_MS = 11_000;
+
+export async function bustFeaturedModelsCache() {
+  const key = REDIS_KEYS.CACHES.FEATURED_MODELS;
+  const bumpStamp = () => redis.incrBy(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP, 1);
+  // Mark the entry stale first: if the refill below fails, readers refresh it themselves, as before.
+  await bustFetchThroughCache(key);
+  let refilled = false;
+  try {
+    refilled = await setFetchThroughCache(key, await loadFeaturedModels());
   } catch (e) {
     const error = e as Error;
     logToAxiom({
       name: 'featured-models',
       type: 'error',
-      message: error.message,
-      stack: error.stack,
-      cause: error.cause,
+      message: `bust refill: ${error.message}`,
     });
-    return [];
   }
-}
-
-export async function bustFeaturedModelsCache() {
-  await bustFetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS);
+  try {
+    // Only after the refill: a pod that sees the new stamp must read the new entry (see the memo).
+    await bumpStamp();
+    if (!refilled) {
+      // The entry is only marked stale, so a pod that lost its refresh lock just now was handed
+      // the old list and keeps it under the new stamp. Move the stamp again once a reader has
+      // refreshed the entry; the caller's downstream busts wait for it.
+      await new Promise((resolve) => setTimeout(resolve, FEATURED_MODELS_REBUMP_MS));
+      await bumpStamp();
+    }
+  } finally {
+    featuredModelsMemo.clear();
+  }
 }
 
 // Mod-only read of a model's moderation state — surfaces why a model is

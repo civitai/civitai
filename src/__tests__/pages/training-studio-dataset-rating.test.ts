@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RatingService from '~/server/services/training-studio-dataset-rating.service';
+import { STUDIO_DATASET_RATING_GLOBAL_LIMIT } from '~/server/services/training-studio-dataset-rating.service';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as RateLimitBucket from '~/server/utils/rate-limit-bucket';
@@ -141,12 +142,8 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(res.body).toMatchObject({ global: true });
     expect(service.rate).not.toHaveBeenCalled();
     expect(limiter.record.refund).toHaveBeenCalledTimes(1);
-    expect(globalCap.check).toHaveBeenCalledWith(
-      'training-studio:dataset-rating:global',
-      50_000,
-      86_400,
-      { failOpen: false }
-    );
+    const { key, max, windowSeconds } = STUDIO_DATASET_RATING_GLOBAL_LIMIT;
+    expect(globalCap.check).toHaveBeenCalledWith(key, max, windowSeconds, { failOpen: false });
   });
 
   it.each([
