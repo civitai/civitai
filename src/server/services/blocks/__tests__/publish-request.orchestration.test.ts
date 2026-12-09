@@ -3977,6 +3977,27 @@ describe('approveRequest', () => {
       expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['one character', 'x'],
+      ['under the minimum once trimmed, padded past it', '     too short     '],
+      ['whitespace only', '            '],
+    ])(
+      '🔴 a failed review with a reason that is %s: refused before anything is committed',
+      async (_l, reason) => {
+        const { approveRequest } = await import('../publish-request.service');
+        await gateFixture('failed');
+        await expect(
+          approveRequest({
+            publishRequestId: 'pubreq_1',
+            reviewerUserId: 999,
+            agentReviewRequired: true,
+            agentReviewOverrideReason: reason,
+          })
+        ).rejects.toThrow(OVERRIDE_REFUSAL);
+        expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      }
+    );
+
     it('🔴 a running review is refused even with a reason', async () => {
       const { approveRequest } = await import('../publish-request.service');
       await gateFixture('running');
@@ -4072,6 +4093,13 @@ describe('approveRequest', () => {
       expect(modActivity?.values).toEqual(
         expect.arrayContaining([999, 'publishRequest', 'publishRequestAgentReviewOverride'])
       );
+      const details = modActivity?.values.find(
+        (v): v is string => typeof v === 'string' && v.startsWith('{')
+      );
+      expect(JSON.parse(details ?? 'null')).toEqual({
+        publishRequestId: 'pubreq_1',
+        slug: expect.any(String),
+      });
       expect(claimReleases()).toBe(1);
     });
   });
