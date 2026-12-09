@@ -30,10 +30,11 @@ function buildConnectionString(): string {
   return url.toString();
 }
 
+sendDatesAsUtc();
+
 // Explicit pool sizing, matching what `@civitai/db`'s createKyselyClients applies for the apps that
 // use the shared factory. `connectionTimeoutMillis` is the important one: pg defaults it to 0, i.e.
 // "wait forever", so an exhausted pool silently queues every caller instead of failing fast.
-sendDatesAsUtc();
 const pool = new Pool({
   connectionString: buildConnectionString(),
   types: hubTypes,

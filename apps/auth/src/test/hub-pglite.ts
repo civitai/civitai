@@ -18,7 +18,7 @@ const { prepareValue } = createRequire(import.meta.url)('pg/lib/utils.js') as {
 /**
  * A Kysely client over PGlite that binds and parses `timestamp` as the hub's pg pool does: a Date
  * parameter goes through pg's own serializer and a `timestamp` value comes back through the pool's
- * parser. `pool: 'pg-default'` uses pg's parser instead, as the pool did before `hubTypes`.
+ * parser.
  */
 export function hubPglite<DB>(pglite: PGlite, pool: 'hub' | 'pg-default' = 'hub'): Kysely<DB> {
   const TIMESTAMP = pg.types.builtins.TIMESTAMP;

@@ -94,7 +94,6 @@ describe.each(['America/Denver', 'Asia/Tokyo'])('in %s', (zone) => {
     const raw = await createVerificationToken('fresh@example.com');
     expect(await consumeVerificationToken('fresh@example.com', raw)).toBe(true);
 
-    // Rows written as UTC wall clock, one live for an hour and one an hour expired.
     const live = await createVerificationToken('live@example.com');
     const expired = await createVerificationToken('expired@example.com');
     const utcText = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
