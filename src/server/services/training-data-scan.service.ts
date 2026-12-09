@@ -634,7 +634,7 @@ export async function healStalledTrainingDataScans() {
         },
         data: {
           virusScanResult: ScanResultCode.Error,
-          virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
+          virusScanMessage: 'The virus scan could not be completed.',
           scannedAt: new Date(),
         },
       });
