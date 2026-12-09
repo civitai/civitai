@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
   describePublishSelection,
+  rememberOutputKinds,
+  type PublishOutputKinds,
   resolvePublishGenerationOutputsRequest,
   advanceReviewConsentLatch,
   AUTO_RETRY_BACKOFF_MS,
@@ -2449,5 +2451,52 @@ describe('describePublishSelection: what the confirm says is published', () => {
     ],
   ])('%j → %s', (items, phrase) => {
     expect(describePublishSelection(items)).toBe(phrase);
+  });
+
+  const kinds = () => {
+    const known: PublishOutputKinds = new Map();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', outputs: [{ url: 'u', kind: 'image' }] },
+        {
+          workflowId: 'clips',
+          outputs: [
+            { url: 'a', kind: 'video' },
+            { url: 'b', kind: 'video' },
+            { url: 'c', kind: 'video' },
+            { url: 'd' },
+          ],
+        },
+      ],
+    });
+    return known;
+  };
+
+  it.each([
+    [[{ workflowId: 'img', imageIndexes: [0] }], '1 image'],
+    [[{ workflowId: 'clips', imageIndexes: [0, 1, 2] }], '3 clips'],
+    [
+      [
+        { workflowId: 'img', imageIndexes: [0] },
+        { workflowId: 'clips', imageIndexes: [1] },
+      ],
+      '1 image and 1 clip from 2 generations',
+    ],
+    // One selected output of unknown kind: the count alone.
+    [[{ workflowId: 'clips', imageIndexes: [2, 3] }], '2 results'],
+    [[{ workflowId: 'unseen', imageIndexes: [0] }], '1 result'],
+    [[{ workflowId: 'clips' }], 'these results'],
+  ])('with reported kinds: %j → %s', (items, phrase) => {
+    expect(describePublishSelection(items, kinds())).toBe(phrase);
+  });
+
+  it('a later reply replaces what an earlier one reported for the same workflow', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [{ workflowId: 'img', outputs: [{ pending: true }] }],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
   });
 });

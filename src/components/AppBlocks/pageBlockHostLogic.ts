@@ -640,11 +640,63 @@ export function resolvePublishGenerationOutputsRequest(
   return item ? { requestId, ...item, ...title } : null;
 }
 
-/** The confirm's "Publish …" phrase: the output count when every item names its outputs. */
-export function describePublishSelection(items: PublishGenerationOutputsItem[]): string {
+export type PublishOutputKind = 'image' | 'video';
+
+/** Each workflow's output kinds by position, as one queryAppWorkflows result reports them. */
+export type PublishOutputKinds = Map<string, (PublishOutputKind | undefined)[]>;
+
+/**
+ * Remember the server-reported `kind` of every output position in a queryAppWorkflows result,
+ * so the publish confirm can say what it publishes. Anything malformed is skipped.
+ */
+export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown): void {
+  const workflows = (result as { workflows?: unknown } | null)?.workflows;
+  if (!Array.isArray(workflows)) return;
+  for (const workflow of workflows) {
+    const { workflowId, outputs } = (workflow ?? {}) as { workflowId?: unknown; outputs?: unknown };
+    if (typeof workflowId !== 'string' || workflowId.length === 0) continue;
+    if (!Array.isArray(outputs)) {
+      kinds.delete(workflowId);
+      continue;
+    }
+    kinds.set(
+      workflowId,
+      outputs.map((output) => {
+        const kind = (output as { kind?: unknown } | null)?.kind;
+        return kind === 'image' || kind === 'video' ? kind : undefined;
+      })
+    );
+  }
+}
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * The confirm's "Publish …" phrase: the count and kind ("1 image", "3 clips") when the server
+ * reported the kind of every selected output, else the count, else "these results".
+ */
+export function describePublishSelection(
+  items: PublishGenerationOutputsItem[],
+  kinds?: PublishOutputKinds
+): string {
   const known = items.every((item) => item.imageIndexes !== undefined);
   const count = items.reduce((sum, item) => sum + (item.imageIndexes?.length ?? 0), 0);
-  const results = known ? `${count} result${count === 1 ? '' : 's'}` : 'these results';
+  let results = known ? plural(count, 'result', 'results') : 'these results';
+  if (known && kinds) {
+    const selected = items.flatMap((item) =>
+      (item.imageIndexes ?? []).map((index) => kinds.get(item.workflowId)?.[index])
+    );
+    if (selected.every((kind) => kind !== undefined)) {
+      const images = selected.filter((kind) => kind === 'image').length;
+      const clips = selected.length - images;
+      results = [
+        images > 0 ? plural(images, 'image', 'images') : null,
+        clips > 0 ? plural(clips, 'clip', 'clips') : null,
+      ]
+        .filter(Boolean)
+        .join(' and ');
+    }
+  }
   if (items.length === 1) return results;
   return `${results} from ${items.length} generations`;
 }

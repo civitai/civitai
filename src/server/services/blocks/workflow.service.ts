@@ -365,6 +365,12 @@ function classifyOutputs(
   });
 }
 
+/** An available output carries its media `kind` when the orchestrator declared image or video. */
+function withOutputKind(output: BlockWorkflowOutput, type: string | null): BlockWorkflowOutput {
+  if (!isUnrestrictedOutput(output) || (type !== 'image' && type !== 'video')) return output;
+  return { ...output, kind: type };
+}
+
 /**
  * The orchestrator `videoGen` engines whose output is never rated, as App Blocks submits
  * them: `input.engine` is the value the block sent, echoed back unchanged. The SAME set
@@ -1247,7 +1253,11 @@ export function projectAppWorkflowWithPositions(
   const outputs: BlockWorkflowOutput[] = [];
   const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
     available.push(...slots);
-    outputs.push(...classifyOutputs(slots, step, workflow, view));
+    outputs.push(
+      ...classifyOutputs(slots, step, workflow, view).map((output, i) =>
+        withOutputKind(output, slots[i].type)
+      )
+    );
   };
   const trainedEpochs: TrainedEpoch[] = [];
   const model3dOutputs: BlockModel3dOutput[] = [];
