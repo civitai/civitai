@@ -8,7 +8,12 @@ import {
   STALE_SENDING_MS,
   type CasesDb,
 } from './cases.db';
-import { CASE_TARGET_STATES } from './cases-tables';
+import {
+  CASE_TARGET_STATES,
+  showsStoredText,
+  TARGET_ENTITY_TYPES,
+  targetEntityType,
+} from './cases-tables';
 import { newPublicRef } from './public-ref';
 import { hashAddress } from './send-notice';
 
@@ -23,7 +28,7 @@ import { hashAddress } from './send-notice';
 const noticeSchema = z.object({
   /** `0` for a message about the whole case, otherwise the `key` of one of the case's targets. */
   target: z.number().int().min(0),
-  noticeId: z.string().min(1).max(40),
+  noticeId: z.string().min(1).max(24),
   recipientRole: z.enum(['claimant', 'uploader']),
   to: z.email(),
   subject: z.string().min(1),
@@ -32,19 +37,34 @@ const noticeSchema = z.object({
 
 const caseSchema = z.object({
   receivedAt: z.iso.datetime(),
-  state: z.string().min(1),
+  state: z.string().min(1).max(80),
   submitter: z.object({ name: z.string().optional(), email: z.email().optional() }).default({}),
   details: z.record(z.string(), z.unknown()).default({}),
   targets: z
     .array(
-      z.object({
-        key: z.number().int().min(1),
-        url: z.string().min(1),
-        entityType: z.string().optional(),
-        entityId: z.number().int().optional(),
-        uploaderUserId: z.number().int().optional(),
-        state: z.enum(CASE_TARGET_STATES),
-      })
+      z
+        .object({
+          key: z.number().int().min(1),
+          url: z.string().min(1),
+          entityType: z
+            .string()
+            .transform((v, ctx) => {
+              const type = targetEntityType(v);
+              if (type) return type;
+              ctx.addIssue({
+                code: 'custom',
+                message: `entityType must be one of ${TARGET_ENTITY_TYPES.join(', ')}`,
+              });
+              return z.NEVER;
+            })
+            .optional(),
+          entityId: z.number().int().positive().optional(),
+          uploaderUserId: z.number().int().optional(),
+          state: z.enum(CASE_TARGET_STATES),
+        })
+        .refine((t) => (t.entityType === undefined) === (t.entityId === undefined), {
+          message: 'entityType and entityId go together',
+        })
     )
     .default([]),
   notices: z.array(noticeSchema).min(1),
@@ -52,7 +72,7 @@ const caseSchema = z.object({
 
 export const importInputSchema = z.object({
   batchId: z.string().regex(/^[a-z0-9-]{3,60}$/),
-  processKey: z.string().min(1),
+  processKey: z.string().min(1).max(40),
   /**
    * How many messages of each notice id the batch must end up sending, from the approved list, not
    * from this file. The counts panel compares `sent` with these, so an import that dropped rows
@@ -279,9 +299,13 @@ export type BatchCount = {
 
 /**
  * Sent, failed, pending and sending per notice id, against the batch's stated expected counts. A notice
- * id with no expected count, or with rows but no expectation, is never done.
+ * id with no expected count, or with rows but no expectation, is never done. Without `pii` the ids show as
+ * `Notice 1`, `Notice 2`, ... (`showsStoredText`).
  */
-export async function batchCounts(batchId: string, { db = casesDb() }: { db?: CasesDb } = {}) {
+export async function batchCounts(
+  batchId: string,
+  { pii, db = casesDb() }: { pii: boolean; db?: CasesDb }
+) {
   const def = await db
     .selectFrom('process_definition as d')
     .innerJoin('process_definition_version as v', 'v.id', 'd.current_version_id')
@@ -303,7 +327,7 @@ export async function batchCounts(batchId: string, { db = casesDb() }: { db?: Ca
     .execute();
 
   const ids = new Set([...Object.keys(expected), ...rows.map((r) => r.notice_id)]);
-  return [...ids].sort().map((noticeId): BatchCount => {
+  return [...ids].sort().map((noticeId, i): BatchCount => {
     const of = (status: string) =>
       rows.find((r) => r.notice_id === noticeId && r.status === status)?.n ?? 0;
     const exp = expected[noticeId] ?? null;
@@ -315,7 +339,7 @@ export async function batchCounts(batchId: string, { db = casesDb() }: { db?: Ca
       dropped: of('dropped'),
     };
     return {
-      noticeId,
+      noticeId: showsStoredText('import', pii) ? noticeId : `Notice ${i + 1}`,
       expected: exp,
       ...c,
       done: !!exp && c.sent === exp - c.dropped && c.failed + c.pending + c.sending === 0,

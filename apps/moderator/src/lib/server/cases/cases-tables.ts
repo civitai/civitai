@@ -20,11 +20,32 @@ export const CASE_SOURCES = ['form', 'email', 'report', 'import'] as const;
 export const CASE_TARGET_STATES = ['Pending', 'Removed', 'Held', 'Kept', 'Restored'] as const;
 export const CASE_NOTICE_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
 export const CASE_PARTY_ROLES = ['claimant', 'uploader', 'agent-for-uploader'] as const;
+/** What a target's `entity_type` may name: the Civitai item its URL points at. */
+export const TARGET_ENTITY_TYPES = ['Model', 'Image', 'Post', 'Article'] as const;
 
 export type CaseSource = (typeof CASE_SOURCES)[number];
 export type CaseTargetState = (typeof CASE_TARGET_STATES)[number];
 export type CaseNoticeStatus = (typeof CASE_NOTICE_STATUSES)[number];
 export type CasePartyRole = (typeof CASE_PARTY_ROLES)[number];
+export type TargetEntityType = (typeof TARGET_ENTITY_TYPES)[number];
+
+/** The known entity type `raw` names, ignoring case (older imports stored `image`), or null. */
+export const targetEntityType = (raw: string | null | undefined): TargetEntityType | null =>
+  TARGET_ENTITY_TYPES.find((t) => t.toLowerCase() === raw?.toLowerCase()) ?? null;
+
+/**
+ * Whether a reader sees a case's state, process key and notice ids as stored. An imported case's are
+ * whatever its import file said, not a definition's ids, so they can carry names: a reader without
+ * `cases.pii` gets `IMPORTED_TEXT` and no notice ids instead. Every read of those fields goes through this.
+ */
+export const showsStoredText = (source: string, pii: boolean) => pii || source !== 'import';
+export const IMPORTED_TEXT = { process: 'import', state: 'Imported' } as const;
+
+/** A target's item as a reader may see it: without `cases.pii`, only a known entity type, else none. */
+export function shownEntity(type: string | null, id: number | null, pii: boolean) {
+  const entityType = pii ? type : targetEntityType(type);
+  return { entityType, entityId: entityType === null ? null : id };
+}
 
 type Json = ColumnType<unknown, string, string>;
 type JsonWithDefault = ColumnType<unknown, string | undefined, string>;

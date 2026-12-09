@@ -9,6 +9,7 @@ import { permissionKey } from '$lib/permissions';
 import { executableSchemaSql, pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 import type { CasesDb } from '../cases.db';
 import { casesPglite } from './cases-pglite.harness';
+import { serveCaseFeed } from '../case-feed';
 
 // The read a moderator's key reaches: grants resolved for real from User/UserRole and the page-grant
 // rows, the PII lockdown checked for real, the case tables in pglite. Only the page-grant LOAD (its rows
@@ -139,20 +140,26 @@ beforeEach(async () => {
   const { rows } = await pg.query<{ id: number }>(
     `INSERT INTO case_record (public_ref, process_key, state, source, received_at, import_batch_id,
        submitter, details)
-     VALUES ($1, 'dmca-notice', 'received', 'import', '2026-11-01T00:00:00Z', 'batch-1', $2, $3)
+     VALUES ($1, 'canary-process', $4, 'import', '2026-11-01T00:00:00Z', 'batch-1', $2, $3)
      RETURNING id`,
-    [importRef, JSON.stringify({ email: CANARY }), JSON.stringify({ note: `from ${CANARY}` })]
+    [
+      importRef,
+      JSON.stringify({ email: CANARY }),
+      JSON.stringify({ note: `from ${CANARY}` }),
+      `Awaiting proof from ${CANARY_NAME}`,
+    ]
   );
   await pg.query(
     `INSERT INTO case_notice (case_id, target_key, notice_id, recipient_role, recipient_address,
        address_hash, subject_snapshot, body_snapshot)
-     VALUES ($1, 0, 'removed', 'claimant', $2, 'h', $3, 'text')`,
+     VALUES ($1, 0, 'canary-notice', 'claimant', $2, 'h', $3, 'text')`,
     [rows[0].id, CANARY, `Re: your notice, ${CANARY_NAME}`]
   );
-  await pg.query(`INSERT INTO case_target (case_id, url) VALUES ($1, $2)`, [
-    rows[0].id,
-    `https://portfolio.example/${CANARY}`,
-  ]);
+  await pg.query(
+    `INSERT INTO case_target (case_id, url, entity_type, entity_id) VALUES ($1, $2, 'canary-type', 9),
+       ($1, 'https://civitai.com/images/8', 'image', 8)`,
+    [rows[0].id, `https://portfolio.example/${CANARY}`]
+  );
 });
 
 const caseId = async (ref: string) =>
@@ -243,6 +250,60 @@ describe('case detail', () => {
       status: 503,
     });
     expect(await piiReads()).toEqual([]);
+  });
+
+  it("hides an imported case's free-text state, process and notice ids without cases.pii", async () => {
+    const answer = await serveCaseDetail({ ref: importRef, userId: CASES_MOD });
+    if (!answer.ok) throw new Error(answer.message);
+    expect(answer.detail).toMatchObject({
+      process: 'import',
+      state: { id: null, label: 'Imported' },
+      notices: [{ noticeId: null, role: 'claimant' }],
+      targets: [
+        { url: null, entityType: null, entityId: null },
+        { url: null, entityType: 'Image', entityId: 8 },
+      ],
+    });
+  });
+
+  it('answers a reader without cases.pii the same through the feed as on the page', async () => {
+    await pg.query(
+      `INSERT INTO case_target (case_id, url) VALUES ($1, 'https://portfolio.example/w')`,
+      [await caseId(formRef)]
+    );
+    await pg.query(`INSERT INTO case_event (case_id, type, data) VALUES ($1, 'state', $2)`, [
+      await caseId(importRef),
+      JSON.stringify({ from: `Awaiting proof from ${CANARY_NAME}` }),
+    ]);
+    for (const ref of [formRef, importRef]) {
+      const page = await serveCaseDetail({ ref, userId: CASES_MOD });
+      if (!page.ok) throw new Error(page.message);
+      const feed = await (
+        await serveCaseFeed({ ref, limit: 1 }, { rateLimit: () => undefined, log: () => undefined })
+      ).json();
+      expect(feed.process_key).toBe(page.detail.process);
+      expect(feed.state).toBe(page.detail.state.id ?? page.detail.state.label);
+      expect(
+        feed.targets.map((t: { entity_type: string | null; entity_id: number | null }) => [
+          t.entity_type,
+          t.entity_id,
+        ])
+      ).toEqual(page.detail.targets.map((t) => [t.entityType, t.entityId]));
+      for (const body of [JSON.stringify(page), JSON.stringify(feed)]) {
+        expect(body).not.toMatch(/canary|portfolio\.example/i);
+      }
+    }
+  });
+
+  it('shows an imported case as stored to a cases.pii holder', async () => {
+    const answer = await serveCaseDetail({ ref: importRef, userId: PII_MOD });
+    if (!answer.ok) throw new Error(answer.message);
+    expect(answer.detail).toMatchObject({
+      process: 'canary-process',
+      state: { id: `Awaiting proof from ${CANARY_NAME}` },
+      notices: [{ noticeId: 'canary-notice' }],
+      targets: [{ entityType: 'canary-type', entityId: 9 }, { entityType: 'image' }],
+    });
   });
 
   it('caps the timeline at the newest rows and says so', async () => {
