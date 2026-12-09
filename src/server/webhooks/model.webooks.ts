@@ -3,12 +3,28 @@ import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import { modelTagCache } from '~/server/redis/caches';
 import { getAllModelsWithVersionsSelect } from '~/server/selectors/model.selector';
 import { getImagesForModelVersion } from '~/server/services/image.service';
+import { servedModelDescriptions } from '~/server/services/model-description-images.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { withoutEpochFields } from '~/server/utils/owner-only-file-urls';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { createWebhookProcessor } from '~/server/webhooks/base.webhooks';
 
 const baseUrl = getBaseUrl();
+
+/** Each model's description as a signed-out reader is served it (`servedModelDescriptions`). */
+const readerDescriptions = (
+  models: { id: number; userId: number; description: string | null }[]
+): Promise<(string | null)[]> =>
+  servedModelDescriptions(
+    models.map((model) => ({
+      id: model.id,
+      ownerId: model.userId,
+      field: 'description' as const,
+      text: model.description,
+    })),
+    { reportListed: { seesReportListed: false } }
+  );
+
 // Subscribers get a non-Public file's download link, never its storage url (see ownerOnlyFileUrls).
 // Training data files are left out: their availability is decided per viewer and host at download.
 export const modelWebhooks = createWebhookProcessor({
@@ -35,17 +51,19 @@ export const modelWebhooks = createWebhookProcessor({
           ],
           deletedAt: null,
         },
-        select: getAllModelsWithVersionsSelect,
+        select: { ...getAllModelsWithVersionsSelect, userId: true },
       });
       if (!models.length) return [];
+      const descriptions = await readerDescriptions(models);
 
       const modelIds = models.map((x) => x.id);
       const modelVersionIds = models.flatMap((model) => model.modelVersions.map((v) => v.id));
       const images = await getImagesForModelVersion({ modelVersionIds });
       const tagsOnModels = await modelTagCache.fetch(modelIds);
 
-      const results = models?.map(({ modelVersions, user, ...model }) => ({
+      const results = models?.map(({ modelVersions, user, userId: _userId, ...model }, index) => ({
         ...model,
+        description: descriptions[index],
         creator: {
           username: user.username,
           image: user.image ? getEdgeUrl(user.image, { width: 96 }) : null,
@@ -105,17 +123,19 @@ export const modelWebhooks = createWebhookProcessor({
           },
           deletedAt: null,
         },
-        select: getAllModelsWithVersionsSelect,
+        select: { ...getAllModelsWithVersionsSelect, userId: true },
       });
       if (!models.length) return [];
+      const descriptions = await readerDescriptions(models);
 
       const modelIds = models.map((x) => x.id);
       const modelVersionIds = models.flatMap((model) => model.modelVersions.map((v) => v.id));
       const images = await getImagesForModelVersion({ modelVersionIds });
       const tagsOnModels = await modelTagCache.fetch(modelIds);
 
-      const results = models.map(({ modelVersions, user, ...model }) => ({
+      const results = models.map(({ modelVersions, user, userId: _userId, ...model }, index) => ({
         ...model,
+        description: descriptions[index],
         creator: {
           username: user.username,
           image: user.image ? getEdgeUrl(user.image, { width: 96 }) : null,

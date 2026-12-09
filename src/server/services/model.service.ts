@@ -418,6 +418,7 @@ import {
 } from '~/server/services/nsfwLevels.service';
 import {
   linkModelDescriptionImages,
+  linkModelDescriptionInTx,
   prepareModelDescriptionSave,
   servedModelDescriptions,
   type ModelDescriptionField,
@@ -459,13 +460,13 @@ import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { SYSTEM_NSFW_LOCK_META_KEY } from '@civitai/shared/rating-review';
 
 /**
- * Links a model description save's images (`linkModelDescriptionImages`) and ingests the new ones.
- * Never throws: the save stands.
+ * Links a model description save's images (`linkModelDescriptionImages`), ingests the new ones and
+ * recomputes the model's level when a link may have changed it. Never throws: the save stands.
  */
 async function linkAndIngestModelDescriptionImages(
   args: Parameters<typeof linkModelDescriptionImages>[0]
 ) {
-  const images = await linkModelDescriptionImages(args);
+  const { toIngest: images, levelMayChange } = await linkModelDescriptionImages(args);
   try {
     enqueueImageIngestion({
       images,
@@ -475,6 +476,10 @@ async function linkAndIngestModelDescriptionImages(
   } catch (error) {
     handleLogError(error as Error, 'model-description-image-ingest', { modelId: args.modelId });
   }
+  if (levelMayChange)
+    await updateModelNsfwLevels([args.modelId]).catch((error) =>
+      handleLogError(error as Error, 'model-description-image-level', { modelId: args.modelId })
+    );
 }
 
 export const getModel = async <TSelect extends Prisma.ModelSelect>({
@@ -8348,6 +8353,20 @@ export async function migrateResourceToCollection({
 
         modelIds.push(newModel.id);
         if (version.id === coverVersionId) faceModelId = newModel.id;
+        // The copied text's images are the owner's, so they connect: no new rows.
+        const copiedText = {
+          description: modelData.description,
+          sfwDescription: version.id === coverVersionId ? modelData.sfwDescription : null,
+        };
+        for (const field of ['description', 'sfwDescription'] as const)
+          if (copiedText[field])
+            await linkModelDescriptionInTx(tx, {
+              modelId: newModel.id,
+              ownerId: modelData.userId,
+              field,
+              text: copiedText[field]!,
+              creatable: () => false,
+            });
 
         const versionReviewIds = resourceReviews
           .filter((r) => r.modelVersionId === version.id)
@@ -8388,6 +8407,14 @@ export async function migrateResourceToCollection({
           ...(faceMoves ? noFace : {}),
         },
       });
+      if (faceMoves && model.sfwDescription)
+        await linkModelDescriptionInTx(tx, {
+          modelId: model.id,
+          ownerId: model.userId,
+          field: 'sfwDescription',
+          text: '',
+          creatable: () => false,
+        });
 
       // A model left without the face is rated here if the text scan let it stand on that face.
       const { applyComFaceHeldVerdict } = await import(

@@ -523,6 +523,20 @@ describe('description images', () => {
       expect.objectContaining({ create: { imageId: 500, entityType: 'Model', entityId: MODEL_ID } })
     );
   });
+
+  it('recomputes the level after linking an image that is already scanned', async () => {
+    mockDbWrite.image.findMany.mockResolvedValue([
+      { id: 600, url: KEY, ingestion: 'Scanned', userId: OWNER_ID },
+    ] as never);
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, description });
+
+    const levelWrites = mockDbWrite.$queryRaw.mock.calls
+      .map((call, i) => ({ call, order: mockDbWrite.$queryRaw.mock.invocationCallOrder[i] }))
+      .filter(({ call }) => String((call[0] as Prisma.Sql).sql).includes('"descriptionLevel"'));
+    const linkedAt = mockDbWrite.imageConnection.upsert.mock.invocationCallOrder[0];
+    expect(linkedAt).toBeDefined();
+    expect(levelWrites.some(({ order }) => order > linkedAt)).toBe(true);
+  });
 });
 
 // The .com re-check's record that it took the model off civitai.com. If client meta could clear it,

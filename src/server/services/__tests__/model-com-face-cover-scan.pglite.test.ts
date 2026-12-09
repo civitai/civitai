@@ -97,6 +97,7 @@ describe('a mature model on civitai.com through its .com cover', () => {
   });
 });
 
+const R = 4;
 const X = 16;
 
 async function modelLevel(id: number) {
@@ -143,6 +144,24 @@ describe('a model description image', () => {
     await db.exec(`INSERT INTO "Model" VALUES (9, ${OWNER}, false, 2, NULL, NULL);`);
     await descriptionImage(52, 9, 'Model', { level: X, ingestion: 'Pending' });
     expect(await modelLevel(9)).toBe(2);
+  });
+
+  it('adds no safe level to a mature-only model', async () => {
+    await db.exec(`
+      INSERT INTO "Model" VALUES (10, ${OWNER}, false, ${R}, NULL, NULL);
+      INSERT INTO "ModelVersion" VALUES (3, 10, ${R}, 'Published');
+    `);
+    await descriptionImage(54, 10, 'Model', { level: PG });
+    expect((await modelLevel(10)) & SFW_LEVELS).toBe(0);
+  });
+
+  it('adds a mature level to a safe model (control)', async () => {
+    await db.exec(`
+      INSERT INTO "Model" VALUES (10, ${OWNER}, false, ${PG}, NULL, NULL);
+      INSERT INTO "ModelVersion" VALUES (3, 10, ${PG}, 'Published');
+    `);
+    await descriptionImage(55, 10, 'Model', { level: R });
+    expect(await modelLevel(10)).toBe(PG | R);
   });
 
   it('adds nothing when it is rated Blocked', async () => {

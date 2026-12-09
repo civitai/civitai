@@ -716,7 +716,7 @@ export const getModelHandler = async ({
       ],
       {
         userId: ctx.user?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         reportListed: { userId: ctx.user?.id, ...reportListedViewerOf(ctx) },
       },
       { edit: editorRead }

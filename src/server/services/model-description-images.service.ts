@@ -159,7 +159,11 @@ export async function linkModelDescriptionInTx(
     await tx.imageConnection.deleteMany({
       where: { entityType, entityId: modelId, imageId: { in: orphaned } },
     });
-  return linked;
+  // A row it did not create may already be Scanned, and a dropped one may have been: either can
+  // change the model's level. A created row is Pending, so it cannot.
+  const levelMayChange =
+    orphaned.length > 0 || linked.contentImageIds.length > linked.created.length;
+  return { ...linked, levelMayChange };
 }
 
 /**
@@ -167,7 +171,8 @@ export async function linkModelDescriptionInTx(
  * no row gets a Pending row owned by the model's owner when its key was issued to the owner or the
  * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up); any other url with no row stays unlinked,
  * and hidden from readers, until the backfill or a later save links it. Returns the Pending rows to
- * ingest. A failure is logged, never thrown: the save stands.
+ * ingest and whether the model's level may have changed. A failure is logged, never thrown: the
+ * save stands.
  */
 export async function linkModelDescriptionImages({
   modelId,
@@ -185,6 +190,7 @@ export async function linkModelDescriptionImages({
   try {
     const fields = FIELDS.filter((field) => written[field] !== undefined);
     const toIngest: { id: number; url: string }[] = [];
+    let levelMayChange = false;
     for (const field of fields) {
       const text = written[field] ?? '';
       const storedUrls = new Set(
@@ -217,11 +223,13 @@ export async function linkModelDescriptionImages({
         })
       );
       toIngest.push(...linked.created, ...linked.pendingExisting);
+      levelMayChange ||= linked.levelMayChange;
     }
-    return toIngest;
+    return { toIngest, levelMayChange };
   } catch (error) {
     handleLogError(error as Error, 'model-description-image-linking', { modelId });
-    return [];
+    // The transaction of a field before the failure may have committed.
+    return { toIngest: [], levelMayChange: true };
   }
 }
 

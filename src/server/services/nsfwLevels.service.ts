@@ -648,8 +648,10 @@ export async function updateCollectionsNsfwLevels(collectionIds: number[]) {
 
 export async function updateModelNsfwLevels(modelIds: number[]) {
   if (!modelIds.length) return;
-  // A model's level is its Published versions' levels and its scanned description images' (`Model`
-  // connections). One with no Published version keeps its stored level and only gains bits.
+  // A model's level is its Published versions' levels and the mature levels of its scanned
+  // description images (`Model` connections): a description image only raises it, never adds a
+  // safe bit, which would list a mature model where safe content shows. One with no Published
+  // version keeps its stored level and only gains bits.
   const models = await dbWrite.$queryRaw<{ id: number; userId: number }[]>(Prisma.sql`
     WITH level AS (
       SELECT
@@ -667,7 +669,7 @@ export async function updateModelNsfwLevels(modelIds: number[]) {
             AND ic."entityId" = m.id
             AND i.ingestion = 'Scanned'
             AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
-        ), 0) AS "descriptionLevel"
+        ), 0) & ${nsfwBrowsingLevelsFlag} AS "descriptionLevel"
       FROM "Model" m
       WHERE m.id IN (${Prisma.join(modelIds)})
     ), next AS (
