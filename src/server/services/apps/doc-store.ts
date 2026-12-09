@@ -111,7 +111,7 @@
 // charges the quota and therefore row-locked until commit: per-(app, ns) seq
 // order equals commit order, which is what a future change-feed poller needs.
 
-import { stampedOrigin } from '~/shared/constants/block-storage.constants';
+import { stampOriginField } from '~/shared/constants/block-storage.constants';
 import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
@@ -2676,8 +2676,7 @@ function buildDocStore(deps: DocStoreDeps) {
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
       throw invalid(`a document in ${coll.name} must be an object`);
     }
-    const sent = (data as Record<string, unknown>)[field];
-    return { ...data, [field]: stampedOrigin(ctx.writerOrigin, sent) };
+    return stampOriginField(field, ctx.writerOrigin, data as Record<string, unknown>);
   }
 
   /**

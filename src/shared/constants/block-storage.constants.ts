@@ -893,6 +893,17 @@ export function stampedOrigin(
   return writerOrigin === 'red' || sent === 'red' ? 'red' : 'com';
 }
 
+/** `data` with its `stampOrigin` field set to `stampedOrigin`; `data` itself when there is none. */
+export function stampOriginField<T extends Record<string, unknown>>(
+  field: string | undefined,
+  writerOrigin: 'com' | 'red' | undefined,
+  data: T
+): T {
+  return field === undefined
+    ? data
+    : { ...data, [field]: stampedOrigin(writerOrigin, data[field]) };
+}
+
 const COLLECTION_KEYS = new Set([
   'kind',
   'visibility',
