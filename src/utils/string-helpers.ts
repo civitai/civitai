@@ -230,7 +230,7 @@ export function getModelUrl({
 
 /**
  * `getModelUrl` for a model that may be served under the stand-in name: that name makes no slug,
- * so a model served `neutral` gets the bare id, which the model page serves just the same.
+ * so a model served `neutral` is given the bare id instead: a slug of the stand-in would only repeat it. The model page serves either URL.
  */
 export function servedModelUrl({
   servedFace,
@@ -260,7 +260,7 @@ export function modelSlugPath(details: {
 
 /**
  * Where the model page sends a request whose slug is wrong, or null when it stays. A model served
- * `neutral` has no slug and is never redirected: a browser may hold a cached 308 from the bare id
+ * `neutral` is given no slug and is never redirected: a browser may hold a cached 308 from the bare id
  * to a slug (from when the model was served another face), and a redirect back would loop. The
  * page drops the slug client-side instead. A bare-id request with no query is the only permanent
  * (308) redirect: some browsers cache a 308 by path alone and drop the query on later hits.

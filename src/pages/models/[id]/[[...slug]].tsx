@@ -862,7 +862,7 @@ export default function ModelDetailsV2({
     );
   }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
 
-  // A masked model has no slug. The server cannot redirect it away: a browser that cached the
+  // A masked model is given no slug. The server cannot redirect it away: a browser that cached the
   // 308 from the bare id to a slug (seen while the model was served another face) would loop.
   useEffect(() => {
     if (loadingModel || storedModel?.servedFace !== 'neutral' || !router.query.slug?.length) return;
