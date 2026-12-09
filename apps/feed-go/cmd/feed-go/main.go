@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1236,7 +1237,18 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	// A .com title shows only against the managed list version it was checked under.
-	modelface.CurrentListVersion = searchProfanity.ListVersion
+	// With no managed list in force no title shows, so say so, at most once a minute.
+	var listVersionLoggedAt atomic.Int64
+	modelface.CurrentListVersion = func(ctx context.Context) string {
+		v := searchProfanity.ListVersion(ctx)
+		if v == "" {
+			last, now := listVersionLoggedAt.Load(), time.Now().Unix()
+			if now-last >= 60 && listVersionLoggedAt.CompareAndSwap(last, now) {
+				log.Warn("no managed profanity list in force; mature model titles are served neutral")
+			}
+		}
+		return v
+	}
 	if sc.Host != "" {
 		cl, err := newSiteSearchClient(sc, log)
 		if err != nil {
