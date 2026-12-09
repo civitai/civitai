@@ -17,8 +17,12 @@ export type SearchUpload =
 /** By tRPC error code, never by message text. */
 export function searchUploadErrorKind(error: unknown): SearchUploadErrorKind {
   const code = (error as { data?: { code?: string } } | undefined)?.data?.code;
+  // A search already running and a reached limit share this code, and one message.
   if (code === 'TOO_MANY_REQUESTS') return 'busy';
-  if (code === 'NOT_FOUND') return 'expired';
+  // Gone, past its lifetime, or not the upload the server holds: dropping it again fixes each.
+  if (code === 'NOT_FOUND' || code === 'BAD_REQUEST' || code === 'PRECONDITION_FAILED')
+    return 'expired';
+  // Also access lost mid-session (a flag turned off), which reads the same.
   if (code === 'FORBIDDEN') return 'refused';
   return 'unavailable';
 }

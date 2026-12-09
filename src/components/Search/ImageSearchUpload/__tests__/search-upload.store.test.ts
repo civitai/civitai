@@ -58,6 +58,8 @@ describe('search upload store', () => {
   it.each([
     ['TOO_MANY_REQUESTS', 'busy'],
     ['NOT_FOUND', 'expired'],
+    ['BAD_REQUEST', 'expired'],
+    ['FORBIDDEN', 'refused'],
     ['INTERNAL_SERVER_ERROR', 'unavailable'],
   ])('tells a %s from prepare apart as %s', async (code, kind) => {
     h.prepare.mockRejectedValue(trpcError(code));
