@@ -535,8 +535,9 @@ export async function setFetchThroughCache<T>(
   key: RedisKeyTemplateCache,
   data: T,
   options: Pick<FetchThroughCacheOptions, 'ttl' | 'compress' | 'cacheName'> = {}
-) {
-  await writeFetchThroughEntry(
+): Promise<boolean> {
+  // Whether the write landed (it is best-effort, so a failure is not thrown).
+  return writeFetchThroughEntry(
     key,
     data,
     {

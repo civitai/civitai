@@ -35,6 +35,11 @@ import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
+import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
+import {
+  model3dListedToOthersWhere,
+  model3dReachableByIdWhere,
+} from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -257,6 +262,13 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
+/** Whether a 3D model may be served by id to someone other than its owner or a moderator. */
+const isModel3DReachableById = async (id: number) =>
+  !!(await dbRead.model3D.findFirst({
+    where: { id, ...model3dReachableByIdWhere },
+    select: { id: true },
+  }));
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
@@ -288,6 +300,8 @@ export const getModel3DById = async ({
         throw throwNotFoundError(`No 3D model with id ${id}`);
       }
       if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${id}`);
+      if (!(await isModel3DReachableById(id)))
+        throw throwNotFoundError(`No 3D model with id ${id}`);
     }
 
     // The signed-in user's own recommend (thumbs-up), so the detail page can
@@ -604,7 +618,7 @@ export const getModel3DsInfinite = async ({
     const isOwner =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeDrafts = isModerator || isOwner;
     const requestedStatuses = statuses?.length ? statuses : status ? [status] : undefined;
 
@@ -628,8 +642,27 @@ export const getModel3DsInfinite = async ({
 
     if (userId) AND.push({ userId });
     if (username) AND.push({ user: { username } });
+
+    if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
+    const feed: Parameters<typeof enforceBlockedBrowsingTags>[0] = {
+      browsingLevel,
+      userId,
+      username,
+      tags: tagIds,
+    };
+    const { emptyResult } = await enforceBlockedBrowsingTags(feed, {
+      id: user?.id,
+      username: user?.username,
+      isModerator,
+    });
+    if (emptyResult) return { items: [], nextCursor: undefined };
+    const { disablePoi, disableMinor, excludedTagIds = [], tags: allowedTagIds } = feed;
+    if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
+    if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
+    if (disableMinor)
+      AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
-    if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
+    if (allowedTagIds?.length) AND.push({ tags: { some: { tagId: { in: allowedTagIds } } } });
 
     if (collectionId) {
       const permissions = await getUserCollectionPermissionsById({
@@ -679,7 +712,7 @@ export const getModel3DsInfinite = async ({
     const isOwnerScoped =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeUnrated = isModerator || isOwnerScoped;
 
     if (unrated && canSeeUnrated) {
@@ -1377,6 +1410,8 @@ export const getModel3DFiles = async ({
       throw throwNotFoundError(`No 3D model with id ${input.id}`);
     }
     if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${input.id}`);
+    if (!(await isModel3DReachableById(input.id)))
+      throw throwNotFoundError(`No 3D model with id ${input.id}`);
   }
 
   // Sign each file URL. Two URL shapes can land in Model3DFile.url:
@@ -1474,6 +1509,8 @@ export const getModel3DByPostId = async ({
     })
   )
     return null;
+  const isOwner = !!userId && model3d.userId === userId;
+  if (!isModerator && !isOwner && !(await isModel3DReachableById(model3d.id))) return null;
 
   const { thumbnailImage: thumbnail } = withServableImage(
     model3d,

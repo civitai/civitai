@@ -9,6 +9,7 @@ import {
   ThemeIcon,
   Title,
 } from '@mantine/core';
+import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useEffect } from 'react';
 import { CorrectedQueryNote } from '~/components/Search/FeedSearchSummary';
 import { setImageSearchAsTyped } from '~/components/Search/semanticImageSearchClient';
@@ -65,7 +66,12 @@ function RenderFilters() {
       </Text>
       <BrowsingLevelFilter indexKey="images" />
       <DateRangeRefinement title="Filter by Posted Date" attribute="createdAtUnix" />
-      <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      <SearchableMultiSelectRefinementList
+        title="Users"
+        attribute="user.username"
+        searchable
+        lookupItems={searchUsernames}
+      />
       <SearchableMultiSelectRefinementList
         title="Tags"
         attribute="tagNames"

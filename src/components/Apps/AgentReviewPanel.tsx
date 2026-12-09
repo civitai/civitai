@@ -10,6 +10,7 @@ import {
 import { ReportTabs } from '~/components/Apps/ReportTabs';
 import { AgentReviewChat } from '~/components/Apps/AgentReviewChat';
 import { CivitaiChecksBlock } from '~/components/Apps/CivitaiChecksBlock';
+import { ReleaseNotesCheckBlock } from '~/components/Apps/ReleaseNotesCheckBlock';
 import {
   AgentReviewModelInput,
   AgentReviewReportPicker,
@@ -34,7 +35,7 @@ import { trpc } from '~/utils/trpc';
 
 /**
  * App Blocks — AGENTIC MOD CODE-REVIEW panel (P2). Rendered in the on-site review
- * modal's PENDING flow, next to the Review-preview + Screenshots panels.
+ * modal for a pending or approved request, next to the Review-preview + Screenshots panels.
  *
  * DARK: the modal only mounts this when the `app-blocks-agentic-review` CLIENT
  * feature flag is enabled (see the gate in OnsiteReviewModal). That flag has
@@ -365,10 +366,11 @@ export function AgentReviewPanel({
         )}
       </Group>
       <Text size="xs" c="dimmed">
-        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this pending bundle.
-        Advisory decision-support only.
+        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this bundle. Advisory
+        decision-support only.
       </Text>
       {report?.civitaiChecks && <CivitaiChecksBlock view={report.civitaiChecks} />}
+      {report?.releaseNotesCheck && <ReleaseNotesCheckBlock view={report.releaseNotesCheck} />}
       {runs.length > 1 && (
         <AgentReviewReportPicker
           runs={runs}
@@ -528,7 +530,7 @@ export function AgentReviewPanel({
           includes `failed` for exactly that reason. So a PARTIALLY failed report — whose
           surviving sections are precisely what a mod would want to ask about — is chattable
           too. Still hidden for no-report and torn-down: there is nothing persisted to ground
-          on. Inherits the panel's client-flag + onsite-pending gate. */}
+          on. Inherits the panel's client-flag + on-site gate. */}
       {(running || hasReport || partiallyUsable) && report && (
         // Keyed and grounded on the run on screen: switching runs starts a fresh conversation
         // about the report now shown, never one that mixes two runs' answers.

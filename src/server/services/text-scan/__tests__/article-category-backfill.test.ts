@@ -17,7 +17,7 @@ vi.mock('~/server/services/text-scan/profiles', () => ({
   getTextScanProfile: () => ({ load, category: hook }),
 }));
 
-const { runArticleCategoryBackfill } = await import(
+const { runArticleCategoryBackfill, runShortMediaStoryRescan } = await import(
   '~/server/services/text-scan/article-category-backfill'
 );
 
@@ -86,5 +86,35 @@ describe('runArticleCategoryBackfill', () => {
     ]);
     expect(result.byStatus).toEqual({ submitted: 1, 'not-public': 1, gone: 1, failed: 1 });
     expect(result.nextAfterId).toBe(8);
+  });
+});
+
+describe('runShortMediaStoryRescan', () => {
+  it('selects by maxChars and asks each call to keep the category when no answer comes back', async () => {
+    submit.mockResolvedValue('submitted');
+    const result = await runShortMediaStoryRescan({
+      afterId: 4,
+      limit: 4,
+      concurrency: 2,
+      dryRun: false,
+      maxChars: 2000,
+    });
+    expect(queryRaw).toHaveBeenCalledWith(expect.any(String), 4, 4, 2000);
+    expect(result.byStatus).toEqual({ submitted: 2, 'not-public': 1, gone: 1 });
+    expect(submit).toHaveBeenCalledTimes(2);
+    for (const [arg] of submit.mock.calls) expect(arg).toMatchObject({ keepOnNoAnswer: true });
+  });
+
+  it('the backfill of unclassified articles still clears on no answer', async () => {
+    submit.mockResolvedValue('submitted');
+    await runArticleCategoryBackfill({
+      afterId: 4,
+      limit: 4,
+      concurrency: 2,
+      dryRun: false,
+      includeMature: false,
+    });
+    expect(submit).toHaveBeenCalledTimes(2);
+    for (const [arg] of submit.mock.calls) expect(arg.keepOnNoAnswer).toBeFalsy();
   });
 });

@@ -25,6 +25,10 @@ const (
 	SortOldest        = "Oldest"
 )
 
+// SortHot is ImageSort.Hot, declared here ahead of the app's enum. This service does not serve it: it
+// is in imageSortValues and v1IssueTexts.imageSorts only, so both image routes hand it to Node.
+const SortHot = "Hot"
+
 // Input is the parsed getInfiniteImagesSchema for the supported subset.
 type Input struct {
 	Limit int
@@ -164,9 +168,10 @@ func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedK
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 
 // imageSortValues are ImageSort's values (src/server/common/enums.ts), the input schemas'
-// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added.
+// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added, and SortHot,
+// which Node answers (its own 400 while the enum does not hold it).
 var imageSortValues = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true,
-	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true}
+	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true, SortHot: true}
 
 // sortRefusal marks an `input-sort` fallback whose value is outside ImageSort: the input schema
 // refuses it (Node's BAD_REQUEST before the handler runs). SortOutsideSchema reads it.

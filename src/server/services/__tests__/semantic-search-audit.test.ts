@@ -315,15 +315,19 @@ describe('semanticSearchAudit row ↔ DDL parity', () => {
     const added = [
       '2026-11-15-semantic-search-audit-results-served.sql',
       '2026-11-18-semantic-search-audit-search-path.sql',
+      '2026-12-03-semantic-search-audit-negative-query.sql',
     ].flatMap((name) =>
       [...migration(name).matchAll(/ADD COLUMN IF NOT EXISTS `(\w+)`/g)].map((m) => m[1])
     );
     expect(columns.length).toBeGreaterThan(10);
-    expect(added).toEqual(['resultsServed', 'searchPath']);
+    expect(added).toEqual(['resultsServed', 'searchPath', 'negativeQuery']);
     // Every row writes searchPath, so its column goes in before the deploy; only a computed row
-    // writes resultsServed.
+    // writes resultsServed, and only a search steered away from a text writes negativeQuery. The
+    // insert skips unknown keys, so this is what catches a misspelled one.
     expect(new Set(Object.keys(row(entry())))).toEqual(new Set([...columns, 'searchPath']));
-    const computedRow = row(entry({ resultsServed: false, wordVerdict: 'blocked' }));
-    expect(new Set(Object.keys(computedRow))).toEqual(new Set([...columns, ...added]));
+    const fullRow = row(
+      entry({ resultsServed: false, wordVerdict: 'blocked', negativeQuery: 'people' })
+    );
+    expect(new Set(Object.keys(fullRow))).toEqual(new Set([...columns, ...added]));
   });
 });

@@ -800,6 +800,50 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     ]);
   });
 
+  // Release notes: the CLI's optional `changelog` reaches the service, which screens and stores it.
+  it("passes the developer's changelog through to the service; absent stays absent", async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, changelog: 'Fixes the upload crash.' },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Fixes the upload crash.');
+
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const second = createMocks({ headers: { authorization: 'Bearer good-key' }, body: goodBody });
+    await handler(second.req as never, second.res as never);
+    expect(second.res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[1][0].changelog).toBeUndefined();
+  });
+
+  // A `--changelog-file` saved as UTF-16 sends NULs, which a Postgres text column refuses (a 500).
+  it('strips NUL characters from the changelog before it reaches the service', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, changelog: 'N\u0000e\u0000w\u0000 \u0000UI' },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('New UI');
+  });
+
+  it('400s a changelog over 2000 characters with a message naming the field, and never submits', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, changelog: 'z'.repeat(2001) },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect((res._getJSONData() as { message: string }).message).toBe(
+      'Invalid submit payload: changelog must be a string of at most 2000 characters'
+    );
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
   it('passes sourceDirty:false through as FALSE, not as absent', async () => {
     mockGetSession.mockResolvedValueOnce(MOD_SESSION);
     const { req, res } = createMocks({

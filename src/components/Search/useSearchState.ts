@@ -25,6 +25,7 @@ import {
   USERS_SEARCH_INDEX,
   TOOLS_SEARCH_INDEX,
   SONGS_SEARCH_INDEX,
+  MODELS_3D_SEARCH_INDEX,
 } from '~/server/common/constants';
 import type { CollectionSearchParams } from '~/components/Search/parsers/collection.parser';
 import { collectionsInstantSearchRoutingParser } from '~/components/Search/parsers/collection.parser';
@@ -66,6 +67,7 @@ export const IndexToLabel = {
   [TOOLS_SEARCH_INDEX]: 'Tools',
   [COMICS_SEARCH_INDEX]: 'Comics',
   [SONGS_SEARCH_INDEX]: 'Songs',
+  [MODELS_3D_SEARCH_INDEX]: '3D Models',
 } as const;
 
 export const getRoutingForIndex = (index: SearchIndex): InstantSearchRoutingParser => {

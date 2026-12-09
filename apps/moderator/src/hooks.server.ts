@@ -195,13 +195,15 @@ export const handle: Handle = async ({ event, resolve }) => {
     if (token.kind === 'refused') return token.response;
     if (token.kind === 'authenticated') {
       logCredentialAttribution(event, token.credential);
-      // 'cases' and 'cases-read' are distinct values so the existing wrappers don't admit them:
-      // 'cases' only /api/mod/[action] does, for case actions; 'cases-read' only defineCasesReadEndpoint.
+      // Each scoped class gets its own value: 'cases' is admitted only by /api/mod/[action], and each
+      // other scoped value only by its own define*Endpoint wrapper.
       event.locals.tokenClient =
         token.credential === 'MOD_CASES_TOKEN'
           ? 'cases'
           : token.credential === 'MOD_CASES_READ_TOKEN'
           ? 'cases-read'
+          : token.credential === 'MOD_CASE_DETAIL_TOKEN'
+          ? 'case-detail'
           : 'webhook';
       event.locals.grants = {};
       return resolve(event);

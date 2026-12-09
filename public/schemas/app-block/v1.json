@@ -490,6 +490,11 @@
                   "type": "boolean",
                   "description": "Shared collections only. When true, readers see each viewer-authored document's author USERNAME. Default false: readers learn only whether they wrote a document themselves. The numeric user id is never exposed either way."
                 },
+                "stampOrigin": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+                  "description": "A top-level document field the host sets on every write: \"red\" when the writer's token was issued on civitai.red, when the token does not carry its site (an OAuth bearer), or when the client sent \"red\"; else \"com\". The client can only narrow it to \"red\". Documents in the collection must be objects."
+                },
                 "ttlSeconds": {
                   "type": "integer",
                   "description": "RESERVED — civitai.com refuses this field until expiring documents are enabled, so do not declare it yet. Intended meaning: the default lifetime of a document in this collection, in seconds. The bounds (60 to 31536000, i.e. one minute to 365 days) are provisional and may change before the field is enabled.",
