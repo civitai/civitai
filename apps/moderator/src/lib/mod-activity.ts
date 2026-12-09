@@ -6,12 +6,18 @@ import {
 import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
 import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
 
-/** Written beside another action's row, or by a backfill, never as a moderator's own action, so a
- *  count of actions taken skips them. */
+/** A rating dispute item sent minor-flagged media: a preview, cover or rating-input url. */
+export const MINOR_FLAGGED_SENT_ACTIVITY = 'minorFlaggedMedia:sent';
+
+/** Written beside another action's row, by a backfill, or when media is served, never as a
+ *  moderator's own action, so a count of actions taken skips them. */
 export const COMPANION_ACTIVITIES: string[] = [
   ...MINOR_RULED_ACTIVITIES,
   MINOR_TAGS_DISABLED_ACTIVITY,
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  HELD_SERVED_ACTIVITY,
+  RETRACTED_SERVED_ACTIVITY,
+  MINOR_FLAGGED_SENT_ACTIVITY,
 ];
 
 // Filtered out of the default view, not dropped — one toggle brings them back.
@@ -66,9 +72,6 @@ export type ModActivityCount = { activity: string; entityType: string; count: nu
 
 /** A purge whose answer was lost: sent, and it may or may not have run. Never a confirmed purge. */
 export const PURGE_UNCONFIRMED_ACTIVITY = 'purgeAllContentUnconfirmed';
-
-/** A rating dispute item sent minor-flagged media: a preview, cover or rating-input url. */
-export const MINOR_FLAGGED_SENT_ACTIVITY = 'minorFlaggedMedia:sent';
 
 /** Activities whose recorded name would mislead, or read as a bare code, in a list. */
 const ACTIVITY_LABELS: Record<string, string> = {

@@ -14,9 +14,9 @@ const rateInputSchema = z.object({
 });
 
 /**
- * `rateInput`: re-rate one image of a disputed article through the queues' own `rateImages`, while
- * the dispute is Pending. Only the article's counted images are taken, and never one withheld from moderators without the CSAM
- * grant, whoever asks. The article re-derives from the rating through the image's nsfw-level job.
+ * `rateInput`: re-rate one counted image of a Pending article dispute through `rateImages`, never
+ * one withheld from moderators without the CSAM grant, whoever asks. The article follows through
+ * the image's nsfw-level job, so nothing here writes it.
  */
 export const rateDisputeInputAction: Action = async ({ request, locals }) => {
   const parsed = rateInputSchema.safeParse(Object.fromEntries(await request.formData()));

@@ -176,6 +176,10 @@
             canRate={pending}
           />
         {/key}
+      {:else if row.ratingInputsUnavailable}
+        <p class="m-0 text-sm text-dark-2" role="status">
+          Couldn't load what sets this rating. Reload.
+        </p>
       {/if}
       <section aria-label="Images" class="space-y-2">
         <div class="flex flex-wrap items-baseline gap-x-3">

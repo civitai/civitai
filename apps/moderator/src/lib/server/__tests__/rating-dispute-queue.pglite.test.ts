@@ -9,6 +9,8 @@ import {
   seedUser,
 } from './rating-review-pglite.harness';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
+import { SERVED_ACTIVITY as HELD_SERVED_ACTIVITY } from '@civitai/shared/held-media';
+import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
 
 const { dbHandle, resolve } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
@@ -797,6 +799,8 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
       CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB, images JSONB, "reportSentAt" TIMESTAMP);
     `);
     await applyCsamReportListing((sql) => db.exec(sql));
+    // A review id never equals its entity's id, so a log row keyed by the wrong one fails.
+    await db.exec(`SELECT setval(pg_get_serial_sequence('"RatingReview"', 'id'), 1000)`);
   });
 
   async function disputedArticle() {
@@ -817,9 +821,9 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     return { reviewId, held, minor, plain };
   }
   const viewRows = () =>
-    rows<{ userId: number; entityId: number; details: { imageIds: number[] } }>(
+    rows<{ userId: number; entityType: string; entityId: number; details: { imageIds: number[] } }>(
       db,
-      `SELECT "userId", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:sent'`
+      `SELECT "userId", "entityType", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:sent'`
     );
 
   it('withholds a CSAM-marked input from every moderator, the grant holder included', async () => {
@@ -842,7 +846,7 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     await load('?tab=articles', WITHOUT_GRANT);
 
     expect(await viewRows()).toEqual([
-      { userId: 2, entityId: reviewId, details: { imageIds: [minor] } },
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [minor] } },
     ]);
   });
 
@@ -857,7 +861,7 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
 
     expect(item.entity?.coverUrl).toBe('post-minor-key');
     expect(await viewRows()).toEqual([
-      { userId: 2, entityId: reviewId, details: { imageIds: [minor] } },
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [minor] } },
     ]);
   });
 
@@ -890,8 +894,13 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     expect(article.ratingInputs).toBeNull();
     expect(JSON.stringify(article)).not.toMatch(/minor-key/);
     expect(JSON.stringify(post)).not.toMatch(/minor-key/);
-    expect(article.entity).toMatchObject({ coverUrl: null, coverRestricted: true });
-    expect(post.preview.images[0]).toMatchObject({ url: '', restricted: true });
+    expect(article.entity).toMatchObject({
+      coverUrl: null,
+      coverRestricted: true,
+      coverUnavailable: true,
+    });
+    expect(article.ratingInputsUnavailable).toBe(true);
+    expect(post.preview.images[0]).toMatchObject({ url: '', restricted: true, unavailable: true });
     expect(JSON.stringify(article)).toContain('plain-key');
   });
 
@@ -913,5 +922,62 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     expect(article).not.toMatch(/minor-key/);
     expect(post).not.toMatch(/minor-key/);
     expect(await viewRows()).toEqual([]);
+  });
+
+  it('does not count the logged sends of a load as moderator actions', async () => {
+    const { getYouToday } = await import('../moderation-board.service');
+    await db.exec(
+      `ALTER TABLE "Report" ADD COLUMN IF NOT EXISTS "statusSetBy" INTEGER, ADD COLUMN IF NOT EXISTS "statusSetAt" TIMESTAMP(3)`
+    );
+    await disputedArticle();
+    await load('?tab=articles', WITHOUT_GRANT);
+    await load('?tab=articles', WITHOUT_GRANT);
+    for (const activity of [HELD_SERVED_ACTIVITY, RETRACTED_SERVED_ACTIVITY])
+      await db.query(
+        `INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity) VALUES (2, 'image', 1, $1)`,
+        [activity]
+      );
+
+    expect((await viewRows()).length).toBe(2);
+    expect((await getYouToday(2)).actions).toBe(0);
+  });
+
+  async function disputedModel() {
+    const face = await seedImage({ url: 'face-minor-key', nsfwLevel: 1 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [face]);
+    const modelId = await seedEntity(db, 'Model', {
+      userId: alice,
+      sfwName: 'Face',
+      sfwCoverImageId: face,
+    });
+    const reviewId = await fileReview({ entityType: 'Model', entityId: modelId });
+    return { reviewId, face };
+  }
+
+  it("logs a model's minor-flagged .com face cover, and blanks it when the log fails", async () => {
+    const { reviewId, face } = await disputedModel();
+
+    const sent = (await load('?tab=models', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+    expect(sent.entity?.comFace?.cover).toMatchObject({ url: 'face-minor-key' });
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [face] } },
+    ]);
+
+    await db.exec('DROP TABLE "ModActivity"');
+    const blanked = (await load('?tab=models', WITHOUT_GRANT)).items.find(
+      (i) => i.id === reviewId
+    )!;
+    expect(blanked.entity?.comFace?.cover).toMatchObject({ url: '', unavailable: true });
+    expect(JSON.stringify(blanked)).not.toContain('face-minor-key');
+  });
+
+  it("does not send an article's legacy cover string", async () => {
+    const articleId = await seedEntity(db, 'Article', { userId: alice, cover: 'legacy-key' });
+    const reviewId = await fileReview({ entityType: 'Article', entityId: articleId });
+
+    const item = (await load('?tab=articles', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+
+    expect(item.entity).toMatchObject({ coverUrl: null });
+    expect(JSON.stringify(item)).not.toContain('legacy-key');
   });
 });

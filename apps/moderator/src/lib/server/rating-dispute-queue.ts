@@ -65,6 +65,8 @@ export type RatingDisputeRow = RatingReviewRow & {
   scannedText: ScannedText | null;
   /** An Article's rating inputs; null on every other type, or when the read failed. */
   ratingInputs: ArticleRatingInputs | null;
+  /** The inputs were read but not sent: their minor-flagged send could not be logged. */
+  ratingInputsUnavailable?: true;
 };
 
 export type DisputeFacets = {
@@ -255,6 +257,9 @@ async function decorate(
             }
           : entity && ownCover?.restricted
           ? { ...entity, coverUrl: null, coverType: null, coverRestricted: true as const }
+          : // A legacy `cover` string has no image behind it to check for a minor flag.
+          entity && entity.coverId == null
+          ? { ...entity, coverUrl: null, coverType: null }
           : entity,
       ownerDisputeCount: owners.get(r.id) ?? 0,
       preview,
@@ -267,7 +272,7 @@ async function decorate(
 
 /**
  * The Article rows' rating inputs. An image withheld from moderators without the CSAM grant is sent
- * with no key and no minor flag to everyone, grant or not.
+ * with a blank url and no minor flag to everyone, grant or not.
  */
 async function articleRatingInputs(
   rows: RatingReviewRow[]
@@ -301,11 +306,10 @@ function sentImageIds(item: RatingDisputeRow): number[] {
   return [...new Set(ids)];
 }
 
-/** The item with no minor-flagged url left in it. */
+/** The item with no minor-flagged url left in it, each blanked one marked as a load problem. */
 function withoutMinor(item: RatingDisputeRow, minor: Set<number>): RatingDisputeRow {
-  const images = item.preview.images.map((i) =>
-    minor.has(i.id) ? { ...i, url: '', restricted: true as const } : i
-  );
+  const blank = { url: '', restricted: true, unavailable: true } as const;
+  const images = item.preview.images.map((i) => (minor.has(i.id) ? { ...i, ...blank } : i));
   const lead = item.preview.images[0];
   const coverId = item.entityType === 'Article' ? item.entity?.coverId : lead?.id;
   const face = item.entity?.comFace;
@@ -313,7 +317,13 @@ function withoutMinor(item: RatingDisputeRow, minor: Set<number>): RatingDispute
     item.entity &&
     (coverId != null && minor.has(coverId)
       ? item.entityType === 'Article'
-        ? { ...item.entity, coverUrl: null, coverType: null, coverRestricted: true as const }
+        ? {
+            ...item.entity,
+            coverUrl: null,
+            coverType: null,
+            coverRestricted: true as const,
+            coverUnavailable: true as const,
+          }
         : { ...item.entity, coverUrl: null }
       : item.entity);
   return {
@@ -321,11 +331,12 @@ function withoutMinor(item: RatingDisputeRow, minor: Set<number>): RatingDispute
     preview: { ...item.preview, images },
     entity:
       entity && face?.cover && minor.has(face.cover.id)
-        ? { ...entity, comFace: { ...face, cover: { ...face.cover, url: '', restricted: true } } }
+        ? { ...entity, comFace: { ...face, cover: { ...face.cover, ...blank } } }
         : entity,
-    ratingInputs: item.ratingInputs?.setters.some((s) => minor.has(s.id))
-      ? null
-      : item.ratingInputs,
+    ...(item.ratingInputs?.setters.some((s) => minor.has(s.id)) && {
+      ratingInputs: null,
+      ratingInputsUnavailable: true as const,
+    }),
   };
 }
 
@@ -354,8 +365,8 @@ async function logMinorSent(
     items.map(async (item, i) => {
       const imageIds = sent[i].filter((id) => flagged.has(id));
       if (!imageIds.length) return item;
+      if (!user) return withoutMinor(item, flagged);
       try {
-        if (!user) throw new Error('No viewer to log the send against');
         await insertModActivity({
           userId: user.id,
           entityType: 'ratingReview',
