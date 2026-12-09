@@ -59,13 +59,15 @@
 -- owner to remove it. `src/lib/server/cases/pii-lockdown.ts` is the same check for the app to run.
 --
 -- Read back the feed views (one row). Expected: f | 2
---   SELECT bool_or(COALESCE(has_table_privilege(r.oid, to_regclass(v), 'SELECT'), false)) AS readable,
+--   SELECT bool_or(EXISTS (SELECT 1 FROM pg_roles g WHERE (g.oid = r.oid OR pg_has_role(r.oid, g.oid, 'MEMBER'))
+--            AND COALESCE(has_table_privilege(g.oid, to_regclass(v), 'SELECT'), false))) AS readable,
 --          (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 --            WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname IN ('case_feed_v', 'case_target_feed_v')
 --              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
 --   FROM pg_roles r, unnest(ARRAY['case_feed_v', 'case_target_feed_v']) v
 --   WHERE r.rolname = 'internal_tools_ro';
--- `readable` is t if the read-only role can read either view (a grant a re-run removes); that it can't
+-- `readable` is t if the read-only role can read either view, directly or through a role it can SET ROLE
+-- to (a direct grant a re-run removes; a membership it can't, so ask an infra owner); that it can't
 -- write them is part of `ro_ok` above. `owned` below 2
 -- means another login created a view; a re-run then stops, naming it, before the grants.
 --

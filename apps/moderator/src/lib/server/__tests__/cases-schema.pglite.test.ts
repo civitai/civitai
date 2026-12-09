@@ -398,7 +398,8 @@ describe('cases/schema.sql', () => {
 
     it('show a target item by the same rule as shownEntity', async () => {
       const caseId = await seedCase();
-      const types = ['Model', 'image', 'POST', 'Article', 'Civitai', '', null];
+      // 'İmage': a locale-aware lower() folds it onto 'image'; toLowerCase() and COLLATE "C" don't.
+      const types = ['Model', 'image', 'POST', 'Article', 'Civitai', 'İmage', '', null];
       for (const [i, type] of types.entries())
         await db.query(
           `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
@@ -464,8 +465,15 @@ describe('cases/schema.sql', () => {
       expect((await headerReadBack())[3]).toBe(false);
     });
 
-    it('the views read-back reports a read grant on either view', async () => {
-      await db.exec(`GRANT SELECT ON case_target_feed_v TO internal_tools_ro`);
+    it.each([
+      ['directly', `GRANT SELECT ON case_target_feed_v TO internal_tools_ro`],
+      [
+        'through SET ROLE',
+        `CREATE ROLE feedreaders; GRANT SELECT ON case_feed_v TO feedreaders;
+         GRANT feedreaders TO internal_tools_ro WITH INHERIT FALSE`,
+      ],
+    ])('the views read-back reports a read grant on either view made %s', async (_, grant) => {
+      await db.exec(grant);
       expect(await viewsReadBack()).toEqual([true, 0]);
     });
 
