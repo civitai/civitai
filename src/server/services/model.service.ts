@@ -8354,7 +8354,8 @@ export async function migrateResourceToCollection({
  * pod can serve that rebuild. So each read first GETs FEATURED_MODELS_STAMP (a small integer) and
  * drops this pod's copy when it moved; `bustFeaturedModelsCache` refills the shared entry from the
  * origin BEFORE bumping the stamp, so a pod that sees the new stamp reads the new list, never the
- * old entry a peer's refresh lock would hand back. Without a bust, a pod serves a copy at most
+ * old entry a peer's refresh lock would hand back (when the refill fails, it bumps the stamp again
+ * after FEATURED_MODELS_REBUMP_MS, so that window is the lock's, as before). Without a bust, a pod serves a copy at most
  * FEATURED_MODELS_MEMO_MS old, on top of the shared entry's own CacheTTL.sm and refresh. A failed
  * stamp read keeps the copy (bounded by the same window). Only a resolved read is kept
  * (createTtlMemo), so a failure is retried on the next call.
@@ -8469,12 +8470,21 @@ async function loadFeaturedModels() {
   }));
 }
 
+/**
+ * When the bust's refill does not land, how long until the stamp moves again: past the shared
+ * entry's refresh lock (fetchThroughCache's default lockTTL, 10 s), by when one reader has refreshed
+ * it from the origin.
+ */
+export const FEATURED_MODELS_REBUMP_MS = 11_000;
+
 export async function bustFeaturedModelsCache() {
   const key = REDIS_KEYS.CACHES.FEATURED_MODELS;
+  const bumpStamp = () => redis.incrBy(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP, 1);
   // Mark the entry stale first: if the refill below fails, readers refresh it themselves, as before.
   await bustFetchThroughCache(key);
+  let refilled = false;
   try {
-    await setFetchThroughCache(key, await loadFeaturedModels());
+    refilled = await setFetchThroughCache(key, await loadFeaturedModels());
   } catch (e) {
     const error = e as Error;
     logToAxiom({
@@ -8483,9 +8493,19 @@ export async function bustFeaturedModelsCache() {
       message: `bust refill: ${error.message}`,
     });
   }
-  // Only after the refill: a pod that sees the new stamp must read the new entry (see the memo).
-  await redis.incrBy(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP, 1);
-  featuredModelsMemo.clear();
+  try {
+    // Only after the refill: a pod that sees the new stamp must read the new entry (see the memo).
+    await bumpStamp();
+    if (!refilled) {
+      // The entry is only marked stale, so a pod that lost its refresh lock just now was handed
+      // the old list and keeps it under the new stamp. Move the stamp again once a reader has
+      // refreshed the entry; the caller's downstream busts wait for it.
+      await new Promise((resolve) => setTimeout(resolve, FEATURED_MODELS_REBUMP_MS));
+      await bumpStamp();
+    }
+  } finally {
+    featuredModelsMemo.clear();
+  }
 }
 
 // Mod-only read of a model's moderation state — surfaces why a model is

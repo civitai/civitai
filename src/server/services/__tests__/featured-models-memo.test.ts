@@ -117,10 +117,39 @@ describe('getFeaturedModels per-pod memo', () => {
     // Another pod holds the refresh lock: a reader of an entry marked stale would get the old data.
     store.plant(LOCK, '1', 10);
 
+    // What the entry holds when the stamp moves: a pod that sees the new stamp reads it at once.
+    let atStampMove: unknown;
+    const incrBy = redisMock.redis.incrBy.getMockImplementation()!;
+    redisMock.redis.incrBy.mockImplementation(async (key: string, by: number) => {
+      if (key === STAMP) atStampMove = store.peek(KEY);
+      return incrBy(key, by);
+    });
+
     dbHas(66);
     await bustFeaturedModelsCache();
-    expect(store.peek(KEY)).toEqual({ data: featured(66), cachedAt: now });
+    expect(atStampMove).toEqual({ data: featured(66), cachedAt: now });
     expect(await getFeaturedModels()).toEqual(featured(66));
+  });
+
+  it('when the refill fails, the entry is only marked stale and the stamp moves again past the refresh lock', async () => {
+    plant(11);
+    dbMock.dbRead.featuredModelVersion.findMany.mockRejectedValueOnce(new Error('db down'));
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
+    vi.setSystemTime(now);
+
+    let done = false;
+    const bust = bustFeaturedModelsCache().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.peek(KEY)).toEqual({ data: featured(11), cachedAt: 0 });
+    // beforeEach's bust left the stamp at 1.
+    expect(store.peek(STAMP)).toBe('2');
+    expect(done).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await bust;
+    expect(store.peek(STAMP)).toBe('3');
   });
 
   it('a failed read answers [] and is not kept: the next call reads again', async () => {

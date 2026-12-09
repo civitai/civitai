@@ -161,7 +161,7 @@ describe('getGenerationConfig gate rules', () => {
 
 /**
  * The rules are read on every mini call and every generation submit. The migration marker is set
- * once and never cleared, so a process that has read it set reads only the rules hash after that.
+ * once and never cleared, so for a minute after a process read it set, it reads only the rules hash.
  */
 describe('gate rule reads', () => {
   const callsFor = (fn: { mock: { calls: unknown[][] } }, key: string) =>
@@ -169,7 +169,7 @@ describe('gate rule reads', () => {
   const ruleIds = (state: Awaited<ReturnType<typeof getGateRuleState>>) =>
     state.known ? state.value.map((r) => r.id).sort() : 'unknown';
 
-  it('reads the migration marker at most once per process, and the rules on every call', async () => {
+  it('reads the migration marker at most once a minute, and the rules on every call', async () => {
     await getGateRuleState();
     const { sysRedis } = redisMock;
     sysRedis.get.mockClear();
