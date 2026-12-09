@@ -205,6 +205,35 @@ describe('manifest storage — shape rules', () => {
       'storage.collections.requests.stampOrigin must be a field name (letters, digits, _; at most 64)',
     ],
     [
+      'a migration op on the stampOrigin field',
+      withRequests({ stampOrigin: 'origin', migrations: [{ op: 'remove', path: '/origin' }] }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename onto the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/site', to: '/origin' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename away from the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/origin', to: '/site' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a migration op inside the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'default', path: '/origin/x', value: 1 }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
       'dailyWritesPerAuthor on a private collection',
       withPrefs({ dailyWritesPerAuthor: 10 }),
       'storage.collections.prefs.dailyWritesPerAuthor applies only to shared collections',

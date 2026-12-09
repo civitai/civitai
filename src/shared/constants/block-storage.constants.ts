@@ -697,8 +697,9 @@ export type DeclaredStorageCollection = {
   showAuthor: boolean;
   /**
    * A top-level document field the host sets on every write: `'red'` when the writer's token was
-   * minted on civitai.red, when the token does not carry its site (a hub OAuth bearer), or when
-   * the client sent `'red'`; else `'com'`. A client can move it to `'red'` but never off it.
+   * minted on civitai.red or is a hub OAuth bearer, or when the client sent `'red'`; else `'com'`
+   * (a signed block token without a domain included). A client can move it to `'red'` but never
+   * off it.
    */
   stampOrigin?: string;
   ttlSeconds?: number;
@@ -902,6 +903,20 @@ export function stampOriginField<T extends Record<string, unknown>>(
   return field === undefined
     ? data
     : { ...data, [field]: stampedOrigin(writerOrigin, data[field]) };
+}
+
+/**
+ * `next`, a migration's rewrite of `before`, with the `stampOrigin` field as `before` held it,
+ * absent when it was absent. A migration has no writer, so it never sets, moves or clears a stamp.
+ */
+export function keepOriginStamp(
+  field: string | undefined,
+  before: Record<string, unknown>,
+  next: Record<string, unknown>
+): Record<string, unknown> {
+  if (field === undefined) return next;
+  const { [field]: _rewritten, ...rest } = next;
+  return Object.hasOwn(before, field) ? { ...rest, [field]: before[field] } : rest;
 }
 
 const COLLECTION_KEYS = new Set([
@@ -1381,6 +1396,21 @@ function parseCollection(
         );
       } else {
         ext = shape;
+      }
+    }
+  }
+
+  // A migration keeps each document's stamp (`keepOriginStamp`), so an op on the stamp field
+  // would do nothing, or leave a copy of the stamp under a rename's new name.
+  if (typeof raw.stampOrigin === 'string' && migrations) {
+    const stampPath = `/${escapeJsonPointerSegment(raw.stampOrigin)}`;
+    for (const [index, op] of migrations.entries()) {
+      const paths =
+        op.op === 'acknowledge' ? [] : op.op === 'rename' ? [op.from, op.to] : [op.path];
+      if (paths.some((p) => jsonPointerCovers(p, stampPath) || jsonPointerCovers(stampPath, p))) {
+        errors.push(
+          `${at}.migrations[${index}] touches ${stampPath}, the stampOrigin field — the host sets it on every write and a migration keeps it as stored`
+        );
       }
     }
   }

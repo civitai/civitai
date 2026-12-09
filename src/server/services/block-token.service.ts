@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, type KeyObject } from 'crypto';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { SignJWT } from 'jose';
 import { env } from '~/env/server';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -400,6 +401,13 @@ export class BlockTokenService {
     }
     if (input.domain != null) {
       claims.domain = input.domain;
+    } else if (
+      typeof input.maxBrowsingLevel === 'number' &&
+      isAboveSfwLevel(input.maxBrowsingLevel)
+    ) {
+      // A domain-less token reads as 'com' for a doc-store origin stamp (writerOriginOf), which
+      // is only true while every such token is held to the SFW ceiling.
+      throw new Error('A block token with no domain must carry the SFW browsing ceiling');
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type

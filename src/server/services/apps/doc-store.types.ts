@@ -83,7 +83,10 @@ export type DocStoreContext = {
   ns: string;
   viewerUid: number | null;
   levels?: DocLevelGate;
-  /** The site the writer's token was minted on, for `stampOrigin` collections. */
+  /**
+   * For `stampOrigin` collections: `'red'` for a block token minted on civitai.red or a hub OAuth
+   * bearer, `'com'` for any other block token, domain-less included (`writerOriginOf`).
+   */
   writerOrigin?: 'com' | 'red';
 };
 
