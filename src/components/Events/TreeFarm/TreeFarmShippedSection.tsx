@@ -66,8 +66,8 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
         )
       ) : (
         <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
-          {/* Six rows of overscan: rows mount well before they reach the screen. At two, each row
-              mounted as it scrolled in and the scroll dropped about 10x more frames. */}
+          {/* Six rows of overscan so rows mount well before they reach the screen; with less, each
+              row mounts as it scrolls in and the scroll drops frames. */}
           <VirtualGrid
             items={data}
             render={ShippedTreeCell}
@@ -116,7 +116,7 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
   href: string;
   number: number | null;
 }) {
-  // The virtualizer mounts a row inside the scroll frame (a flushSync render); the 20 ornaments
+  // The virtualizer mounts a row inside the scroll frame (a flushSync render); the ornaments
   // arrive later, from the observer's callback, so that frame only pays for the tree image.
   const { ref, inView } = useInView();
   return (
