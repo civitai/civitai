@@ -4714,10 +4714,13 @@ export const upsertModel = async (
 
   // A mature model's title shows on civitai.com only with a clean check of exactly that title. Read
   // for every save of a mature model that carries a title; a failed read leaves it unchecked and
-  // never fails the save.
+  // never fails the save. A retitle of a model that is not mature drops the old stamp unread, so a
+  // stamp for an earlier title cannot come back when the title does.
   const titleVerdict =
-    data.name != null && (data.nsfw ?? beforeUpdate?.nsfw)
-      ? await readTitleVerdict(data.name)
+    data.name != null
+      ? data.nsfw ?? beforeUpdate?.nsfw
+        ? await readTitleVerdict(data.name)
+        : 'unchecked'
       : null;
   if (titleVerdict) meta = withTitleStamp(meta ?? {}, data.name as string, titleVerdict);
 

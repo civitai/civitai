@@ -19,15 +19,25 @@ describe('readTitleVerdict', () => {
     mockFilter.mockReset();
   });
 
-  it.each(['managed', 'shipped'])('clears a clean title read from the %s list', async (source) => {
+  it.each(['managed'])('clears a clean title read from the %s list', async (source) => {
     mockFilter.mockResolvedValue(filterFrom(source));
     expect(await readTitleVerdict('A title')).toBe('clean');
   });
 
   // A stamp is never re-read, so a title cleared against a copy of the list that is not the
-  // moderators' own would stay shown after the outage ends.
-  it.each(['fallback', 'stale'])('leaves a title unchecked on the %s list', async (source) => {
-    mockFilter.mockResolvedValue(filterFrom(source));
+  // moderators' own would stay shown after the outage ends. 'shipped' is also what an unreachable
+  // flag service yields, so it cannot tell a flag turned off from an outage.
+  it.each(['shipped', 'fallback', 'stale'])(
+    'leaves a title unchecked on the %s list',
+    async (source) => {
+      mockFilter.mockResolvedValue(filterFrom(source));
+      expect(await readTitleVerdict('A title')).toBe('unchecked');
+    }
+  );
+
+  it('leaves a title unchecked when the filter flags it without a counted match', async () => {
+    mockFilter.mockResolvedValue(filterFrom('managed'));
+    evaluate.mockReturnValue({ shouldMarkNSFW: true, metrics: { matchCount: 0 } });
     expect(await readTitleVerdict('A title')).toBe('unchecked');
   });
 

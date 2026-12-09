@@ -34,6 +34,20 @@ vi.mock('~/server/db/db-lag-helpers', () => ({
 vi.mock('~/server/db/pgDb', () => ({ pgDbRead: {}, pgDbWrite: {}, pgDbReadLong: {} }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: null, Tracker: class {} }));
 vi.mock('~/server/flipt/client', () => ({ isFlipt: vi.fn(() => false), FLIPT_FEATURE_FLAGS: {} }));
+// The title stamp needs the managed list; the real service answers 'shipped' with the flag mocked off.
+const { listSource } = vi.hoisted(() => ({ listSource: { value: 'managed' } }));
+vi.mock('~/server/services/profanity-list.service', async (importOriginal) => {
+  const original = await importOriginal<
+    typeof import('~/server/services/profanity-list.service')
+  >();
+  return {
+    ...original,
+    getServerProfanityFilter: async () => ({
+      ...(await original.getServerProfanityFilter()),
+      source: listSource.value,
+    }),
+  };
+});
 vi.mock('~/server/metrics', () => ({ modelMetrics: {} }));
 vi.mock('~/server/redis/caches', () => ({
   dataForModelsCache: { refresh: vi.fn() },
@@ -416,7 +430,6 @@ describe('moderation-flow meta keys', () => {
   });
 });
 
-// The nsfw lock backfill's record decides what a revert touches: an owner's save cannot change it.
 describe('the civitai.com title stamp at save', () => {
   const stamp = (name: string) => ({ name, at: expect.any(String) });
   const hit = {
@@ -432,6 +445,20 @@ describe('the civitai.com title stamp at save', () => {
     await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Clean title', nsfw: true });
     expect((updateData().meta as ModelMeta).comTitleChecked).toEqual(stamp('Clean title'));
   });
+
+  it.each(['shipped', 'fallback', 'stale'])(
+    'leaves a clean title unstamped when the list read is %s',
+    async (source) => {
+      listSource.value = source;
+      try {
+        mockStored({ nsfw: true });
+        await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Clean title', nsfw: true });
+        expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+      } finally {
+        listSource.value = 'managed';
+      }
+    }
+  );
 
   it('leaves a title the filter matches unstamped', async () => {
     mockStored({ nsfw: true });
@@ -477,6 +504,26 @@ describe('the civitai.com title stamp at save', () => {
     expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
   });
 
+  it('an owner cannot send the stamp on a save that reads no verdict', async () => {
+    mockStored({ nsfw: false });
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      name: undefined,
+      nsfw: false,
+      meta: { comTitleChecked: stamp('Never checked') } as ModelUpsertInput['meta'],
+    });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('a retitle of a model that is not mature drops the old stamp without reading the filter', async () => {
+    mockStored({ nsfw: false, meta: { comTitleChecked: stamp('Old title') } });
+    mockEvaluateContent.mockClear();
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Other title', nsfw: false });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+    expect(mockEvaluateContent).not.toHaveBeenCalledWith('Other title');
+  });
+
   it('does not check the title of a model that is not mature', async () => {
     mockStored({ nsfw: false });
     await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Plain', nsfw: false });
@@ -484,6 +531,7 @@ describe('the civitai.com title stamp at save', () => {
   });
 });
 
+// The nsfw lock backfill's record decides what a revert touches: an owner's save cannot change it.
 describe('nsfwLockBackfill', () => {
   const STORED_BACKFILL = {
     at: '2026-11-25T00:00:00.000Z',
