@@ -45,10 +45,10 @@ export const browsingLevelDescriptions = {
   [NsfwLevel.PG13]:
     'Revealing clothing, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
   [NsfwLevel.R]:
-    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence',
+    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
   [NsfwLevel.X]: 'Graphic nudity, genitalia, adult objects, or settings',
   [NsfwLevel.XXX]:
-    'Sexual Acts, masturbation, ejaculation, cum, vore, anal gape, extremely disturbing content',
+    'Sexual Acts, masturbation, ejaculation, cum, anal gape, extremely disturbing content',
   [NsfwLevel.Blocked]: 'Violates our terms of service',
 } as const;
 
@@ -564,7 +564,6 @@ export const browsingLevelReasons = {
     'BDSM or bondage content',
     'Tentacle-related sexual content',
     'Extreme close-ups of stretched orifices',
-    'Vore',
     'Inflation with insertion',
   ],
   [NsfwLevel.X]: [
@@ -586,6 +585,7 @@ export const browsingLevelReasons = {
     'Micro or thong swimwear baring anatomy',
     'Breasts spilling out of clothing / extreme cleavage',
     'Inflation without insertion',
+    'Vore with no nudity or sex shown',
   ],
   [NsfwLevel.PG13]: [
     'Excessive cleavage display',
