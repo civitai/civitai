@@ -13,9 +13,8 @@ export function withHotSortGate<T extends { sort?: string }>(
 }
 
 /**
- * For an input no reader can order by Hot, whatever the flag says: the model gallery (the Go feed
- * service hands Hot back, and nothing here takes it) and the Postgres image query (no Hot branch).
- * Takes the raw input too, so anything that is not an object with `sort: 'Hot'` passes untouched.
+ * For a reader with no Hot order, whatever the flag says. Takes the raw input too, so anything that
+ * is not an object with `sort: 'Hot'` passes untouched.
  */
 export function withoutHotSort<T>(input: T): T {
   if (!input || typeof input !== 'object' || (input as { sort?: unknown }).sort !== ImageSort.Hot)

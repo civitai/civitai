@@ -319,9 +319,7 @@ export function MediaFiltersDropdown({
   // no rank, so a Hat Turf sort (and its team chips) does not apply to them.
   const turfHydrated = hatSorted || myHats;
   // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
-  // Only where Hot is what the feed is served in: the same answer the sort menu and the query get.
-  // The Hot rule ignores the viewer's mature-content fields, so they stay false here: useSortAvailability
-  // would need the browsing-settings provider this dropdown runs without.
+  // Read from the flag, not useSortAvailability, which needs a provider this dropdown runs without.
   const hotSort = !!useOptionalFeatureFlags()?.imageHotSort;
   const refusedHot = useRefusedHotStore((state) => state.refused);
   const hotSorted =

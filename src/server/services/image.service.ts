@@ -4212,10 +4212,7 @@ type GetAllImagesIndexResult = AsyncReturnType<typeof getAllImages>;
 /** Names who answered: the feed service, or the Postgres query when there is none. */
 type GetAllImagesIndexSourcedResult = GetAllImagesIndexResult & {
   source?: 'feed' | 'db';
-  /**
-   * Set only when the feed refused Hot and the page is Most Reactions. A Hot swapped before the
-   * feed is asked (flag off, the Postgres query) is not reported, and the REST routes drop this.
-   */
+  /** Set only when the feed refused Hot and the page is Most Reactions. */
   servedSort?: ImageSort;
 };
 export async function findUserIdByUsername(username: string) {
