@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { db } from '$lib/server/db/db';
 
@@ -35,3 +35,8 @@ export type OfflineExecutor = Kysely<OfflineDB>;
 export function offlineDb(executor: Kysely<DB> = db as unknown as Kysely<DB>): OfflineExecutor {
   return executor as unknown as OfflineExecutor;
 }
+
+// `offlineGrantedAt` has no zone and holds UTC (what a UTC process writes, and what the main app
+// reads it as); the hub's pg pool would read it in the process's zone. As an instant it compares
+// with a TIMESTAMPTZ whatever TZ the process has.
+export const offlineGrantedAtUtc = sql<Date | null>`"OauthConsent"."offlineGrantedAt" AT TIME ZONE 'UTC'`;

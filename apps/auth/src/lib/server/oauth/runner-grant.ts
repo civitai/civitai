@@ -14,7 +14,7 @@ import { logOAuthEvent } from './audit-log';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
 import { SYSTEM_USER_ID } from './constants';
 import { basicCredentials } from './http';
-import { offlineDb } from './offline-columns';
+import { offlineDb, offlineGrantedAtUtc } from './offline-columns';
 import { isOfflineGrantOn } from './offline-grant';
 import {
   chargeTokenExchangeFailure,
@@ -249,7 +249,7 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
     }
     const consent = await offlineDb()
       .selectFrom('OauthConsent')
-      .select(['offlineGrantedAt', 'offlineBuzzLimit', 'offlineBuzzPeriod'])
+      .select(['offlineBuzzLimit', 'offlineBuzzPeriod', offlineGrantedAtUtc.as('offlineGrantedAt')])
       .where('userId', '=', authorization.userId)
       .where('clientId', '=', client.id)
       .executeTakeFirst();
