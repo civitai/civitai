@@ -183,6 +183,7 @@ import { resetToDraftWithoutRequirements } from '~/server/jobs/reset-to-draft-wi
 import { resourceGenerationAvailability } from '~/server/jobs/resource-generation-availability';
 import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import { pushGatedBaseModelsJob } from '~/server/jobs/push-gated-base-models';
 import {
   csamReportListingDiffHeartbeatJob,
   csamReportListingDiffJob,
@@ -401,6 +402,7 @@ export const jobs: Job[] = [
   minorHashSweep,
   poiHashSweep,
   csamBlocklistSelfHeal,
+  pushGatedBaseModelsJob,
   csamReportListingDiffJob,
   csamReportListingDiffHeartbeatJob,
   ...creatorProgramJobs,
