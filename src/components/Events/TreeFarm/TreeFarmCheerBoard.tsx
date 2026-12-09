@@ -23,9 +23,11 @@ const SORTS: { value: CheerSort; label: string }[] = [
   { value: 'trees', label: 'Trees helped ship' },
 ];
 const PAGE_SIZE = 24;
-const PREVIEW_SIZE = 5;
+const PREVIEW_SIZE = 10;
 const GRID = 'grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]';
-const LIST = 'm-0 flex list-none flex-col gap-2 p-0';
+// Two columns on a wide card, filled down (1 to 5, then 6 to 10), like the birthday hats list.
+const LIST =
+  'm-0 grid list-none gap-2 p-0 @md:grid-flow-col @md:grid-cols-2 @md:grid-rows-5 @md:gap-x-3';
 const SHELF_SLOTS = 6;
 const COLOR = 'var(--mantine-color-green-6)';
 const GLOW = 'var(--mantine-color-yellow-5)';
@@ -94,11 +96,16 @@ function Shelf({ item }: { item: CheerItem }) {
   );
 }
 
-function Who({ item }: { item: CheerItem }) {
+function Who({ item, avatarSize = 40 }: { item: CheerItem; avatarSize?: number }) {
   return (
     <div className="flex min-w-0 items-center gap-2">
       {item.user && (
-        <UserAvatar user={item.user} avatarSize={40} withDecorations={false} linkToProfile />
+        <UserAvatar
+          user={item.user}
+          avatarSize={avatarSize}
+          withDecorations={false}
+          linkToProfile
+        />
       )}
       <Text fw={800} truncate>
         {item.user?.username ?? TREE_FARM_FALLBACK_NAME}
@@ -148,27 +155,43 @@ function CheerCard({ item, sort }: { item: CheerItem; sort: CheerSort }) {
   );
 }
 
-/** The event page's row: showcase ornament first, then who, their counts and their shelf. */
+/** The event page's slim row: showcase ornament, who, and their counts on one line. */
 function CheerRow({ item, sort }: { item: CheerItem; sort: CheerSort }) {
+  const counts: [CheerSort, number, string][] = [
+    ['owned', item.owned, 'owned'],
+    ['ornaments', item.ornaments, 'placed'],
+    ['trees', item.trees, item.trees === 1 ? 'tree' : 'trees'],
+  ];
   return (
     <li
       className={clsx(
-        'grid grid-cols-[72px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-md border-0 border-l-4 border-solid p-2',
-        '@2xl:grid-cols-[96px_minmax(0,1fr)_200px_220px] @2xl:gap-x-4',
+        'flex items-center gap-3 rounded-md border border-solid border-gray-3 py-1.5 pl-1.5 pr-3 dark:border-dark-4',
         EVENT_CARD_SURFACE
       )}
-      style={{ borderLeftColor: COLOR }}
       data-testid="cheer-row"
     >
-      <div className="aspect-square">
-        <Showcase item={item} width={192} />
+      <div className="w-10 shrink-0">
+        <Showcase item={item} width={96} />
       </div>
-      <Who item={item} />
-      <div className="col-span-2 @2xl:col-span-1">
-        <Stats item={item} sort={sort} />
+      <div className="min-w-0 flex-1">
+        <Who item={item} avatarSize={24} />
       </div>
-      <div className="col-span-2 @2xl:col-span-1">
-        <Shelf item={item} />
+      <div className="flex shrink-0 gap-3 text-sm tabular-nums text-gray-6 dark:text-dark-1">
+        {counts.map(([key, value, label]) => (
+          <span key={key}>
+            <b
+              className={clsx('text-black dark:text-white', sort === key && 'underline')}
+              style={
+                sort === key
+                  ? { textDecorationColor: COLOR, textDecorationThickness: 2 }
+                  : undefined
+              }
+            >
+              {numberWithCommas(value)}
+            </b>{' '}
+            {label}
+          </span>
+        ))}
       </div>
     </li>
   );
@@ -222,7 +245,7 @@ export function CheerList({ sort, preview }: { sort: CheerSort; preview?: boolea
       {isLoading ? (
         <div className={preview ? LIST : GRID}>
           {Array.from({ length: preview ? PREVIEW_SIZE : 8 }, (_, i) => (
-            <Skeleton key={i} h={preview ? 96 : 360} radius="md" />
+            <Skeleton key={i} h={preview ? 54 : 360} radius="md" />
           ))}
         </div>
       ) : items.length ? (
