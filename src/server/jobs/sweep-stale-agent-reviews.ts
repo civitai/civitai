@@ -22,7 +22,7 @@ import { createJob } from './job';
  * in-flight one. NO schema change: it uses the existing `status` enum + `startedAt`.
  *
  * DARK-SAFE: with the `app-blocks-agentic-review` flag off (current state) no
- * report rows are ever created, so every run is a single indexed UPDATE matching
+ * report rows are ever created, so every run is a single indexed read matching
  * zero rows — an immediate no-op.
  */
 
@@ -45,12 +45,19 @@ export const STALE_AGENT_REVIEW_RUNNING_MS = 90 * 60 * 1000;
 /**
  * Core sweep (exported for unit tests, mirroring reap-dev-tunnels' service-fn +
  * thin-job-wrapper split): flip any `running` report older than the cutoff →
- * `failed`. Returns the number of rows swept.
+ * `failed`, then tear down the agent of each swept request a moderator already
+ * decided (no later decision will). Returns the number of rows swept.
  */
 export async function sweepStaleAgentReviews(now: Date = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_AGENT_REVIEW_RUNNING_MS);
-  const { count } = await dbWrite.appReviewAgentReport.updateMany({
+  // primary: the rows read here are the ones flipped below.
+  const stale = await dbWrite.appReviewAgentReport.findMany({
     where: { status: 'running', startedAt: { lt: cutoff } },
+    select: { id: true, publishRequestId: true },
+  });
+  if (!stale.length) return 0;
+  const { count } = await dbWrite.appReviewAgentReport.updateMany({
+    where: { id: { in: stale.map((r) => r.id) }, status: 'running' },
     data: {
       status: 'failed',
       completedAt: now,
@@ -59,6 +66,12 @@ export async function sweepStaleAgentReviews(now: Date = new Date()): Promise<nu
         'failed by the stale-running-report reaper so the request can be re-run.',
     },
   });
+  const { teardownAgentReviewIfDecided } = await import(
+    '~/server/services/blocks/agent-review.service'
+  );
+  for (const publishRequestId of new Set(stale.map((r) => r.publishRequestId))) {
+    await teardownAgentReviewIfDecided(publishRequestId);
+  }
   return count;
 }
 

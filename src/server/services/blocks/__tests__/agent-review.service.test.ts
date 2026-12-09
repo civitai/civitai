@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * AGENTIC MOD CODE-REVIEW (App Blocks P1) — provisioning service.
@@ -37,6 +38,8 @@ const {
   mockCheckCreate,
   mockPendingFindFirst,
   mockDeleteStaged,
+  mockTeardown,
+  mockWriteQueryRaw,
   mockSiblingFindMany,
 } = vi.hoisted(() => ({
   mockEnv: {
@@ -67,6 +70,8 @@ const {
   mockCheckCreate: vi.fn(async (_args: unknown) => undefined),
   mockPendingFindFirst: vi.fn(async () => ({ id: 'still-pending' } as { id: string } | null)),
   mockDeleteStaged: vi.fn(async (_id: string) => undefined),
+  mockTeardown: vi.fn(async (_id: string) => undefined),
+  mockWriteQueryRaw: vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []),
   // Other approved listings on the same OAuth client (the review's sibling-declaration check).
   mockSiblingFindMany: vi.fn(async (_a: unknown) => [] as Array<Record<string, unknown>>),
 }));
@@ -81,11 +86,23 @@ vi.mock('~/server/db/client', () => ({
     appListingPublishRequest: { findUnique: mockListingRequestFindUnique },
     appListing: { findUnique: mockListingFindUnique, findMany: mockSiblingFindMany },
   },
-  dbWrite: {
-    appReviewAgentReport: { create: mockCreate, updateMany: mockUpdateMany },
-    appReviewAgentReportCheck: { create: mockCheckCreate },
-    appListingPublishRequest: { findFirst: mockPendingFindFirst },
-  },
+  dbWrite: (() => {
+    const dbWrite = {
+      // The teardown after a failed start reads both from the primary.
+      appBlockPublishRequest: { findUnique: mockFindUnique },
+      appReviewAgentReport: {
+        create: mockCreate,
+        updateMany: mockUpdateMany,
+        findFirst: mockReportFindFirst,
+      },
+      appReviewAgentReportCheck: { create: mockCheckCreate },
+      appListingPublishRequest: { findFirst: mockPendingFindFirst },
+      $executeRaw: vi.fn(async () => 0),
+      $queryRaw: mockWriteQueryRaw,
+      $transaction: async (f: (tx: unknown) => unknown) => f(dbWrite),
+    };
+    return dbWrite;
+  })(),
 }));
 vi.mock('~/utils/bundle-s3', () => ({
   presignBundleGet: mockPresign,
@@ -95,6 +112,7 @@ vi.mock('~/utils/bundle-s3', () => ({
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   reconstructBundleFromForgejo: mockReconstruct,
+  teardownAgentReviewForRequest: mockTeardown,
 }));
 vi.mock('~/server/services/blocks/app-review-report.service', () => ({
   getPriorAgentReport: mockGetPrior,
@@ -113,6 +131,9 @@ import {
   deleteAgentReviewResources,
   buildAgentReviewApplyScript,
   agentReviewName,
+  AGENT_REVIEW_APPROVE_RUNNING,
+  AGENT_REVIEW_REQUEST_BUSY,
+  teardownAgentReviewIfDecided,
 } from '~/server/services/blocks/agent-review.service';
 import {
   getAgentReviewModelOptions,
@@ -218,6 +239,7 @@ beforeEach(() => {
   mockGetPrior.mockResolvedValue(null);
   mockGetLatest.mockResolvedValue(null);
   mockUpdateMany.mockResolvedValue({ count: 1 });
+  mockWriteQueryRaw.mockResolvedValue([]);
   mockEnv.NEXTAUTH_URL = 'https://civitai.com';
   mockEnv.AGENT_REVIEW_CALLBACK_BASE_URL = undefined;
   stubFetch();
@@ -501,6 +523,68 @@ describe('startAgentReview — provisioning failure', () => {
     const upd = mockUpdateMany.mock.calls.at(-1)![0];
     expect(upd.where).toMatchObject({ id: 'arar_TEST', status: 'running' });
     expect(upd.data.status).toBe('failed');
+    // Pending: the decision tears it down.
+    expect(mockTeardown).not.toHaveBeenCalled();
+  });
+
+  it('🔴 tears down a failed start on an APPROVED request (no decision will)', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    stubFetch(false);
+    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow();
+    expect(mockTeardown).toHaveBeenCalledTimes(1);
+    expect(mockTeardown).toHaveBeenCalledWith(PUBREQ);
+  });
+});
+
+describe('startAgentReview — per-request lock', () => {
+  it('🔴 refuses with a retryable CONFLICT while a teardown of the request holds the lock', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    redisMock.redis.set.mockImplementation(async (key: string) =>
+      key.endsWith(`agent-review-request:${PUBREQ}`) ? null : 'OK'
+    );
+    // The lock retries on a real delay; fake timers skip the wait.
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const started = expect(
+        startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: AGENT_REVIEW_REQUEST_BUSY });
+      await vi.runAllTimersAsync();
+      await started;
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      redisMock.redis.set.mockImplementation(async () => 'OK');
+    }
+  });
+
+  it('🔴 refuses an on-site start while a moderator approve of the app holds its claim', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest());
+    mockWriteQueryRaw.mockResolvedValue([{ n: 1 }]);
+    await expect(
+      startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: AGENT_REVIEW_APPROVE_RUNNING });
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+});
+
+describe('teardownAgentReviewIfDecided', () => {
+  it('🔴 logs a skip when the request lock is not acquired (held, or Redis unreachable)', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    redisMock.redis.set.mockImplementation(async () => null);
+    try {
+      await teardownAgentReviewIfDecided(PUBREQ);
+    } finally {
+      redisMock.redis.set.mockImplementation(async () => 'OK');
+    }
+    expect(mockTeardown).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'agent-report-teardown-skipped',
+        payload: { publishRequestId: PUBREQ },
+      })
+    );
   });
 });
 

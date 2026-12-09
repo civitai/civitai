@@ -18,7 +18,7 @@ import {
   agentReviewApproveGate,
   agentReviewOverrideReasonValid,
 } from '~/shared/utils/agent-review-approve-gate';
-import { showErrorNotification } from '~/utils/notifications';
+import { useStartAgentReview } from '~/components/Apps/useStartAgentReview';
 import { trpc } from '~/utils/trpc';
 
 type GateState = AgentReviewApproveGate | 'off' | 'loading';
@@ -95,22 +95,7 @@ export function AgentReviewApproveNotice(props: NoticeProps) {
 }
 
 function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: NoticeProps) {
-  const utils = trpc.useUtils();
-  const startMut = trpc.blocks.startAgentReview.useMutation({
-    onSuccess: async () => {
-      await Promise.all([
-        utils.blocks.listAgentReviews.invalidate({ publishRequestId }),
-        utils.blocks.getAgentReview.invalidate({ publishRequestId }),
-      ]);
-    },
-    onError: (e) => {
-      showErrorNotification({
-        title: 'Could not re-run the agentic review',
-        error: new Error(e.message),
-      });
-      void utils.blocks.listAgentReviews.invalidate({ publishRequestId });
-    },
-  });
+  const startMut = useStartAgentReview(publishRequestId);
 
   if (state.gate === 'running')
     return (
