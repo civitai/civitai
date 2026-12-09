@@ -33,8 +33,6 @@ import { OverlayFastPathContext } from '~/components/MantineOverlays/overlayFast
 import { setGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
 import { FeatureFlagsCtx, FeatureFlagsReadyCtx } from '~/providers/FeatureFlagsContext';
 
-// The contexts and hooks live in `FeatureFlagsContext` (a React-only module the test harness
-// can load on its own); app code keeps importing them from here.
 export {
   FixedFeatureFlagsProvider,
   useFeatureFlags,

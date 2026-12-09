@@ -249,14 +249,11 @@ function Providers({ children }: { children: React.ReactNode }) {
 // Loaded after the test file has registered its `vi.mock`s: a setup file's static imports
 // evaluate first, and those mocks would then miss every module this graph pulls in.
 let session: typeof SessionModule;
-// The flags provider comes from `~/providers/FeatureFlagsContext` (only runtime import: React),
-// NOT from `~/providers/FeatureFlagsProvider`: loading that module links its imports from
-// `~/utils/trpc` and the transport modules, so every test whose `vi.mock` factory for one of
-// those lacked a named export it imports would fail at load, whatever it renders. It is the
-// same module instance `FeatureFlagsProvider` re-exports `useFeatureFlags` from, so an
-// unmocked `useFeatureFlags` reads this context; a mocked one never reads it. (Not
-// `vi.importActual`: in browser mode that is a second module instance, whose context the
-// component's `useFeatureFlags` never sees.)
+// Import from FeatureFlagsContext, not FeatureFlagsProvider: that module's trpc/transport
+// imports fail at load for any test whose `vi.mock` factory omits a named export. Same module
+// instance as the re-exported `useFeatureFlags`, so unmocked hooks read this context. (Not
+// `vi.importActual`: in browser mode that is a second instance whose context the component
+// never sees.)
 let FlagsProvider: typeof FeatureFlagsModule.FixedFeatureFlagsProvider;
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
