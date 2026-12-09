@@ -5,6 +5,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { isSystemAccountMeta } from '@civitai/auth';
 import {
   lockRunnerAuthorizationForMint,
+  readOfflineConsent,
   readRunnerAuthorizationForGrant,
 } from '@civitai/db-queries/recipe-runner';
 import { MemorializedAccountError } from '$lib/server/auth/account-refusal';
@@ -14,7 +15,7 @@ import { logOAuthEvent } from './audit-log';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
 import { SYSTEM_USER_ID } from './constants';
 import { basicCredentials } from './http';
-import { offlineDb, offlineGrantedAtUtc } from './offline-columns';
+import { offlineDb } from './offline-columns';
 import { isOfflineGrantOn } from './offline-grant';
 import {
   chargeTokenExchangeFailure,
@@ -247,12 +248,11 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
     if (!(authorization.expiresAt.getTime() > now.getTime())) {
       return notUsable('authorization expired');
     }
-    const consent = await offlineDb()
-      .selectFrom('OauthConsent')
-      .select(['offlineBuzzLimit', 'offlineBuzzPeriod', offlineGrantedAtUtc.as('offlineGrantedAt')])
-      .where('userId', '=', authorization.userId)
-      .where('clientId', '=', client.id)
-      .executeTakeFirst();
+    const consent = await readOfflineConsent(
+      db as unknown as Kysely<DB>,
+      authorization.userId,
+      client.id
+    );
     if (!consent || consent.offlineGrantedAt == null) return notUsable('no offline grant');
     if (
       typeof consent.offlineBuzzLimit !== 'number' ||
