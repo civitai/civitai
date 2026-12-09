@@ -429,10 +429,8 @@ export async function checkReviewGatesBeforeApprove(
 }
 
 /**
- * The on-site approve's agent-review gate ({@link agentReviewApproveGate}). Runs before any write
- * (only the boot-check override's audit log precedes it), so a refused approve changes no row and
- * commits nothing. An override is refused while the manual-apply
- * column that records it is absent, so a reason is never dropped.
+ * The on-site approve's agent-review gate ({@link agentReviewApproveGate}). An override is refused
+ * while the manual-apply column that records it is absent, so a reason is never dropped.
  */
 export async function checkAgentReviewBeforeApprove(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
