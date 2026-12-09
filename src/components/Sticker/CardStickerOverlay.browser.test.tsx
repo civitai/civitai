@@ -60,7 +60,9 @@ vi.mock('~/components/Sticker/StickerPlacementBatchProvider', () => ({
 // is the thing the fix changes. The real overlay wants artwork, reveal timing
 // and a treatment, none of which decide where the box lands.
 vi.mock('~/components/Sticker/StickerPlacementOverlay', () => ({
-  StickerPlacementOverlay: () => <div data-testid="placements" />,
+  StickerPlacementOverlay: ({ artworkWidth }: { artworkWidth: number }) => (
+    <div data-testid="placements" data-artwork-width={artworkWidth} />
+  ),
 }));
 
 const { CardStickerOverlay } = await import('~/components/Sticker/CardStickerOverlay');
@@ -74,7 +76,7 @@ const { CardStickerOverlay } = await import('~/components/Sticker/CardStickerOve
  */
 const CARD = { width: 400, height: 200 };
 
-const renderCard = async () => {
+const renderCard = async ({ artworkWidth }: { artworkWidth?: number } = {}) => {
   renderWithProviders(
     <div style={{ position: 'relative', ...CARD }}>
       {/* Absolutely positioned, as the real cards have it — the media sits inside
@@ -98,7 +100,7 @@ const renderCard = async () => {
           objectPosition: 'top',
         }}
       />
-      <CardStickerOverlay imageId={IMAGE_ID} />
+      <CardStickerOverlay imageId={IMAGE_ID} artworkWidth={artworkWidth} />
     </div>,
     { user: { id: 7 } }
   );
@@ -155,5 +157,15 @@ describe('the overlay is sized to the artwork, not to the card', () => {
 
     expect(middleOfArtwork).toBe(400);
     expect(middleOfArtwork).not.toBe(CARD.height * 0.5);
+  });
+});
+
+describe('the artwork request width', () => {
+  // Rounding a small request up to whole hundreds gives 100, which the CDN ladder (96, 320, ...)
+  // serves at 320: Tree Farm's ornaments drew at ~25px from 320px files, 1,200 of them a feed.
+  test('a small request lands on the 96 step, not 320', async () => {
+    const box = await renderCard({ artworkWidth: 80 });
+    const marker = box.querySelector('[data-testid="placements"]') as HTMLElement;
+    await expect.poll(() => marker.dataset.artworkWidth).toBe('96');
   });
 });

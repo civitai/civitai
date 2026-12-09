@@ -1,7 +1,7 @@
 import { Loader, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -13,7 +13,9 @@ import { useTreeFarmShipped } from './tree-farm.data';
 import { TREE_FARM_ART } from './tree-farm.types';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 
-export function TreeFarmShippedSection() {
+// Memoized so a page-level re-render (a line push, a poll) stops here instead of redrawing every
+// card and its ornaments.
+export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   const imageIds = useMemo(() => data.map((t) => t.id), [data]);
@@ -65,27 +67,7 @@ export function TreeFarmShippedSection() {
         <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
           <div className="grid grid-cols-2 gap-3 @sm:grid-cols-3 @md:grid-cols-4">
             {data.map((t) => (
-              <div
-                key={t.id}
-                className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}
-              >
-                <div className="relative overflow-hidden rounded-lg">
-                  <NextLink href={t.href} className="block">
-                    <EdgeMedia
-                      src={t.url}
-                      width={450}
-                      alt={t.number ? `Tree ${t.number}` : 'Shipped tree'}
-                      className="block aspect-[2/3] w-full object-cover"
-                    />
-                  </NextLink>
-                  <CardStickerOverlay imageId={t.id} revealStickers />
-                </div>
-                {!!t.number && (
-                  <Text size="sm" fw={700} className="px-1">
-                    Tree #{t.number}
-                  </Text>
-                )}
-              </div>
+              <ShippedTreeCard key={t.id} id={t.id} url={t.url} href={t.href} number={t.number} />
             ))}
           </div>
           {hasNextPage && (
@@ -99,4 +81,44 @@ export function TreeFarmShippedSection() {
       )}
     </section>
   );
-}
+});
+
+/**
+ * An ornament draws at about 9% of the card (~25 CSS px), so the CDN's smallest width, 96, covers it
+ * on a 3x display. Asked as 80 so a crop of up to 1.2x still snaps to 96 rather than 320.
+ */
+const ORNAMENT_ARTWORK_WIDTH = 80;
+
+// Memoized on primitives so the section's own updates (a new page, a pushed tree) redraw only new cards.
+const ShippedTreeCard = memo(function ShippedTreeCard({
+  id,
+  url,
+  href,
+  number,
+}: {
+  id: number;
+  url: string;
+  href: string;
+  number: number | null;
+}) {
+  return (
+    <div className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
+      <div className="relative overflow-hidden rounded-lg">
+        <NextLink href={href} className="block">
+          <EdgeMedia
+            src={url}
+            width={450}
+            alt={number ? `Tree ${number}` : 'Shipped tree'}
+            className="block aspect-[2/3] w-full object-cover"
+          />
+        </NextLink>
+        <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+      </div>
+      {!!number && (
+        <Text size="sm" fw={700} className="px-1">
+          Tree #{number}
+        </Text>
+      )}
+    </div>
+  );
+});

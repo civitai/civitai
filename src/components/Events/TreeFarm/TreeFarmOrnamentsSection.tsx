@@ -1,7 +1,7 @@
 import { Button, SimpleGrid, Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventJoinHero } from '~/components/Events/ScoredEvent/EventHowItWorks';
@@ -48,7 +48,11 @@ const label = (v: string) => v.replace(/-/g, ' ');
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
-export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
+export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
+  signedIn,
+}: {
+  signedIn: boolean;
+}) {
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
   const needsStarter = signedIn && mine.starterCosmeticId == null;
@@ -93,7 +97,7 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
       )}
     </section>
   );
-}
+});
 
 function StarterPicker() {
   const { data: starters } = useTreeFarmStarters();
