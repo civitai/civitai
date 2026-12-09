@@ -30,7 +30,7 @@ import type { AgentReviewModelRefusal } from '~/server/services/blocks/agent-rev
 /**
  * AGENTIC MOD CODE-REVIEW (App Blocks P1) — provisioning lane.
  *
- * A moderator reviewing a PENDING publish request can dispatch an EPHEMERAL,
+ * A moderator reviewing a pending (or already approved, on-site) publish request can dispatch an EPHEMERAL,
  * sandboxed review agent. Two lanes share this one dispatcher: on-site
  * (`AppBlockPublishRequest`, the hosted bundle) and OAuth-connect
  * (`AppListingPublishRequest`, see `connect-agent-review.service`). This service is
@@ -114,7 +114,8 @@ export type StartAgentReviewResult = {
 };
 
 /**
- * Dispatch an ephemeral review agent for a PENDING publish request of either lane.
+ * Dispatch an ephemeral review agent for a publish request of either lane: pending, or (on-site
+ * only) approved, for a moderator re-run.
  *
  * Steps (mirroring the review-sandbox lane's shape):
  *   a. Load the AppBlockPublishRequest (slug, bundle pointers, version, app key,
@@ -180,7 +181,7 @@ export async function startAgentReview(
   const subject =
     lane === 'connect'
       ? await prepareConnectSubject(publishRequestId, dbRead)
-      : await prepareOnsiteSubject(publishRequestId, dbRead);
+      : await prepareOnsiteSubject(publishRequestId, args.modUserId, dbRead);
 
   const bundleObjectKey = subject.bundleObjectKey;
   const { presignBundleGet } = await import('~/utils/bundle-s3');
@@ -429,12 +430,13 @@ async function finishConnectInsert(
   await assertConnectStillPending(publishRequestId);
 }
 
-/** On-site lane (a)–(b): the pending AppBlockPublishRequest and the ONE object the pod pulls. */
+/** On-site lane (a)–(b): the pending or approved AppBlockPublishRequest and the ONE object the pod pulls. */
 async function prepareOnsiteSubject(
   publishRequestId: string,
+  modUserId: number | null,
   dbRead: DbRead
 ): Promise<OnsiteSubject> {
-  // (a) Load the pending on-site publish request. The whole review lane
+  // (a) Load the on-site publish request. The whole review lane
   // (previewRequest / teardownReviewForRequest) targets AppBlockPublishRequest;
   // this mirrors it.
   const request = await dbRead.appBlockPublishRequest.findUnique({
@@ -451,9 +453,12 @@ async function prepareOnsiteSubject(
     },
   });
   if (!request) throw new Error(`publish request ${publishRequestId} not found`);
-  if (request.status !== 'pending') {
+  // A moderator may also re-run the review on an APPROVED request (a run that failed before the
+  // decision leaves no complete report otherwise). The automatic start stays pending-only.
+  const reviewable = modUserId == null ? ['pending'] : ['pending', 'approved'];
+  if (!reviewable.includes(request.status)) {
     throw new Error(
-      `publish request ${publishRequestId} is not pending (status=${request.status})`
+      `publish request ${publishRequestId} is not reviewable (status=${request.status})`
     );
   }
 

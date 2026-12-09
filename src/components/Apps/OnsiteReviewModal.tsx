@@ -703,12 +703,12 @@ export function StorageExtensionsNotice({ diff }: { diff: StorageExtensionsDiff 
 /**
  * The AGENTIC MOD CODE-REVIEW section, with its full gate.
  *
- * 🔴 THE GATE IS THE COMPONENT, so no caller can re-spell it. On-site PENDING only, and
+ * 🔴 THE GATE IS THE COMPONENT, so no caller can re-spell it. On-site pending or approved, and
  * DARK unless the mod-only `app-blocks-agentic-review` CLIENT flag resolves — fail-closed,
  * so an absent Flipt flag means this renders nothing. External/connect requests are hidden
- * here; the off-site modal mounts the connect lane behind `app-listings-agentic-review`. Two surfaces mount it now (the modal body and the page's Agent report
- * tab); a copied `mode === 'pending' && !!features?.… && isOnsiteReviewRequest(…)` at each
- * would be the same predicate twice, wrong at one of them eventually.
+ * here; the off-site modal mounts the connect lane behind `app-listings-agentic-review`. Two
+ * surfaces mount it (the modal body and the page's Agent report tab); a copy of the gate at
+ * each would be the same predicate twice, wrong at one of them eventually.
  */
 export function ReviewAgentSection({
   selection,
@@ -741,7 +741,7 @@ export function ReviewAgentSection({
 }) {
   const features = useFeatureFlags();
   const { request, mode } = selection;
-  if (mode !== 'pending') return <>{fallback}</>;
+  if (mode !== 'pending' && mode !== 'approved') return <>{fallback}</>;
   if (!features?.appBlocksAgenticReview) return <>{fallback}</>;
   if (!isOnsiteReviewRequest(request)) return <>{fallback}</>;
   if (variant === 'summary') {
