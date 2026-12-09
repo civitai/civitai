@@ -18,6 +18,7 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
 import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
 import {
   TREE_LINE_SLOTS_MAX,
@@ -114,6 +115,14 @@ export const treeFarmBoardProcedures = {
     .query(async ({ ctx, input }) => {
       await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  // Separate from getGoal, the hot path.
+  getTreesPerHour: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx);
+      return getTreesPerHour();
     }),
   getMyMilestones: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

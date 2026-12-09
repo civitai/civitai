@@ -7,7 +7,14 @@ import { NsfwLevel } from '@civitai/shared';
 import { textScanRaisedMinLevel } from '@civitai/shared/rated-entity-sql';
 import { RATING_REVIEW_ENTITY_TYPES } from '@civitai/shared/rating-review';
 import { dbRead } from './db';
-import { withheldCoverImages } from './retracted-media';
+import { listWithheldIds, withheldCoverImages } from './retracted-media';
+import {
+  getArticleRatingInputs,
+  minorFlaggedSqlText,
+  type ArticleRatingInputs,
+} from './article-rating-inputs';
+import { insertModActivity } from './mod-activity';
+import { MINOR_FLAGGED_SENT_ACTIVITY } from '$lib/mod-activity';
 import { escapeLike } from './like';
 import { int4Id, parseQueryKeys } from './query';
 import { resolveRatingReviewAction } from './rating-review-actions';
@@ -56,6 +63,10 @@ export type RatingDisputeRow = RatingReviewRow & {
   ownerDisputeCount: number;
   preview: RatingReviewImages;
   scannedText: ScannedText | null;
+  /** An Article's rating inputs; null on every other type, or when the read failed. */
+  ratingInputs: ArticleRatingInputs | null;
+  /** The inputs were read but not sent: their minor-flagged send could not be logged. */
+  ratingInputsUnavailable?: true;
 };
 
 export type DisputeFacets = {
@@ -195,12 +206,16 @@ async function decorate(
   rows: RatingReviewRow[],
   user: App.Locals['user'] | undefined
 ): Promise<RatingDisputeRow[]> {
-  const [owners, previews, texts] = await Promise.all([
+  const [owners, previews, texts, inputs] = await Promise.all([
     ownerDisputeOrdinals(rows.map((r) => r.id)),
     getRatingReviewImagesBatch(rows),
     getRatingReviewScannedTextBatch(rows).catch((err) => {
       console.error('Rating dispute scanned text failed', err);
       return new Map<string, never>();
+    }),
+    articleRatingInputs(rows).catch((err) => {
+      console.error('Rating dispute article inputs failed', err);
+      return new Map<number, ArticleRatingInputs>();
     }),
   ]);
   const found = rows.map(
@@ -219,7 +234,7 @@ async function decorate(
     user,
     'rating-disputes'
   );
-  return rows.map((r, i) => {
+  const items = rows.map((r, i) => {
     const images = shown[i].coverImages.slice(0, found[i].images.length);
     const preview: RatingReviewImages = {
       total: found[i].total,
@@ -242,12 +257,130 @@ async function decorate(
             }
           : entity && ownCover?.restricted
           ? { ...entity, coverUrl: null, coverType: null, coverRestricted: true as const }
+          : // A legacy `cover` string has no image behind it to check for a minor flag.
+          entity && entity.coverId == null
+          ? { ...entity, coverUrl: null, coverType: null }
           : entity,
       ownerDisputeCount: owners.get(r.id) ?? 0,
       preview,
       scannedText: texts.get(ratingReviewImagesKey(r.entityType, r.entityId)) ?? null,
+      ratingInputs: (r.entityType === 'Article' && inputs.get(r.entityId)) || null,
     };
   });
+  return logMinorSent(items, user);
+}
+
+/**
+ * The Article rows' rating inputs. An image withheld from moderators without the CSAM grant is sent
+ * with a blank url and no minor flag to everyone, grant or not.
+ */
+async function articleRatingInputs(
+  rows: RatingReviewRow[]
+): Promise<Map<number, ArticleRatingInputs>> {
+  const found = await getArticleRatingInputs(
+    dbRead,
+    rows.filter((r) => r.entityType === 'Article').map((r) => r.entityId)
+  );
+  const withheld = await listWithheldIds(
+    [...found.values()].flatMap((a) => a.setters.map((s) => s.id)),
+    { csamReview: false },
+    'rating-dispute-inputs'
+  );
+  for (const a of found.values())
+    a.setters = a.setters.map((s) =>
+      withheld.has(s.id)
+        ? { ...s, url: '', type: 'image', minor: false, withheld: true as const }
+        : s
+    );
+  return found;
+}
+
+/** Every image id whose url `item` sends. A non-Article cover is `preview.images[0]`. */
+function sentImageIds(item: RatingDisputeRow): number[] {
+  const ids = item.preview.images.filter((i) => !i.restricted && i.url).map((i) => i.id);
+  if (item.entityType === 'Article' && item.entity?.coverUrl && item.entity.coverId != null)
+    ids.push(item.entity.coverId);
+  const face = item.entity?.comFace?.cover;
+  if (face && !face.restricted && face.url) ids.push(face.id);
+  for (const s of item.ratingInputs?.setters ?? []) if (!s.withheld && s.url) ids.push(s.id);
+  return [...new Set(ids)];
+}
+
+/** The item with no minor-flagged url left in it, each blanked one marked as a load problem. */
+function withoutMinor(item: RatingDisputeRow, minor: Set<number>): RatingDisputeRow {
+  const blank = { url: '', restricted: true, unavailable: true } as const;
+  const images = item.preview.images.map((i) => (minor.has(i.id) ? { ...i, ...blank } : i));
+  const lead = item.preview.images[0];
+  const coverId = item.entityType === 'Article' ? item.entity?.coverId : lead?.id;
+  const face = item.entity?.comFace;
+  const entity =
+    item.entity &&
+    (coverId != null && minor.has(coverId)
+      ? item.entityType === 'Article'
+        ? {
+            ...item.entity,
+            coverUrl: null,
+            coverType: null,
+            coverRestricted: true as const,
+            coverUnavailable: true as const,
+          }
+        : { ...item.entity, coverUrl: null }
+      : item.entity);
+  return {
+    ...item,
+    preview: { ...item.preview, images },
+    entity:
+      entity && face?.cover && minor.has(face.cover.id)
+        ? { ...entity, comFace: { ...face, cover: { ...face.cover, ...blank } } }
+        : entity,
+    ...(item.ratingInputs?.setters.some((s) => minor.has(s.id)) && {
+      ratingInputs: null,
+      ratingInputsUnavailable: true as const,
+    }),
+  };
+}
+
+/**
+ * Logs, against the viewer, one row per item naming the minor-flagged images whose urls it sends. An
+ * item whose row is not written, or sent with no viewer, goes out with those urls blanked.
+ */
+async function logMinorSent(
+  items: RatingDisputeRow[],
+  user: App.Locals['user'] | undefined
+): Promise<RatingDisputeRow[]> {
+  const sent = items.map(sentImageIds);
+  const all = [...new Set(sent.flat())];
+  const flagged = new Set(
+    all.length
+      ? (
+          await sql<{ id: number }>`
+            SELECT i.id FROM "Image" i
+            WHERE i.id IN (${sql.join(all)}) AND ${sql.raw(minorFlaggedSqlText('i'))}`.execute(
+            dbRead
+          )
+        ).rows.map((r) => r.id)
+      : []
+  );
+  return Promise.all(
+    items.map(async (item, i) => {
+      const imageIds = sent[i].filter((id) => flagged.has(id));
+      if (!imageIds.length) return item;
+      if (!user) return withoutMinor(item, flagged);
+      try {
+        await insertModActivity({
+          userId: user.id,
+          entityType: 'ratingReview',
+          entityId: item.id,
+          activity: MINOR_FLAGGED_SENT_ACTIVITY,
+          details: { imageIds },
+        });
+        return item;
+      } catch (err) {
+        console.error('Rating dispute minor-flagged send not logged', err);
+        return withoutMinor(item, flagged);
+      }
+    })
+  );
 }
 
 /** The whole page ships at once because selection is client state, so each row carries its own preview and owner-dispute number. */

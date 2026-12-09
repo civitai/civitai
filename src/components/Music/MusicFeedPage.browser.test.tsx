@@ -231,10 +231,12 @@ describe('the landing sections', () => {
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
     expect(headings()).toEqual(['Music', 'Recently played', 'Rising this week', 'All music']);
-    // The chips sit between the title and the first section.
+    // The chips sit just above All music, the only list they filter.
     const chips = chip('Pop').element();
-    const recent = page.getByRole('heading', { name: 'Recently played' }).element();
-    expect(chips.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rising = page.getByRole('heading', { name: 'Rising this week' }).element();
+    const allMusic = page.getByRole('heading', { name: 'All music' }).element();
+    expect(rising.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chips.compareDocumentPosition(allMusic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('a first-time visitor with no plays this week sees only the feed', async () => {
@@ -243,12 +245,13 @@ describe('the landing sections', () => {
     expect(headings()).toEqual(['Music', 'All music']);
   });
 
-  test('Rising lists the picked genre only', async () => {
+  test('a picked genre filters All music only, not Rising', async () => {
     Router.query = { tags: '29' };
     landing.rising = [7];
     await render();
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
-    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toEqual([29]);
+    expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toBeUndefined();
+    await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
   });
 });
 
@@ -365,6 +368,19 @@ describe('the /music page searched', () => {
     expect(landing.searchInputs.at(-1)).toMatchObject({ query: 'night drive', sort: 'relevance' });
     expect(page.getByText('Rising this week').elements()).toHaveLength(0);
     expect(page.getByTestId('feed').elements()).toHaveLength(0);
+  });
+
+  test('the genre chips sit just above the results and filter them', async () => {
+    landing.searchIds = [3];
+    Router.query = { query: 'night drive', tags: '29' };
+    await render();
+    const results = page.getByRole('heading', { name: 'Results for “night drive”' });
+    await expect.element(results).toBeVisible();
+    const chips = chip('Synthwave').element();
+    expect(
+      chips.compareDocumentPosition(results.element()) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(landing.searchInputs.at(-1)).toMatchObject({ tagIds: [29] });
   });
 
   test('without a query the landing sections and the feed show, and nothing is searched', async () => {
