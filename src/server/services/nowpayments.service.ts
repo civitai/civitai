@@ -660,31 +660,6 @@ export const processDeposit = async (
   return { userId, buzzAmount, transactionId, heldReason, failure };
 };
 
-/**
- * Reprocess a deposit by fetching its current state from NowPayments.
- * Used by the mod reprocess-order endpoint when the webhook was missed.
- */
-export const reprocessDeposit = async (paymentId: number) => {
-  const payment = await nowpaymentsCaller.getPaymentStatus(paymentId);
-  if (!payment) {
-    throw new Error(`Payment ${paymentId} not found on NowPayments`);
-  }
-  if (Number(payment.payment_id) !== paymentId) {
-    throw new Error(`NowPayments returned payment ${payment.payment_id} for ${paymentId}`);
-  }
-
-  if (!isDepositComplete(payment.payment_status)) {
-    throw new Error(`Payment ${paymentId} is not complete (status: ${payment.payment_status})`);
-  }
-
-  const orderId = payment.order_id;
-  if (!orderId || !orderId.startsWith('user:')) {
-    throw new Error(`Payment ${paymentId} has invalid order_id: ${orderId}`);
-  }
-
-  return processDeposit(paymentId, payment.payment_status, eventFromPayment(payment));
-};
-
 /** A webhook-like event built from NowPayments' own record of the payment (GET /payment/:id). */
 export const eventFromPayment = (
   payment: NOWPayments.CreatePaymentResponse

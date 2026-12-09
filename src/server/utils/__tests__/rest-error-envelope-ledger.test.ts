@@ -368,7 +368,6 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // `{ error: FEEDBACK_CAPTURE_OWNER_REFUSAL }`, a string constant we wrote; no caught error object.
   'mod/remove-images.ts',
   'mod/reprocess-buzz-purchases.ts',
-  'mod/reprocess-order.ts',
   'mod/resource-training-v2.ts',
   'mod/scanner-policies/export-dataset.ts',
   'mod/withdraw-from-bank.ts',

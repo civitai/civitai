@@ -136,7 +136,6 @@ export const routes: ApiRoutes = {
   'remove-images': () => import('~/server/api-routes/mod/remove-images'),
   'remove-placement': () => import('~/server/api-routes/mod/remove-placement'),
   'reprocess-buzz-purchases': () => import('~/server/api-routes/mod/reprocess-buzz-purchases'),
-  'reprocess-order': () => import('~/server/api-routes/mod/reprocess-order'),
   'reprocess-scan': () => import('~/server/api-routes/mod/reprocess-scan'),
   'requeue-training-data-scans': () =>
     import('~/server/api-routes/mod/requeue-training-data-scans'),
