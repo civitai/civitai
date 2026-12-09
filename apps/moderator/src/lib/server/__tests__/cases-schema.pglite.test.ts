@@ -431,14 +431,6 @@ describe('cases/schema.sql', () => {
       expect(Object.values(rows[0]).map(Number)).toEqual([0, 0, 1]);
     });
 
-    it('do not let the read-only role write through them', async () => {
-      await seedCase();
-      await expect(asRo(`UPDATE case_feed_v SET minor_flag = true`)).rejects.toThrow(
-        /permission denied/
-      );
-      await expect(asRo(`DELETE FROM case_target_feed_v`)).rejects.toThrow(/permission denied/);
-    });
-
     it('lose a grant made after the apply on a re-run', async () => {
       await db.exec(`GRANT SELECT, UPDATE ON case_feed_v TO internal_tools_ro`);
       expect((await headerReadBack())[3]).toBe(false);

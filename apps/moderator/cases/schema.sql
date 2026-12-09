@@ -334,15 +334,16 @@ END $$;
 
 -- What internal tools may read of a case: its state and dates, and each target's item and state. No
 -- submitter, statements, details, parties or messages, and of a target not its url, who uploaded it or
--- its content hash. Not security_invoker: the views
--- read the closed tables with their owner's rights, so the read-only role needs no grant on them. A new
--- column here is a new disclosure to that role; `cases-schema.pglite.test.ts` pins both lists.
+-- its content hash. Granted to no role. Not security_invoker: the views read the closed tables with
+-- their owner's rights, so a grant on a view would need none on those tables. A new column here is a
+-- new disclosure to any role later granted the view; `cases-schema.pglite.test.ts` pins both lists.
 -- /api/cases/feed also returns case_record.decision through a join; a new column
 -- there is a new disclosure too, pinned by the key-set test in `case-feed.pglite.test.ts`.
 --
 -- An imported case's process key and state are whatever its import file said, so they can carry names:
 -- here they read 'import' and 'Imported'. A target's item shows only when its type is one of the four
--- Civitai types, in that spelling; otherwise type and id are both null. The same rule as
+-- Civitai types, matched ignoring ASCII case and shown in canonical spelling ('image' reads 'Image');
+-- otherwise type and id are both null. The same rule as
 -- `showsStoredText` and `shownEntity` in `cases-tables.ts`, which the pglite test holds these to.
 CREATE OR REPLACE VIEW case_feed_v AS
   SELECT id, public_ref,
