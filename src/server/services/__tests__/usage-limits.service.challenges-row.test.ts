@@ -56,9 +56,7 @@ beforeEach(() => {
 describe('challenges.active row', () => {
   it('shows the fuller type against the limit of the tier in the database', async () => {
     // Gold in the database, free on the session: enforcement reads gold's limit of 5.
-    dbMock.dbWrite.customerSubscription.findMany.mockResolvedValue([
-      subscription('gold'),
-    ] as never);
+    dbMock.dbWrite.customerSubscription.findMany.mockResolvedValue([subscription('gold')] as never);
     dbMock.dbRead.challenge.count.mockResolvedValue(1 as never);
     dbMock.dbRead.crucible.count.mockResolvedValue(3 as never);
 

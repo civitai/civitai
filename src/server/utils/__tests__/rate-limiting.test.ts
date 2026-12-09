@@ -54,7 +54,7 @@ beforeEach(() => {
 });
 
 function buildLimiter({
-  fetchCount = vi.fn(async (_userKey: string) => 0),
+  fetchCount = vi.fn(async () => 0),
   fetchOnUnknown,
 }: { fetchCount?: (userKey: string) => Promise<number>; fetchOnUnknown?: boolean } = {}) {
   return {

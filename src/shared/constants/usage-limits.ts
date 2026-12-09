@@ -545,7 +545,8 @@ export function usageLimitApplies(
   if (values.disabled) return false;
   if (def.appliesTo === 'first-day')
     return !!subject.createdAt && isBetweenToday(subject.createdAt);
-  if (def.appliesTo === 'new-account') return !!subject.createdAt && isNewAccount(subject.createdAt);
+  if (def.appliesTo === 'new-account')
+    return !!subject.createdAt && isNewAccount(subject.createdAt);
   if (def.appliesTo === 'signed-out') return subject.id == null;
   return true;
 }

@@ -74,14 +74,16 @@ describe('rate-limit fail-closed ledger', () => {
   }
 
   const unwrap = (node: ts.Expression): ts.Expression =>
-    ts.isAsExpression(node) ||
-    ts.isSatisfiesExpression(node) ||
-    ts.isParenthesizedExpression(node)
+    ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)
       ? unwrap(node.expression)
       : node;
 
   /** The initializer `name` is bound to in `file`, following one named import. */
-  function bindingOf(file: string, name: string, depth: number): [string, ts.Expression] | undefined {
+  function bindingOf(
+    file: string,
+    name: string,
+    depth: number
+  ): [string, ts.Expression] | undefined {
     const sf = parse(file);
     for (const stmt of sf.statements) {
       if (ts.isVariableStatement(stmt))
@@ -163,7 +165,10 @@ describe('rate-limit fail-closed ledger', () => {
   }
 
   const callsIn = (code: string) =>
-    fixedRuleCalls(path.join(routersDir, 'fixture.router.ts'), ts.createSourceFile('f.ts', code, ts.ScriptTarget.Latest, true));
+    fixedRuleCalls(
+      path.join(routersDir, 'fixture.router.ts'),
+      ts.createSourceFile('f.ts', code, ts.ScriptTarget.Latest, true)
+    );
 
   it('finds a literal rule, inline or bound (positive control)', () => {
     expect(callsIn('x.use(rateLimit({ limit: 1, period: 60 }))')).toEqual(['1: literal']);

@@ -52,7 +52,9 @@ export const usageLimitCounters: Partial<Record<UsageLimitId, UsageLimitCounter>
       features.crucible && !user.isModerator ? countActiveCrucibles(user.id) : 0,
     ]);
     const { activeLimit } = await resolveChallengeCreateLimits(subscription?.tier);
-    return activeLimit === null ? null : { used: Math.max(challenges, crucibles), limit: activeLimit };
+    return activeLimit === null
+      ? null
+      : { used: Math.max(challenges, crucibles), limit: activeLimit };
   },
 };
 
