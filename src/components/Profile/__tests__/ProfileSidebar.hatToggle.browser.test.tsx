@@ -301,9 +301,9 @@ describe('ProfileSidebar art follows the picture', () => {
     );
     const art = artBox(view) as HTMLElement;
     const room = avatarHatOverhang(user.showcaseHat, constants.profile.sidebarAvatarSize);
-    expect(parseFloat(art.style.top)).toBe(
-      Math.max(0, room + 4 - constants.profile.sidebarAvatarTop)
-    );
+    const top = Math.max(0, room + 4 - constants.profile.sidebarAvatarTop);
+    expect(top).toBeGreaterThan(0);
+    expect(parseFloat(art.style.top)).toBe(top);
   });
 });
 

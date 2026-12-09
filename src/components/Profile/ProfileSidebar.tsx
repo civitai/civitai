@@ -358,7 +358,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
-      // Keeps the name legible over the art.
       className={clsx(
         phoneRedesign &&
           sidebarBackground &&
