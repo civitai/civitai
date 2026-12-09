@@ -31,6 +31,10 @@ import {
   recordCurrentModelOwnersSql,
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
+import {
+  deleteModel3DsOfUserQuery,
+  unpublishModel3DsOfBannedUser,
+} from '~/server/services/model3d.service';
 import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
 import {
   bountyUnpaidAwardTableExists,
@@ -1519,6 +1523,7 @@ export const deleteUser = async ({
             ),
           ]),
       dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
+      ...(removeModels ? [deleteModel3DsOfUserQuery({ userId: user.id, actorId })] : []),
       dbWrite.account.deleteMany({ where: { userId: user.id } }),
       dbWrite.session.deleteMany({ where: { userId: user.id } }),
       // Two OR elements, not one carrying two fields — that is a single ANDed
@@ -3318,6 +3323,16 @@ export const toggleBan = async ({
             logToAxiom({
               type: 'error',
               name: 'ban-user-bulk-unpublish',
+              message: error.message,
+              error,
+            });
+          })
+        : Promise.resolve(),
+      shouldRemoveModels
+        ? unpublishModel3DsOfBannedUser({ userId: id, actorId: userId }).catch((error) => {
+            logToAxiom({
+              type: 'error',
+              name: 'ban-user-unpublish-model3d',
               message: error.message,
               error,
             });

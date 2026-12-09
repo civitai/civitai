@@ -942,11 +942,12 @@ export const upsertModel3D = async ({
 
   // Only moderators set locks, on create as well as update.
   let lockedProperties: string[] | undefined = isModerator ? data.lockedProperties : undefined;
-  let existing: { id: number; userId: number; lockedProperties: string[] } | null = null;
+  let existing: { id: number; userId: number; lockedProperties: string[]; meta: unknown } | null =
+    null;
   if (id) {
     existing = await dbWrite.model3D.findUnique({
       where: { id },
-      select: { id: true, userId: true, lockedProperties: true },
+      select: { id: true, userId: true, lockedProperties: true, meta: true },
     });
     if (!existing) throw throwNotFoundError(`No 3D model with id ${id}`);
     if (!isModerator && existing.userId !== user.id) throw throwAuthorizationError();
@@ -1001,11 +1002,15 @@ export const upsertModel3D = async ({
     );
   };
 
+  const stamp = unpublishStampOf(existing?.meta);
+  const ownerKeepsStamp = meta != null && !isModerator && Object.keys(stamp).length > 0;
   const writeData: Prisma.Model3DUncheckedUpdateInput & Prisma.Model3DUncheckedCreateInput = {
     ...data,
     userId: existing?.userId ?? user.id,
     generationParams: (generationParams as Prisma.InputJsonValue) ?? undefined,
-    meta: (meta as Prisma.InputJsonValue) ?? undefined,
+    meta: ownerKeepsStamp
+      ? ({ ...withoutUnpublishStamp(meta), ...stamp } as Prisma.InputJsonObject)
+      : (meta as Prisma.InputJsonValue) ?? undefined,
     lockedProperties,
     ...(nsfwLevel !== undefined && { nsfwLevel }),
   } as Prisma.Model3DUncheckedUpdateInput & Prisma.Model3DUncheckedCreateInput;
@@ -1094,11 +1099,15 @@ export const publishModel3D = async ({
       name: true,
       thumbnailImageId: true,
       deletedAt: true,
+      meta: true,
     },
   });
   if (!existing) throw throwNotFoundError(`No 3D model with id ${input.id}`);
   if (!isModerator && existing.userId !== user.id) throw throwAuthorizationError();
   if (existing.deletedAt) throw throwBadRequestError('Cannot publish a deleted 3D model');
+  if (!isModerator && unpublishedByOther(existing.meta, existing.userId)) {
+    throw throwAuthorizationError('A moderator unpublished this 3D model.');
+  }
   // Drafts are materialized with a blank name (forces the user to name them);
   // publish is a separate mutation from the name-enforcing upsert, so guard the
   // name here too — otherwise a nameless draft could be published directly.
@@ -1116,6 +1125,7 @@ export const publishModel3D = async ({
       data: {
         status: Model3DStatus.Published,
         publishedAt: now,
+        meta: withoutUnpublishStamp(existing.meta),
       },
       select: model3dDetailSelect,
     });
@@ -1193,6 +1203,88 @@ export const deleteModel3D = async ({
     throw throwDbError(error);
   }
 };
+
+// ---------------------------------------------------------------------------
+// Account-level unpublish (ban / account delete)
+// ---------------------------------------------------------------------------
+
+/** Written by a moderator or the system; an owner upsert keeps them. */
+const UNPUBLISH_STAMP_KEYS = [
+  'unpublishedReason',
+  'customMessage',
+  'unpublishedAt',
+  'unpublishedBy',
+] as const;
+
+type MetaObject = Record<string, unknown>;
+const asMetaObject = (meta: unknown): MetaObject =>
+  meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as MetaObject) : {};
+
+function unpublishedByOther(meta: unknown, ownerId: number) {
+  const by = asMetaObject(meta).unpublishedBy;
+  return typeof by === 'number' && by !== ownerId;
+}
+
+function withoutUnpublishStamp(meta: unknown): Prisma.InputJsonObject {
+  const rest = { ...asMetaObject(meta) };
+  for (const key of UNPUBLISH_STAMP_KEYS) delete rest[key];
+  return rest as Prisma.InputJsonObject;
+}
+
+function unpublishStampOf(meta: unknown): MetaObject {
+  const current = asMetaObject(meta);
+  return Object.fromEntries(
+    UNPUBLISH_STAMP_KEYS.filter((key) => key in current).map((key) => [key, current[key]])
+  );
+}
+
+/** The ban counterpart of `unpublishModel3D`, over every Published 3D model the account owns. */
+export async function unpublishModel3DsOfBannedUser({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) {
+  const rows = await dbRead.model3D.findMany({
+    where: { userId, status: Model3DStatus.Published, deletedAt: null },
+    select: { id: true, meta: true },
+  });
+  if (!rows.length) return 0;
+
+  const stamp = {
+    unpublishedReason: 'other',
+    customMessage: 'User banned',
+    unpublishedAt: new Date().toISOString(),
+    unpublishedBy: actorId,
+  };
+  await dbWrite.$transaction(
+    rows.map((row) =>
+      dbWrite.model3D.update({
+        where: { id: row.id },
+        data: {
+          status: Model3DStatus.Unpublished,
+          meta: { ...asMetaObject(row.meta), ...stamp } as Prisma.InputJsonObject,
+        },
+      })
+    )
+  );
+  await userContentOverviewCache.refresh(userId);
+  return rows.length;
+}
+
+/** The account-delete counterpart of `deleteModel3D`, as a statement for `deleteUser`'s transaction. */
+export const deleteModel3DsOfUserQuery = ({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) =>
+  dbWrite.model3D.updateMany({
+    where: { userId, deletedAt: null },
+    data: { status: Model3DStatus.Deleted, deletedAt: new Date(), deletedBy: actorId },
+  });
 
 // ---------------------------------------------------------------------------
 // Moderation mutations (mod-only)
@@ -1334,7 +1426,14 @@ export const restoreModel3D = async ({
 
   const existing = await dbWrite.model3D.findUnique({
     where: { id },
-    select: { id: true, userId: true, status: true, deletedAt: true, thumbnailImageId: true },
+    select: {
+      id: true,
+      userId: true,
+      status: true,
+      deletedAt: true,
+      thumbnailImageId: true,
+      meta: true,
+    },
   });
   if (!existing) throw throwNotFoundError(`No 3D model with id ${id}`);
 
@@ -1360,6 +1459,7 @@ export const restoreModel3D = async ({
     : {
         status: Model3DStatus.Published,
         publishedAt: new Date(),
+        meta: withoutUnpublishStamp(existing.meta),
       };
 
   try {
