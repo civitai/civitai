@@ -59,21 +59,36 @@ const EMPTY_LINE: TreeFarmLine = {
   trees: [],
   ornamentScale: TREE_ORNAMENT_SCALE,
 };
-export function useTreeFarmLine() {
+function useLineQuery<T>(select: (line: TreeFarmLine) => T) {
   const browsingLevel = useBrowsingLevelDebounced();
   const signedIn = !!useCurrentUser();
   const live = useTreeFarmLineIsLive();
   const onScreen = useTreeFarmOnScreen();
   const query = trpc.treeFarm.getLine.useQuery(
     { browsingLevel },
-    { refetchInterval: linePollMs({ onScreen, live, signedIn }) }
+    { refetchInterval: linePollMs({ onScreen, live, signedIn }), select }
   );
   useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
-  return {
-    data: query.data ?? EMPTY_LINE,
-    isLoading: query.isLoading,
-  };
+  return { data: query.data ?? select(EMPTY_LINE), isLoading: query.isLoading };
 }
+
+const wholeLine = (line: TreeFarmLine) => line;
+
+/** The whole line: re-renders on every hang pushed to it. */
+export function useTreeFarmLine() {
+  return useLineQuery(wholeLine);
+}
+
+/**
+ * One value read off the line, re-rendering only when that value changes, not on every hang pushed
+ * to it. Pass a module-level `select`.
+ */
+export function useTreeFarmLineValue<T>(select: (line: TreeFarmLine) => T) {
+  return useLineQuery(select).data;
+}
+
+export const selectLineShipped = (line: TreeFarmLine) => line.treesShipped;
+export const selectLineTopic = (line: TreeFarmLine) => line.liveTopic;
 const EMPTY_GOAL: TreeFarmGoal = {
   treesShipped: 0,
   claimsCloseAt: new Date(0),
@@ -89,10 +104,10 @@ export function useTreeFarmGoal() {
     placeholderData: keepPreviousData,
   });
   useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
-  const { data: line } = useTreeFarmLine();
+  const lineShipped = useTreeFarmLineValue(selectLineShipped);
   const goal = query.data ?? EMPTY_GOAL;
   // The line's count can be fresher than the boards job's.
-  const treesShipped = Math.max(goal.treesShipped, line.treesShipped);
+  const treesShipped = Math.max(goal.treesShipped, lineShipped);
   return {
     data: treesShipped === goal.treesShipped ? goal : { ...goal, treesShipped },
     isLoading: query.isLoading,

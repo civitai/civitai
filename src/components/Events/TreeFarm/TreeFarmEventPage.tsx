@@ -18,7 +18,8 @@ import { TreeFarmShopSection } from './TreeFarmShopSection';
 import {
   useSkyBlend,
   useTreeFarmGoal,
-  useTreeFarmLine,
+  useTreeFarmLineValue,
+  selectLineTopic,
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
@@ -28,8 +29,8 @@ import { TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
-  const { data: line } = useTreeFarmLine();
-  useTreeFarmLive({ topic: line.liveTopic });
+  // Not the whole line: a page subscribed to it re-renders every section on every hang.
+  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic) });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
@@ -97,7 +98,7 @@ export function TreeFarmEventPage() {
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />
-              <TreeFarmLineSection trees={line.trees} ornamentScale={line.ornamentScale} />
+              <TreeFarmLineSection />
             </div>
           )}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
