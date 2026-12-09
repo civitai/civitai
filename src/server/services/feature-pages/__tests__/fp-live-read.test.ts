@@ -210,6 +210,7 @@ describe('over a local relay', () => {
     expect(r.seen.map(subjectOf)).toEqual([SUBJECT, other]);
   });
 
+  // A weak check: without the single-flight only the elapsed time differs (the cache lock wait).
   it('asks the relay once for concurrent reads of one subject, and once per subject', async () => {
     const held: Array<() => void> = [];
     const r = await serve((q, res) => {

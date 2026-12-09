@@ -37,6 +37,9 @@ let excluded: number[] = [];
 const excludedUserIds = async ({ userId }: { userId?: number }) =>
   userId === VIEWER ? excluded : [];
 const key = connKey();
+let cache: ReturnType<typeof installFakeCacheRedis>;
+/** As if the cached page's TTL had passed. */
+const expirePage = () => cache.clear();
 let live: typeof LiveRead;
 let relay: Awaited<ReturnType<typeof startRelay>>;
 let answer: object[] = [];
@@ -49,7 +52,7 @@ beforeAll(async () => {
 afterAll(() => relay.close());
 beforeEach(() => {
   envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
-  installFakeCacheRedis();
+  cache = installFakeCacheRedis();
   answer = [];
   relay.seen.length = 0;
   excluded = [];
@@ -130,8 +133,23 @@ describe('listLiveComments', () => {
     ];
     expect(ids(await list())).toEqual([a, b]);
     await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [a]);
+    // The moderated page is cached: the hide shows once it expires.
+    expect(ids(await list())).toEqual([a, b]);
+    expect(relay.seen).toHaveLength(1);
+    expirePage();
     expect(ids(await list())).toEqual([b]);
-    // The second answer came from the cache: moderation is applied on every read, not cached.
+  });
+
+  it('asks the relay nothing for a subject civitai holds no topic for, and answers it empty', async () => {
+    const unknown = 'urn:data.civitai.com:feature-pages/requests/never-commented';
+    answer = [signedComment(key, await seedComment(), { subject: unknown })];
+    await expect(
+      live.listLiveComments({ subject: unknown, limit: 20, viewerId: VIEWER }, excludedUserIds)
+    ).resolves.toEqual({ entities: [], next: null });
+    expect(relay.seen).toHaveLength(0);
+    // The control: the known subject asks.
+    answer = [];
+    await list();
     expect(relay.seen).toHaveLength(1);
   });
 
@@ -186,6 +204,7 @@ describe('listLiveComments', () => {
     answer = [changed, control].map((id) => signedComment(key, id, { subject: FEATURE }));
     expect(ids(await list())).toEqual([changed, control]);
     await q(sql, [changed]);
+    expirePage();
     expect(ids(await list())).toEqual([control]);
   });
 
@@ -194,7 +213,16 @@ describe('listLiveComments', () => {
     answer = [excludedComment, control].map((id) => signedComment(key, id, { subject: FEATURE }));
     expect(ids(await list())).toEqual([excludedComment, control]);
     excluded = [OTHER_AUTHOR];
+    // Applied on top of the cached page, at once.
     expect(ids(await list())).toEqual([control]);
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  it('caps a signed-out read at 20 comments, and leaves a signed-in one as asked', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await live.listLiveComments({ subject: FEATURE, limit: 50 }, excludedUserIds);
+    await live.listLiveComments({ subject: FEATURE, limit: 50, viewerId: VIEWER }, excludedUserIds);
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
   });
 
   it('drops a comment with no mirror row and keeps the rest', async () => {

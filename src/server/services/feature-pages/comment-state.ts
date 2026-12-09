@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FpMirrorFactsRow } from '@civitai/db-queries/feature-page-comments';
+import type { FpVisibilityRow } from '@civitai/db-queries/feature-page-comments';
 import type { CommentGoneCause } from '~/server/services/commentv3/write.service';
 
 /**
@@ -41,7 +41,7 @@ export function fpCommentState(f: FpCommentFacts): FpCommentState {
 }
 
 /** `fpCommentState` of a mirror facts row (`readFpMirrorFacts`). */
-export const fpRowState = (row: FpMirrorFactsRow) =>
+export const fpRowState = (row: FpVisibilityRow) =>
   fpCommentState({
     goneCause: row.goneCause,
     pushedState: row.pushedState,

@@ -158,6 +158,48 @@ export function readFpMirrorFacts(db: Kysely<DB>, commentIds: number[]) {
   );
 }
 
+/** What drops a comment from a live read, and its author and topic: no content. */
+export type FpVisibilityRow = Pick<
+  FpMirrorFactsRow,
+  | 'commentId'
+  | 'userId'
+  | 'topicId'
+  | 'goneCause'
+  | 'pushedState'
+  | 'removeWantedAt'
+  | 'commentExists'
+  | 'hidden'
+  | 'tosViolation'
+  | 'deletedAt'
+  | 'authorExists'
+  | 'authorDeletedAt'
+  | 'authorInStanding'
+  | 'csamHeld'
+>;
+
+export function readFpVisibility(db: Kysely<DB>, commentIds: number[]) {
+  if (!commentIds.length) return Promise.resolve([] as FpVisibilityRow[]);
+  return rows<FpVisibilityRow>(
+    db,
+    `SELECT m."commentId", m."userId", m."goneCause", m."pushedState", m."removeWantedAt",
+            c.id IS NOT NULL AS "commentExists", c.hidden, c."tosViolation", c."deletedAt",
+            c."entityId" AS "topicId",
+            u.id IS NOT NULL AS "authorExists", u."deletedAt" AS "authorDeletedAt",
+            ${fpAuthorInStanding('u')} AS "authorInStanding",
+            ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS "csamHeld"
+     FROM "FeaturePageCommentMirror" m
+     LEFT JOIN "CommentV3" c ON c.id = m."commentId"
+     LEFT JOIN "User" u ON u.id = m."userId"
+     WHERE m."commentId" = ANY($1::int[])`,
+    [commentIds]
+  );
+}
+
+/** Every thread subject civitai holds a comment topic for. */
+export async function readFpTopicUrns(db: Kysely<DB>) {
+  return (await rows<{ urn: string }>(db, `SELECT urn FROM "FeaturePageTopic"`)).map((r) => r.urn);
+}
+
 /**
  * The dirty pass: due now, with the backoff reset, for what it should hold now (`pendingDigest`). A
  * restriction (`restrict`) also starts the alert clock.

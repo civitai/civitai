@@ -1,7 +1,7 @@
 import * as z from 'zod';
-import { readFpMirrorFacts } from '@civitai/db-queries/feature-page-comments';
+import { readFpTopicUrns, readFpVisibility } from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
-import { kyselyWrite } from '~/server/db/kyselyDb';
+import { kyselyRead } from '~/server/db/kyselyDb';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { readSubscribe } from '~/server/registry-client/subscribe-read';
@@ -53,6 +53,8 @@ const MAX_AHEAD_MS = 2 * 60_000;
 const CACHE_TTL_S = 30;
 // A pod that finds another pod refreshing, with nothing cached, waits half this per retry.
 const CACHE_LOCK_TTL_S = 4;
+/** The most comments a signed-out read gets per page. */
+const SIGNED_OUT_LIMIT_MAX = 20;
 
 export type FpLiveReadCode = 'not_configured' | 'upstream' | 'refused';
 export class FpLiveReadError extends Error {
@@ -214,39 +216,6 @@ async function logged<T>(step: string, run: (started: number) => Promise<T>): Pr
   }
 }
 
-/**
- * The comment ids civitai's own state still shows this viewer: visible, by an author in standing
- * (the mirror withholds the rest), and, signed in, not by a user the viewer hides, blocks or is
- * blocked by. Read from the primary so a comment hidden a moment ago is not served. A comment whose
- * mirror row is missing is dropped and logged.
- */
-async function keepVisible(
-  ids: number[],
-  viewerId: number | undefined,
-  excludedUserIds: typeof getCommentExcludedUserIds
-) {
-  const facts = await readFpMirrorFacts(kyselyWrite, ids);
-  const topicId = facts.find((row) => row.topicId !== null)?.topicId;
-  const excluded = new Set(
-    topicId && viewerId !== undefined
-      ? await excludedUserIds({
-          entityType: 'featurePage',
-          entityId: topicId,
-          userId: viewerId,
-        })
-      : []
-  );
-  const visible = new Set(
-    facts
-      .filter(
-        (row) => fpRowState(row) === 'visible' && row.authorInStanding && !excluded.has(row.userId)
-      )
-      .map((r) => r.commentId)
-  );
-  const missing = ids.filter((id) => !facts.some((r) => r.commentId === id)).length;
-  return { visible, missing };
-}
-
 type ListInput = { subject: string; limit: number; after?: string };
 
 /** One page of the subject's comments as the relay answered it, every entity checked. */
@@ -278,10 +247,39 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
   return { entities, ids, next };
 }
 
+type LivePage = Awaited<ReturnType<typeof fetchLivePage>>;
+
+/**
+ * The page's comments civitai's own state shows anyone, in answer order: visible and by an author in
+ * standing (the mirror withholds the rest), with each one's author and the thread's topic for a
+ * viewer's exclusions. A comment whose mirror row is missing is dropped.
+ */
+async function moderate(page: LivePage) {
+  const facts = await readFpVisibility(kyselyRead, page.ids);
+  const byId = new Map(facts.map((row) => [row.commentId, row]));
+  const entities: RelayEntity[] = [];
+  const authors: number[] = [];
+  page.ids.forEach((id, i) => {
+    const row = byId.get(id);
+    if (!row || fpRowState(row) !== 'visible' || !row.authorInStanding) return;
+    entities.push(page.entities[i]);
+    authors.push(row.userId);
+  });
+  const topicId = facts.find((row) => row.topicId !== null)?.topicId ?? null;
+  const missing = page.ids.filter((id) => !byId.has(id)).length;
+  return { entities, authors, topicId, next: page.next, missing };
+}
+
+/** The subjects civitai holds a comment topic for: no other subject has a comment it shows. */
+const knownSubjects = async () =>
+  new Set(await cachedRead('subjects', () => readFpTopicUrns(kyselyRead)));
+
 /**
  * The subject's comments as the connector signed them, in answer order, each entity exactly as the
  * relay sent it: the ones civitai's own state does not show this viewer are dropped, none is
- * changed. Signed out (`viewerId` absent), no viewer exclusions apply.
+ * changed. The moderated page is cached, so a hide shows within the cache TTL; the viewer's hidden
+ * and block lists apply on top, signed in only. A subject with no topic is answered empty without
+ * asking the relay.
  */
 export async function listLiveComments(
   input: ListInput & { viewerId?: number },
@@ -290,24 +288,41 @@ export async function listLiveComments(
 ): Promise<{ entities: RelayEntity[]; next: string | null }> {
   return logged('list', async (started) => {
     const config = connConfig();
-    const { subject, limit, after } = input;
-    const page = await cachedRead(`list:${subject}:${limit}:${after ?? ''}`, () =>
-      fetchLivePage(config, { subject, limit, after })
-    );
-    let filtered;
-    try {
-      filtered = await keepVisible(page.ids, input.viewerId, excludedUserIds);
-    } catch (error) {
+    const { subject, after } = input;
+    const limit =
+      input.viewerId === undefined ? Math.min(input.limit, SIGNED_OUT_LIMIT_MAX) : input.limit;
+    if (!(await knownSubjects()).has(subject)) return { entities: [], next: null };
+    const moderationFailed = (error: unknown) => {
       log('error', 'list', started, { code: 'refused', reason: 'moderation_lookup' }, error);
-      throw new FpLiveReadError('refused', 'moderation_lookup');
-    }
-    const entities = page.entities.filter((_, i) => filtered.visible.has(page.ids[i]));
-    log(filtered.missing ? 'error' : 'info', 'list', started, {
-      entities: page.entities.length,
-      dropped: page.entities.length - entities.length,
-      ...(filtered.missing ? { reason: `no_mirror_row ${filtered.missing}` } : {}),
+      return new FpLiveReadError('refused', 'moderation_lookup');
+    };
+    const page = await cachedRead(`list:${subject}:${limit}:${after ?? ''}`, async () => {
+      const fetched = await fetchLivePage(config, { subject, limit, after });
+      const moderated = await moderate(fetched).catch((error: unknown) => {
+        throw moderationFailed(error);
+      });
+      log(moderated.missing ? 'error' : 'info', 'list', started, {
+        entities: fetched.entities.length,
+        dropped: fetched.entities.length - moderated.entities.length,
+        ...(moderated.missing ? { reason: `no_mirror_row ${moderated.missing}` } : {}),
+      });
+      return moderated;
     });
-    return { entities, next: page.next };
+    if (input.viewerId === undefined || page.topicId === null)
+      return { entities: page.entities, next: page.next };
+    const excluded = new Set(
+      await excludedUserIds({
+        entityType: 'featurePage',
+        entityId: page.topicId,
+        userId: input.viewerId,
+      }).catch((error: unknown) => {
+        throw moderationFailed(error);
+      })
+    );
+    return {
+      entities: page.entities.filter((_, i) => !excluded.has(page.authors[i])),
+      next: page.next,
+    };
   });
 }
 
