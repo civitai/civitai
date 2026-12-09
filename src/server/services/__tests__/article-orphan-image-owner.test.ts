@@ -2,6 +2,7 @@ import type * as ContentDeletion from '@civitai/db-queries/content-deletion';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 import type * as BlurbMaterializeService from '~/server/services/blurb-materialize.service';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
@@ -91,6 +92,9 @@ const storedArticle = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // From UNRECORDED_KEYS_ACCEPTED_UNTIL a save refuses an upload key with no issue record. The
+  // images here are the author's uploads, so each key's record names the author.
+  redisMock.redis.mGet.mockImplementation(async (keys: string[]) => keys.map(() => String(AUTHOR)));
   dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
   // Each row answers both reads: the orphan check's imageId and the save's connected image.
   dbMock.dbWrite.imageConnection.findMany.mockResolvedValue(

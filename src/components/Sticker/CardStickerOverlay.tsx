@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { COMMON_IMAGE_WIDTHS, snapWidthToCommonSize } from '~/client-utils/edge-url';
 import { mediaContentRectOf } from '~/components/Sticker/media-content-rect';
 import { StickerPlacementOverlay } from '~/components/Sticker/StickerPlacementOverlay';
 import { useStickerPlacementBatch } from '~/components/Sticker/StickerPlacementBatchProvider';
@@ -228,13 +229,15 @@ export function CardStickerOverlay({
    *
    * Rounded up to whole hundreds so a card that resizes by a pixel does not mint
    * a new CDN URL per frame, and capped: a very wide crop should not fetch a
-   * sticker larger than the detail view ever asks for.
+   * sticker larger than the detail view ever asks for. Under 320 it snaps to the
+   * ladder instead: rounding to 100 would be served at 320.
    */
   const requestWidth = (() => {
     if (!box || box.width <= 0) return artworkWidth;
     const measured = ref.current?.offsetWidth ?? 0;
     if (measured <= 0) return artworkWidth;
     const scaled = artworkWidth * (box.width / measured);
+    if (scaled < COMMON_IMAGE_WIDTHS[1]) return snapWidthToCommonSize(Math.ceil(scaled));
     return Math.min(Math.ceil(scaled / 100) * 100, MAX_ARTWORK_WIDTH);
   })();
 

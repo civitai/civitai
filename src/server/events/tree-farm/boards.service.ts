@@ -9,7 +9,7 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
-import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { ROSTER_SETTING, rosterOptedInSql } from '~/server/events/points/roster-sync';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getUserSettings, patchUserSettings } from '~/server/services/user.service';

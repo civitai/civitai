@@ -3,7 +3,6 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Text } from '@mantine/core';
@@ -36,7 +35,6 @@ export function TreeFarmEventPage() {
   const { data: ornaments } = useTreeFarmMine();
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
-  const utils = trpc.useUtils();
 
   return (
     <>
@@ -104,17 +102,7 @@ export function TreeFarmEventPage() {
           )}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
           <GoalSurface>
-            <TreeFarmGoalSection
-              goal={goal}
-              mine={signedIn ? mine : []}
-              signedIn={signedIn}
-              onClaimed={() =>
-                Promise.all([
-                  utils.user.getById.invalidate(),
-                  utils.treeFarm.getMyMilestones.invalidate(),
-                ])
-              }
-            />
+            <TreeFarmGoalSection goal={goal} mine={signedIn ? mine : []} signedIn={signedIn} />
           </GoalSurface>
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />
