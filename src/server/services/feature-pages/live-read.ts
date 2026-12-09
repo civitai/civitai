@@ -3,6 +3,7 @@ import { readFpMirrorFacts } from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { readSubscribe } from '~/server/registry-client/subscribe-read';
 import { jwkThumbprint } from '~/server/registry-adapter/signing';
 import {
@@ -12,6 +13,7 @@ import {
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 import { getCommentExcludedUserIds } from '~/server/services/comment-exclusions.service';
 import { fpRowState } from '~/server/services/feature-pages/comment-state';
+import { createSingleFlight, fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
   featurePageLiveCursorRegex,
@@ -46,6 +48,11 @@ const MAX_IN_FLIGHT = 16;
 // older one could bring back a comment hidden since.
 const MAX_AGE_MS = 10 * 60_000;
 const MAX_AHEAD_MS = 2 * 60_000;
+// A frame asks for every subject on its page at once, and MAX_IN_FLIGHT is per pod: a verified
+// answer is shared for this long (and up to twice it while another pod refreshes it).
+const CACHE_TTL_S = 30;
+// A pod that finds another pod refreshing, with nothing cached, waits half this per retry.
+const CACHE_LOCK_TTL_S = 4;
 
 export type FpLiveReadCode = 'not_configured' | 'upstream' | 'refused';
 export class FpLiveReadError extends Error {
@@ -125,6 +132,23 @@ async function fetchConnView(
   }
 }
 
+const cacheFlight = createSingleFlight();
+
+/**
+ * A verified answer, read once per key per pod at a time and cached across pods. Only answers are
+ * cached; a failure is not, so the next read asks the relay again.
+ */
+function cachedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
+  const cacheKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ}:${key}` as const;
+  return cacheFlight(cacheKey, () =>
+    fetchThroughCache(cacheKey, read, {
+      ttl: CACHE_TTL_S,
+      lockTTL: CACHE_LOCK_TTL_S,
+      cacheName: REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ,
+    })
+  );
+}
+
 /**
  * An entity's origin signature under the pinned keys, its schema, and its seq's age. Throws
  * `refused` on any failure.
@@ -152,16 +176,6 @@ const commentBody = z.object({
   at: z.string().max(64),
 });
 const countBody = z.object({ subject: z.string(), count: z.number().int().nonnegative() });
-
-export type LiveComment = {
-  /** The civitai comment id (CommentV3.id). */
-  id: number;
-  authorName: string;
-  authorH1: string;
-  /** Plain text as the author wrote it: render as a text node, never as HTML. */
-  text: string;
-  at: string;
-};
 
 function log(
   type: 'info' | 'error',
@@ -192,23 +206,20 @@ async function logged<T>(step: string, run: (started: number) => Promise<T>): Pr
 }
 
 /**
- * The comments civitai's own state still shows this viewer, in answer order: visible, by an author
- * in standing (the mirror withholds the rest), and not by a user the viewer hides, blocks or is
+ * The comment ids civitai's own state still shows this viewer: visible, by an author in standing
+ * (the mirror withholds the rest), and, signed in, not by a user the viewer hides, blocks or is
  * blocked by. Read from the primary so a comment hidden a moment ago is not served. A comment whose
  * mirror row is missing is dropped and logged.
  */
 async function keepVisible(
-  comments: LiveComment[],
-  viewerId: number,
+  ids: number[],
+  viewerId: number | undefined,
   excludedUserIds: typeof getCommentExcludedUserIds
 ) {
-  const facts = await readFpMirrorFacts(
-    kyselyWrite,
-    comments.map((c) => c.id)
-  );
+  const facts = await readFpMirrorFacts(kyselyWrite, ids);
   const topicId = facts.find((row) => row.topicId !== null)?.topicId;
   const excluded = new Set(
-    topicId
+    topicId && viewerId !== undefined
       ? await excludedUserIds({
           entityType: 'featurePage',
           entityId: topicId,
@@ -223,61 +234,71 @@ async function keepVisible(
       )
       .map((r) => r.commentId)
   );
-  const missing = comments.filter((c) => !facts.some((r) => r.commentId === c.id)).length;
-  return { kept: comments.filter((c) => visible.has(c.id)), missing };
+  const missing = ids.filter((id) => !facts.some((r) => r.commentId === id)).length;
+  return { visible, missing };
 }
 
+type ListInput = { subject: string; limit: number; after?: string };
+
+/** One page of the subject's comments as the relay answered it, every entity checked. */
+async function fetchLivePage(config: ConnConfig, input: ListInput) {
+  const { limit } = input;
+  const entities = await fetchConnView(
+    config,
+    {
+      schema: CONN_SCHEMAS.comment,
+      view: CONN_VIEWS.list,
+      viewArgs: { subject: input.subject, limit, ...(input.after ? { after: input.after } : {}) },
+    },
+    limit
+  );
+  const now = Date.now();
+  const ids: number[] = [];
+  for (const entity of entities) {
+    await verifyConnEntity(entity, config.keys, CONN_SCHEMAS.comment, now);
+    const id = Number(COMMENT_URN.exec(entity.urn)?.[1]);
+    if (!Number.isInteger(id) || id < 1 || id > INT4_MAX)
+      throw new FpLiveReadError('refused', 'comment_urn');
+    const body = commentBody.safeParse(entity.body);
+    if (!body.success) throw new FpLiveReadError('refused', 'comment_body');
+    if (body.data.subject !== input.subject) throw new FpLiveReadError('refused', 'subject');
+    ids.push(id);
+  }
+  const after = (entities.at(-1)?.meta as { after?: unknown } | undefined)?.after;
+  const next = typeof after === 'string' && featurePageLiveCursorRegex.test(after) ? after : null;
+  return { entities, ids, next };
+}
+
+/**
+ * The subject's comments as the connector signed them, in answer order, each entity exactly as the
+ * relay sent it: the ones civitai's own state does not show this viewer are dropped, none is
+ * changed. Signed out (`viewerId` absent), no viewer exclusions apply.
+ */
 export async function listLiveComments(
-  input: {
-    subject: string;
-    limit: number;
-    after?: string;
-    viewerId: number;
-  },
+  input: ListInput & { viewerId?: number },
   // The viewer's hidden and block lists; a parameter so a test can supply them.
   excludedUserIds = getCommentExcludedUserIds
-): Promise<{ items: LiveComment[]; nextCursor: string | null }> {
+): Promise<{ entities: RelayEntity[]; next: string | null }> {
   return logged('list', async (started) => {
     const config = connConfig();
-    const { limit } = input;
-    const entities = await fetchConnView(
-      config,
-      {
-        schema: CONN_SCHEMAS.comment,
-        view: CONN_VIEWS.list,
-        viewArgs: { subject: input.subject, limit, ...(input.after ? { after: input.after } : {}) },
-      },
-      limit
+    const { subject, limit, after } = input;
+    const page = await cachedRead(`list:${subject}:${limit}:${after ?? ''}`, () =>
+      fetchLivePage(config, { subject, limit, after })
     );
-    const now = Date.now();
-    const comments: LiveComment[] = [];
-    for (const entity of entities) {
-      await verifyConnEntity(entity, config.keys, CONN_SCHEMAS.comment, now);
-      const id = Number(COMMENT_URN.exec(entity.urn)?.[1]);
-      if (!Number.isInteger(id) || id < 1 || id > INT4_MAX)
-        throw new FpLiveReadError('refused', 'comment_urn');
-      const body = commentBody.safeParse(entity.body);
-      if (!body.success) throw new FpLiveReadError('refused', 'comment_body');
-      if (body.data.subject !== input.subject) throw new FpLiveReadError('refused', 'subject');
-      const { authorName, author, text, at } = body.data;
-      comments.push({ id, authorName, authorH1: author.h1, text, at });
-    }
     let filtered;
     try {
-      filtered = await keepVisible(comments, input.viewerId, excludedUserIds);
+      filtered = await keepVisible(page.ids, input.viewerId, excludedUserIds);
     } catch (error) {
       log('error', 'list', started, { code: 'refused', reason: 'moderation_lookup' }, error);
       throw new FpLiveReadError('refused', 'moderation_lookup');
     }
-    const after = (entities.at(-1)?.meta as { after?: unknown } | undefined)?.after;
-    const nextCursor =
-      typeof after === 'string' && featurePageLiveCursorRegex.test(after) ? after : null;
+    const entities = page.entities.filter((_, i) => filtered.visible.has(page.ids[i]));
     log(filtered.missing ? 'error' : 'info', 'list', started, {
-      entities: entities.length,
-      dropped: comments.length - filtered.kept.length,
+      entities: page.entities.length,
+      dropped: page.entities.length - entities.length,
       ...(filtered.missing ? { reason: `no_mirror_row ${filtered.missing}` } : {}),
     });
-    return { items: filtered.kept, nextCursor };
+    return { entities, next: page.next };
   });
 }
 
@@ -312,8 +333,9 @@ const fetchCountView = (config: ConnConfig, subject: string) =>
 export async function countLiveComments(input: { subject: string }): Promise<{ count: number }> {
   return logged('count', async (started) => {
     const config = connConfig();
-    const entities = await fetchCountView(config, input.subject);
-    const result = await checkCountEntity(entities, config.keys, input.subject);
+    const result = await cachedRead(`count:${input.subject}`, async () =>
+      checkCountEntity(await fetchCountView(config, input.subject), config.keys, input.subject)
+    );
     log('info', 'count', started, { entities: 1 });
     return result;
   });

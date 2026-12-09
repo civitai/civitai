@@ -49,10 +49,15 @@ describe('featurePages.comments', () => {
     });
   });
 
-  it('is UNAUTHORIZED signed out', async () => {
+  it('reaches the read signed out (the relay unset answers SERVICE_UNAVAILABLE, not UNAUTHORIZED)', async () => {
+    envMock.set({ FEATURE_PAGES_CONN_URL: undefined, FEATURE_PAGES_CONN_KEYS: undefined });
     const out = caller({ featurePages: true, featurePagesLiveRead: true }, null);
-    await expect(out.comments.count({ subject })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(out.comments.list({ subject })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(out.comments.count({ subject })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    await expect(out.comments.list({ subject })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
   });
 
   it.each([

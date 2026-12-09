@@ -3494,6 +3494,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<clientId>:<resource>`
     HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
+    // `<prefix>:count:<subject>` and `<prefix>:list:<subject>:<limit>:<after>`: verified connector answers.
+    FEATURE_PAGES_LIVE_READ: 'packed:caches:feature-pages-live-read',
     // `<prefix>:row:<surface>:<entityType>:<entityId>` (a cached space row) and
     // `<prefix>:written:<surface>:<entityType>:<entityId>` (when that row was last written) —
     // the display read of a placement space. See placement-space.service.ts.

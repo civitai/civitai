@@ -116,8 +116,8 @@ const DERIVED_BASES: Record<string, string> = {
   guardedPromotionProcedure: 'guardedProcedure',
   // `image-search-upload.router.ts`: a private upload to search by, never shown or posted.
   imageSearchUploadProcedure: 'protectedProcedure',
-  // `feature-pages.router.ts` `comments.*`: reads only, behind two flags.
-  liveReadProcedure: 'protectedProcedure',
+  // `feature-pages.router.ts` `comments.*`: reads only, signed in or out, behind two flags.
+  liveReadProcedure: 'publicProcedure',
   // `orchestrator.router.ts` `enhancePrompt`: `orchestratorGuardedProcedure` with the generation
   // kill switch ahead of the token fetch; the same `guardedProcedure` base it had before.
   orchestratorEnhanceProcedure: 'guardedProcedure',

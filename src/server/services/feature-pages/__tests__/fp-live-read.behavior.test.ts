@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type * as LiveRead from '~/server/services/feature-pages/live-read';
 import {
   connKey,
@@ -48,6 +49,7 @@ beforeAll(async () => {
 afterAll(() => relay.close());
 beforeEach(() => {
   envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
+  installFakeCacheRedis();
   answer = [];
   relay.seen.length = 0;
   excluded = [];
@@ -85,9 +87,11 @@ async function seedComment(author = AUTHOR) {
 
 const list = (after?: string) =>
   live.listLiveComments({ subject: FEATURE, limit: 20, after, viewerId: VIEWER }, excludedUserIds);
+const ids = (page: { entities: { urn: string }[] }) =>
+  page.entities.map((e) => Number(e.urn.split('/').pop()));
 
 describe('listLiveComments', () => {
-  it('returns verified comments in answer order, plain text unchanged, with the cursor', async () => {
+  it('returns each entity exactly as the relay sent it, in answer order, with the cursor', async () => {
     const [a, b] = [await seedComment(), await seedComment()];
     const text = '<b>x</b> & a < b';
     answer = [
@@ -95,9 +99,8 @@ describe('listLiveComments', () => {
       signedComment(key, a, { subject: FEATURE }, { after: 'cursor-a' }),
     ];
     const page = await list();
-    expect(page.items.map((c) => c.id)).toEqual([b, a]);
-    expect(page.items[0]).toMatchObject({ text, authorName: `user-${b}`, authorH1: `h1-${b}` });
-    expect(page.nextCursor).toBe('cursor-a');
+    expect(page.entities).toStrictEqual(answer);
+    expect(page.next).toBe('cursor-a');
 
     await list('cursor-a');
     expect(JSON.parse(relay.seen[1].get('view_args')!)).toEqual({
@@ -113,9 +116,21 @@ describe('listLiveComments', () => {
       signedComment(key, a, { subject: FEATURE }),
       signedComment(key, b, { subject: FEATURE }),
     ];
-    expect((await list()).items.map((c) => c.id)).toEqual([a, b]);
+    expect(ids(await list())).toEqual([a, b]);
     await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [a]);
-    expect((await list()).items.map((c) => c.id)).toEqual([b]);
+    expect(ids(await list())).toEqual([b]);
+    // The second answer came from the cache: moderation is applied on every read, not cached.
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  it('reads signed out: civitai moderation still applies, viewer exclusions are not asked', async () => {
+    const [hidden, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
+    answer = [hidden, control].map((id) => signedComment(key, id, { subject: FEATURE }));
+    await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [hidden]);
+    const exclusions = vi.fn(excludedUserIds);
+    const page = await live.listLiveComments({ subject: FEATURE, limit: 20 }, exclusions);
+    expect(ids(page)).toEqual([control]);
+    expect(exclusions).not.toHaveBeenCalled();
   });
 
   // One fact per case: the changed comment drops out and a visible control by another author stays.
@@ -157,17 +172,17 @@ describe('listLiveComments', () => {
   ])('drops a comment once %s, and keeps the rest', async (_, sql) => {
     const [changed, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
     answer = [changed, control].map((id) => signedComment(key, id, { subject: FEATURE }));
-    expect((await list()).items.map((c) => c.id)).toEqual([changed, control]);
+    expect(ids(await list())).toEqual([changed, control]);
     await q(sql, [changed]);
-    expect((await list()).items.map((c) => c.id)).toEqual([control]);
+    expect(ids(await list())).toEqual([control]);
   });
 
   it("drops the comments of an author the viewer's exclusions name", async () => {
     const [excludedComment, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
     answer = [excludedComment, control].map((id) => signedComment(key, id, { subject: FEATURE }));
-    expect((await list()).items.map((c) => c.id)).toEqual([excludedComment, control]);
+    expect(ids(await list())).toEqual([excludedComment, control]);
     excluded = [OTHER_AUTHOR];
-    expect((await list()).items.map((c) => c.id)).toEqual([control]);
+    expect(ids(await list())).toEqual([control]);
   });
 
   it('drops a comment with no mirror row and keeps the rest', async () => {
@@ -176,7 +191,7 @@ describe('listLiveComments', () => {
       signedComment(key, a + 1000, { subject: FEATURE }),
       signedComment(key, a, { subject: FEATURE }),
     ];
-    expect((await list()).items.map((c) => c.id)).toEqual([a]);
+    expect(ids(await list())).toEqual([a]);
   });
 
   it('refuses the whole answer when one entity among valid ones is tampered', async () => {
@@ -229,7 +244,9 @@ describe('listLiveComments', () => {
   it('hands back no cursor when the relay sends one that is not a cursor', async () => {
     const a = await seedComment();
     answer = [signedComment(key, a, { subject: FEATURE }, { after: 'not a cursor' })];
-    expect(await list()).toMatchObject({ items: [{ id: a }], nextCursor: null });
+    const page = await list();
+    expect(ids(page)).toEqual([a]);
+    expect(page.next).toBeNull();
   });
 
   it('refuses the answer when the moderation lookup fails', async () => {
