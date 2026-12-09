@@ -1442,7 +1442,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType(null)).toBe(null);
   });
 
-  it('orchestratorBlobType: a duration with no type makes a video (only VideoBlob declares one)', () => {
+  it('orchestratorBlobType: a duration with no type makes a video', () => {
     expect(orchestratorBlobType({ duration: 6, available: true })).toBe('video');
     expect(orchestratorBlobType({ type: 'image', duration: 6 })).toBe('image');
     expect(orchestratorBlobType({ duration: null })).toBe(null);
