@@ -149,6 +149,21 @@ export function csamSignalImageSql(
 }
 
 /**
+ * Whether the "ScanLabelVote" aliased `vote` points at a minor. The Knights gate and the Scan Labels void both read
+ * this; the text is what the gate's migrations carry, so keep it byte-identical or add a migration.
+ */
+export function minorVoteReasonSql(vote: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(vote)) throw new Error(`Bad table alias: ${vote}`);
+  return `("${vote}"."reason" = 'school-nsfw' or "${vote}"."reason" like 'minor-%')`;
+}
+
+/** Whether the "ScanLabelFlag" aliased `flag` reports a minor. Read and pinned as `minorVoteReasonSql`. */
+export function minorScanFlagSql(flag: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(flag)) throw new Error(`Bad table alias: ${flag}`);
+  return `${flag}.snapshot ->> 'minorDetected' = 'true'`;
+}
+
+/**
  * Whether an open "ScanLabelItem" on the image `imageId` (an aliased column, e.g. `img.id`) has a scan flag that reads
  * the image as photographic.
  */

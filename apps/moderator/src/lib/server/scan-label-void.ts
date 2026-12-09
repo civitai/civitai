@@ -122,12 +122,14 @@ const LEVEL_R_OR_UNRATED = `(lk."nsfwLevel" >= ${NsfwLevel.R} OR lk."nsfwLevel" 
 /** A moderator's vote on the item that points at a minor. */
 const MINOR_VOTE_SQL = `EXISTS (
     SELECT 1 FROM "ScanLabelVote" mv
-    WHERE mv."itemId" = i.id AND (mv.reason = 'school-nsfw' OR mv.reason LIKE 'minor-%')
+    WHERE mv."itemId" = i.id AND ${heldMedia.minorVoteReasonSql('mv')}
   )`;
 
 /** A scan flag on the item that reports a minor. Counted (`readInScopeDetail`), not a keep. */
 const MINOR_SCAN_FLAG_SQL = `EXISTS (
-    SELECT 1 FROM "ScanLabelFlag" mf WHERE mf."itemId" = i.id AND mf.snapshot ->> 'minorDetected' = 'true'
+    SELECT 1 FROM "ScanLabelFlag" mf WHERE mf."itemId" = i.id AND ${heldMedia.minorScanFlagSql(
+      'mf'
+    )}
   )`;
 
 /** The minor signals that keep an image rated R or above, or unrated. */
@@ -379,7 +381,7 @@ export async function readInScopeDetail<K extends string>(
       .where('i.id', '>=', from)
       .where('i.id', '<', to)
       .where(inScopeOf(scope))
-      .where(sql<SqlBool>`f.snapshot ->> 'minorDetected' = 'true'`)
+      .where(sql<SqlBool>`${sql.raw(heldMedia.minorScanFlagSql('f'))}`)
       .groupBy('f.source')
       .execute();
     const by = out.minorScanFlags.bySource;

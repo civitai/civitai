@@ -26,8 +26,7 @@
  *
  * blocked-elsewhere: the void is not undone if an image is later restored; that item leaves
  * labelling for good.
- * pre-cutoff: single-use, for the 2026-12-01T19:54Z cutoff. Its minor leg's vote reasons are its own
- * copy of the Knights gate's list; run it with another cutoff only once both read one shared list.
+ * pre-cutoff: its minor legs read the Knights gate's own predicates (`@civitai/shared/held-media`).
  * `inScopeDetail` counts what it would take that has votes, and that a scan flag reports as a minor,
  * per flag source; `voteReasons` splits every vote reason on the candidates into minorKept, keptOther
  * and voided. A new flag on an item it took reopens the item, sorted as new
