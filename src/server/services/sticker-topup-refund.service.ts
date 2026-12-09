@@ -497,6 +497,24 @@ export async function settleStickerTopUps({
   return { settled, failures };
 }
 
+/**
+ * Gives back the uses of a holding frozen with no plan stamped yet. No leg is sent before its plan is
+ * stored, so such a holding has moved no money.
+ */
+export async function restoreUnplannedTopUp(userId: number, cosmeticId: number) {
+  await dbWrite.$executeRaw`
+    UPDATE "UserCosmetic"
+    SET "remaining" = coalesce("remaining", 0)
+          + coalesce((data->'topUpRefund'->>'unspent')::int, 0),
+        data = data - 'topUpRefund'
+    WHERE "userId" = ${userId}
+      AND "cosmeticId" = ${cosmeticId}
+      AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+      AND coalesce(data ? 'topUpRefund', false)
+      AND NOT coalesce(data->'topUpRefund' ? 'plan', false)
+  `;
+}
+
 async function unfreeze(userId: number, cosmeticId: number, unspent: number) {
   await dbWrite.$executeRaw`
     UPDATE "UserCosmetic"

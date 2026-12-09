@@ -1305,6 +1305,26 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       }
     });
 
+    it("gives the buyer's uses back when planning throws after the holding was frozen", async () => {
+      const read = ledger.rows.get.bind(ledger.rows);
+      let topUpReads = 0;
+      // The pre-freeze check reads the ledger; the plan after the freeze finds it gone.
+      const down = vi.spyOn(ledger.rows, 'get').mockImplementation((prefix: string) => {
+        if (prefix.startsWith(TOPUP) && ++topUpReads > 1) throw new Error('ledger unreachable');
+        return read(prefix);
+      });
+      try {
+        const result = await manual({ includeTopUps: true });
+
+        expect(topUpReads).toBeGreaterThan(1);
+        expect(result.results[0].topUp).toMatchObject({ uses: 0, error: expect.any(String) });
+        expect(sent()).toEqual([]);
+        expect(await holding(101)).toMatchObject({ remaining: 3, data: {} });
+      } finally {
+        down.mockRestore();
+      }
+    });
+
     it('reports a top-up it could not refund and leaves it frozen, with the purchase refunded', async () => {
       const send = mocks.createBuzzTransaction.getMockImplementation()!;
       mocks.createBuzzTransaction.mockImplementation(

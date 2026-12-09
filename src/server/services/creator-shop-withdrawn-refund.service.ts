@@ -22,6 +22,7 @@ import {
   asTakedownTerms,
   orphanTopUpSql,
   planHoldingRefund,
+  restoreUnplannedTopUp,
   settleStickerTopUps,
   TOPUP_CLAIM_KEY_SQL,
   topUpsStillSold,
@@ -974,6 +975,8 @@ async function settleBuyerTopUp(
     });
     const [failure] = run.failures;
     if (failure) {
+      // Planning can still fail after the freeze; with no plan stamped nothing was paid.
+      await restoreUnplannedTopUp(userId, cosmeticId);
       await logRefund(
         'error',
         'Top-up refund failed',
@@ -1005,6 +1008,7 @@ async function settleBuyerTopUp(
       payoutFailures,
     };
   } catch (error) {
+    await restoreUnplannedTopUp(userId, cosmeticId).catch(() => undefined);
     return { result: { uses: 0, error: messageOf(error) }, payoutFailures: [] };
   }
 }
