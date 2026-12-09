@@ -34,7 +34,6 @@ const { getFlaggedCrucibleEntriesHandler } = await import(
   '~/server/controllers/crucible.controller'
 );
 const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
-// The Buzz ledger is a network service: its client is stubbed where the HTTP call would go.
 const { buzzService } = await import('~/server/services/buzz-client');
 const refundMultiTransaction = vi.spyOn(buzzService, 'refundMultiTransaction');
 
@@ -365,6 +364,23 @@ describe('reviewFlaggedEntry', () => {
       expect(await detailOf(12)).toBeUndefined();
     });
 
+    it('finishes a refunded Remove after the entrant deletes the image, so the fee leaves the pool', async () => {
+      refundMultiTransaction.mockImplementationOnce(async () => {
+        await setEnd('-1 minute');
+        return REFUNDED as never;
+      });
+      await expect(review(12, 'remove')).rejects.toThrow();
+      await setEnd('1 day');
+      await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = 12`;
+
+      await review(12, 'remove');
+      expect(await poolOf7()).toBe(50);
+      expect(await detailOf(12)).toBeUndefined();
+      expect(await getReviewQueueRemovals(7)).toEqual([
+        expect.objectContaining({ entryId: 12, refundedAmount: 50 }),
+      ]);
+    });
+
     it('puts a Remove that failed before its refund back in the queue', async () => {
       await setEnd('-1 minute');
       await expect(review(12, 'remove')).rejects.toThrow();
@@ -520,7 +536,7 @@ describe('handBackUnreviewedFlags', () => {
     expect((await detailOf(11)).flag.review).toBeUndefined();
   });
 
-  it('finishes a Remove abandoned over 15 minutes ago, and leaves one still in progress', async () => {
+  it('finishes a Remove abandoned over 15 minutes ago, even with its image since deleted, and leaves one still in progress', async () => {
     readFliptBoolean.mockResolvedValue(null);
     const removing = (at: Date) =>
       JSON.stringify({
@@ -534,7 +550,7 @@ describe('handBackUnreviewedFlags', () => {
     await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
         new Date(Date.now() - 60 * 60 * 1000)
-      )}::jsonb) WHERE id = 12`;
+      )}::jsonb), "imageId" = NULL WHERE id = 12`;
     await h.prisma.$executeRaw`
       UPDATE "CrucibleEntry" SET "referenceDetail" = jsonb_set("referenceDetail", '{flag,review}', ${removing(
         new Date()

@@ -153,9 +153,9 @@ function removalReasonText(
 /**
  * Keeps or removes one check-flagged entry. Only a flag with no review yet can be decided, by the
  * crucible's owner or a moderator: the decision is claimed on the flag first, so of two concurrent
- * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal. If it throws before its
- * refund is attempted, the claim is taken back; from then on the claim stays 'removing', and the next
- * Remove or `resumeStaleRemovals` finishes it.
+ * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal. If its first attempt
+ * throws before the refund is attempted, the claim is taken back; otherwise the claim stays 'removing',
+ * and the next Remove or `resumeStaleRemovals` finishes it, even once the image is deleted.
  */
 export async function reviewFlaggedEntry({
   entryId,
@@ -203,19 +203,22 @@ export async function reviewFlaggedEntry({
     role: isOwner ? 'owner' : 'moderator',
     at: new Date().toISOString(),
   };
+  let resuming = false;
   if (!(await claimReview(entryId, key, review))) {
     // primary: show the review that just won the claim.
     const current = await dbWrite.crucibleEntry.findUnique({
       where: { id: entryId },
       select: { imageId: true, referenceDetail: true },
     });
-    if (current?.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
     const existing = flagsOf(current?.referenceDetail)[key]?.review;
-    const resumable =
+    // Its image may have been deleted after the refund was paid: it still has to be finished.
+    resuming =
       decision === 'remove' && existing?.decision === 'remove' && existing.state === 'removing';
-    if (!resumable)
+    if (!resuming)
       throw throwBadRequestError(
-        existing
+        current?.imageId === null
+          ? 'This entry has been withdrawn'
+          : existing
           ? `Already reviewed: ${describeReview(existing)}`
           : `The ${CHECK_LABEL[check]} didn't flag this entry`
       );
@@ -233,11 +236,12 @@ export async function reviewFlaggedEntry({
       onRefund: () => {
         refundAttempted = true;
       },
+      resuming,
     });
     return { entryId, check, decision, refundedAmount: removed.refundedAmount };
   } catch (error) {
     // A released claim lets a Keep or a withdrawal leave a refunded fee counted in the pool.
-    if (refundAttempted) throw error;
+    if (refundAttempted || resuming) throw error;
     await releaseReview(entryId, key, { state: 'removing' }).catch((releaseError) =>
       logToAxiom({
         type: 'error',
@@ -559,6 +563,7 @@ async function resumeStaleRemovals(check: CrucibleReviewCheck, crucibleIds: numb
       isOwner: review.role === 'owner',
       check,
       reasonText: review.reason,
+      resuming: true,
     }).catch((error) =>
       logToAxiom({
         type: 'error',

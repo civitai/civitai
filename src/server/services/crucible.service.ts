@@ -5600,9 +5600,15 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
 
 /**
  * A removal from the check review queue, recorded in `CrucibleEntryRemoval`. `onRefund` runs just
- * before the fee refund is attempted: from then on the fee may have been paid back.
+ * before the fee refund is attempted: from then on the fee may have been paid back. `resuming` finishes
+ * a Remove whose claim is still 'removing', so its refund may already have been paid.
  */
-type QueueRemoval = { check: CrucibleReviewCheck; reasonText?: string; onRefund?: () => void };
+type QueueRemoval = {
+  check: CrucibleReviewCheck;
+  reasonText?: string;
+  onRefund?: () => void;
+  resuming?: boolean;
+};
 
 type EntryRemover =
   | { role: 'moderator'; userId: number; fromQueue?: QueueRemoval }
@@ -5668,6 +5674,7 @@ export const removeCrucibleEntryFromReviewQueue = ({
   check,
   reasonText,
   onRefund,
+  resuming,
 }: {
   entryId: number;
   userId: number;
@@ -5675,12 +5682,13 @@ export const removeCrucibleEntryFromReviewQueue = ({
   check: CrucibleReviewCheck;
   reasonText: string;
   onRefund?: () => void;
+  resuming?: boolean;
 }) =>
   removeEntry(
     entryId,
     isOwner
-      ? { role: 'owner', userId, reasonText, fromQueue: { check, onRefund } }
-      : { role: 'moderator', userId, fromQueue: { check, reasonText, onRefund } }
+      ? { role: 'owner', userId, reasonText, fromQueue: { check, onRefund, resuming } }
+      : { role: 'moderator', userId, fromQueue: { check, reasonText, onRefund, resuming } }
   );
 
 async function removeEntry(entryId: number, remover: EntryRemover) {
@@ -5716,7 +5724,8 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   });
   if (!entry) throw throwNotFoundError('Entry not found');
   // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
-  if (entry.imageId === null)
+  // A resumed Remove may already have refunded it, so it must finish and take the fee out of the pool.
+  if (entry.imageId === null && !fromQueue?.resuming)
     throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   const { crucible, crucibleId } = entry;
   if (remover.role === 'owner' && crucible.userId !== remover.userId)
