@@ -70,7 +70,6 @@ export default PublicEndpoint(
           )?.user
         )
     );
-    // A weights-locked version's hashes match nothing, for every caller.
     const visible = matched.filter(
       (entry) => !hidden.has(entry.modelVersionId) && !isWeightsLocked(entry.modelVersion.flags)
     );

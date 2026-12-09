@@ -2104,11 +2104,7 @@ export function prefersHashMatch(candidate: HashMatch, existing: HashMatch | und
   return candidate.fileId < existing.fileId;
 }
 
-/**
- * The files an image's meta hashes name, with what `prefersHashMatch` ranks them by: hash →
- * ModelFileHash → ModelFile → ModelVersion, the JOIN chain of get_image_resources.sql. A
- * weights-locked version's hashes resolve to nothing.
- */
+/** The files an image's meta hashes name, with what `prefersHashMatch` ranks them by. */
 export async function readImageMetaHashMatches(hashes: string[]) {
   return dbRead.$queryRaw<
     Array<{

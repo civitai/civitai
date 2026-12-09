@@ -56,8 +56,8 @@ LEFT JOIN "GenerationCoverage" gc ON gc."modelVersionId" = mv.id
 WHERE mv."modelId" = ANY($1::int[])
 ORDER BY mv."modelId", mv.index`
 
-// sqlModelDataHashes is the lookupFn's second query, on the same database as the first. A
-// weights-locked version's (flags & 128) hashes are left out, as Node's.
+// sqlModelDataHashes is the lookupFn's second query, on the same database as the first; it mirrors
+// dataForModelsCache's (src/server/redis/caches.ts). 128 is ModelVersionFlag.WeightsLocked.
 const sqlModelDataHashes = `SELECT h."modelId", h.hash
 FROM "ModelHash" h
 WHERE

@@ -1860,7 +1860,6 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
         {
           modelVersions: {
             some: {
-              // A weights-locked version's hashes match nothing.
               id: { notIn: await getLockedVersionIds() },
               files: query
                 ? {

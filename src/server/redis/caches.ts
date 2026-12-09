@@ -854,7 +854,7 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
       ORDER BY mv."modelId", mv.index;
     `;
 
-    // A weights-locked version's hashes are not listed. Go: hydrate/modeldata.go.
+    // Mirrored in apps/feed-go/internal/hydrate/modeldata.go.
     const hashes = await db.$queryRaw<{ modelId: number; hash: string }[]>`
       SELECT h."modelId", h.hash
       FROM "ModelHash" h

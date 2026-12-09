@@ -888,7 +888,6 @@ async function handler(
     baseModel: modelVersion.baseModel,
     availability: modelVersion.availability,
     publishedAt: modelVersion.publishedAt,
-    // A locked version's file details go only where its url does.
     size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
     // A viewer gets the name the download route serves under its face. The orchestrator is not a

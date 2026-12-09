@@ -91,7 +91,7 @@ async function readLockedVersionIds(): Promise<number[]> {
   return rows.map(({ id }) => id);
 }
 
-/** Every weights-locked version's id, for a filter the database can't express on `flags`. */
+/** For filters Prisma can't express on `flags`. */
 export const getLockedVersionIds = () => throughLockedCache('versions:', readLockedVersionIds);
 
 async function readLockedStorageKeys(): Promise<string[]> {

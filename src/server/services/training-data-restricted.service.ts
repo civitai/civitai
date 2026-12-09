@@ -237,10 +237,7 @@ export function trainingDataOwnerView<
   ) as T;
 }
 
-/**
- * A weights-locked version's files as a viewer sees them: none, or for a moderator the rows without
- * hashes or epoch urls. Owners included; only the generation service reads a locked version's files.
- */
+/** Owners get none too: only the generation service reads a locked version's files. */
 export function lockedVersionFiles<
   T extends { url?: unknown; metadata?: unknown; hashes?: unknown }[] | null | undefined
 >(files: T, { isModerator }: { isModerator: boolean }): T {
@@ -251,10 +248,7 @@ export function lockedVersionFiles<
   ) as T;
 }
 
-/**
- * A version as a viewer sees it: a weights-locked one with `lockedVersionFiles` and, when the read
- * carries one, an empty version-level `hashes` (it is derived from those files); any other unchanged.
- */
+/** The version-level `hashes` is derived from the files, so it is emptied alongside them. */
 export function lockedVersion<
   T extends {
     flags: number;

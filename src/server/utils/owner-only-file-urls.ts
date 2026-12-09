@@ -23,7 +23,7 @@ type OwnerOnlyFileUrlsConfig<TData, TInput> = {
   strip: (data: TData, viewer: { redCapable: boolean }) => TData | Promise<TData>;
   /** The owner's view, when it differs from the stored data. Moderators always get the data. */
   forOwner?: (data: TData) => TData | Promise<TData>;
-  /** Weights-locked versions' files, for every viewer, moderators and the owner too (`lockedVersionFiles`). */
+  /** Weights-locked versions' files. Applied last, to every viewer including moderators and the owner. */
   lockedFiles?: (data: TData, viewer: { isModerator: boolean }) => TData | Promise<TData>;
 };
 

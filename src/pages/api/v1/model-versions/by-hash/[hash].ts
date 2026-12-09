@@ -41,7 +41,6 @@ export default PublicEndpoint(
     // version above SFW is answered differently by region, which the shared cache does not key on.
     if (modelVersion && !Flags.hasFlag(sfwBrowsingLevelsFlag, modelVersion.nsfwLevel))
       res.setHeader('Cache-Control', 'private, no-store');
-    // A weights-locked version's hashes resolve to nothing, for every caller.
     const servable =
       modelVersion &&
       Flags.intersects(modelVersion.nsfwLevel, apiBrowsingLevel(req)) &&

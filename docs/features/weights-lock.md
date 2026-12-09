@@ -22,6 +22,9 @@ can download them, the owner and moderators included.
 - A training run is withheld by the lock of the version it trained, whoever owns that model now. If
   the set of locked runs can't be read, every run asked about is withheld.
 - One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
+- Its file rows and hashes are not listed, the owner included: the model page, the v1 models,
+  model-version, by-hash and mini routes, model cards and the search index carry none, and a hash in an image's
+  meta or a model search matches nothing. Moderators get the rows without hashes or epoch urls.
 - The owner can't delete the locked version, the model that holds it, or one of its files. Merging
   it, replacing one of its files, moving a training checkpoint into it, and attaching one of its
   files' urls to another version are refused for everyone until a moderator unlocks it. The owner
@@ -41,6 +44,8 @@ can download them, the owner and moderators included.
 - Flag: `ModelVersionFlag.WeightsLocked` (`src/shared/constants/model-version-flags.constants.ts`),
   checked with `isVersionWeightsLocked` (`src/server/utils/model-version-gates.ts`).
 - Storage keys of locked files: `src/server/services/weights-lock.service.ts`.
+- A locked version's files as a viewer sees them: `lockedVersion` / `lockedVersionFiles`
+  (`src/server/services/training-data-restricted.service.ts`); the SQL predicate: `weightsLockedSql`.
 - Locked versions are found through the partial index `ModelVersion_weightsLocked_idx` and the
   expression statistics `ModelVersion_weightsLocked_stat` (migrations `20280107120000` and
   `20280107120100`). Without the statistics the planner overestimates locked rows and can still scan

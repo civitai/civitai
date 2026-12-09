@@ -610,7 +610,7 @@ export const getModelHandler = async ({
           ? version.flags
           : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
-        // A weights-locked version's files and hashes are decided by model.getById's `lockedFiles`.
+        // A weights-locked version's files and hashes: model.getById's `lockedFiles`.
         // A file's custom download name is the owner's text, like the stored model name.
         files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
           Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
