@@ -1915,6 +1915,7 @@ export async function submitListingRevision(opts: {
         publishRequestId,
         requestKind: 'listing',
         slug: parentSlug,
+        submittedByUserId: userId,
         developerNotes,
       });
     }

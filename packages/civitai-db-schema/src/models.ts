@@ -2633,6 +2633,7 @@ export interface AppReleaseNote {
   publishRequestId: string;
   requestKind: string;
   slug: string;
+  submittedByUserId: number | null;
   developerNotes: string | null;
   generatedNotes: string | null;
   generatedAt: Date | null;

@@ -51,6 +51,7 @@ const SCHEMA = `
     "manifest_diff_summary" JSONB NOT NULL DEFAULT '{"kind":"first-version"}',
     "submitted_at" TIMESTAMPTZ NOT NULL,
     "reviewed_at" TIMESTAMPTZ,
+    "submitted_by_user_id" INTEGER NOT NULL DEFAULT 990000777,
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   CREATE TABLE "app_listing_publish_requests" (
@@ -60,6 +61,7 @@ const SCHEMA = `
     "status" TEXT NOT NULL,
     "submitted_at" TIMESTAMPTZ NOT NULL,
     "reviewed_at" TIMESTAMPTZ,
+    "submitted_by_user_id" INTEGER NOT NULL DEFAULT 990000777,
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   CREATE TABLE "app_listing_moderation_events" (
@@ -84,6 +86,7 @@ const RELEASE_NOTES_TABLE = `
     "publish_request_id" TEXT NOT NULL,
     "request_kind" TEXT NOT NULL,
     "slug" TEXT NOT NULL,
+    "submitted_by_user_id" INTEGER,
     "developer_notes" TEXT,
     "generated_notes" TEXT,
     "generated_at" TIMESTAMPTZ(6),
@@ -98,6 +101,8 @@ const RELEASE_NOTES_TABLE = `
 
 // Pairwise-distinct ids, versions and texts: no assertion can pass by matching another row.
 const MODERATOR = 990000411;
+/** The submitter of every fixture request (the request tables' column default). */
+const DEVELOPER = 990000777;
 const BLOCK = 'ab_rn_0001';
 const SLUG = 'notes-alpha';
 const LISTING = 'apl_rn_0002';
@@ -256,10 +261,15 @@ describe('screenDeveloperNotes + saveDeveloperNotes (a submit)', () => {
       publishRequestId: 'pubreq_rn_new_0031',
       requestKind: 'block',
       slug: SLUG,
+      submittedByUserId: DEVELOPER,
       developerNotes: notes!,
     });
     const review = await getReleaseNotesForReview(db(), 'pubreq_rn_new_0031');
     expect(review.developerNotes).toBe('Adds offline mode.');
+    expect(
+      (await db().appReleaseNote.findUnique({ where: { publishRequestId: 'pubreq_rn_new_0031' } }))
+        ?.submittedByUserId
+    ).toBe(DEVELOPER);
     expect(review.generatedNotes).toBeNull();
   });
 
@@ -297,6 +307,7 @@ describe('screenDeveloperNotes + saveDeveloperNotes (a submit)', () => {
         publishRequestId: 'pubreq_rn_new_0032',
         requestKind: 'block',
         slug: SLUG,
+        submittedByUserId: DEVELOPER,
         developerNotes: 'Adds offline mode.',
       })
     ).resolves.toBe(false);
@@ -339,6 +350,11 @@ describe('generation (best-effort, flag-gated)', () => {
     );
     const review = await getReleaseNotesForReview(db(), 'pubreq_rn_gen_0041');
     expect(review.generatedNotes).toBe('- Renamed the app to B.');
+    // The row is the submitter's, read from the request (the personal-data export keys on it).
+    expect(
+      (await db().appReleaseNote.findUnique({ where: { publishRequestId: 'pubreq_rn_gen_0041' } }))
+        ?.submittedByUserId
+    ).toBe(DEVELOPER);
   });
 
   it('keeps the developer notes a submit stored when generation lands after them', async () => {
@@ -346,6 +362,7 @@ describe('generation (best-effort, flag-gated)', () => {
       publishRequestId: 'pubreq_rn_gen_0042',
       requestKind: 'block',
       slug: SLUG,
+      submittedByUserId: DEVELOPER,
       developerNotes: 'Renamed.',
     });
     await runReleaseNotesGeneration(args('pubreq_rn_gen_0042'), {
@@ -509,10 +526,18 @@ describe('carryListingReleaseNotes (an off-site re-review of the live listing)',
         ("id", "app_listing_id", "slug", "status", "submitted_at") VALUES
         ('alpr_rn_reset_0023', '${OFFSITE}', '${OFFSITE_SLUG}', 'pending', now());
     `);
-    await carryListingReleaseNotes(db(), OFFSITE, 'alpr_rn_reset_0023');
-    expect((await getReleaseNotesForReview(db(), 'alpr_rn_reset_0023')).developerNotes).toBe(
-      TEXT.offApproved
+    await h.pg.exec(
+      `UPDATE "app_release_notes" SET "submitted_by_user_id" = ${DEVELOPER}
+       WHERE "publish_request_id" = '${OFF_APPROVED}'`
     );
+    await carryListingReleaseNotes(db(), OFFSITE, 'alpr_rn_reset_0023');
+    const carried = await db().appReleaseNote.findUnique({
+      where: { publishRequestId: 'alpr_rn_reset_0023' },
+    });
+    expect(carried).toMatchObject({
+      developerNotes: TEXT.offApproved,
+      submittedByUserId: DEVELOPER,
+    });
   });
 });
 

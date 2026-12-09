@@ -83,6 +83,8 @@ export async function saveDeveloperNotes(
     publishRequestId: string;
     requestKind: ReleaseNotesRequestKind;
     slug: string;
+    /** The request's submitter, whose notes these are. */
+    submittedByUserId: number;
     developerNotes: string;
   }
 ): Promise<boolean> {
@@ -93,6 +95,7 @@ export async function saveDeveloperNotes(
         publishRequestId: args.publishRequestId,
         requestKind: args.requestKind,
         slug: args.slug,
+        submittedByUserId: args.submittedByUserId,
         developerNotes: args.developerNotes,
       },
       update: { developerNotes: args.developerNotes },
@@ -124,6 +127,7 @@ export async function copyReleaseNotes(
         publishRequestId: toPublishRequestId,
         requestKind: from.requestKind,
         slug: from.slug,
+        submittedByUserId: from.submittedByUserId,
         developerNotes: from.developerNotes,
         generatedNotes: from.generatedNotes,
         generatedAt: from.generatedAt,
@@ -366,11 +370,22 @@ export async function runReleaseNotesGeneration(
         select: { publishRequestId: true },
       });
       if (existing) return 'edited' as const;
+      const request =
+        args.requestKind === 'block'
+          ? await tx.appBlockPublishRequest.findUnique({
+              where: { id: args.publishRequestId },
+              select: { submittedByUserId: true },
+            })
+          : await tx.appListingPublishRequest.findUnique({
+              where: { id: args.publishRequestId },
+              select: { submittedByUserId: true },
+            });
       await tx.appReleaseNote.create({
         data: {
           publishRequestId: args.publishRequestId,
           requestKind: args.requestKind,
           slug: args.slug,
+          submittedByUserId: request?.submittedByUserId ?? null,
           generatedNotes,
           generatedAt,
         },
@@ -630,11 +645,11 @@ export async function editReleaseNotes(
     requestKind === 'block'
       ? await db.appBlockPublishRequest.findUnique({
           where: { id: args.publishRequestId },
-          select: { slug: true, status: true },
+          select: { slug: true, status: true, submittedByUserId: true },
         })
       : await db.appListingPublishRequest.findUnique({
           where: { id: args.publishRequestId },
-          select: { slug: true, status: true },
+          select: { slug: true, status: true, submittedByUserId: true },
         });
   if (!request) throw new ReleaseNotesEditError('NOT_FOUND', 'publish request not found');
   if (request.status !== 'pending') {
@@ -666,6 +681,7 @@ export async function editReleaseNotes(
         publishRequestId: args.publishRequestId,
         requestKind,
         slug: request.slug,
+        submittedByUserId: request.submittedByUserId,
         developerNotes,
         generatedNotes,
         editedByUserId: args.actorUserId,

@@ -4051,6 +4051,8 @@ model AppReleaseNote {
   publishRequestId String    @id @map("publish_request_id")
   requestKind      String    @map("request_kind") // 'block' | 'listing'
   slug             String
+  // The publish request's submitter: whose notes these are (the personal-data export reads it).
+  submittedByUserId Int?     @map("submitted_by_user_id")
   developerNotes   String?   @map("developer_notes")
   generatedNotes   String?   @map("generated_notes")
   generatedAt      DateTime? @map("generated_at") @db.Timestamptz(6)
@@ -4061,6 +4063,7 @@ model AppReleaseNote {
   updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([slug], map: "app_release_notes_slug_idx")
+  @@index([submittedByUserId], map: "app_release_notes_submitted_by_idx")
   @@map("app_release_notes")
 }
 

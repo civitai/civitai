@@ -1811,6 +1811,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       publishRequestId,
       requestKind: 'block',
       slug,
+      submittedByUserId,
       developerNotes,
     }));
   void releaseNotes.startReleaseNotesGeneration({

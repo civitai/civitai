@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS "app_release_notes" (
     "publish_request_id" TEXT NOT NULL,
     "request_kind" TEXT NOT NULL,
     "slug" TEXT NOT NULL,
+    -- The publish request's submitter, copied from it when the row is written; no foreign key.
+    "submitted_by_user_id" INTEGER,
     "developer_notes" TEXT,
     "generated_notes" TEXT,
     "generated_at" TIMESTAMPTZ(6),
@@ -35,3 +37,5 @@ CREATE TABLE IF NOT EXISTS "app_release_notes" (
 );
 
 CREATE INDEX IF NOT EXISTS "app_release_notes_slug_idx" ON "app_release_notes" ("slug");
+CREATE INDEX IF NOT EXISTS "app_release_notes_submitted_by_idx"
+    ON "app_release_notes" ("submitted_by_user_id");

@@ -789,6 +789,7 @@ export type AppReleaseNote = {
   publish_request_id: string;
   request_kind: string;
   slug: string;
+  submitted_by_user_id: number | null;
   developer_notes: string | null;
   generated_notes: string | null;
   generated_at: Timestamp | null;

@@ -685,7 +685,10 @@ describe('submitVersion', () => {
       expect(mockDbWrite.appReleaseNote.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { publishRequestId: result.publishRequestId },
-          create: expect.objectContaining({ developerNotes: 'Adds a sticker picker.' }),
+          create: expect.objectContaining({
+            developerNotes: 'Adds a sticker picker.',
+            submittedByUserId: 42,
+          }),
         })
       );
     });
