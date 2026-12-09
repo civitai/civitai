@@ -780,6 +780,10 @@ describe('a refused upload with no source', () => {
           location: null,
         }),
     ],
+    ...['failed', 'expired', 'canceled'].map((status): [string, () => void] => [
+      'scan-failed',
+      () => wf.getWorkflow.mockResolvedValue({ status, steps: [] }),
+    ]),
   ];
 
   beforeEach(async () => {
@@ -854,7 +858,6 @@ describe('a refused upload with no source', () => {
   });
 
   it.each<[string, () => void]>([
-    ['scan-failed', () => wf.getWorkflow.mockResolvedValue({ status: 'failed', steps: [] })],
     [
       'timed-out',
       () => {
@@ -916,6 +919,23 @@ describe('a refused upload with no source', () => {
         expect(alertBodies()).toHaveLength(2);
         expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
         expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      }
+    );
+
+    it.each(['failed', 'expired', 'canceled'])(
+      'with its scan still running is alerted scan-failed once when the scan ends %s',
+      async (ended) => {
+        running();
+        pastTimeout();
+        await refusedTimedOut();
+        await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+        wf.getWorkflow.mockResolvedValue({ status: ended, steps: [] });
+        await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+        vi.useRealTimers();
+        await barrier();
+        expect(alertBodies()).toHaveLength(2);
+        expect(alertBodies()[0].embeds[0].description).toContain('Reason: scan-failed');
+        expect(await ownKept()).toEqual([{ userId: 5, reason: 'scan-failed', workflowId: 'wf-1' }]);
       }
     );
 
