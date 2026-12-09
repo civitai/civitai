@@ -11,6 +11,7 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import { FiltersProvider } from '~/providers/FiltersProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { EMPTY_HIDDEN_CACHE } from '~/shared/hidden-preferences/compact';
 
@@ -49,6 +50,7 @@ const collection = (
 });
 
 let collections: unknown = [];
+let similar: unknown = [];
 let gallery: Record<string, unknown> | null = null;
 let hidden = EMPTY_HIDDEN_CACHE as unknown;
 let calls: { path: string; input: unknown }[] = [];
@@ -61,29 +63,45 @@ const answer: ScriptedAnswer = (path, input) => {
   if (path === 'placement.getRemixGalleryVisibility') return gallery ?? closedGallery;
   if (path === 'hiddenPreferences.getHidden') return hidden;
   if (path === 'system.getBrowsingSettingAddons') return [];
+  if (path === 'image.getSimilar') return similar;
   return undefined;
 };
 
-function render({ isSong = false, blur = false, width = 450 } = {}) {
+type Anchor = { type: 'image' | 'video'; poi?: boolean; minor?: boolean; ingestion?: string };
+const IMAGE_ANCHOR: Anchor = { type: 'image', ingestion: 'Scanned' };
+
+function render({
+  isSong = false,
+  blur = false,
+  width = 450,
+  flags = {} as Record<string, boolean>,
+  anchor = IMAGE_ANCHOR,
+} = {}) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
       <FeatureFlagsProvider
-        flags={{ canViewNsfw: true, remixGallery: true } as unknown as FeatureAccess}
+        flags={{ canViewNsfw: true, remixGallery: true, ...flags } as unknown as FeatureAccess}
       >
-        <BrowserSettingsProvider>
-          <HiddenPreferencesProvider>
-            <IntersectionObserverProvider>
-              {/* As in ImageDetail2: the sidebar's level follows this (PG) image. */}
-              <BrowsingLevelProvider browsingLevel={PG}>
-                <BrowsingSettingsAddonsProvider>
-                  <div style={{ width }}>
-                    <ImageExploreCard imageId={IMAGE_ID} isSong={isSong} />
-                  </div>
-                </BrowsingSettingsAddonsProvider>
-              </BrowsingLevelProvider>
-            </IntersectionObserverProvider>
-          </HiddenPreferencesProvider>
-        </BrowserSettingsProvider>
+        <FiltersProvider>
+          <BrowserSettingsProvider>
+            <HiddenPreferencesProvider>
+              <IntersectionObserverProvider>
+                {/* As in ImageDetail2: the sidebar's level follows this (PG) image. */}
+                <BrowsingLevelProvider browsingLevel={PG}>
+                  <BrowsingSettingsAddonsProvider>
+                    <div style={{ width }}>
+                      <ImageExploreCard
+                        imageId={IMAGE_ID}
+                        isSong={isSong}
+                        anchor={anchor as never}
+                      />
+                    </div>
+                  </BrowsingSettingsAddonsProvider>
+                </BrowsingLevelProvider>
+              </IntersectionObserverProvider>
+            </HiddenPreferencesProvider>
+          </BrowserSettingsProvider>
+        </FiltersProvider>
       </FeatureFlagsProvider>
     </ScriptedTrpcNetwork>,
     {
@@ -112,6 +130,7 @@ const settle = async () => {
 
 beforeEach(() => {
   collections = [collection(3), collection(2), collection(1)];
+  similar = [cover(201), cover(202), cover(203)];
   gallery = null;
   hidden = EMPTY_HIDDEN_CACHE;
   calls = [];
@@ -206,5 +225,93 @@ describe('"More like this" on an image', () => {
     render({ isSong: true });
     await settle();
     expect(title().query()).toBeNull();
+  });
+});
+
+describe('the Similar tab', () => {
+  const SIMILAR = { imageDetailSimilar: true };
+  const similarReads = () => calls.filter((call) => call.path === 'image.getSimilar');
+  const tiles = () => [...document.querySelectorAll<HTMLAnchorElement>('a[href^="/images/"]')];
+
+  test('is listed first and sends nothing until clicked; In collections opens', async () => {
+    render({ flags: SIMILAR });
+    await expect.element(tab('Similar')).toBeVisible();
+    expect(page.getByRole('tab').elements()[0].textContent).toBe('Similar');
+    await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
+    await settle();
+    expect(similarReads()).toHaveLength(0);
+  });
+
+  test('with nothing else to show, no panel opens and nothing is sent', async () => {
+    collections = [];
+    render({ flags: SIMILAR });
+    await expect.element(tab('Similar')).toBeVisible();
+    await settle();
+    expect(tab('Similar').element().getAttribute('aria-selected')).toBe('false');
+    expect(similarReads()).toHaveLength(0);
+  });
+
+  test('while the other reads are pending, nothing is sent', async () => {
+    collections = undefined;
+    render({ flags: SIMILAR });
+    await expect.element(tab('Similar')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(similarReads()).toHaveLength(0);
+  });
+
+  test("a click reads 8 similar images at the viewer's level and links each tile", async () => {
+    render({ flags: { ...SIMILAR, imageSearch: true, moreLikeThis: true } });
+    await tab('Similar').click();
+    await expect.poll(() => tiles().length).toBe(3);
+    expect(similarReads()).toHaveLength(1);
+    expect(similarReads()[0].input).toMatchObject({ imageId: IMAGE_ID });
+    expect(tiles().map((tile) => tile.getAttribute('href'))).toEqual([
+      '/images/201',
+      '/images/202',
+      '/images/203',
+    ]);
+    expect(
+      page.getByRole('link', { name: 'Search all similar' }).element().getAttribute('href')
+    ).toBe(`/search/images?similarTo=${IMAGE_ID}`);
+  });
+
+  test('no "Search all similar" without image search', async () => {
+    render({ flags: { ...SIMILAR, moreLikeThis: true } });
+    await tab('Similar').click();
+    await expect.poll(() => tiles().length).toBe(3);
+    expect(page.getByRole('link', { name: 'Search all similar' }).query()).toBeNull();
+  });
+
+  test('a pick is not remembered: the next card opens on In collections, with no read', async () => {
+    const first = await render({ flags: SIMILAR });
+    await tab('Similar').click();
+    await expect.poll(() => similarReads().length).toBe(1);
+    await first.unmount();
+    calls = [];
+
+    render({ flags: SIMILAR });
+    await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
+    await settle();
+    expect(similarReads()).toHaveLength(0);
+  });
+
+  test.each([
+    ['the flag is off', {}, IMAGE_ANCHOR],
+    ['it is a video', SIMILAR, { ...IMAGE_ANCHOR, type: 'video' as const }],
+    ['it is a POI image', SIMILAR, { ...IMAGE_ANCHOR, poi: true }],
+    ['it is a minor-flagged image', SIMILAR, { ...IMAGE_ANCHOR, minor: true }],
+    ['it is not scanned', SIMILAR, { ...IMAGE_ANCHOR, ingestion: 'Pending' }],
+  ])('is absent when %s', async (_, flags, anchor) => {
+    render({ flags, anchor });
+    await expect.element(tab('In collections')).toBeVisible();
+    expect(tab('Similar').query()).toBeNull();
+  });
+
+  test('a failed read shows the error with "Try again"', async () => {
+    similar = new Error('INTERNAL_SERVER_ERROR');
+    render({ flags: SIMILAR });
+    await tab('Similar').click();
+    await expect.element(page.getByText('Similar images are unavailable.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
   });
 });

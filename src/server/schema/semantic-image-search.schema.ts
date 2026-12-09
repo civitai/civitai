@@ -84,3 +84,10 @@ export const semanticSearchFeedbackSchema = z.object({
   resultCount: z.number().int().min(0).optional(),
   latencyMs: z.number().int().min(0).optional(),
 });
+
+/** How many similar images the image page's Similar tab shows. */
+export const IMAGE_SIMILAR_LIMIT = 8;
+// The image page's Similar tab: the image and the viewer's level; the limit is fixed.
+export const getSimilarImagesSchema = baseQuerySchema.extend({
+  imageId: z.number().int().positive(),
+});

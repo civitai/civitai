@@ -10,7 +10,7 @@ export type CardTab = {
   hidden?: boolean;
   /** Stays mounted while another tab is shown (a comment box keeps its draft). */
   keepMounted?: boolean;
-  /** `false`: picking it is never remembered, so it is never the tab a page opens on. */
+  /** `false`: never remembered and never a fallback, so it opens only on a click. */
   remember?: boolean;
   content: ReactNode;
 };
@@ -19,7 +19,8 @@ export type CardTab = {
  * A `CollapsibleCard` whose body is tabs. Hidden tabs are not rendered, and the whole card renders
  * nothing when every tab is hidden. The chosen tab is remembered per section (shared across images,
  * like the fold); a remembered tab that is hidden on this image falls back to `defaultTab`, then to
- * the first shown tab. Only the active tab's content mounts.
+ * the first shown tab that may open unasked. With none, no panel is open until a click. Only the
+ * active tab's content mounts.
  */
 export function TabbedCollapsibleCard({
   title,
@@ -65,7 +66,8 @@ export function TabbedCollapsibleCard({
     ? (storedTab as string)
     : isShown(defaultTab)
     ? (defaultTab as string)
-    : shown[0].value;
+    : // A tab that is never remembered opens only on a click, never as the fallback.
+      shown.find((tab) => tab.remember !== false)?.value ?? null;
 
   return (
     <CollapsibleCard

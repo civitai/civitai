@@ -1,4 +1,4 @@
-import { Text } from '@mantine/core';
+import { Anchor, Text } from '@mantine/core';
 import { IconCompass } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -13,6 +13,12 @@ import {
   useRemixGalleryVisibility,
 } from '~/components/RemixGallery/RemixGalleryCard';
 import { SearchBrowsingScope } from '~/components/Search/SearchBrowsingScope';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
+import { SimilarImagesGrid } from '~/components/Image/SimilarImagesHoverCard';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useFiltersContext } from '~/providers/FiltersProvider';
+import type { MediaType } from '~/shared/utils/prisma/enums';
+import { isMoreLikeThisAnchor, type MoreLikeThisAnchor } from '~/shared/utils/more-like-this';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -24,7 +30,14 @@ export const EXPLORE_CARD_KEY = 'explore';
  * Both list other people's content, so they follow the viewer's own level and addons rather than
  * the host image's rating. The card is hidden when neither tab has anything to show.
  */
-export function ImageExploreCard(props: { imageId: number; isSong: boolean }) {
+type ExploreCardProps = {
+  imageId: number;
+  isSong: boolean;
+  /** The image, for whether Similar can search from it. */
+  anchor: MoreLikeThisAnchor & { type: MediaType | `${MediaType}` };
+};
+
+export function ImageExploreCard(props: ExploreCardProps) {
   return (
     <SearchBrowsingScope>
       <ExploreCard {...props} />
@@ -32,8 +45,9 @@ export function ImageExploreCard(props: { imageId: number; isSong: boolean }) {
   );
 }
 
-function ExploreCard({ imageId, isSong }: { imageId: number; isSong: boolean }) {
+function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
   const sendSidebarEvent = useImageSidebarEvent();
+  const features = useFeatureFlags();
   const browsingLevel = useViewerBrowsingLevelDebounced();
   const { data } = trpc.collection.getPublicByImage.useQuery({ imageId, browsingLevel });
   // Drops a row for its level, a hidden owner, or a cover that is hidden, POI or minor; a cover
@@ -63,6 +77,21 @@ function ExploreCard({ imageId, isSong }: { imageId: number; isSong: boolean }) 
       onToggle={(open) => sendSidebarEvent('explore', open ? 'open' : 'close')}
       onTabChange={(tab) => sendSidebarEvent('explore', 'tab', { tab })}
       tabs={[
+        {
+          value: 'similar',
+          label: 'Similar',
+          // Only on a click: the search never runs on page load.
+          remember: false,
+          hidden: !(features.imageDetailSimilar && isMoreLikeThisAnchor(anchor)),
+          content: (
+            <SimilarTab
+              imageId={imageId}
+              onTileClick={(targetId) =>
+                sendSidebarEvent('explore', 'click', { tab: 'similar', targetId })
+              }
+            />
+          ),
+        },
         {
           value: 'collections',
           label: 'In collections',
@@ -120,5 +149,42 @@ function ExploreCard({ imageId, isSong }: { imageId: number; isSong: boolean }) 
         },
       ]}
     />
+  );
+}
+
+function SimilarTab({
+  imageId,
+  onTileClick,
+}: {
+  imageId: number;
+  onTileClick: (imageId: number) => void;
+}) {
+  const features = useFeatureFlags();
+  // As the feed's hover card computes it: the viewer's level with the domain's feed cap.
+  const browsingLevel = useFeedBrowsingLevel(
+    useFiltersContext((state) => state.images.includePG13)
+  );
+  const { data, isPending, isError, refetch } = trpc.image.getSimilar.useQuery(
+    { imageId, browsingLevel },
+    { retry: false, refetchOnWindowFocus: false }
+  );
+
+  return (
+    <div className="flex flex-col gap-3 pt-3">
+      <SimilarImagesGrid
+        items={data}
+        isPending={isPending}
+        isError={isError}
+        refetch={() => void refetch()}
+        columns={4}
+        onTileClick={onTileClick}
+      />
+      {/* That page also needs `moreLikeThis`: without it the link would open a refusal. */}
+      {features.imageSearch && features.moreLikeThis && (
+        <Anchor component={NextLink} href={`/search/images?similarTo=${imageId}`} size="sm">
+          Search all similar
+        </Anchor>
+      )}
+    </div>
   );
 }
