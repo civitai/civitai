@@ -18,8 +18,8 @@
  * rename since the read is skipped, and a later rename makes the stamp stale.
  *
  * A text the filter matches is left unstamped (so the title stays neutral) and counted as `hit`. A
- * model already held for its title (the listing intent check's lock, a title-field marker, recorded
- * profanity matches, a removed .com face) is counted as `alreadyHeld` and left alone for the same reason.
+ * model already held for its title (the listing intent check's lock or a stored detection nobody
+ * overturned, a title-field marker, recorded profanity matches, a removed .com face) is counted as `alreadyHeld` and left alone for the same reason.
  */
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
