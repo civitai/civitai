@@ -185,4 +185,7 @@ include signed-out traffic; `signedInUsers` is the de-duplicated figure.
 
 - Applying the DDL (an infra owner).
 - Creating the saved question (needs the table first, and the answer on where it lives).
-- Events for Post, Process, Discussion and the cards that do not exist yet; their tasks add a call.
+- Events for Post, Process and the cards that do not exist yet; their tasks add a call.
+- Events for the Discussion card. They were not in the requester's list, and the Liked by task
+  (6/7) adds none, since an owner-only call would skew the rate. Follow-up: instrument the
+  Discussion card for everyone, when someone asks for its rate.

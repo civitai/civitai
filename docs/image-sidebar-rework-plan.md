@@ -78,8 +78,10 @@ task for the rework's flags.
 
 **Brake (owner item).** `availability: ['mod']` with no Flipt flag turns the line on for every mod
 at deploy. Before the release tag, Luis (or whoever he names) creates `image-detail-compact-tags` in
-Flipt with a mod-only rule. In Flipt, `enabled` is only the default when no rule matches. Turning the
-flag off restores today's card; nothing else holds state.
+Flipt with a mod-only rule. In Flipt, `enabled` is only the default when no rule matches. Deleting the
+flag, or a Flipt outage, falls back to `availability: ['mod']` and leaves the line on for mods. To
+stop it for everyone, disable or delete the mod rule and leave `enabled` false. Off restores today's
+card, and nothing else holds state.
 
 **Read-back after deploy (owner item: Luis or whoever he names).** As a mod, open an image with 32
 or more tags and check that:
