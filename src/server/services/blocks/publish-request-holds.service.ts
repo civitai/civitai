@@ -9,6 +9,7 @@ import {
   reviewBootCheckSummary,
 } from '~/shared/utils/review-boot-check';
 import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
+import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
 import {
   HOLD_LABEL_MAX,
   HOLD_REASON_MAX,
@@ -17,6 +18,13 @@ import {
   APPROVE_CLAIM_TTL_MINUTES,
   type PublishRequestHoldKind,
 } from '~/shared/constants/publish-request-holds.constants';
+import {
+  AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL,
+  AGENT_REVIEW_OVERRIDE_REFUSAL,
+  AGENT_REVIEW_RUNNING_REFUSAL,
+  agentReviewApproveGate,
+  agentReviewOverrideReasonValid,
+} from '~/shared/utils/agent-review-approve-gate';
 import {
   NO_LONGER_PENDING_REFUSAL,
   REPLACED_BY_KEY,
@@ -419,6 +427,36 @@ export async function checkReviewGatesBeforeApprove(
   if (bootCheckOverrideMissing(summary, input.overrideReason))
     throw new PublishRequestHeldError(BOOT_CHECK_DETAIL_REFUSAL, []);
   return { bootCheckOverridden: summary?.mode === 'enforce' && summary.result === 'failed' };
+}
+
+/**
+ * The on-site approve's agent-review gate ({@link agentReviewApproveGate}). An override is refused
+ * while the manual-apply column that records it is absent, so a reason is never dropped.
+ */
+export async function checkAgentReviewBeforeApprove(
+  db: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  input: { publishRequestId: string; overrideReason?: string | null }
+): Promise<{ overrideReason: string | null }> {
+  const [newest] = await db.$queryRaw<{ status: string; sectionsOk: boolean | null }[]>`
+    SELECT r.status, ${agentReportSectionsOkSql} AS "sectionsOk"
+    FROM app_review_agent_reports r
+    WHERE r.publish_request_id = ${input.publishRequestId}
+    ORDER BY r.started_at DESC, r.id DESC
+    LIMIT 1`;
+  const gate = agentReviewApproveGate(newest);
+  if (gate === 'clear') return { overrideReason: null };
+  if (gate === 'running') throw new PublishRequestHeldError(AGENT_REVIEW_RUNNING_REFUSAL, []);
+  if (!agentReviewOverrideReasonValid(input.overrideReason))
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_REFUSAL, []);
+  const [column] = await db.$queryRaw<{ present: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_name = 'app_block_publish_requests'
+        AND column_name = 'agent_review_override_reason'
+    ) AS present`;
+  if (!column?.present)
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL, []);
+  return { overrideReason: (input.overrideReason ?? '').trim() };
 }
 
 /**

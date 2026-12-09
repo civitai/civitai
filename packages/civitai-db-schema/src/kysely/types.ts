@@ -422,6 +422,11 @@ export type AppBlockPublishRequest = {
   reviewed_at: Timestamp | null;
   rejection_reason: string | null;
   approval_notes: string | null;
+  /**
+   * Moderator-only: why the version was approved while its newest agentic review had not
+   * completed. Never shown to the developer (`approvalNotes` is).
+   */
+  agent_review_override_reason: string | null;
   forgejo_commit_sha: string | null;
   source_commit: string | null;
   source_dirty: boolean | null;

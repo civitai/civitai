@@ -3683,6 +3683,7 @@ async function agentReviewSummariesForRequests(
   if (ids.length === 0) return out;
   try {
     const { dbRead } = await import('~/server/db/client');
+    const { agentReportSectionsOkSql } = await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
         r.publish_request_id AS "publishRequestId",
@@ -3708,13 +3709,7 @@ async function agentReviewSummariesForRequests(
            ) AS sv
           WHERE jsonb_typeof(sv) = 'object'
             AND lower(sv->>'justificationAccurate') = 'no') AS "inaccurate",
-        -- Every analysis produced a result: an object slot with no non-null error key.
-        (jsonb_typeof(r.code_review) = 'object'
-          AND jsonb_typeof(r.security_audit) = 'object'
-          AND jsonb_typeof(r.scope_verdicts) = 'object'
-          AND coalesce(jsonb_typeof(r.code_review->'error'), 'null') = 'null'
-          AND coalesce(jsonb_typeof(r.security_audit->'error'), 'null') = 'null'
-          AND coalesce(jsonb_typeof(r.scope_verdicts->'error'), 'null') = 'null') AS "sectionsOk",
+        ${agentReportSectionsOkSql} AS "sectionsOk",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
               THEN r.security_audit->'impersonationCheck'->>'status' END) AS "impersonationCheck",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
@@ -4177,6 +4172,13 @@ export type ApproveRequestParams = {
   holdOverrideReason?: string | null;
   /** The open holds the moderator was shown; an open hold not in this list refuses. */
   holdOverrideIds?: number[] | null;
+  /**
+   * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
+   * the request's newest agent review complete, or {@link agentReviewOverrideReason}. The caller
+   * reads the lane flag with the session user, which this service does not have.
+   */
+  agentReviewRequired?: boolean;
+  agentReviewOverrideReason?: string | null;
 };
 
 export type ApproveRequestResult = {
@@ -4341,6 +4343,16 @@ async function approveRequestUnderClaim(
       'webhooks'
     );
   }
+  const agentReviewOverrideReason = params.agentReviewRequired
+    ? (
+        await (
+          await import('./publish-request-holds.service')
+        ).checkAgentReviewBeforeApprove(dbWrite, {
+          publishRequestId: request.id,
+          overrideReason: params.agentReviewOverrideReason,
+        })
+      ).overrideReason
+    : null;
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
   const hadReviewPreview =
@@ -5733,6 +5745,7 @@ async function approveRequestUnderClaim(
       holdDecision,
       reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
+      agentReviewOverrideReason,
       publishRequestId: request.id,
       appBlockId,
       forgejoCommitSha,
