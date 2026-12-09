@@ -475,7 +475,7 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    // A neutral or title name renames every linked component; the editor keeps what the owner linked.
     const servedLinkedComponents =
       isOwnerOrMod || isBodyHiddenFace(servedFace)
         ? linkedComponents

@@ -574,7 +574,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        // Only the stored .red pair shows version notes; a .com face, a neutral name or a title name must not carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
@@ -650,7 +650,7 @@ export const getModelHandler = async ({
       };
     });
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    // A neutral or title name renames every linked component; the editor keeps what the owner linked.
     const linkedNames =
       editorRead || isBodyHiddenFace(servedFace)
         ? null

@@ -937,8 +937,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
 	if served != modelface.Own {
-		// Neither the .com face nor the neutral name has a per-version description, and the neutral
-		// name hides version names and trigger words too.
+		// Neither the .com face nor a neutral or title name has a per-version description; the
+		// neutral and title names also hide version names and trigger words.
 		it.version = withField(it.version, "description", "")
 		if served.HidesBody() {
 			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
