@@ -472,6 +472,21 @@ export async function settleStickerTopUps({
       ? { ...stamped, trigger: 'reject' }
       : asTakedownTerms(stamped);
     try {
+      // Stored, so a later settle by the stamping listing (not itself taken down) also runs buyer
+      // first and never gives uses back after a refund leg has landed.
+      if (stamp.trigger !== stamped.trigger || stamp.clawback !== stamped.clawback)
+        await dbWrite.$executeRaw`
+          UPDATE "UserCosmetic"
+          SET data = jsonb_set(
+                data,
+                '{topUpRefund}',
+                data->'topUpRefund' || jsonb_build_object('trigger', ${stamp.trigger}::text, 'clawback', ${stamp.clawback}::boolean)
+              )
+          WHERE "userId" = ${userId}
+            AND "cosmeticId" = ${cosmeticId}
+            AND "claimKey" = ${TOPUP_CLAIM_KEY_SQL}
+            AND coalesce(data ? 'topUpRefund', false)
+        `;
       const outcome = await settleHolding({ userId, cosmeticId, stamp, description });
       if ('error' in outcome) failures.push({ userId, ...outcome });
       else settled.push(outcome);

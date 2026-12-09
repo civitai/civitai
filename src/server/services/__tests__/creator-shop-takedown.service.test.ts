@@ -105,6 +105,7 @@ import {
   refundShopPurchases,
   refundWithdrawnShopItem,
 } from '../creator-shop-withdrawn-refund.service';
+import { settleStickerTopUps } from '../sticker-topup-refund.service';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -1747,6 +1748,55 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(sent()).toEqual(refundOf(101));
     expect(await holding(101)).toBeUndefined();
     expect(result).toMatchObject({ topUpRefundedValue: 60, failures: [] });
+  });
+
+  it('keeps a top-up the takedown partly refunded buyer first when the stamping listing settles it', async () => {
+    // Frozen when listing 43 was archived: 8 unspent uses over two charges, so two refund legs.
+    topUp(101, 1);
+    topUp(101, 2);
+    await hold(101, TOPUP, 0, {
+      topUpRefund: {
+        trigger: 'archive',
+        clawback: false,
+        userId: CREATOR,
+        at: '2026-11-01T00:00:00.000Z',
+        shopItemId: 43,
+        unspent: 8,
+      },
+    });
+    const send = mocks.createBuzzTransaction.getMockImplementation()!;
+    const landed: string[] = [];
+    type Leg = { toAccountId: number; fromAccountId: number; externalTransactionId: string };
+    const landing = async (t: Leg) => {
+      const r = await send(t as never);
+      if (t.toAccountId === 101) landed.push(t.externalTransactionId);
+      return r;
+    };
+    // The takedown's second refund leg keeps failing after the first has landed.
+    mocks.createBuzzTransaction.mockImplementation(async (t: Leg) => {
+      if (t.toAccountId === 101 && landed.length && !landed.includes(t.externalTransactionId))
+        throw new Error('buzz down');
+      return landing(t);
+    });
+
+    await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+    expect(landed).toHaveLength(1);
+    expect(await holding(101)).toMatchObject({ remaining: 0 });
+
+    // Listing 43's own run: the creator's clawback fails. Archive terms would give the uses back.
+    mocks.createBuzzTransaction.mockImplementation(async (t: Leg) => {
+      if (t.fromAccountId === CREATOR) throw new Error('creator broke');
+      return landing(t);
+    });
+    await settleStickerTopUps({
+      shopItemId: 43,
+      cosmeticId: COSMETIC,
+      creatorId: CREATOR,
+      description: 'withdrawn',
+    });
+
+    expect(await holding(101)).toBeUndefined();
+    expect(landed).toHaveLength(2);
   });
 
   it('leaves a pack top-up it could not settle to the refund job, which pays it once', async () => {
