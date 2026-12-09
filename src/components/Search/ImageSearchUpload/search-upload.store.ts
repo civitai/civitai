@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
+import { CONSUMER_BLOB_MAX_UPLOAD_BYTES, uploadConsumerBlob } from '~/utils/consumer-blob-upload';
 import { trpcVanilla } from '~/utils/trpc';
 
 export const SEARCH_UPLOAD_ACCEPT = ['image/jpeg', 'image/png', 'image/webp'];
@@ -8,7 +8,8 @@ const STATUS_POLL_MS = 1_500;
 /** What went wrong, as the feed tells it: each has its own message under the chip. */
 export type SearchUploadErrorKind = 'busy' | 'expired' | 'unavailable' | 'refused';
 
-type Base = { id: number; fileName: string; previewUrl: string };
+/** `userId`: who dropped it. Anyone else signed in on this tab never sees it (`useSearchUpload`). */
+type Base = { id: number; userId: number; fileName: string; previewUrl: string };
 export type SearchUpload =
   | (Base & { step: 'uploading' })
   | (Base & { step: 'checking' | 'ready'; uploadId: string; url: string })
@@ -53,6 +54,7 @@ export function createSearchUpload(deps: SearchUploadDeps) {
   const fail = (id: number, error: SearchUploadErrorKind, message?: string) =>
     update(id, (u) => ({
       id: u.id,
+      userId: u.userId,
       fileName: u.fileName,
       previewUrl: u.previewUrl,
       step: 'error',
@@ -71,16 +73,15 @@ export function createSearchUpload(deps: SearchUploadDeps) {
   }
 
   /**
-   * Uploads `file`, prepares it as the uploader's own image and polls its check. One at a time:
+   * Uploads `file` for `userId`, prepares it as the uploader's own image and polls its check. One at a time:
    * while one is uploading or being checked, another is refused (returns false), not swapped in.
    */
-  function start(file: File) {
+  function start(file: File, userId: number) {
     if (isBusy()) return false;
     clear();
     const id = ++nextId;
-    store.setState({
-      upload: { id, fileName: file.name, previewUrl: URL.createObjectURL(file), step: 'uploading' },
-    });
+    const previewUrl = URL.createObjectURL(file);
+    store.setState({ upload: { id, userId, fileName: file.name, previewUrl, step: 'uploading' } });
     void run(id, file);
     return true;
   }
@@ -108,7 +109,8 @@ export function createSearchUpload(deps: SearchUploadDeps) {
           pollTimer = setTimeout(() => poll(id, uploadId), STATUS_POLL_MS);
           return;
         }
-        if (status.status === 'ready') return update(id, (u) => ({ ...u, step: 'ready' }));
+        if (status.status === 'ready')
+          return update(id, (u) => (u.step === 'checking' ? { ...u, step: 'ready' } : u));
         fail(id, 'refused', status.message);
       })
       .catch((error) => fail(id, searchUploadErrorKind(error)));
@@ -132,8 +134,19 @@ export const startSearchUpload = searchUpload.start;
 export const clearSearchUpload = searchUpload.clear;
 export const isSearchUploadBusy = searchUpload.isBusy;
 
-/** A dropped file this search takes, or undefined. */
-export function searchUploadFileFromDrop(data: Pick<DataTransfer, 'files'>) {
-  const file = data.files?.[0];
-  return file && SEARCH_UPLOAD_ACCEPT.includes(file.type) ? file : undefined;
+export const SEARCH_UPLOAD_MAX_BYTES = CONSUMER_BLOB_MAX_UPLOAD_BYTES;
+
+/** Why a drop of files can't be searched with, each told by its own notice. */
+export type SearchUploadDropProblem = 'type' | 'size' | 'count';
+
+/** The one file a drop carries that this search takes, or why it can't be used. */
+export function searchUploadFileFromDrop(
+  data: Pick<DataTransfer, 'files'>
+): { file: File } | { problem: SearchUploadDropProblem } {
+  const files = Array.from(data.files ?? []);
+  if (files.length !== 1) return { problem: files.length ? 'count' : 'type' };
+  const [file] = files;
+  if (!SEARCH_UPLOAD_ACCEPT.includes(file.type)) return { problem: 'type' };
+  if (file.size > SEARCH_UPLOAD_MAX_BYTES) return { problem: 'size' };
+  return { file };
 }

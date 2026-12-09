@@ -11,6 +11,8 @@ import type * as TrpcReactQuery from '@trpc/react-query';
 import type * as Masonry from '~/components/MasonryColumns/MasonryColumnsVirtual';
 import type * as Trpc from '~/utils/trpc';
 import { ImagesInfiniteContent } from '~/components/Image/Infinite/ImagesInfinite';
+import type { SearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { useSearchUploadStore } from '~/components/Search/ImageSearchUpload/search-upload.store';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -77,6 +79,26 @@ const searchProcedure = vi.hoisted(() => (procedure: SearchCall['procedure']) =>
   },
 }));
 
+// `imageSearchUpload.search`: what the feed asked it, and the tRPC error code it answers with.
+const uploadSearch = vi.hoisted(() => ({
+  calls: [] as { input: unknown; enabled: boolean }[],
+  errorCode: undefined as string | undefined,
+}));
+const uploadProcedure = vi.hoisted(() => ({
+  useInfiniteQuery: (input: unknown, options: { enabled?: boolean }) => {
+    const enabled = !!options.enabled;
+    uploadSearch.calls.push({ input, enabled });
+    if (!enabled) return { ...result([]), data: undefined };
+    if (uploadSearch.errorCode)
+      return {
+        ...result([], { isError: true, error: { data: { code: uploadSearch.errorCode } } }),
+        data: undefined,
+      };
+    const { images, ...rest } = result([201, 202]);
+    return { ...rest, data: { pages: [{ items: images }] } };
+  },
+}));
+
 vi.mock('~/components/Image/Infinite/useImageFeedSearch', async (importOriginal) => ({
   ...(await importOriginal<typeof FeedSearch>()),
   useImageFeedSearchQuery: () => useUrlQuery().query,
@@ -102,6 +124,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
     'semanticImageSearch.search': searchProcedure('search'),
     'semanticImageSearch.searchVideos': searchProcedure('searchVideos'),
+    'imageSearchUpload.search': uploadProcedure,
   }),
 }));
 // The proxy has no procedure definitions to key on; the feed only uses the key to cancel.
@@ -317,5 +340,133 @@ describe('ImagesInfinite with a search', () => {
 
     await expect.element(page.getByText('image 101')).toBeVisible();
     expect(lastSearchInput()).toMatchObject({ query: 'red dragon', sort: 'newest' });
+  });
+});
+
+describe('ImagesInfinite with an image dropped to search', () => {
+  const MODERATOR = { id: 990000001, isModerator: true };
+  const UPLOAD_ID = '6f1c2a4e-1d2b-4c3d-9e8f-0a1b2c3d4e5f';
+  const UPLOAD_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
+  const base = { id: 1, userId: MODERATOR.id, fileName: 'fox.png', previewUrl: '' };
+  const ready: SearchUpload = { ...base, step: 'ready', uploadId: UPLOAD_ID, url: UPLOAD_URL };
+  const dropped = (upload: SearchUpload) => useSearchUploadStore.setState({ upload });
+  const renderFeed = () =>
+    renderWithProviders(<ImagesInfiniteContent searchable />, { user: MODERATOR });
+  const uploadSearches = () => uploadSearch.calls.filter((call) => call.enabled);
+
+  beforeEach(() => {
+    state.searchCalls = [];
+    state.feedEnabled = [];
+    state.hiddenImageIds = [];
+    state.refusal = undefined;
+    state.features = { feedSearch: true, moreLikeThis: true, imageSearchUpload: true };
+    uploadSearch.calls = [];
+    uploadSearch.errorCode = undefined;
+    savedFilters.reset();
+    localStorage.clear();
+    const router = useRouter();
+    router.pathname = '/images';
+    router.query = {};
+    return () => {
+      router.pathname = '/';
+      useSearchUploadStore.setState({ upload: null });
+    };
+  });
+
+  test('answers from the upload search alone, with the feed filters, and shows its chip', async () => {
+    useRouter().query = { baseModels: ['SDXL 1.0'] };
+    dropped(ready);
+    renderFeed();
+
+    await expect.element(page.getByText('image 201')).toBeVisible();
+    await expect.element(page.getByText('fox.png')).toBeVisible();
+    expect(uploadSearches().at(-1)?.input).toEqual({
+      uploadId: UPLOAD_ID,
+      uploadUrl: UPLOAD_URL,
+      browsingLevel: 1,
+      limit: 50,
+      baseModels: ['SDXL 1.0'],
+    });
+    // Neither semantic search runs, nor is it ever handed the upload.
+    expect(searches()).toEqual([]);
+    expect(JSON.stringify(state.searchCalls)).not.toContain(UPLOAD_ID);
+    expect(JSON.stringify(state.searchCalls)).not.toContain('blob-1');
+    expect(state.feedEnabled.at(-1)).toBe(false);
+    expect(document.body.textContent).not.toContain('Started from');
+  });
+
+  test('while the upload is checked, shows that and not the plain feed', async () => {
+    dropped({ ...ready, step: 'checking' });
+    renderFeed();
+
+    await expect.element(page.getByText('Checking your image…')).toBeVisible();
+    expect(uploadSearches()).toEqual([]);
+    expect(state.feedEnabled.at(-1)).toBe(false);
+    expect(page.getByText('image 1', { exact: true }).query()).toBeNull();
+  });
+
+  test('another feed sharing this component ignores the upload', async () => {
+    useRouter().pathname = '/user/[username]/images';
+    dropped(ready);
+    renderFeed();
+
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+    expect(uploadSearches()).toEqual([]);
+    expect(page.getByText('fox.png').query()).toBeNull();
+  });
+
+  test('an upload dropped by someone else signed in on this tab is ignored and cleared', async () => {
+    dropped({ ...ready, userId: 990000002 });
+    renderFeed();
+
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+    expect(uploadSearches()).toEqual([]);
+    await vi.waitFor(() => expect(useSearchUploadStore.getState().upload).toBeNull());
+  });
+
+  test('a typed query clears the upload and is searched instead', async () => {
+    dropped(ready);
+    const screen = await renderFeed();
+    await expect.element(page.getByText('image 201')).toBeVisible();
+
+    useRouter().query = { query: 'red dragon' };
+    await screen.rerender(<ImagesInfiniteContent searchable />);
+
+    await expect.element(page.getByText('image 101')).toBeVisible();
+    expect(useSearchUploadStore.getState().upload).toBeNull();
+    expect(lastSearchInput()).toMatchObject({ query: 'red dragon' });
+  });
+
+  test('removing the chip clears the upload', async () => {
+    dropped(ready);
+    renderFeed();
+    await page.getByRole('button', { name: 'Remove image' }).click();
+
+    await vi.waitFor(() => expect(useSearchUploadStore.getState().upload).toBeNull());
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+  });
+
+  // Each by its tRPC error code, falling back to the plain feed under the message.
+  test.each([
+    ['TOO_MANY_REQUESTS', 'A search is already running, or you have reached a limit.'],
+    ['NOT_FOUND', 'This upload has expired. Drop the image again'],
+    ['PRECONDITION_FAILED', 'This upload has expired. Drop the image again'],
+    ['INTERNAL_SERVER_ERROR', 'Search by image isn’t answering right now.'],
+    ['FORBIDDEN', "This image can't be used for search."],
+  ])('a search answering %s says: %s', async (code, message) => {
+    uploadSearch.errorCode = code;
+    dropped(ready);
+    renderFeed();
+
+    await expect.element(page.getByText(message, { exact: false })).toBeVisible();
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+  });
+
+  test("a refused check shows the server's one line", async () => {
+    dropped({ ...base, step: 'error', error: 'refused', message: 'Not this one.' });
+    renderFeed();
+
+    await expect.element(page.getByText('Not this one.')).toBeVisible();
+    expect(uploadSearches()).toEqual([]);
   });
 });
