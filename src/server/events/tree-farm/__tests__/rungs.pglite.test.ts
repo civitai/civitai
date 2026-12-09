@@ -269,10 +269,6 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
-// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
-// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
-// response is the failure, not a cosmetic one; do not widen these reads further.
 // Ships go out between boards runs (every 2 minutes); a count past the target with the rung still
 // locked read as "51/50" on the page until the next run (2026-12-09).
 describe('openRungsIfReached, after a ship', () => {
@@ -300,6 +296,10 @@ describe('openRungsIfReached, after a ship', () => {
   });
 });
 
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
+// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
+// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
+// response is the failure, not a cosmetic one; do not widen these reads further.
 describe('only the next milestone leaves the server in full', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
   const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);

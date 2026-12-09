@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import type { openRungsIfReached } from '~/server/events/tree-farm/boards.service';
 import { refreshLineCache } from '~/server/events/tree-farm/line.service';
 
 /**
@@ -20,7 +21,7 @@ beforeEach(() => {
 describe('refreshLineCache', () => {
   it('writes the fresh line to the shared read and pushes its count', async () => {
     const send = vi.fn();
-    const openRungs = vi.fn<(count: number, at: Date) => Promise<number[]>>(async () => []);
+    const openRungs = vi.fn<typeof openRungsIfReached>(async () => []);
     let readAt = 0;
     const read = async () => {
       readAt = Date.now();
@@ -33,7 +34,7 @@ describe('refreshLineCache', () => {
     // A rung the ship reached opens now, not on the next boards run.
     expect(openRungs.mock.calls.map(([count]) => count)).toEqual([42]);
     // Judged at a time no later than the read, so a count read before the start is gated as preview.
-    expect(openRungs.mock.calls[0][1].getTime()).toBeLessThanOrEqual(readAt);
+    expect(Number(openRungs.mock.calls[0][1])).toBeLessThanOrEqual(readAt);
   });
 
   // Viewers still re-read the trees; they only miss the pushed count. The old line is marked stale,
@@ -41,7 +42,7 @@ describe('refreshLineCache', () => {
   it('marks the shared read stale and still pushes, with no count, when the line cannot be read', async () => {
     redisMock.redis.packed.get.mockResolvedValueOnce({ data: LINE, cachedAt: 1 } as never);
     const send = vi.fn();
-    const openRungs = vi.fn<(count: number, at: Date) => Promise<number[]>>(async () => []);
+    const openRungs = vi.fn<typeof openRungsIfReached>(async () => []);
     await refreshLineCache({
       read: async () => Promise.reject(new Error('db down')),
       send,
