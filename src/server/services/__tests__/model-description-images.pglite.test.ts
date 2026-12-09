@@ -240,6 +240,28 @@ describe('the save guard, on urls a save adds', () => {
   });
 });
 
+describe('whether a link may change the model level', () => {
+  const link = (field: 'description' | 'sfwDescription', text: string) =>
+    linkModelDescriptionImages({
+      modelId: MODEL,
+      ownerId: OWNER,
+      editorId: OWNER,
+      written: { [field]: text },
+    });
+
+  it('is so for a new Pending row on the .com face, which the face check fails on', async () => {
+    expect((await link('sfwDescription', img(ISSUED_OWNER))).levelMayChange).toBe(true);
+  });
+
+  it('is so for a scanned row it links', async () => {
+    expect((await link('description', img(OWN_ROW))).levelMayChange).toBe(true);
+  });
+
+  it('is not for a new Pending row in the description (control)', async () => {
+    expect((await link('description', img(ISSUED_OWNER))).levelMayChange).toBe(false);
+  });
+});
+
 describe('the issuer rule on a save', () => {
   it('looks up no issue record or request log for a key the stored text already holds', async () => {
     const stored = img(ISSUED_OWNER) + img(UNRECORDED);

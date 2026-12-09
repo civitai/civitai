@@ -160,9 +160,10 @@ export async function linkModelDescriptionInTx(
       where: { entityType, entityId: modelId, imageId: { in: orphaned } },
     });
   // A row it did not create may already be Scanned, and a dropped one may have been: either can
-  // change the model's level. A created row is Pending, so it cannot.
+  // change the model's level. A created row is Pending, which adds no level but fails the .com face.
   const levelMayChange =
-    orphaned.length > 0 || linked.contentImageIds.length > linked.created.length;
+    orphaned.length > 0 ||
+    linked.contentImageIds.length > (field === 'sfwDescription' ? 0 : linked.created.length);
   return { ...linked, levelMayChange };
 }
 
