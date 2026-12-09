@@ -250,7 +250,13 @@ const baseInput = {
   status: ModelStatus.Draft,
 } satisfies Partial<ModelUpsertInput>;
 
-function upsert(input: Partial<ModelUpsertInput> & { userId: number; isModerator?: boolean }) {
+function upsert(
+  input: Partial<ModelUpsertInput> & {
+    userId: number;
+    isModerator?: boolean;
+    impersonatedBy?: number;
+  }
+) {
   return upsertModel({ ...baseInput, ...input } as Parameters<typeof upsertModel>[0]);
 }
 
@@ -1124,7 +1130,6 @@ describe('moderation log for flag edits', () => {
       sfwOnly: false,
       lockedProperties: ['poi', 'nsfw'],
     });
-    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
 
     expect(trackModActivity).not.toHaveBeenCalled();
   });
@@ -1142,6 +1147,123 @@ describe('moderation log for flag edits', () => {
     await upsert({ userId: MODERATOR_ID, isModerator: true, poi: true, minor: true });
 
     expect(trackModActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('moderation log for text edits', () => {
+  const logged = () =>
+    vi.mocked(trackModActivity).mock.calls.map(([userId, input]) => [userId, input.activity]);
+
+  it('logs a moderator renaming someone else’s model, inside the save transaction', async () => {
+    const tx = new Proxy(mockDbWrite, {});
+    mockDbWrite.$transaction.mockImplementationOnce(async (fn: (client: unknown) => unknown) =>
+      fn(tx)
+    );
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+    expect(vi.mocked(trackModActivity).mock.calls[0][2]).toBe(tx);
+  });
+
+  it('logs each face and listing text field a moderator changed', async () => {
+    mockStored({ sfwName: 'Face', sfwDescription: '<p>face</p>' });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      description: '<p>A new description</p>',
+      sfwName: 'New face',
+      sfwDescription: '<p>new face</p>',
+    });
+
+    expect(logged().map(([, activity]) => activity)).toEqual([
+      'editDescription',
+      'editSfwName',
+      'editSfwDescription',
+    ]);
+  });
+
+  it('logs nothing for a moderator save that resends the stored text', async () => {
+    const description =
+      '<p>a&nbsp;b &amp; <a href="https://civitai.com/models/1" target="_blank" rel="nofollow">l</a></p>';
+    mockStored({ description, sfwName: 'Face', sfwDescription: '<p>face</p>' });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      name: ' Test Model ',
+      description,
+      sfwName: 'Face',
+      sfwDescription: '<p>face</p>',
+    });
+
+    expect(mockDbWrite.model.update).toHaveBeenCalled();
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  // Decided for #11866: every moderator edit is logged, their own models included. Only a version
+  // create skips the owner. Don't add an owner check here without a new ruling.
+  it('logs a moderator renaming their own model: edits are not owner-filtered', async () => {
+    mockStored({ userId: MODERATOR_ID });
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+  });
+
+  it('logs nothing for an owner renaming their model', async () => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Renamed' });
+
+    expect(updateData()).toMatchObject({ name: 'Renamed' });
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('compares against the row the transaction locked, not the earlier read', async () => {
+    mockStored({ name: 'Old name' });
+    mockLocked({ name: 'Renamed' });
+
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, name: 'Renamed' });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('audits a face name and description change as one change each', async () => {
+    mockStored({ sfwName: 'Face', sfwDescription: '<p>face</p>' });
+    const entityChanges = vi.fn().mockResolvedValue(undefined);
+
+    await upsert({
+      id: MODEL_ID,
+      userId: MODERATOR_ID,
+      isModerator: true,
+      sfwName: 'New face',
+      sfwDescription: '<p>new face</p>',
+      tracker: { entityChanges },
+    } as never);
+
+    const fields = (entityChanges.mock.calls[0][0] as { field: string }[]).map((row) => row.field);
+    expect(fields.filter((field) => field.startsWith('sfw')).sort()).toEqual([
+      'sfwDescription',
+      'sfwName',
+    ]);
+  });
+
+  // Decided for #11866: an impersonated save logs the moderator, though the session user is not one.
+  it('logs the impersonating moderator for a rename and a flag change', async () => {
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      impersonatedBy: MODERATOR_ID,
+      name: 'Renamed',
+      sfwOnly: true,
+    });
+
+    expect(logged()).toEqual([
+      [MODERATOR_ID, 'setSfwOnly'],
+      [MODERATOR_ID, 'editName'],
+    ]);
   });
 });
 
@@ -2233,6 +2355,26 @@ describe('gallery level when the owner lifts SFW-only', () => {
       gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
     });
     await upsert({ id: MODEL_ID, userId: OWNER_ID, sfwOnly: false });
+    expect(galleryLevel()).toBeUndefined();
+  });
+
+  // The cap rule is savedGalleryLevel's, shared with setModelSfwOnly: a locked (moderator) flag keeps it.
+  it('keeps the cap when a moderator lifts a SFW-only a moderator locked', async () => {
+    mockStored({
+      sfwOnly: true,
+      lockedProperties: ['nsfw', 'sfwOnly'],
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
+    expect(galleryLevel()).toBe(sfwBrowsingLevelsFlag);
+  });
+
+  it('drops the cap when a moderator lifts the owner’s unlocked SFW-only', async () => {
+    mockStored({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await upsert({ id: MODEL_ID, userId: MODERATOR_ID, isModerator: true, sfwOnly: false });
     expect(galleryLevel()).toBeUndefined();
   });
 

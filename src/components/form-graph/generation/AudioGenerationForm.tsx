@@ -272,6 +272,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
             onChange={onChange}
             min={meta?.min ?? 40}
             max={meta?.max ?? 200}
+            step={meta?.step ?? 1}
           />
         )}
       />
@@ -310,7 +311,16 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         name="duration"
         render={({ value, meta, onChange }) => (
           <SliderInput
-            label={surface === 'YuE2' ? 'Maximum duration (seconds)' : 'Duration (seconds)'}
+            label={
+              surface === 'YuE2' || surface === 'MiniMaxMusic3'
+                ? 'Maximum duration (seconds)'
+                : 'Duration (seconds)'
+            }
+            description={
+              surface === 'MiniMaxMusic3'
+                ? 'The model picks the length, up to this limit.'
+                : undefined
+            }
             value={value}
             onChange={onChange}
             min={meta?.min ?? 1}

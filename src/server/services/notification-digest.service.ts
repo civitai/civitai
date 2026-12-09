@@ -15,8 +15,9 @@ import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { notifications } from '~/server/notifications/client';
 import {
-  OFF_SITE_READER,
+  offSiteReader,
   populateNotificationDetails,
+  type OffSiteRecipient,
 } from '~/server/notifications/detail-fetchers';
 import {
   DIGEST_ALL_POSITION,
@@ -158,11 +159,16 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
  * The send goes to the address read here, never the page's copy.
  */
 async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
-  const { rows } = await sql<MissedDigestState & { email: string | null; reachable: boolean }>`
+  const { rows } = await sql<
+    MissedDigestState & OffSiteRecipient & { email: string | null; reachable: boolean }
+  >`
     SELECT u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL
         AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL) AS "reachable",
-      ${digestStateColumns}
+      ${digestStateColumns},
+      coalesce(u."isModerator", false) AS "isModerator",
+      u."browsingLevel",
+      u."showNsfw"
     FROM "User" u
     WHERE u.id = ${userId}`.execute(db);
   return rows[0] ?? null;
@@ -231,13 +237,16 @@ async function unclaimSend(db: Kysely<DB>, userId: number, at: Date, previous: D
 type RenderedItem = MissedNotificationsDigestItem & { type: string };
 
 /** The listed lines, rendered the way the bell renders them; a type with no message is left out. */
-async function renderItems(user: UnseenNotifications): Promise<RenderedItem[]> {
+async function renderItems(
+  user: UnseenNotifications,
+  recipient: OffSiteRecipient
+): Promise<RenderedItem[]> {
   const bare: BareNotification[] = user.items.map((item) => ({
     id: item.id,
     type: item.type,
     details: { ...item.details },
   }));
-  await populateNotificationDetails(bare, OFF_SITE_READER);
+  await populateNotificationDetails(bare, offSiteReader(recipient));
   const items: RenderedItem[] = [];
   for (const notification of bare) {
     const prepared = getNotificationMessage(notification);
@@ -428,12 +437,6 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['none-unseen']++;
           continue;
         }
-        const items = await renderItems(missed);
-        if (items.length === 0) {
-          result.skipped['unrenderable']++;
-          continue;
-        }
-
         const recipient = await recipientOnPrimary(write, user.id);
         if (!recipient?.reachable || !recipient.email) {
           result.skipped['no-verified-email']++;
@@ -441,6 +444,12 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
         }
         if (!isMissedDigestOn(recipient)) {
           result.skipped['opted-out']++;
+          continue;
+        }
+        // Rendered at the level read here, not the page's: a level lowered since must hold.
+        const items = await renderItems(missed, recipient);
+        if (items.length === 0) {
+          result.skipped['unrenderable']++;
           continue;
         }
         const to = recipient.email;

@@ -51,7 +51,7 @@ export const modelsFilterableAttributes = [
   'versions.generatorLoaded',
   'versions.hashes',
   'versions.turbo',
-  'versions.accelerator',
+  'versions.samplingMode',
   'versions.id',
   'versions.pricing',
   'cannotPromote',

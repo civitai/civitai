@@ -433,3 +433,25 @@ func TestVersionShowcaseMissObserved(t *testing.T) {
 		}
 	}
 }
+
+// An invariant guard, not regression coverage: image.getInfinite's carousel reads the showcase
+// through VersionShowcaseReadThrough under its own switch (FEED_GO_INFINITE_SERVE_SHOWCASE_MISS), which
+// does not revalidate a stale entry: a stale-only set stays ShowcaseStale (`prioritized-showcase-stale`)
+// and nothing is queried, on the replica or the primary, whatever the v1 models routes do with one.
+func TestVersionShowcaseReadThroughLeavesStale(t *testing.T) {
+	r := testkit.NewRedis()
+	r.SetString(KeyVersionShowcase+":7604", showcaseAged(7604, 2*time.Hour))
+	r.SetString(KeyVersionShowcase+":7601", showcaseEntry(7601))
+	packed := &PackedReader{Redis: r, Now: func() time.Time { return showcaseNow }}
+	rep, prim := &showcaseReplica{}, &showcaseReplica{}
+	src := &Sources{Packed: packed, Replica: rep.db(), Compute: &MissCompute{Primary: prim.db()}}
+	for _, ids := range [][]int{{7604}, {7601, 7604}} {
+		got, err := src.VersionShowcaseReadThrough(context.Background(), ids)
+		if got != ShowcaseStale || err != nil {
+			t.Errorf("%v: %v (%v), want ShowcaseStale", ids, got, err)
+		}
+	}
+	if len(rep.bound) != 0 || len(prim.bound) != 0 {
+		t.Errorf("queried: replica %v, primary %v", rep.bound, prim.bound)
+	}
+}

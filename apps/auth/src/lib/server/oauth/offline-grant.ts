@@ -5,6 +5,7 @@ import {
   simpleBuzzLimitToBudgets,
   type SimpleBuzzLimit,
 } from '@civitai/auth/buzz-limit';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { getRedis } from '$lib/server/redis';
 import { isGlobalFlagOn } from '$lib/server/flipt';
@@ -238,7 +239,7 @@ export async function grantOffline(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: toUtcTimestamp(now),
       ...capColumn,
     })
     .onConflict((oc) =>
@@ -246,9 +247,12 @@ export async function grantOffline(opts: {
         // An unbroken grant keeps its start: the runner mint refuses authorizations made before it,
         // so a re-approval must not read as a new grant. In the statement, so a decline that lands
         // after the read above is not undone. Only a decline clears it.
-        offlineGrantedAt: eb.fn.coalesce('OauthConsent.offlineGrantedAt', eb.val(now)),
+        offlineGrantedAt: eb.fn.coalesce(
+          'OauthConsent.offlineGrantedAt',
+          eb.val(toUtcTimestamp(now))
+        ),
         ...capColumn,
-        updatedAt: now,
+        updatedAt: toUtcTimestamp(now),
         ...(opts.rememberScope && { scope: scopeToColumn(opts.scope) }),
       }))
     )
@@ -278,9 +282,11 @@ export async function grantOfflineImplied(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: toUtcTimestamp(now),
     })
-    .onConflict((oc) => oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: now }))
+    .onConflict((oc) =>
+      oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: toUtcTimestamp(now) })
+    )
     .execute();
 }
 

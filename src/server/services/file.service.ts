@@ -8,6 +8,7 @@ import { EntityAccessPermission, UploadType } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { preferCurrentFiles } from '~/server/schema/model-file.schema';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
 import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
@@ -399,6 +400,7 @@ export const getFileForModelVersion = async ({
   redCapable,
   showSfwFace = false,
   weightsLockExempt,
+  keptTrainingDataFallback,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -436,6 +438,8 @@ export const getFileForModelVersion = async ({
   /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
    *  Every other check still applies. */
   weightsLockExempt?: 'csam-report';
+  /** Take the latest kept (soft-deleted) Training Data when none is live. Only the report pack sets it. */
+  keptTrainingDataFallback?: boolean;
 }): Promise<ModelVersionFileResult> => {
   // The version and its model. The read's inner join drops a version whose model row was
   // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
@@ -523,13 +527,23 @@ export const getFileForModelVersion = async ({
   let file: FileResult | null = null;
   let versionFiles: FileResult[] = [];
   const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
+  // Kept Training Data is evidence: only moderators (by file id) and the report pack reach it.
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
-    const found = await readFiles({ modelVersionId, publicOnly: !isOwner && !isMod });
-    versionFiles = found as FileResult[];
-    file = versionFiles.find((candidate) => candidate.id === fileId) ?? null;
+    const found = await readFiles({
+      modelVersionId,
+      publicOnly: !isOwner && !isMod,
+      ...(isMod && { includeDeleted: true }),
+    });
+    versionFiles = found.filter((candidate) => !candidate.deletedAt) as FileResult[];
+    file =
+      (found.find(
+        (candidate) =>
+          candidate.id === fileId && (!candidate.deletedAt || candidate.type === 'Training Data')
+      ) as FileResult | undefined) ?? null;
   } else {
+    const keptFallback = !!keptTrainingDataFallback && type === 'Training Data';
     // Try local files on this model version first. A replaced file is a quarantined component whose
     // linked replacement is the fallback below, so it must not win here.
     const files = await readFiles({
@@ -537,13 +551,16 @@ export const getFileForModelVersion = async ({
       notReplaced: true,
       type,
       publicOnly: !isOwner && !isMod,
+      ...(keptFallback && { includeDeleted: true }),
     });
-    versionFiles = files as FileResult[];
+    versionFiles = files.filter((candidate) => !candidate.deletedAt) as FileResult[];
     const metadata = {
       ...user?.filePreferences,
       ...removeEmpty({ format, size, fp, quantType }),
     } as FileMetadata;
-    const castedFiles = files as Array<Omit<FileResult, 'metadata'> & { metadata: FileMetadata }>;
+    const castedFiles = preferCurrentFiles(files) as Array<
+      Omit<FileResult, 'metadata'> & { metadata: FileMetadata }
+    >;
     file = getPrimaryFile(castedFiles, { metadata });
 
     // If no local file found and the requested type is a component type,
@@ -618,6 +635,8 @@ export const getFileForModelVersion = async ({
   )
     return { status: 'not-found' };
   if (!isMod && hasFailedScan(file)) return { status: 'failed-scan' };
+  // After every gate, so a caller who could not see the file still gets the plain not-found.
+  if (file.type === 'Training Data' && file.dataPurged) return { status: 'data-removed' };
 
   // Named against every file on the version, not only the files this request could pick from:
   // otherwise two files sharing an uploaded name both download under it and overwrite each other.
@@ -712,6 +731,22 @@ export function getDownloadFilename({
   return resolveModelFileName({ model, modelVersion, file, versionFiles });
 }
 
+/** The report pack's server-side Training Data fetch. */
+export function getReportPackTrainingDataFile(
+  modelVersionId: number,
+  user: Parameters<typeof getFileForModelVersion>[0]['user']
+) {
+  return getFileForModelVersion({
+    modelVersionId,
+    type: 'Training Data',
+    user,
+    attribution: { caller: 'other', actor: 'internal' },
+    redCapable: true,
+    weightsLockExempt: 'csam-report',
+    keptTrainingDataFallback: true,
+  });
+}
+
 type ModelVersionFileResult =
   | {
       status:
@@ -720,6 +755,7 @@ type ModelVersionFileResult =
         | 'unauthorized'
         | 'no-access'
         | 'archived'
+        | 'data-removed'
         | 'downloads-disabled'
         | 'failed-scan'
         | 'error';
@@ -762,4 +798,5 @@ type FileResult = {
   url: string;
   pickleScanResult: ScanResultCode;
   virusScanResult: ScanResultCode;
+  dataPurged: boolean;
 };

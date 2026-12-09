@@ -55,6 +55,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/apply-models-index-filterable-attributes'),
   'temp/apply-models-index-ranking-rules': () =>
     import('~/server/api-routes/admin/temp/apply-models-index-ranking-rules'),
+  'temp/article-category-media-rescan': () =>
+    import('~/server/api-routes/admin/temp/article-category-media-rescan'),
   'temp/backfill-announcement-cover-blurhash': () =>
     import('~/server/api-routes/admin/temp/backfill-announcement-cover-blurhash'),
   'temp/backfill-base-model-hot-score': () =>
@@ -67,6 +69,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-image-meta-flags'),
   'temp/backfill-image-scores': () =>
     import('~/server/api-routes/admin/temp/backfill-image-scores'),
+  'temp/backfill-minor-ruling-tags': () =>
+    import('~/server/api-routes/admin/temp/backfill-minor-ruling-tags'),
   'temp/backfill-model-permission-snapshots': () =>
     import('~/server/api-routes/admin/temp/backfill-model-permission-snapshots'),
   'temp/backfill-removal-score-exemptions': () =>
@@ -82,6 +86,7 @@ export const routes: ApiRoutes = {
   'temp/clamp-publishedat-bumps': () =>
     import('~/server/api-routes/admin/temp/clamp-publishedat-bumps'),
   'temp/convert-model-rules': () => import('~/server/api-routes/admin/temp/convert-model-rules'),
+  'temp/import-radio-songs': () => import('~/server/api-routes/admin/temp/import-radio-songs'),
   'temp/knights-v1-final-settle': () =>
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>
@@ -96,8 +101,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/model-text-moderation-backfill'),
   'temp/prune-article-orphan-connections': () =>
     import('~/server/api-routes/admin/temp/prune-article-orphan-connections'),
-  'temp/queue-accelerator-models-reindex': () =>
-    import('~/server/api-routes/admin/temp/queue-accelerator-models-reindex'),
   'temp/queue-held-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-held-cover-collections-reindex'),
   'temp/queue-held-showcase-models-reindex': () =>
@@ -106,6 +109,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
+  'temp/queue-sampling-mode-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-sampling-mode-models-reindex'),
   'temp/queue-takendown-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-takendown-models-reindex'),
   'temp/recompute-removal-scores': () =>

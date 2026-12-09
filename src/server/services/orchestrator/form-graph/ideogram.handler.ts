@@ -26,8 +26,6 @@ const falModels = { 'v4.5': 'ideogram45', 'v4.6': 'ideogram46' } as const;
 export const createIdeogramInput = defineHandler<SurfaceData<'Ideogram'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (data.ideogramVersion === 'v4.5' || data.ideogramVersion === 'v4.6') {
-      // A transparent background needs png or webp output.
-      const transparent = 'transparent' in data && data.transparent;
       const baseInput = {
         engine: 'fal' as const,
         model: falModels[data.ideogramVersion],
@@ -35,7 +33,8 @@ export const createIdeogramInput = defineHandler<SurfaceData<'Ideogram'>, [Image
         quantity: data.quantity ?? 1,
         seed: data.seed,
         quality: data.quality,
-        ...(transparent && { background: 'transparent' as const, outputFormat: 'png' as const }),
+        outputFormat: data.outputFormat,
+        ...('transparent' in data && data.transparent && { background: 'transparent' as const }),
       };
 
       if (!(data.workflow ?? '').startsWith('txt')) {

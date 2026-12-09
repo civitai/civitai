@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import promClient from 'prom-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -424,22 +425,86 @@ describe('mini/[id] moderation block through a URL-keyed shared cache', () => {
   });
 });
 
-describe('mini/[id] moderation caller log', () => {
-  const logged = () =>
+describe('mini/[id] moderation caller counter', () => {
+  const METRIC = 'civitai_mini_moderation_caller_total';
+  const counted = async () =>
+    ((await promClient.register.getSingleMetric(METRIC)?.get())?.values ?? [])
+      .filter((v) => v.value > 0)
+      .map((v) => ({ labels: v.labels, value: v.value }));
+  const callerEvents = () =>
     (loggingMock.logToAxiom.mock.calls as unknown as [Record<string, unknown>][])
       .map(([entry]) => entry)
       .filter((entry) => entry?.name === 'mini-moderation-caller');
 
-  it('logs a moderator key as a moderator that received the block', async () => {
-    await call('Bearer mod-key');
-    expect(logged()).toEqual([
-      expect.objectContaining({ principal: 'moderator', moderationIncluded: true }),
-    ]);
+  beforeEach(() => {
+    promClient.register.getSingleMetric(METRIC)?.reset();
   });
 
-  it('logs nothing for a request with no credential', async () => {
+  it.each([
+    [
+      'a moderator key, which received the block',
+      'Bearer mod-key',
+      { resolved_as: 'api-key', principal: 'moderator', moderation_included: 'true' },
+    ],
+    [
+      'the orchestrator service token',
+      `Bearer ${SERVICE_TOKEN}`,
+      { resolved_as: 'orchestrator', principal: 'orchestrator-token', moderation_included: 'false' },
+    ],
+    [
+      "the owner's key",
+      'Bearer owner-key',
+      { resolved_as: 'api-key', principal: 'owner', moderation_included: 'false' },
+    ],
+    [
+      "another user's key",
+      'Bearer other-key',
+      { resolved_as: 'api-key', principal: 'other', moderation_included: 'false' },
+    ],
+    [
+      'a bearer that resolves to no one',
+      'Bearer not-a-key',
+      { resolved_as: 'unrecognized', principal: 'other', moderation_included: 'false' },
+    ],
+  ])('counts %s once, and sends no log event', async (_label, authorization, labels) => {
+    const served = await call(authorization);
+    expect(served.status).toBe(200);
+    expect(await counted()).toEqual([{ labels, value: 1 }]);
+    expect(callerEvents()).toEqual([]);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
+  });
+
+  it('counts a moderator by browser session, which received the block', async () => {
+    h.hubSession.value = { user: KEYS['mod-key'].user };
     await call();
-    expect(logged()).toEqual([]);
+    expect(await counted()).toEqual([
+      {
+        labels: { resolved_as: 'session', principal: 'moderator', moderation_included: 'true' },
+        value: 1,
+      },
+    ]);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
+  });
+
+  it('counts each call: three orchestrator calls are one series at 3, with no log event', async () => {
+    for (let i = 0; i < 3; i++) await call(`Bearer ${SERVICE_TOKEN}`);
+    expect(await counted()).toEqual([
+      {
+        labels: {
+          resolved_as: 'orchestrator',
+          principal: 'orchestrator-token',
+          moderation_included: 'false',
+        },
+        value: 3,
+      },
+    ]);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
+  });
+
+  it('counts nothing for a request with no credential', async () => {
+    await call();
+    expect(await counted()).toEqual([]);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
   });
 });
 

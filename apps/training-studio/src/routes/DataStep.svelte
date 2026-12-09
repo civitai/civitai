@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
+  import { priceSplit } from '$lib/buzz-balance.svelte';
+  import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import JSZip from 'jszip';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Alert from '@civitai/ui/components/ui/alert/index.js';
@@ -296,6 +298,9 @@
   // Trainable only, matching Review's count — a blocked tile can't cause the Yellow charge.
   const isMature = isImgMature;
   const matureTotal = $derived(images.filter(isMature).length);
+  const estSplit = $derived(
+    estTotal == null ? null : priceSplit(estTotal, buzzMode.value, { mature: matureTotal > 0 })
+  );
   // Under the v2 rating the upload ratings are no filter: Mature / Not mature / Not rated yet are.
   const ratingFilters = $derived(ratingV2 ? [] : ratingChoices(images, filter));
   const notMatureTotal = $derived(images.filter((i) => matchesVerdictFilter(i, 'not-mature')).length);
@@ -1202,7 +1207,7 @@
       <div class="shrink-0 rounded-xl border border-dark-4 bg-dark-6 px-4 py-2 text-right">
         <div class="font-mono text-xs uppercase tracking-wider text-dark-2">Estimated price</div>
         <div class="font-mono text-lg font-bold leading-tight text-buzz">
-          <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
+          {#if estSplit?.blue}<BuzzAmount amount={estTotal} split={estSplit} size={15} />{:else}<IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}{/if}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
           {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review

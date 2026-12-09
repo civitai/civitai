@@ -3,6 +3,7 @@ import '../../../../test/cascade-layer-order.css';
 import '@mantine/core/styles.layer.css';
 import '~/styles/globals.css';
 import type { ComponentProps, ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_THEME, MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -52,6 +53,13 @@ const state = vi.hoisted(() => ({
   images: null as unknown[] | null,
   index: 0,
   highlight: undefined as number | undefined,
+  // A link to the song's comments (the phone player's comments button), and the sheet it opens.
+  comments: false,
+  active: false,
+  // Sections above the Discussion tall enough that it starts out of view.
+  tallAbove: false,
+  // Sections that arrive after the detail does: the one above grows, then the comments below.
+  late: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
 }));
@@ -64,9 +72,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     },
   }),
 }));
-vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof ImageDetailProviderModule>()),
-  useImageDetailContext: () => ({
+// A declaration, so the hoisted mock factory can call it.
+function detailContext() {
+  return {
     images: state.images ?? [state.image],
     items: mergeDetailItems(
       (state.images ?? [state.image]) as Parameters<typeof mergeDetailItems>[0],
@@ -74,7 +82,7 @@ vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) 
     ),
     navigateTo: () => undefined,
     index: state.index,
-    active: false,
+    active: state.active,
     close: () => undefined,
     toggleInfo: () => undefined,
     shareUrl: '/images/1',
@@ -84,7 +92,13 @@ vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) 
     collection: undefined,
     hideReactions: false,
     highlight: state.highlight,
-  }),
+    comments: state.comments,
+  };
+}
+vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImageDetailProviderModule>()),
+  useImageDetailContext: () => detailContext(),
+  useOptionalImageDetailContext: () => detailContext(),
 }));
 vi.mock('~/components/HatTurf/detail/HatTurfDetailProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof HatTurfDetailProviderModule>()),
@@ -129,7 +143,11 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
   ...(await o<object>()),
   StorylineChapterRail: stub,
 }));
-vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({ ...(await o<object>()), AdhesiveAd: stub }));
+vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({
+  ...(await o<object>()),
+  AdhesiveAd: stub,
+  ImageDetailFooterAd: stub,
+}));
 vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
   AdSide: () => <div data-testid="ad-side" />,
@@ -166,9 +184,15 @@ vi.mock('~/components/Image/DownloadImage', async (o) => ({
   ...(await o<object>()),
   DownloadImage: ({
     children,
+    title,
   }: {
     children: (a: { onClick: () => void; isLoading: boolean; progress: number }) => ReactNode;
-  }) => <>{children({ onClick: () => undefined, isLoading: false, progress: 0 })}</>,
+    title?: string;
+  }) => (
+    <span data-testid="download" data-title={title}>
+      {children({ onClick: () => undefined, isLoading: false, progress: 0 })}
+    </span>
+  ),
 }));
 vi.mock('~/components/Metrics', async (o) => ({
   ...(await o<object>()),
@@ -252,12 +276,34 @@ vi.mock('~/components/RemixGallery/RemixGalleryCard', async (o) => ({
   ...(await o<object>()),
   RemixGalleryCard: () => <div data-testid="remix-gallery" />,
 }));
+/** `full` px tall, or, when sections load late, `start` px and then each `[ms, px]` step in turn. */
+function useLateHeight(start: number, full: number, steps: [number, number][]) {
+  const [height, setHeight] = useState(state.late ? start : full);
+  useEffect(() => {
+    if (!state.late) return;
+    const timers = steps.map(([after, next]) => setTimeout(() => setHeight(next), after));
+    return () => timers.forEach(clearTimeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the steps run once, from mount
+  }, []);
+  return height;
+}
 vi.mock('~/components/Image/DetailV2/ImageGenerationData', async (o) => ({
   ...(await o<object>()),
-  ImageGenerationData: () => <div data-testid="generation-data" />,
+  ImageGenerationData: function GenerationData() {
+    const full = state.tallAbove ? 1200 : 40;
+    const height = useLateHeight(40, full, [[200, full]]);
+    return <div data-testid="generation-data" style={{ height }} />;
+  },
 }));
 vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
-  ImageDetailComments: () => <div data-testid="image-comments" />,
+  ImageDetailComments: function Comments() {
+    // Its loading row first gives way to a shorter one, as the Discussion did on the site.
+    const height = useLateHeight(60, state.late ? 900 : 60, [
+      [100, 48],
+      [450, 900],
+    ]);
+    return <div data-testid="image-comments" style={{ height }} />;
+  },
 }));
 vi.mock('~/components/Image/DetailV2/ImageContestCollectionDetails', async (o) => ({
   ...(await o<object>()),
@@ -294,14 +340,33 @@ const { ClientOnlySectionsProvider } = await import(
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
 const { PageModal } = await import('~/components/Dialog/Templates/PageModal');
 
-function renderDetail(size = { width: 1280, height: 900 }) {
+/**
+ * The detail, mounted again `after` ms in, as `ImageDetailProvider` does when a lone song's creator
+ * songs replace it (its keyed fragment); their sections are cached by then.
+ */
+function RemountedDetail({ after }: { after: number }) {
+  const [mount, setMount] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      state.late = false;
+      setMount(1);
+    }, after);
+    return () => clearTimeout(timer);
+  }, [after]);
+  return <ImageDetail2 key={mount} />;
+}
+
+function renderDetail(
+  size = { width: 1280, height: 900 },
+  { remountAfter }: { remountAfter?: number } = {}
+) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
         <div style={size}>
           <ContainerProvider containerName="main">
             <ClientOnlySectionsProvider enabled={false}>
-              <ImageDetail2 />
+              {remountAfter ? <RemountedDetail after={remountAfter} /> : <ImageDetail2 />}
             </ClientOnlySectionsProvider>
           </ContainerProvider>
         </div>
@@ -319,6 +384,10 @@ beforeEach(async () => {
   state.images = null;
   state.index = 0;
   state.highlight = undefined;
+  state.comments = false;
+  state.active = false;
+  state.tallAbove = false;
+  state.late = false;
   state.lyrics = [];
   state.viewer = null;
   localStorage.removeItem('image-detail-open');
@@ -355,6 +424,21 @@ describe('a song in the image detail view', () => {
     await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Save' }).first()).toBeInTheDocument();
     expect(document.querySelector('[data-testid="remix-menu"]')).toBeNull();
+  });
+
+  test('downloads under the song’s title', async () => {
+    state.image = song({ title: 'Midnight Arcade' });
+    await renderDetail();
+    await expect
+      .element(page.getByTestId('download').first())
+      .toHaveAttribute('data-title', 'Midnight Arcade');
+  });
+
+  test('an image keeps its stored name, even with a title in its metadata', async () => {
+    state.image = { ...song({ title: 'Midnight Arcade' }), type: 'image' };
+    await renderDetail();
+    await expect.element(page.getByTestId('download').first()).toBeInTheDocument();
+    expect(page.getByTestId('download').first().element().hasAttribute('data-title')).toBe(false);
   });
 
   test('is today’s image page while the music flag is off', async () => {
@@ -406,6 +490,104 @@ describe('a link to one of the song’s comments', () => {
     await renderDetail();
     await expect.element(page.getByTestId('song-backdrop')).toBeInTheDocument();
     expect(page.getByTestId('image-detail-sheet').element().getBoundingClientRect().width).toBe(0);
+  });
+});
+
+describe('a link to the song’s comments', () => {
+  /**
+   * Whether the Discussion probe is in view in the scroll area it is in. With little below it, the
+   * area cannot scroll it to the very top, only into view.
+   */
+  function discussionInView() {
+    const comments = page.getByTestId('image-comments').element();
+    let scroller = comments.parentElement;
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
+      scroller = scroller.parentElement;
+    if (!scroller) return false;
+    const top = comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    return top >= 0 && top < scroller.clientHeight;
+  }
+
+  test('on a phone, the open sheet lands on the Discussion', async () => {
+    await page.viewport(390, 844);
+    state.comments = true;
+    state.active = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    await expect.poll(discussionInView).toBe(true);
+  });
+
+  test('on a desktop, it shows the folded sidebar and brings the Discussion into it', async () => {
+    localStorage.setItem('image-detail-open', 'false');
+    state.comments = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 1280, height: 600 });
+    await expect
+      .poll(() => page.getByTestId('image-detail-sheet').element().getBoundingClientRect().width)
+      .toBe(450);
+    await expect.poll(discussionInView).toBe(true);
+  });
+
+  /** The Discussion probe's top, from the top of the scroll area it is in. */
+  function discussionOffset(comments: Element) {
+    // Any scroll container: a scroll area mounting has not turned its scrolling on yet.
+    let scroller = comments.parentElement;
+    while (scroller && ['visible', 'clip'].includes(getComputedStyle(scroller).overflowY))
+      scroller = scroller.parentElement;
+    if (!scroller) return undefined;
+    return Math.round(comments.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+  }
+
+  test('on a phone, the landing holds still while the sections around the Discussion load', async () => {
+    await page.viewport(390, 844);
+    state.comments = true;
+    state.active = true;
+    state.tallAbove = true;
+    state.late = true;
+    // Where the Discussion is in every frame it is shown in, from the one it first mounts in: an
+    // animation frame runs just before the browser paints it. And each frame it is hidden in once
+    // it has been shown.
+    const offsets: number[] = [];
+    const hiddenAgainAt: number[] = [];
+    let sampling = true;
+    const sample = (time: number) => {
+      const comments = document.querySelector('[data-testid="image-comments"]');
+      if (comments && getComputedStyle(comments).visibility !== 'hidden') {
+        const offset = discussionOffset(comments);
+        if (offset !== undefined) offsets.push(offset);
+      } else if (comments && offsets.length) hiddenAgainAt.push(Math.round(time));
+      if (sampling) requestAnimationFrame(sample);
+    };
+    const mountWatch = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="image-comments"]')) return;
+      mountWatch.disconnect();
+      requestAnimationFrame(sample);
+    });
+    mountWatch.observe(document.body, { childList: true, subtree: true });
+    // Mounted again once the late sections are in, as when the creator's songs arrive.
+    await renderDetail({ width: 390, height: 844 }, { remountAfter: 1000 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    sampling = false;
+
+    // Shown only where it landed, at the top, and never anywhere else; never hidden again.
+    expect(offsets.length).toBeGreaterThan(0);
+    expect(offsets[0], offsets.join(' ')).toBeLessThan(120);
+    expect({ offsets: [...new Set(offsets)], hiddenAgainAt }, offsets.join(' ')).toEqual({
+      offsets: [offsets[0]],
+      hiddenAgainAt: [],
+    });
+  });
+
+  test('without it, the sheet opens at its top', async () => {
+    await page.viewport(390, 844);
+    state.active = true;
+    state.tallAbove = true;
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('image-comments')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(discussionInView()).toBe(false);
   });
 });
 
@@ -546,9 +728,11 @@ describe('the song’s ⋯ menu', () => {
   }
 
   // Save and Report sit behind LoginRedirect, which this file stubs out.
-  test('offers a listener share and open, no delete and no image-only action', async () => {
+  // The detail is the song's page already, as a page or as a dialog over a feed.
+  test('offers a listener share, no open, no delete and no image-only action', async () => {
     const items = await menuItems({ id: 99 });
-    expect(items).toEqual(expect.arrayContaining(['Share', 'Open song']));
+    expect(items).toContain('Share');
+    expect(items).not.toContain('Open song');
     expect(items).not.toContain('Delete song');
     for (const name of IMAGE_ONLY) expect(items).not.toContain(name);
   });

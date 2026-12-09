@@ -248,21 +248,28 @@ export class WorkflowData {
     return this.steps.flatMap((s) => s.pendingRatingOutput);
   }
 
-  /** Total completed outputs across all steps. */
+  /** Steps whose outputs the user is shown (not suppressOutput). */
+  get #shownSteps() {
+    return this.steps.filter((s) => !s.suppressOutput);
+  }
+  /** Includes outputs that have not landed yet. */
+  get shownOutput() {
+    return this.#shownSteps.flatMap((s) => s.output);
+  }
+  get outputCount() {
+    return this.shownOutput.length;
+  }
   get completedCount() {
-    return this.steps.reduce((n, s) => n + s.completedCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
-  /** Total processing outputs across all steps. */
   get processingCount() {
-    return this.steps.reduce((n, s) => n + s.processingCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.processingCount, 0);
   }
-  /** Total blocked outputs across all steps. */
   get blockedCount() {
-    return this.steps.reduce((n, s) => n + s.blockedCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.blockedCount, 0);
   }
-  /** Blocked reason strings across all steps. */
   get blockedReasons(): string[] {
-    return this.steps.flatMap((s) => s.blockedReasons);
+    return this.#shownSteps.flatMap((s) => s.blockedReasons);
   }
 
   /** Whether any step still owes the user an output. See `StepData.awaitingOutput`. */

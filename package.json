@@ -1,6 +1,6 @@
 {
   "name": "model-share",
-  "version": "5.1.623",
+  "version": "5.1.638",
   "private": true,
   "packageManager": "pnpm@10.28.1",
   "engines": {
@@ -181,11 +181,11 @@
     "@civitai/db-queries": "workspace:*",
     "@civitai/db-schema": "workspace:*",
     "@civitai/flipt": "workspace:*",
-    "@civitai/generation-metadata": "^0.5.2",
+    "@civitai/generation-metadata": "^0.5.3",
     "@civitai/mod-utils": "workspace:*",
     "@civitai/moderation": "workspace:*",
     "@civitai/next-axiom": "^0.17.0",
-    "@civitai/orchestration-client": "0.3.1",
+    "@civitai/orchestration-client": "0.3.3",
     "@civitai/sdk": "^0.38.0",
     "@civitai/shared": "workspace:*",
     "@civitai/storage": "workspace:*",

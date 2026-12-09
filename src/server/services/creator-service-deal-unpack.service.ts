@@ -52,6 +52,7 @@ import {
   SERVICE_FINAL_SCAN_GIVE_UP_MS,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LONG,
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
@@ -468,6 +469,31 @@ async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
 export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) =>
   TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
 
+/**
+ * Whether unpack accepted this Final as an image: not an archive, not a video name, without the
+ * video marker, and holding the entry `unpackImage` writes once the preview step has read its bytes
+ * as an image. Its malware scan is submitted only after unpack succeeded, and that entry must still
+ * pass its content scan for the Final to pass.
+ */
+export const acceptedAsImage = (file: {
+  fileName: string;
+  hasEntries: boolean;
+  scannedEtag: string | null;
+}) =>
+  file.hasEntries &&
+  fileExtension(file.fileName) !== 'zip' &&
+  !isFinalVideoName(file.fileName) &&
+  !acceptedAsVideo(file);
+
+const acceptedAs = (file: { fileName: string; hasEntries: boolean; scannedEtag: string | null }) =>
+  acceptedAsVideo(file)
+    ? 'video'
+    : acceptedAsImage(file)
+    ? 'image'
+    : acceptedAsText(file)
+    ? 'text'
+    : undefined;
+
 async function finalBytes(file: ClaimedFinal): Promise<DocumentBytes> {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   return { open: () => source.readRange(0, file.size) };
@@ -519,7 +545,7 @@ async function readWhole(body: AsyncIterable<Uint8Array>, length: number) {
  * allow is refused before its copy is scanned.
  */
 async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDimensions) {
-  if (file.size > constants.mediaUpload.maxVideoFileSize)
+  if (file.size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw new ZipRejectedError('That video is too large to deliver.');
   await dbWrite.$executeRaw`
     INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", "path", "size")
@@ -752,16 +778,16 @@ export async function settleMalwareScans({
   for (const file of waiting) {
     const { id, workflowId, stale } = file;
     if (shouldStop()) return counts;
-    const reading = await getFinalScanReading(workflowId, {
-      acceptedAs: acceptedAsVideo(file) ? 'video' : acceptedAsText(file) ? 'text' : undefined,
-    }).catch((error) => {
-      logUnpack(
-        'malware scan read failed',
-        { fileId: id, workflowId, error: (error as Error)?.message },
-        'error'
-      );
-      return null;
-    });
+    const reading = await getFinalScanReading(workflowId, { acceptedAs: acceptedAs(file) }).catch(
+      (error) => {
+        logUnpack(
+          'malware scan read failed',
+          { fileId: id, workflowId, error: (error as Error)?.message },
+          'error'
+        );
+        return null;
+      }
+    );
     const sameWorkflow = Prisma.sql`"id" = ${id}::int AND "malwareScanWorkflowId" = ${workflowId}::text
       AND "malwareScanStatus" = 'Pending'::"ServiceDealFileScanStatus"`;
     if (reading === 'Passed' || reading === 'Failed') {

@@ -13,7 +13,9 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import {
   bustOrchestratorModelCache,
   bustOrchestratorScannedFileCache,
-  clearOrchestratorForGateChange,
+  gatedBaseModelNames,
+  pushGatedBaseModels,
+  updateOrchestratorForGateChange,
   invalidateOrchestratorVersionsOrThrow,
 } from '~/server/services/orchestrator/models';
 import type { GateRule } from '~/shared/generation/gates';
@@ -45,7 +47,9 @@ const diffusionModelCheckpoint = {
 const fetchMock = vi.fn();
 
 function invalidatedAirs() {
-  return fetchMock.mock.calls.map(([url]) => new URL(url as string).pathname.split('/').pop());
+  return fetchMock.mock.calls
+    .filter(([, init]) => init.method === 'DELETE')
+    .map(([url]) => new URL(url as string).pathname.split('/').pop());
 }
 
 beforeEach(() => {
@@ -160,24 +164,76 @@ describe('invalidateOrchestratorVersionsOrThrow', () => {
   });
 });
 
-describe('clearOrchestratorForGateChange', () => {
+const rule = (over: Partial<GateRule>): GateRule => ({
+  id: 'gate',
+  name: '',
+  availableTo: 'members',
+  presentation: 'hidden',
+  message: null,
+  baseModels: [],
+  ecosystems: [],
+  workflows: [],
+  modelVersionIds: [],
+  ...over,
+});
+const live = (rules: GateRule[]) =>
+  ({ known: true, value: rules, source: 'live', ageMs: 0 } as const);
+const gatedListPuts = () =>
+  fetchMock.mock.calls
+    .filter(([url]) => new URL(url as string).pathname === '/v1/manager/gated-base-models')
+    .map(([, init]) => ({ method: init.method, body: JSON.parse(init.body) }));
+
+describe('gatedBaseModelNames', () => {
+  it("lists the exact base model names of a gated ecosystem, and no other ecosystem's", () => {
+    const names = gatedBaseModelNames([rule({ ecosystems: ['Flux1'] })]);
+    // The orchestrator matches these case-sensitively against mini's `baseModel`.
+    expect(names).toEqual(expect.arrayContaining(['Flux.1 D', 'Flux.1 S']));
+    expect(names).not.toContain('SDXL 1.0');
+  });
+
+  it('leaves out experimental rules and rules that name only versions', () => {
+    expect(
+      gatedBaseModelNames([
+        rule({ presentation: 'experimental', ecosystems: ['Flux1'] }),
+        rule({ modelVersionIds: [11] }),
+      ])
+    ).toEqual([]);
+  });
+});
+
+describe('pushGatedBaseModels', () => {
+  it('replaces the whole list from a live read', async () => {
+    const rules = [
+      rule({ ecosystems: ['Anima'] }),
+      rule({ availableTo: 'nobody', presentation: 'disabled', ecosystems: ['Flux1'] }),
+    ];
+    expect(await pushGatedBaseModels(live(rules))).toBe(true);
+    const [put] = gatedListPuts();
+    expect(put.method).toBe('PUT');
+    expect(put.body).toEqual(expect.arrayContaining(['Anima', 'Flux.1 D']));
+    expect(put.body).not.toContain('SDXL 1.0');
+  });
+
+  it('pushes nothing without a live read, since a stale list could let an ecosystem gate lapse', async () => {
+    expect(await pushGatedBaseModels({ known: false })).toBe(false);
+    expect(
+      await pushGatedBaseModels({ known: true, value: [], source: 'last-known', ageMs: 5_000 })
+    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected push', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 403, statusText: 'Forbidden' });
+    expect(await pushGatedBaseModels(live([]))).toBe(false);
+  });
+});
+
+describe('updateOrchestratorForGateChange', () => {
   const version = (id: number, baseModel = 'Anima') => ({
     ...diffusionModelCheckpoint,
     id,
     baseModel,
     model: { ...diffusionModelCheckpoint.model, id: id + 1 },
-  });
-  const rule = (over: Partial<GateRule>): GateRule => ({
-    id: 'gate',
-    name: '',
-    availableTo: 'members',
-    presentation: 'hidden',
-    message: null,
-    baseModels: [],
-    ecosystems: [],
-    workflows: [],
-    modelVersionIds: [],
-    ...over,
   });
   // A Diffusion Model checkpoint is cleared under two AIRs; the versions are the assertion.
   const clearedVersions = () => [
@@ -191,13 +247,15 @@ describe('clearOrchestratorForGateChange', () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   });
 
-  it('clears what the rule named before and after the change', async () => {
-    const cleared = await clearOrchestratorForGateChange([
-      rule({ modelVersionIds: [11] }),
-      rule({ modelVersionIds: [12] }),
-    ]);
-    expect(cleared).toEqual({ cleared: true, ecosystemsNotCleared: [] });
+  it('clears what the rule named before and after the change, and pushes the list read after it', async () => {
+    const after = rule({ modelVersionIds: [12], ecosystems: ['Anima'] });
+    const result = await updateOrchestratorForGateChange(
+      [rule({ modelVersionIds: [11] }), after],
+      live([after])
+    );
+    expect(result).toEqual({ cleared: true, gatedListUpdated: true });
     expect(clearedVersions().sort()).toEqual([11, 12]);
+    expect(gatedListPuts()[0].body).toContain('Anima');
   });
 
   it("clears alias versions whose target the rule names, by id or by the target's ecosystem", async () => {
@@ -206,12 +264,9 @@ describe('clearOrchestratorForGateChange', () => {
       { id: 22, targetId: 99, targetBaseModel: 'Anima' },
       { id: 23, targetId: 98, targetBaseModel: 'SD 1.5' },
     ] as never);
-    const result = await clearOrchestratorForGateChange([
-      rule({ modelVersionIds: [11], ecosystems: ['Anima'] }),
-    ]);
+    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions().sort()).toEqual([11, 21, 22]);
-    // The ecosystem's own versions can't be cleared yet; the moderator is told which.
-    expect(result.ecosystemsNotCleared).toEqual(['Anima']);
   });
 
   // A rule saved with base models names those alone: its `ecosystems` copy is for a rollback.
@@ -220,16 +275,29 @@ describe('clearOrchestratorForGateChange', () => {
       { id: 31, targetId: 97, targetBaseModel: 'SDXL Turbo' },
       { id: 32, targetId: 96, targetBaseModel: 'SDXL 1.0' },
     ] as never);
-    await clearOrchestratorForGateChange([
-      rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] }),
-    ]);
+    const gate = rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] });
+    await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions()).toEqual([31]);
   });
 
-  it('reports a failed clear so the moderator can retry', async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 500, statusText: 'Boom' });
-    expect((await clearOrchestratorForGateChange([rule({ modelVersionIds: [11] })])).cleared).toBe(
-      false
+  it('pushes the list even when the clear fails, and reports the two apart', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === 'DELETE'
+        ? { ok: false, status: 500, statusText: 'Boom' }
+        : { ok: true, status: 204, statusText: 'No Content' }
     );
+    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    expect(await updateOrchestratorForGateChange([gate], live([gate]))).toEqual({
+      cleared: false,
+      gatedListUpdated: true,
+    });
+    expect(gatedListPuts()).toHaveLength(1);
+  });
+
+  it('clears even when the push is skipped', async () => {
+    expect(
+      await updateOrchestratorForGateChange([rule({ modelVersionIds: [11] })], { known: false })
+    ).toEqual({ cleared: true, gatedListUpdated: false });
+    expect(clearedVersions()).toEqual([11]);
   });
 });

@@ -1,6 +1,7 @@
-import { keepPreviousData } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import {
@@ -14,6 +15,7 @@ import { ImageSort } from '~/server/common/enums';
 import { showErrorNotification } from '~/utils/notifications';
 import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { trpc } from '~/utils/trpc';
+import type { RouterOutput } from '~/types/router';
 import type {
   SkyBlend,
   TreeFarmBoard,
@@ -26,6 +28,17 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import {
+  goalPollMs,
+  linePollMs,
+  milestonePollMs,
+  pushedShippedToShow,
+  refreshShippedList,
+  usePushedShippedTrees,
+  useRefetchOnScreen,
+  useTreeFarmLineIsLive,
+  useTreeFarmOnScreen,
+} from './tree-farm-live';
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
@@ -47,14 +60,38 @@ const EMPTY_LINE: TreeFarmLine = {
   trees: [],
   ornamentScale: TREE_ORNAMENT_SCALE,
 };
-export function useTreeFarmLine() {
+type LineData = RouterOutput['treeFarm']['getLine'];
+
+function useLineQuery<T>(select: (line: LineData) => T, empty: T) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });
-  return {
-    data: query.data ?? EMPTY_LINE,
-    isLoading: query.isLoading,
-  };
+  const signedIn = !!useCurrentUser();
+  const live = useTreeFarmLineIsLive();
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getLine.useQuery(
+    { browsingLevel },
+    { refetchInterval: linePollMs({ onScreen, live, signedIn }), select }
+  );
+  useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
+  return { data: query.data ?? empty, isLoading: query.isLoading };
 }
+
+const wholeLine = (line: LineData): LineData | TreeFarmLine => line;
+
+/** The whole line: re-renders on every hang pushed to it. */
+export function useTreeFarmLine() {
+  return useLineQuery(wholeLine, EMPTY_LINE);
+}
+
+/**
+ * One value read off the line, re-rendering only when that value changes, not on every hang pushed
+ * to it. Pass a module-level `select`, and the value to use before the line loads.
+ */
+export function useTreeFarmLineValue<T>(select: (line: LineData) => T, empty: T) {
+  return useLineQuery(select, empty).data;
+}
+
+export const selectLineShipped = (line: LineData) => line.treesShipped;
+export const selectLineTopic = (line: LineData) => line.liveTopic;
 const EMPTY_GOAL: TreeFarmGoal = {
   treesShipped: 0,
   claimsCloseAt: new Date(0),
@@ -62,19 +99,45 @@ const EMPTY_GOAL: TreeFarmGoal = {
   lockedMilestones: [],
 };
 export function useTreeFarmGoal() {
-  const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
-  const { data: line } = useTreeFarmLine();
+  const signedIn = !!useCurrentUser();
+  const live = useTreeFarmLineIsLive();
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getGoal.useQuery(live ? { live } : undefined, {
+    refetchInterval: goalPollMs({ onScreen, live, signedIn }),
+    placeholderData: keepPreviousData,
+  });
+  useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
+  const lineShipped = useTreeFarmLineValue(selectLineShipped, 0);
   const goal = query.data ?? EMPTY_GOAL;
-  // The goal's count is rebuilt by a job every 2 minutes; the line re-reads on every ship.
-  const treesShipped = Math.max(goal.treesShipped, line.treesShipped);
+  // The line's count can be fresher than the boards job's.
+  const treesShipped = Math.max(goal.treesShipped, lineShipped);
   return {
     data: treesShipped === goal.treesShipped ? goal : { ...goal, treesShipped },
     isLoading: query.isLoading,
   };
 }
+/**
+ * Trees shipped per UTC hour since the start. Line pushes bump the current hour between polls; the
+ * minute poll settles a bump the read already held, or one an older edge copy dropped.
+ */
+export function useTreeFarmTreesPerHour() {
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getTreesPerHour.useQuery(undefined, {
+    refetchInterval: onScreen ? 60_000 : false,
+    placeholderData: keepPreviousData,
+  });
+  useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
+  return query.data;
+}
 export function useTreeFarmMyMilestones() {
   const currentUser = useCurrentUser();
-  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, { enabled: !!currentUser });
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, {
+    enabled: !!currentUser,
+    refetchInterval: milestonePollMs({ onScreen }),
+    // Claiming happens on the claim page; coming back must show the rung as claimed.
+    refetchOnMount: 'always',
+  });
   return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
 }
 const NO_RANK = { rank: null, count: 0 };
@@ -126,6 +189,9 @@ const SHIPPED_PAGE = 24;
 /** The finished trees, newest first: the "Fresh Trees" collection read through the ordinary image feed. */
 export function useTreeFarmShipped() {
   const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
+  // No push reached the list while every surface was off screen.
+  const queryClient = useQueryClient();
+  useRefetchOnScreen(useCallback(() => refreshShippedList(queryClient), [queryClient]));
   const collectionId = shipped?.collectionId ?? undefined;
   const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
     { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
@@ -136,13 +202,21 @@ export function useTreeFarmShipped() {
     { imageIds },
     { enabled: imageIds.length > 0, placeholderData: keepPreviousData }
   );
+  const pushed = usePushedShippedTrees();
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { hiddenImages } = useHiddenPreferencesContext();
   return {
-    data: images.map((image) => ({
-      id: image.id,
-      url: image.url,
-      number: numbers?.[image.id] ?? null,
+    data: [
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      ...images.map((image) => ({
+        id: image.id,
+        url: image.url,
+        number: numbers?.[image.id] ?? null,
+      })),
+    ].map((tree) => ({
+      ...tree,
       // Ornaments are the point of a shipped tree: open it with stickers showing.
-      href: imageWithStickersUrl(image.id),
+      href: imageWithStickersUrl(tree.id),
     })),
     isLoading,
     fetchNextPage,

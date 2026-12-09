@@ -17,24 +17,26 @@ const h = await vi.hoisted(async () => {
     hGet: (async () => null) as (key: string, field: string) => Promise<string | null>,
     get: (async () => null) as (key: string) => Promise<string | null>,
   };
-  return { kp, store, degraded: [] as string[], sysRedis: true };
+  return { kp, store, degraded: [] as string[], sysRedis: true as boolean | 'throws' };
 });
 
 vi.mock('../../clients/redis', () => ({
-  getSysRedis: () =>
-    h.sysRedis
+  getSysRedis: () => {
+    if (h.sysRedis === 'throws') throw new TypeError('Invalid URL');
+    return h.sysRedis
       ? {
           hGet: (k: string, f: string) => h.store.hGet(k, f),
           get: (k: string) => h.store.get(k),
         }
-      : null,
+      : null;
+  },
 }));
 vi.mock('../../metrics', () => ({
   revocationDegradedTotal: { inc: ({ verdict }: { verdict: string }) => h.degraded.push(verdict) },
 }));
 
 import { createSessionSigner, SESSION_REGISTRY_KEYS } from '@civitai/auth';
-import { verifier } from '../verifier';
+import { verifier, warmSessionStore } from '../verifier';
 
 const mint = (jti: string, extra: Record<string, unknown> = {}) =>
   createSessionSigner({
@@ -90,11 +92,17 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('an impersonation session is refused when the revocation read fails', async () => {
-    const impersonation = await mint('jti-imp', { impersonatedBy: 99, impExp: Date.now() + 600_000 });
+    const impersonation = await mint('jti-imp', {
+      impersonatedBy: 99,
+      impExp: Date.now() + 600_000,
+    });
     const plain = await mint('jti-plain');
 
     // The store answers: both are allowed.
-    await expect(verifier.verifyToken(impersonation)).resolves.toMatchObject({ jti: 'jti-imp', impersonatedBy: 99 });
+    await expect(verifier.verifyToken(impersonation)).resolves.toMatchObject({
+      jti: 'jti-imp',
+      impersonatedBy: 99,
+    });
     await expect(verifier.verifyToken(plain)).resolves.toMatchObject({ jti: 'jti-plain' });
 
     h.store.hGet = async () => {
@@ -109,7 +117,10 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('an impersonation session without a jti is refused (nothing confirms it)', async () => {
-    const impersonation = await mintWithoutJti({ impersonatedBy: 99, impExp: Date.now() + 600_000 });
+    const impersonation = await mintWithoutJti({
+      impersonatedBy: 99,
+      impExp: Date.now() + 600_000,
+    });
     const plain = await mintWithoutJti({});
     await expect(verifier.verifyToken(impersonation)).resolves.toBeNull();
     // Control: the same jti-less shape without impersonation is accepted.
@@ -117,7 +128,10 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('with no sys redis configured, an impersonation session is refused and a plain one accepted', async () => {
-    const impersonation = await mint('jti-imp-noredis', { impersonatedBy: 99, impExp: Date.now() + 600_000 });
+    const impersonation = await mint('jti-imp-noredis', {
+      impersonatedBy: 99,
+      impExp: Date.now() + 600_000,
+    });
     const plain = await mint('jti-plain-noredis');
     h.sysRedis = false;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -128,5 +142,38 @@ describe('gateway verifier revocation check', () => {
     expect(h.degraded).toEqual([]);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('warmSessionStore waits for the store to answer, and returns at once without one', async () => {
+    let answer!: () => void;
+    const get = vi.fn(() => new Promise<null>((resolve) => (answer = () => resolve(null))));
+    h.store.get = get;
+    let settled = false;
+    const warming = warmSessionStore().then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(get).toHaveBeenCalledWith(SESSION_REGISTRY_KEYS.all);
+    expect(settled).toBe(false);
+    answer();
+    await warming;
+
+    get.mockClear();
+    h.sysRedis = false;
+    const started = Date.now();
+    await warmSessionStore();
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('warmSessionStore logs a sys redis that cannot be built and lets startup go on', async () => {
+    h.sysRedis = 'throws';
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(warmSessionStore()).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledWith(
+      '[orchestrator-gateway] sys redis could not be built at startup',
+      {
+        error: 'TypeError',
+      }
+    );
+    error.mockRestore();
   });
 });

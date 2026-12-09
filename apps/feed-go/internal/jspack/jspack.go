@@ -90,17 +90,17 @@ func (o Obj) set(k string, v any) Obj {
 // model (a programming error: every caller builds its values from the types above).
 func Pack(v any) []byte { return appendValue(nil, v) }
 
+// Append is Pack appending to b (a caller reusing one buffer across values).
+func Append(b []byte, v any) []byte { return appendValue(b, v) }
+
 func appendValue(b []byte, v any) []byte {
 	switch t := v.(type) {
 	case nil:
-		return append(b, 0xc0)
+		return AppendNil(b)
 	case Undefined:
 		return append(b, 0xd4, 0x00, 0x00)
 	case bool:
-		if t {
-			return append(b, 0xc3)
-		}
-		return append(b, 0xc2)
+		return AppendBool(b, t)
 	case int:
 		return appendNumber(b, float64(t))
 	case int32:
@@ -112,25 +112,13 @@ func appendValue(b []byte, v any) []byte {
 	case string:
 		return appendString(b, t)
 	case []any:
-		n := len(t)
-		switch {
-		case n < 0x10:
-			b = append(b, 0x90|byte(n))
-		case n < 0x10000:
-			b = append(b, 0xdc, byte(n>>8), byte(n))
-		default:
-			b = append(b, 0xdd)
-			b = binary.BigEndian.AppendUint32(b, uint32(n))
-		}
+		b = AppendArrayHeader(b, len(t))
 		for _, e := range t {
 			b = appendValue(b, e)
 		}
 		return b
 	case Obj:
-		if len(t) > 0xffff {
-			panic("jspack.Pack: msgpackr refuses an object of more than 65535 keys")
-		}
-		b = append(b, 0xde, byte(len(t)>>8), byte(len(t)))
+		b = AppendObjHeader(b, len(t))
 		for _, kv := range t {
 			b = appendString(b, kv.K)
 			b = appendValue(b, kv.V)
@@ -138,8 +126,57 @@ func appendValue(b []byte, v any) []byte {
 		return b
 	case time.Time:
 		return appendDate(b, t)
+	case Packer:
+		return t.AppendPack(b)
 	}
 	panic(fmt.Sprintf("jspack.Pack: unsupported %T", v))
+}
+
+// Packer is a value that writes its own encoding: a typed record list held without boxing each
+// member, which must append exactly the bytes Pack writes for the generic value it stands for (built
+// from the Append helpers below).
+type Packer interface {
+	AppendPack(b []byte) []byte
+}
+
+// AppendNil, AppendBool, AppendNumber, AppendString, AppendDate, AppendArrayHeader and AppendObjHeader
+// are Pack's encodings of one value or container header, for a Packer.
+func AppendNil(b []byte) []byte { return append(b, 0xc0) }
+
+// AppendBool is Pack(v) for a bool.
+func AppendBool(b []byte, v bool) []byte {
+	if v {
+		return append(b, 0xc3)
+	}
+	return append(b, 0xc2)
+}
+
+// AppendNumber is Pack(f) for a JS number.
+func AppendNumber(b []byte, f float64) []byte { return appendNumber(b, f) }
+
+// AppendString is Pack(s) for a string.
+func AppendString(b []byte, s string) []byte { return appendString(b, s) }
+
+// AppendDate is Pack(t) for a Date.
+func AppendDate(b []byte, t time.Time) []byte { return appendDate(b, t) }
+
+// AppendArrayHeader is the header Pack writes for an array of n elements.
+func AppendArrayHeader(b []byte, n int) []byte {
+	switch {
+	case n < 0x10:
+		return append(b, 0x90|byte(n))
+	case n < 0x10000:
+		return append(b, 0xdc, byte(n>>8), byte(n))
+	}
+	return binary.BigEndian.AppendUint32(append(b, 0xdd), uint32(n)) //nolint:gosec // G115: an array length
+}
+
+// AppendObjHeader is the header Pack writes for an object of n members (always a map16).
+func AppendObjHeader(b []byte, n int) []byte {
+	if n > 0xffff {
+		panic("jspack.Pack: msgpackr refuses an object of more than 65535 keys")
+	}
+	return append(b, 0xde, byte(n>>8), byte(n))
 }
 
 func appendNumber(b []byte, f float64) []byte {

@@ -229,6 +229,65 @@ export function getModelUrl({
 }
 
 /**
+ * `getModelUrl` for a model that may be served under the stand-in name: that name makes no slug,
+ * so a model served `neutral` is given the bare id instead: a slug of the stand-in would only repeat it. The model page serves either URL.
+ */
+export function servedModelUrl({
+  servedFace,
+  modelName,
+  ...rest
+}: {
+  modelId: number;
+  modelName?: string | null;
+  servedFace?: string | null;
+  modelVersionId?: number | null;
+}): string {
+  return getModelUrl({ ...rest, modelName: servedFace === 'neutral' ? null : modelName });
+}
+
+/** A notification's model path; `modelNameHidden` is set when the name was replaced. */
+export function modelSlugPath(details: {
+  modelId?: number;
+  modelName?: string;
+  modelNameHidden?: boolean;
+}): string {
+  return servedModelUrl({
+    modelId: details.modelId as number,
+    modelName: details.modelName,
+    servedFace: details.modelNameHidden ? 'neutral' : null,
+  });
+}
+
+/**
+ * Where the model page sends a request whose slug is wrong, or null when it stays. A model served
+ * `neutral` is given no slug and is never redirected: a browser may hold a cached 308 from the bare id
+ * to a slug (from when the model was served another face), and a redirect back would loop. The
+ * page drops the slug client-side instead. A bare-id request with no query is the only permanent
+ * (308) redirect: some browsers cache a 308 by path alone and drop the query on later hits.
+ */
+export function modelSlugRedirect({
+  modelId,
+  modelName,
+  servedFace,
+  currentSlug,
+  queryString,
+}: {
+  modelId: number;
+  modelName: string;
+  servedFace?: string | null;
+  currentSlug?: string;
+  queryString: string;
+}): { destination: string; permanent: boolean } | null {
+  if (servedFace === 'neutral') return null;
+  const correctSlug = slugit(modelName);
+  if (!correctSlug || currentSlug === correctSlug) return null;
+  return {
+    destination: `/models/${modelId}/${correctSlug}${queryString}`,
+    permanent: !currentSlug && !queryString,
+  };
+}
+
+/**
  * Build a canonical 3D-model detail URL. The `/3d-models/[id]/[[...slug]]`
  * route ignores the slug segment (id is the source of truth), so this just
  * appends the slugified name for pretty, index-friendly URLs. Falls back to

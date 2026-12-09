@@ -6,7 +6,7 @@ import type { FlagSummary } from '~/server/events/turf/turf.service';
 
 import '~/styles/globals.css';
 
-/** The home Flag Race row: full, shrunk to a bar, hidden, and the event page's way back. */
+/** The home Flag Race row: full and shrunk to a bar. */
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
@@ -27,8 +27,10 @@ vi.mock('~/components/HomeBlocks/HomeBlockWrapper', () => ({
 import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
 import { FlagRaceHomeRow } from '~/components/HatTurf/FlagRace/FlagRaceCollapsedBar';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
-import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
-import { eventHomeBlockDismissId } from '~/components/HomeBlocks/scored-event-home-block.utils';
+import {
+  eventHomeBlockDismissId,
+  flagRaceHomeKey,
+} from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 const summary = ({ closed = false, pot = 1200 } = {}): FlagSummary =>
@@ -54,8 +56,10 @@ function Home({ event, s = summary() }: { event: string; s?: FlagSummary }) {
       <FlagRaceHomeRow event={event} summary={s}>
         <div>{"today's flags"}</div>
       </FlagRaceHomeRow>
-      <ShowEventHomeBlock event={event} title="Birthday" />
       <button onClick={() => dismiss(eventHomeBlockDismissId(event))}>hide the event block</button>
+      <button onClick={() => dismiss(eventHomeBlockDismissId(flagRaceHomeKey(event)))}>
+        old flag hide
+      </button>
     </>
   );
 }
@@ -63,44 +67,38 @@ function Home({ event, s = summary() }: { event: string; s?: FlagSummary }) {
 const collapse = () =>
   userEvent.click(page.getByRole('button', { name: 'Collapse the Flag Race' }));
 const flags = () => page.getByText("today's flags");
-const showFlags = () => page.getByText('Show the Flag Race on my home page');
-const showEvent = () => page.getByText('Show Birthday on my home page');
 
 afterEach(async () => {
   await cleanup();
 });
 
 describe('the home Flag Race row', () => {
-  test('X shrinks it to a bar, Show opens it again, and the bar X hides it until the event page brings it back', async () => {
+  test('X shrinks it to a bar with no close, and Show opens it again', async () => {
     renderWithProviders(<Home event="e1" />);
     await expect.element(flags()).toBeInTheDocument();
 
     await collapse();
     await expect.element(page.getByText('1.2k points up for grabs')).toBeInTheDocument();
     expect(flags().query()).toBeNull();
-    expect(showFlags().query()).toBeNull();
+    expect(page.getByTestId('flag-race-collapsed').getByRole('button').all()).toHaveLength(1);
 
     await userEvent.click(page.getByRole('button', { name: 'Show' }));
     await expect.element(flags()).toBeInTheDocument();
-
-    await collapse();
-    await userEvent.click(page.getByRole('button', { name: 'Hide the Flag Race' }));
-    await expect.element(showFlags()).toBeInTheDocument();
-    expect(flags().query()).toBeNull();
-    expect(page.getByText(/points up for grabs/).query()).toBeNull();
-    expect(showEvent().query()).toBeNull();
-
-    await userEvent.click(showFlags());
-    await expect.element(flags()).toBeInTheDocument();
-    expect(showFlags().query()).toBeNull();
   });
 
-  test("hiding the event's own block leaves the Flag Race row", async () => {
+  test('its own old hide entry gives the bar, and Show opens it', async () => {
+    renderWithProviders(<Home event="e6" />);
+    await userEvent.click(page.getByRole('button', { name: 'old flag hide' }));
+    await expect.element(page.getByText('1.2k points up for grabs')).toBeInTheDocument();
+    expect(flags().query()).toBeNull();
+    await userEvent.click(page.getByRole('button', { name: 'Show' }));
+    await expect.element(flags()).toBeInTheDocument();
+  });
+
+  test("the event's own block's old hide entry leaves the Flag Race row", async () => {
     renderWithProviders(<Home event="e2" />);
     await userEvent.click(page.getByRole('button', { name: 'hide the event block' }));
-    await expect.element(showEvent()).toBeInTheDocument();
     await expect.element(flags()).toBeInTheDocument();
-    expect(showFlags().query()).toBeNull();
   });
 
   test('a closed day says it is counting, with no pot and no holders', async () => {

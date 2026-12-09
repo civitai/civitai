@@ -30,6 +30,13 @@ const HOSTNAME_PATTERN =
  * Specify your server-side environment variables schema here.
  * This way you can ensure the app isn't built with invalid env vars.
  */
+/** A positive integer of at least 2, or undefined when unset or empty. No default. */
+const optionalSignalThreshold = () =>
+  z.preprocess(
+    (value) => (value === '' || value === null ? undefined : value),
+    z.coerce.number().int().min(2).optional()
+  );
+
 export const serverSchema = z
   .object({
     DATABASE_IS_PROD: zc.booleanString.default(isProd),
@@ -133,6 +140,11 @@ export const serverSchema = z
     // 1000: a 1s bound rarely fires on a healthy store and halves what each read costs while the
     // store is hung.
     REDIS_SYS_READ_TIMEOUT_MS: z.coerce.number().default(1000),
+    // How long an enforcing tRPC caller rate-limit count (trpc/caller-rate-limit.ts) waits on the
+    // store before the call is admitted uncounted. The store answers in well under a millisecond;
+    // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
+    // counts run off the request path, and a larger value would only hold signed-in calls longer.
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -143,6 +155,11 @@ export const serverSchema = z
     REDIS_SYS_READ_BREAKER_ENABLED: zc.booleanString.default(false),
     REDIS_SYS_READ_BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5),
     REDIS_SYS_READ_BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(5000),
+    // Thresholds of the API-key client detection signals (src/server/auth/api-key-client-accounts.ts,
+    // src/server/auth/privileged-route-rejections.ts). Unset or empty turns that signal off: it records
+    // nothing and makes no Redis call.
+    API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
+    API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),
@@ -436,6 +453,15 @@ export const serverSchema = z
     // per-id populate locks within seconds. Keep it above CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS and
     // the server-side lookup cap. .int().positive() for the same reason as that timeout.
     CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+    // A WRITE login on the same server as CLICKHOUSE_METRICS_* (whose login is read-only), for the
+    // best-effort dual writes behind the `metrics-secondary-dual-write` flag
+    // (`~/server/clickhouse/metrics-writer-client`). Same shape as CLICKHOUSE_METRICS_*, plus the
+    // database every insert is qualified with (the login has no default database). Optional
+    // everywhere: unless all four are set no writer is built and the flag has no effect.
+    CLICKHOUSE_METRICS_WRITER_HOST: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_USERNAME: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_PASSWORD: z.string().optional(),
+    CLICKHOUSE_METRICS_WRITER_DATABASE: z.string().optional(),
     // Dedicated downloads replica (`~/server/clickhouse/downloads-client`); unset HOST or USERNAME: no client.
     CLICKHOUSE_DOWNLOADS_HOST: z.string().optional(),
     CLICKHOUSE_DOWNLOADS_USERNAME: z.string().optional(),
@@ -517,6 +543,9 @@ export const serverSchema = z
     // The moderator app's scoped credential for the public takedown request actions only. Unset, the
     // /requests pages say the forms are unavailable.
     MOD_CASES_TOKEN: z.string().optional(),
+    // The moderator app's credential for reading one case for a named moderator
+    // (`/api/mod/cases/case`). Unset, that endpoint answers 503.
+    MOD_CASE_DETAIL_TOKEN: z.string().optional(),
     // Civitai Games (Game Frame) → /api/internal/game-frame/*. Both unset (or '') means the endpoint
     // answers 503 and Game Frame keeps reports in its outbox. '' is accepted for the same ConfigMap
     // reason as MODERATOR_APP_INTERNAL_URL above.
@@ -1403,6 +1432,9 @@ export const serverSchema = z
     // makes; each retraction also purges. The rest wait for a later call. Anything but a positive
     // integer (including 0) falls back to 15 rather than failing boot.
     CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(15),
+    // Per run, the most hard-deleted urls retractHardDeletes looks at, spent after every takedown.
+    // Anything but a positive integer falls back to 30 rather than failing boot.
+    CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(30),
 
     // Color environment domains (server-only; delivered to client via AppProvider).
     // SERVER_DOMAIN_<COLOR> is the canonical host used for all outbound URLs.
@@ -1629,6 +1661,11 @@ export const serverSchema = z
     // the callback falls back to NEXTAUTH_URL (the public origin) so the feature
     // keeps working before infra sets the in-cluster value ahead of un-dark.
     AGENT_REVIEW_CALLBACK_BASE_URL: z.string().optional(),
+    // App Blocks: this app's internal base URL for the build pipeline's build-callback and
+    // review-build-callback (src/server/services/blocks/internal-callback-url.ts). Not used for the
+    // Forgejo push webhook. Unset or '' keeps NEXTAUTH_URL; a PR preview ignores it. '' is accepted
+    // for the reason given at MODERATOR_APP_INTERNAL_URL.
+    APP_BLOCKS_BUILD_CALLBACK_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     // Base URL of the screenshot-runner service (warm Playwright Chromium)
     // used to autogenerate a marketplace screenshot for an approved App Block that
     // shipped no publisher screenshots. In-cluster service, e.g.

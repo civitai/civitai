@@ -88,7 +88,7 @@ export function toIndexedVersions(
       generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
       // The picker's Turbo filter reads this.
       turbo: getLoraAccelerator(settings)?.kind === 'turbo',
-      accelerator: getLoraAccelerator(settings)?.kind ?? null,
+      samplingMode: getLoraAccelerator(settings)?.kind ?? null,
       pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
       metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
       hashes: hashes.map((hash) => hash.hash),

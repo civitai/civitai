@@ -200,6 +200,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
+import {
+  claimSongTitleScans,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -1092,7 +1096,7 @@ type SongTrack = { coverImageId: number | null; genre?: string | null };
  * Each song's cover, in one read for all of them: the fields `coverSelect` names (by default its
  * scan state, for the editor). The link is the song's `Track.coverImageId`.
  */
-async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
+export async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
   images: { id: number; type: MediaType; track?: SongTrack | null }[],
   db: SongTrackDb,
   coverSelect: S = songCoverSelect as unknown as S
@@ -1712,6 +1716,8 @@ export async function afterPostsPublish(posts: { postId: number; userId: number 
       ids: images.map((i) => i.id),
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // A draft title the editor never committed is scanned now.
+    await scanChangedSongTitles(images.map((i) => i.id));
   }
   await userImageVideoCountCaches.refresh(userIds);
 }
@@ -2185,7 +2191,11 @@ export const addPostImage = async ({
       text: song.lyrics,
     }).catch(handleLogError);
     if (saved) {
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      // The title the song is created with is scanned with its lyrics.
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2347,6 +2357,31 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws gives its claim back (`submitClaimedTitleScan`).
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
+}
+
 function writeSongTitle(imageId: number, title: string) {
   return dbWrite.$executeRaw`
     UPDATE "Image"
@@ -2375,7 +2410,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2451,10 +2486,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.

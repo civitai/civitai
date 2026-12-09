@@ -26,27 +26,6 @@ import {
   showSuccessNotification,
   showWarningNotification,
 } from '~/utils/notifications';
-
-// The rule is saved either way; these say what the API (orchestrator) may not follow yet.
-const warnIfNotCleared = ({
-  orchestrator,
-}: {
-  orchestrator: { cleared: boolean; ecosystemsNotCleared: string[] };
-}) => {
-  if (!orchestrator.cleared)
-    showWarningNotification({
-      title: 'Orchestrator not updated',
-      message:
-        'The change is stored, but generation through the API may follow the old rule until its cache refreshes. Saving the rule (or re-creating a deleted one and deleting it again) retries.',
-    });
-  else if (orchestrator.ecosystemsNotCleared.length)
-    showWarningNotification({
-      title: 'Ecosystems reach the API later',
-      message: `Generation through the API follows this rule for ${orchestrator.ecosystemsNotCleared.join(
-        ', '
-      )} once the orchestrator refreshes those models, not right away.`,
-    });
-};
 import { trpc } from '~/utils/trpc';
 import {
   TargetDetails,
@@ -55,6 +34,25 @@ import {
   parseIds,
   type TargetValues,
 } from './target-inputs';
+
+// The rule is saved either way; this says what the API (orchestrator) may not follow yet.
+const warnIfOrchestratorNotUpdated = ({
+  orchestrator,
+}: {
+  orchestrator: { cleared: boolean; gatedListUpdated: boolean };
+}) => {
+  const missed = [
+    !orchestrator.cleared && 'its cached models',
+    !orchestrator.gatedListUpdated && 'its gated base-model list',
+  ].filter(Boolean);
+  if (missed.length)
+    showWarningNotification({
+      title: 'Orchestrator not updated',
+      message: `The change is stored, but the orchestrator could not update ${missed.join(
+        ' or '
+      )}, so generation through the API may follow the old rule for now. Saving the rule (or re-creating a deleted one and deleting it again) retries.`,
+    });
+};
 
 const PRESENTATION_BADGE: Record<GatePresentation, { label: string; color: string }> = {
   hidden: { label: 'Hidden', color: 'red' },
@@ -160,7 +158,7 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
         title: 'Saved',
         message: 'Gate rule saved. Changes propagate as caches refresh.',
       });
-      warnIfNotCleared(data);
+      warnIfOrchestratorNotUpdated(data);
       invalidate();
       dialog.onClose();
     },
@@ -229,6 +227,13 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
           comboboxProps={comboboxProps}
           versionIdsDescription="Hidden and members-only versions leave the pickers; a disabled one stays selectable and refuses generation."
         />
+        {form.presentation !== 'experimental' && normalizeKeys(form.ecosystems).length > 0 && (
+          <Alert icon={<IconInfoCircle size={16} />} color="yellow" variant="light">
+            Gating an ecosystem sends every resource in it, LoRAs included, through a per-user
+            access check, and turns off their early-access free trials. Check that this is intended
+            before gating a large ecosystem.
+          </Alert>
+        )}
         <Group justify="flex-end" gap="xs" mt="xs">
           <Button variant="default" onClick={dialog.onClose}>
             Cancel
@@ -302,7 +307,7 @@ export function GateRulesSection() {
   const deleteMutation = trpc.generation.deleteGateRule.useMutation({
     onSuccess: (data) => {
       showSuccessNotification({ title: 'Deleted', message: 'Gate rule deleted.' });
-      warnIfNotCleared(data);
+      warnIfOrchestratorNotUpdated(data);
       invalidate();
     },
     onError: (err) =>

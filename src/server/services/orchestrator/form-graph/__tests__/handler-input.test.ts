@@ -793,16 +793,32 @@ describe('ideogram.handler', () => {
     });
   });
 
-  it('4.6 transparent sends a transparent background as png', async () => {
+  it('4.6 transparent sends a transparent background with png output', async () => {
     const v46 = await dispatch({
       workflow: 'txt2img',
       ecosystem: 'Ideogram',
       prompt: 'a logo',
       seed: 42,
       model: 3480351,
+      outputFormat: 'png',
       transparent: true,
     });
     expect(firstInput(v46)).toMatchObject({ background: 'transparent', outputFormat: 'png' });
+  });
+
+  it('4.6 drops transparent on jpeg output', async () => {
+    const v46 = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Ideogram',
+      prompt: 'a logo',
+      seed: 42,
+      model: 3480351,
+      outputFormat: 'jpeg',
+      transparent: true,
+    });
+    const input = firstInput(v46);
+    expect(input).toMatchObject({ outputFormat: 'jpeg' });
+    expect(input).not.toHaveProperty('background');
   });
 
   // ideogram46 rejects a background on high-precision edits.
@@ -1466,17 +1482,16 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       });
     });
 
-    it('txt2img face fix hides the generated images and fixes each from its own output', async () => {
+    // Each requested image returns its base and its fixed image, as the Comfy templates did (#11640 hid the base).
+    it('txt2img face fix shows the generated images and fixes each from its own output', async () => {
       const steps = await sdDispatch({
         workflow: 'txt2img:face-fix',
         aspectRatio: '1:1',
         quantity: 2,
       });
       expect(steps.map((s) => s.$type)).toEqual(['imageGen', 'imageFaceFix', 'imageFaceFix']);
-      expect(steps[0]).toMatchObject({
-        input: { operation: 'createImage', quantity: 2 },
-        metadata: { suppressOutput: true },
-      });
+      expect(steps[0]).toMatchObject({ input: { operation: 'createImage', quantity: 2 } });
+      expect(steps[0]!.metadata).toBeUndefined();
       expect(steps[1]!.input).toMatchObject({
         image: { $ref: '$0', path: 'output.images[0].url' },
         seed: 42,
@@ -1510,7 +1525,7 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       expect(steps[1]!.input).toMatchObject({ width: 1536, height: 1152 });
     });
 
-    it('txt2img hires hides the generated images, then upscales and re-diffuses each', async () => {
+    it('txt2img hires shows the generated images, then upscales and re-diffuses each', async () => {
       const steps = await sdDispatch({
         workflow: 'txt2img:hires-fix',
         aspectRatio: '1:1',
@@ -1523,7 +1538,7 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
         'imageUpscaler',
         'imageGen',
       ]);
-      expect(steps[0]!.metadata).toEqual({ suppressOutput: true });
+      expect(steps[0]!.metadata).toBeUndefined();
       expect(steps[0]!.input).toMatchObject({ width: 1024, height: 1024 });
       expect(steps[3]).toMatchObject({
         input: { image: { $ref: '$0', path: 'output.images[1].url' }, scale: 1.5 },
@@ -1541,7 +1556,6 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
 
     it.each([
       ['txt2img:hires-fix', { aspectRatio: '1:1' }],
-      ['txt2img:face-fix', { aspectRatio: '1:1' }],
       ['img2img:hires-fix', { images: [SOURCE] }],
     ])(
       '%s sends a non-member the chosen format only on the steps not marked suppressOutput',

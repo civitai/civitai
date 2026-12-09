@@ -171,6 +171,7 @@ describe('processImageScanningWorkflow', () => {
       workflowId: 'wf',
       prompt: 'a prompt',
       negativePrompt: undefined,
+      ageFrames: expect.any(Array),
       log: IMAGE_SCANNING_LOG,
     });
     expect(mockRemoveJobQueue).toHaveBeenCalledWith([7]);
@@ -197,6 +198,30 @@ describe('processImageScanningWorkflow', () => {
       blockedFor: null,
       log: IMAGE_SCANNING_LOG,
     });
+  });
+
+  it("hands the outcome's minor decision to the scan audit, and none without an audit", async () => {
+    const minorDecision = { record: { route: 'md_r1' }, tagRuleMinor: true };
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+      audit: { minorDecision },
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(expect.objectContaining({ minorDecision }));
+
+    vi.clearAllMocks();
+    pipeline.loadImageForScan.mockResolvedValue(image);
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ minorDecision: undefined })
+    );
   });
 
   it('signals the outcome the pipeline resolved, blocked included', async () => {
@@ -428,10 +453,96 @@ describe('parseImageScanningSteps', () => {
       csam: false,
       ageDetections: [detection('21-24', false)],
       minorDetected: false,
+      ageFrames: [{ state: 'ran', skipReason: null, minor: false, child: false, personCount: 0 }],
       blockedReason: null,
       aiRecognition: { label: 'AI', score: 0.9 },
       animeRecognition: { label: 'real', score: 0.7 },
       perceptualHash: '6F51B11C49611E0E',
+    });
+  });
+
+  describe('reads the age verdict', () => {
+    const noHuman = { ran: true, status: 'ran', label: 'no_human' };
+    const human = { ran: true, status: 'ran', label: 'human' };
+    const ran = (fields: Record<string, unknown> = {}) => ({
+      status: 'ran',
+      ran: true,
+      detections: [],
+      minorDetected: false,
+      ...fields,
+    });
+    const verdictOf = (age: unknown, humanRecognition?: unknown) =>
+      parseImageScanningSteps(
+        [parserScanStep(scanOutput({ jointAgeClassification: age, humanRecognition }))],
+        'wf'
+      ).ageFrames;
+
+    it.each([
+      ['a minor flag', ran({ minorDetected: true }), undefined, 'ran', true, false],
+      ['a child flag', ran({ childDetected: true }), undefined, 'ran', false, true],
+      [
+        'a flag on a failed run',
+        { ran: false, error: 'x', minorDetected: true },
+        undefined,
+        'ran',
+        true,
+        false,
+      ],
+      [
+        'clear detections',
+        ran({ detections: [detection('21-24', false)] }),
+        undefined,
+        'ran',
+        false,
+        false,
+      ],
+      ['no detections, no human seen', ran(), noHuman, 'ran', false, false],
+      ['no detections, a human seen', ran(), human, 'unknown', false, false],
+      ['no detections, no recognizer', ran(), undefined, 'unknown', false, false],
+      ['an error', ran({ error: 'boom' }), noHuman, 'unknown', false, false],
+      ['no classifier', undefined, noHuman, 'unknown', false, false],
+      [
+        'a no-person skip the recognizer agrees with',
+        { status: 'skipped', ran: false, skipReason: 'no_human_detection', detections: [] },
+        noHuman,
+        'no-person',
+        false,
+        false,
+      ],
+      [
+        'a no-person skip with no recognizer',
+        { status: 'skipped', ran: false, skipReason: 'no_human_detection', detections: [] },
+        undefined,
+        'unknown',
+        false,
+        false,
+      ],
+    ])('%s', (_, age, recognizer, state, minor, child) => {
+      expect(verdictOf(age, recognizer)).toEqual([
+        expect.objectContaining({ state, minor, child }),
+      ]);
+    });
+
+    it('keeps the skip reason of an unknown verdict', () => {
+      expect(
+        verdictOf({ status: 'skipped', ran: false, skipReason: 'too_small', detections: [] })
+      ).toEqual([expect.objectContaining({ state: 'unknown', skipReason: 'too_small' })]);
+    });
+
+    it('keeps one verdict per video frame', () => {
+      const scan = parseImageScanningSteps(
+        [
+          frames(
+            scanOutput(),
+            scanOutput({ jointAgeClassification: ran({ minorDetected: true }) })
+          ),
+        ],
+        'wf'
+      );
+      expect(scan.ageFrames.map((f) => [f.state, f.minor])).toEqual([
+        ['ran', false],
+        ['ran', true],
+      ]);
     });
   });
 
@@ -550,6 +661,66 @@ describe('parseImageScanningSteps', () => {
       ).not.toBe(ImageScanFailureClass.Permanent);
     }
   );
+});
+
+describe('parseImageScanningSteps on a very short video', () => {
+  // Shaped as submitted: each extraction is named, and its repeat iterates that step's frames.
+  const extraction = (name: string, output?: unknown) => ({
+    $type: 'videoFrameExtraction',
+    name,
+    ...(output === undefined ? {} : { output }),
+  });
+  const repeatOver = (name: string, ...outputs: unknown[]) => ({
+    $type: 'repeat',
+    input: { for: { $ref: name, path: 'output.frames', as: 'frame' } },
+    output: { steps: outputs.map(parserScanStep) },
+  });
+  const reasonFor = (steps: unknown[]) => {
+    try {
+      parseImageScanningSteps(steps, 'wf');
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+  const riskyFrame = scanOutput({ nsfwLevel: 'x' });
+  const fastPassFound = [
+    extraction('videoFrames', { frames: [] }),
+    repeatOver('videoFrames'),
+    extraction('videoFramesSpread', { frames: ['a', 'b', 'c', 'd'].map((url) => ({ url })) }),
+    repeatOver('videoFramesSpread', scanOutput(), riskyFrame, scanOutput(), scanOutput()),
+  ];
+
+  it('scans the frames one pass found when the other finished with none', () => {
+    expect(parseImageScanningSteps(fastPassFound, 'wf')).toMatchObject({ nsfwLevel: 'x' });
+  });
+
+  it('keeps retrying when an extraction has not finished', () => {
+    const steps = [extraction('videoFrames'), repeatOver('videoFrames'), ...fastPassFound.slice(2)];
+    const reason = reasonFor(steps);
+    expect(reason).toContain('Missing imageScanning output');
+    expect(
+      classifyImageScanFailure({ reason, failureType: 'unusable-result', failedSteps: [] })
+    ).not.toBe(ImageScanFailureClass.Permanent);
+  });
+
+  it('keeps retrying when a pass found frames but its scans did not come back', () => {
+    const steps = [...fastPassFound.slice(0, 3), repeatOver('videoFramesSpread')];
+    expect(reasonFor(steps)).toContain('Missing imageScanning output');
+  });
+
+  it('reads every extraction finishing with no frames as unscannable, so it is not retried', () => {
+    const reason = reasonFor([
+      extraction('videoFrames', { frames: [] }),
+      repeatOver('videoFrames'),
+      extraction('videoFramesSpread', { frames: [] }),
+      repeatOver('videoFramesSpread'),
+    ]);
+    expect(reason).toContain('Unscannable video');
+    expect(
+      classifyImageScanFailure({ reason, failureType: 'unusable-result', failedSteps: [] })
+    ).toBe(ImageScanFailureClass.Permanent);
+  });
 });
 
 // The fields of the orchestrator's ImageScanningRatingV2 that are stored.

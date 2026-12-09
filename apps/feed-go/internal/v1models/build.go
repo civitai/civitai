@@ -84,7 +84,9 @@ type Config struct {
 	ServeTagNameStale bool
 	// ServeShowcaseMiss is FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS (default off): on a public request, a
 	// version-showcase miss Node's fetch would look up (a debounce marker; a lag-flagged version, on
-	// the primary) is decided here instead of falling back (`v1-models-showcase-miss`).
+	// the primary) is decided here instead of falling back (`v1-models-showcase-miss`), and a stale
+	// uncurated entry is revalidated on the replica (`v1-models-showcase-stale`), unless a recent
+	// write flagged its version. With it off a shadow sample keeps the stale fallback too.
 	ServeShowcaseMiss bool
 	// ServeFilesMiss is FEED_GO_V1_MODELS_SERVE_FILES_MISS (default off): on a public request, a
 	// version-files miss is computed and a stale entry revalidated as Node's fetch does
@@ -113,6 +115,13 @@ type Config struct {
 	// getModelsWithVersions with that 404, dropped rows included (golden
 	// detail-not-found-no-published-version).
 	IDAnswerRowsDropped bool
+	// TrainingDataDriftOmit is FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT (default off): on a public
+	// request whose fallback the route answers with the hand-back-off 503 (DetailRequest.HandBackOff,
+	// ListRequest.HandBackOff), a body with a Training Data candidate whose rules nothing vouches for
+	// (`v1-models-training-data-drift`) is answered with every Training Data file left out instead
+	// (omitTrainingData; Answer.TrainingDataOmitted). Off, or on a route that hands back to the Node
+	// app, it still falls back.
+	TrainingDataDriftOmit bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
@@ -222,6 +231,10 @@ type Config struct {
 	// user lookup of `username || user`, its 404 as the username's) instead of falling back
 	// (`v1-models-user`); a shadow sample always computes it.
 	ServeUser bool
+	// ServeTagname is FEED_GO_V1_MODELS_SERVE_TAGNAME: a list request with `tagname` is read as
+	// modelFeedTagNames reads it (a present `tagname` replaces `tag`; ListPorts.Tagname) instead of
+	// falling back (`v1-models-tagname`); a shadow sample always reads it.
+	ServeTagname bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER: an `ids` part Number() reads as an integer
 	// within int4 in a spelling other than plain digits is that id (ListPorts.IDsNumber) instead of the
 	// `v1-models-ids-number` fallback, on a public request and a shadow sample alike.
@@ -248,6 +261,7 @@ func (c Config) listPorts() ListPorts {
 	p := c.answerPorts()
 	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
 	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
+	p.Tagname = c.ServeTagname
 	return p
 }
 
@@ -273,8 +287,11 @@ func (c Config) AnswersInput() bool {
 type missServe struct {
 	// data: a model-data miss (computeDataMisses); tags: a model-tags miss; tagNameStale: a stale
 	// tag-name entry; showcase: a version-showcase miss Node's fetch would look up
-	// (hydrate.Sources.ShowcaseStateReadThrough).
-	data, tags, tagNameStale, showcase bool
+	// (hydrate.Sources.ShowcaseStateReadThrough); showcaseStale (with showcase): a stale uncurated
+	// version-showcase entry, revalidated on the replica (hydrate.Sources.ShowcaseStateRevalidating).
+	// showcaseStale follows FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS in a shadow sample too, so with the
+	// switch off a sample still falls back on a stale entry as it did before.
+	data, tags, tagNameStale, showcase, showcaseStale bool
 	// files: a version-files miss or stale entry (hydrate.Sources.ComputeVersionFiles); filename: a
 	// file name over non-ASCII text (nameModel.unicode), which reads nothing.
 	files, filename bool
@@ -292,20 +309,21 @@ type missServe struct {
 
 // misses is the request's missServe: on a public request each miss its switch turns on (each cache
 // miss needs the miss computation, Config.ComputeMisses; the file name reads nothing); in a shadow
-// sample every cache miss whenever the miss computation is on, and the file name always, so the
-// shadow compares a computed answer before it is served.
+// sample every cache miss whenever the miss computation is on (a stale showcase entry only with
+// FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS on as well), and the file name always, so the shadow compares
+// a computed answer before it is served.
 func (d *Deps) misses(serving bool) missServe {
 	c := d.Config.ComputeMisses
 	if serving {
 		return missServe{
 			data: c && d.Config.ServeDataMiss, tags: c && d.Config.ServeTagsMiss,
 			tagNameStale: c && d.Config.ServeTagNameStale, showcase: c && d.Config.ServeShowcaseMiss,
-			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename,
+			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename, showcaseStale: c && d.Config.ServeShowcaseMiss,
 			gallery: c && d.Config.ServeGallerySettingsMiss, membership: c && d.Config.ServeMembershipMiss,
 			write: true,
 		}
 	}
-	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true,
+	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, showcaseStale: c && d.Config.ServeShowcaseMiss, files: c, filename: true,
 		gallery:    c && d.Config.ServeGallerySettingsMiss,
 		membership: c && d.Config.ServeMembershipMiss && !d.writesBack(hydrate.MissCreatorMemberships)}
 }
@@ -756,7 +774,7 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
 	case modelface.Neutral:
-		name = modelface.NeutralModelName(modelface.DisplayName(row.Type))
+		name = modelface.NeutralModelName()
 		desc = nil
 	}
 	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)

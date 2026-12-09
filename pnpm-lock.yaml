@@ -109,8 +109,8 @@ importers:
         specifier: workspace:*
         version: link:packages/civitai-flipt
       '@civitai/generation-metadata':
-        specifier: ^0.5.2
-        version: 0.5.2
+        specifier: ^0.5.3
+        version: 0.5.3
       '@civitai/mod-utils':
         specifier: workspace:*
         version: link:packages/civitai-mod-utils
@@ -121,8 +121,8 @@ importers:
         specifier: ^0.17.0
         version: 0.17.0(patch_hash=1cafa5d3be23d421780ce432e5d3f370d48d39c3cb9c2a71df53c03be2037b02)(next@16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0))
       '@civitai/orchestration-client':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/sdk':
         specifier: ^0.38.0
         version: 0.38.0
@@ -1360,8 +1360,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-notifications
       '@civitai/orchestration-client':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1524,8 +1524,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-db-schema
       '@civitai/orchestration-client':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1653,8 +1653,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-flipt
       '@civitai/orchestration-client':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -2574,8 +2574,8 @@ packages:
     resolution: {integrity: sha512-j+aIZy+d3mvPhE93lrx9d3k08PABFeH025DIYuR1T5LWqJ9xnAHTuFXdhLCeIDZESdOg95fNJcVqhOvAcCpddw==}
     engines: {node: '>=22.18.0', npm: '>=10', pnpm: '>=10'}
 
-  '@civitai/generation-metadata@0.5.2':
-    resolution: {integrity: sha512-l0S9M4qB6IzooB1hhxksJOmYRq/jOgSIl8CTVdJx2mXzxm/d6gqBbkk+jCCzxKJC1ywdwuRlUl6Qc4tV6WpsJQ==}
+  '@civitai/generation-metadata@0.5.3':
+    resolution: {integrity: sha512-H2xI1ztTqzS07xSBLrE5dVpblTM30EYUGH0oeVBDPqrVtz3E1jzx5+Dz+Um/osZUg6mkL5z9WLw20s96OF6Htw==}
     engines: {node: '>=20'}
 
   '@civitai/next-axiom@0.17.0':
@@ -2584,8 +2584,8 @@ packages:
     peerDependencies:
       next: ^12.1.4 || ^13 || ^14
 
-  '@civitai/orchestration-client@0.3.1':
-    resolution: {integrity: sha512-IcjDtPNRhGw0EX1hxPQuQF39MSBsLim8/OjRNskAE1VgWCi6Ixe9JIOf5K8DR0q2S6bUJd7TcU0+qrQwplSZaA==}
+  '@civitai/orchestration-client@0.3.3':
+    resolution: {integrity: sha512-rJCZa5g9KAmUOq+wBO2zaIbWU42ysVgiZ4yGM03pWCFoso0JWd+KGxiT25v6EO7592v96DCrYXb+C424CrrUIg==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
   '@civitai/sdk@0.38.0':
@@ -13636,7 +13636,7 @@ snapshots:
     dependencies:
       fast-xml-parser: 5.10.1
 
-  '@civitai/generation-metadata@0.5.2':
+  '@civitai/generation-metadata@0.5.3':
     dependencies:
       exifreader: 4.52.0
       zod: 4.6.7
@@ -13646,7 +13646,7 @@ snapshots:
       next: 16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0)
       whatwg-fetch: 3.6.20
 
-  '@civitai/orchestration-client@0.3.1':
+  '@civitai/orchestration-client@0.3.3':
     dependencies:
       '@hey-api/client-fetch': 0.1.14
       rfc6902: 5.2.0
@@ -13654,7 +13654,7 @@ snapshots:
 
   '@civitai/sdk@0.38.0':
     dependencies:
-      '@civitai/orchestration-client': 0.3.1
+      '@civitai/orchestration-client': 0.3.3
 
   '@civitai/theme@0.5.2': {}
 

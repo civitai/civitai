@@ -2,6 +2,7 @@ import type {
   ChatCompletionMessage,
   ChatCompletionStepTemplate,
 } from '@civitai/orchestration-client';
+import { getDisplayName } from '~/utils/string-helpers';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
 import { publicModelVersionWhere } from '~/server/common/model-version-visibility';
@@ -49,7 +50,6 @@ import {
   servedModelFace,
   servedModelText,
 } from '~/shared/utils/model-sfw-face';
-import { getDisplayName } from '~/utils/string-helpers';
 import { passedSfwFaceCheck } from '~/server/services/model-sfw-face-stamp';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { removeTags } from '~/utils/string-helpers';
@@ -120,12 +120,16 @@ export async function servedNamesForModels(
     models: new Map<number, string>(),
     versions: new Map<number, string>(),
     neutral: new Set<number>(),
+    neutralTypes: new Map<number, string>(),
   };
   for (const model of models) {
     const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
     if (face === 'own') continue;
-    served.models.set(model.id, servedModelText(model, face, getDisplayName(model.type)).name);
-    if (face === 'neutral') served.neutral.add(model.id);
+    served.models.set(model.id, servedModelText(model, face).name);
+    if (face === 'neutral') {
+      served.neutral.add(model.id);
+      served.neutralTypes.set(model.id, getDisplayName(model.type));
+    }
   }
   if (!served.neutral.size) return served;
 

@@ -139,6 +139,8 @@ export type LicenceRow = {
   poweredBy: string | null;
   /** The exact string a licence obliges the product to show, where it obliges one. */
   attribution: string | null;
+  /** Terms a user accepts by using the model, shown where they pick it. */
+  usageTerms: (string | { text: string; href: string })[] | null;
   nonCommercial: boolean;
   /** Derivatives must carry the same licence, so the creator's `allowDifferentLicense` cannot apply. */
   requiresSameLicense: boolean;

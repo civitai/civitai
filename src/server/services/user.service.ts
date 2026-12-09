@@ -31,6 +31,11 @@ import {
   recordCurrentModelOwnersSql,
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
+import { bannedUserUnpublishMeta } from '~/server/common/model-moderator-action';
+import {
+  deleteModel3DsOfUserQuery,
+  unpublishModel3DsOfBannedUser,
+} from '~/server/services/model3d.service';
 import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
 import {
   bountyUnpaidAwardTableExists,
@@ -1245,7 +1250,8 @@ export const toggleFollowUser = async ({
     } else if (engagement.type === 'Hide') {
       const { count } = await dbWrite.userEngagement.updateMany({
         where: { userId, targetUserId, type: UserEngagementType.Hide },
-        data: { type: UserEngagementType.Follow },
+        // createdAt is read as the follow time (listRecentFollows); keeping the Hide's would age the follow.
+        data: { type: UserEngagementType.Follow, createdAt: new Date() },
       });
       // Matching nothing does NOT mean "not following". The Hide this call read is
       // gone, and one of the things that can hold the pair instead is a Follow — a
@@ -1518,6 +1524,7 @@ export const deleteUser = async ({
             ),
           ]),
       dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
+      ...(removeModels ? [deleteModel3DsOfUserQuery({ userId: user.id, actorId })] : []),
       dbWrite.account.deleteMany({ where: { userId: user.id } }),
       dbWrite.session.deleteMany({ where: { userId: user.id } }),
       // Two OR elements, not one carrying two fields — that is a single ANDed
@@ -2768,7 +2775,10 @@ const leaderboardRankInsert = ({
         PARTITION BY lr."userId"
         ORDER BY
           (lr."leaderboardId" IS NOT DISTINCT FROM u."leaderboardShowcase") DESC,
-          lr."position"
+          lr."position",
+          -- Without a full tiebreak, a tied member's stored board could change between runs.
+          (lr."leaderboardId" LIKE '%-red'),
+          lr."leaderboardId"
       ) row_num
     FROM "User" u
     JOIN "LeaderboardResult" lr ON lr."userId" = u.id
@@ -2778,15 +2788,27 @@ const leaderboardRankInsert = ({
       ${leaderboardFilter}
       ${userFilter}
   ),
+  -- "Cosmetic" has no index on leaderboardId; scan it once rather than per user.
+  board_cosmetic AS MATERIALIZED (
+    SELECT "leaderboardId", "leaderboardPosition", data ->> 'url' AS url
+    FROM "Cosmetic"
+    WHERE "leaderboardId" IS NOT NULL
+  ),
   lowest_position AS (
     SELECT
       up."userId",
       up.position,
       up."leaderboardId",
       up."title" "leaderboardTitle",
-      (SELECT data ->> 'url'
-       FROM "Cosmetic" c
-       WHERE c."leaderboardId" = up."leaderboardId"
+      -- A -red board with no cosmetics of its own shows its twin's tier for the stored position.
+      -- This is only the rank line's image: nothing is granted to the member's inventory.
+      (SELECT c.url
+       FROM board_cosmetic c
+       WHERE c."leaderboardId" = COALESCE(
+           (SELECT own."leaderboardId" FROM board_cosmetic own
+            WHERE own."leaderboardId" = up."leaderboardId" LIMIT 1),
+           regexp_replace(up."leaderboardId", '-red$', '')
+         )
          AND up.position <= c."leaderboardPosition"
        ORDER BY c."leaderboardPosition"
        LIMIT 1) as "leaderboardCosmetic"
@@ -2889,12 +2911,9 @@ async function bulkUnpublishModelsForBannedUser({
 }) {
   const now = new Date();
   const unpublishedAt = now.toISOString();
-  const unpublishedMeta = JSON.stringify({
-    unpublishedReason: 'other',
-    customMessage: 'User banned',
-    unpublishedAt,
-    unpublishedBy: odRefuserId,
-  });
+  const unpublishedMeta = JSON.stringify(
+    bannedUserUnpublishMeta({ actorId: odRefuserId, unpublishedAt })
+  );
 
   // Get all models and their versions that need to be unpublished
   const modelsToUnpublish = await dbRead.model.findMany({
@@ -3302,6 +3321,16 @@ export const toggleBan = async ({
             logToAxiom({
               type: 'error',
               name: 'ban-user-bulk-unpublish',
+              message: error.message,
+              error,
+            });
+          })
+        : Promise.resolve(),
+      shouldRemoveModels
+        ? unpublishModel3DsOfBannedUser({ userId: id, actorId: userId }).catch((error) => {
+            logToAxiom({
+              type: 'error',
+              name: 'ban-user-unpublish-model3d',
               message: error.message,
               error,
             });

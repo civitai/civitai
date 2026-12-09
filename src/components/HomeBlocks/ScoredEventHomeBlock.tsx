@@ -66,14 +66,13 @@ export function ScoredEventHomeBlock({
   event,
   data,
   collapsed,
-  onClose,
+  onCollapse,
   onExpand,
 }: {
   event: string;
   data: EventData;
   collapsed: boolean;
-  /** Collapses the full block; hides the collapsed bar. */
-  onClose: () => void;
+  onCollapse: () => void;
   onExpand: () => void;
 }) {
   const currentUser = useCurrentUser();
@@ -142,9 +141,6 @@ export function ScoredEventHomeBlock({
         <Button size="compact-sm" radius="xl" variant="white" color="dark" onClick={onExpand}>
           Show
         </Button>
-        <ActionIcon variant="subtle" color="gray" aria-label="Hide this event" onClick={onClose}>
-          <IconX size={16} />
-        </ActionIcon>
       </div>
     );
 
@@ -207,7 +203,7 @@ export function ScoredEventHomeBlock({
         radius="xl"
         className="!absolute right-3 top-3 z-[7] opacity-80"
         aria-label="Collapse this event"
-        onClick={onClose}
+        onClick={onCollapse}
       >
         <IconX size={14} />
       </ActionIcon>

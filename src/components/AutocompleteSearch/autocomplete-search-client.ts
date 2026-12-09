@@ -5,6 +5,7 @@ import { autocompleteAvailability } from '~/components/Search/search-availabilit
 import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
 import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
 import { withSemanticImageSearch } from '~/components/Search/semanticImageSearchClient';
+import { withSemanticModel3DSearch } from '~/components/Search/semanticModel3DSearchClient';
 import { createSongSearch, withSongSearch } from '~/components/Search/songSearchClient';
 import { withUserHydration } from '~/components/Search/userHydration';
 
@@ -17,29 +18,33 @@ type SearchClient = NonNullable<InstantSearchProps['searchClient']>;
  */
 export function createAutocompleteSearchClient(
   meilisearch: SearchClient,
-  searchSongs = createSongSearch()
+  searchSongs = createSongSearch(),
+  searchModels3D?: Parameters<typeof withSemanticModel3DSearch>[1]
 ): SearchClient {
   return withUserHydration(
     createResilientSearchClient(
-      withSongSearch(
-        withSemanticComicSearch(
-          withSemanticArticleSearch(
-            withSemanticImageSearch({
-              ...meilisearch,
-              search(requests) {
-                // Prevent making a request if there is no query
-                // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
-                // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
-                if (requests.every(({ params }) => !params?.query)) {
-                  return Promise.resolve(emptyMeiliResults(requests));
-                }
+      withSemanticModel3DSearch(
+        withSongSearch(
+          withSemanticComicSearch(
+            withSemanticArticleSearch(
+              withSemanticImageSearch({
+                ...meilisearch,
+                search(requests) {
+                  // Prevent making a request if there is no query
+                  // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
+                  // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
+                  if (requests.every(({ params }) => !params?.query)) {
+                    return Promise.resolve(emptyMeiliResults(requests));
+                  }
 
-                return meilisearch.search(requests);
-              },
-            })
-          )
+                  return meilisearch.search(requests);
+                },
+              })
+            )
+          ),
+          searchSongs
         ),
-        searchSongs
+        searchModels3D
       ),
       {
         onError: () => autocompleteAvailability.setUnavailable(true),

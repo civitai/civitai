@@ -1,3 +1,5 @@
+import { minorRelatedTagIds } from './browsing-addon-tags';
+
 /**
  * ModActivity kinds the minor review flow writes and reads, shared by the main app (an owner's flag
  * and review request) and the moderator app (the minor queue), so a new ruling kind reaches both.
@@ -28,7 +30,7 @@ export const notOwnerWrittenSql = (alias: string) =>
  * the minor queue's clear (Mod Studio's accept or the main app's unblock) or a moderator's own
  * `minor:false`. A ruling that kept the flag releases nothing: the moderator clears it explicitly.
  */
-const minorReleasedSql = (alias: string) => `(
+export const minorReleasedSql = (alias: string) => `(
   ${alias}.activity = '${MINOR_CLEARED_ACTIVITY}'
   OR (${alias}.activity = 'minor:false' AND ${notOwnerWrittenSql(alias)})
 )`;
@@ -51,7 +53,7 @@ export const minorRuledSql = (alias: string) => `(
  * `details.minor` is not false. One with no `details.minor` (written before it was recorded) is read
  * as kept.
  */
-const minorKeptSql = (alias: string) => `(
+export const minorKeptSql = (alias: string) => `(
   (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
   OR (${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' IS DISTINCT FROM 'false')
 )`;
@@ -97,3 +99,66 @@ export const minorFlagHeldOnLiftSql = (imageAlias: string) =>
  */
 export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
   `(${imageAlias}."nsfwLevel" >= 4 AND ${ownerSelfFlagHeldSql(imageAlias)})`;
+
+/** The ModActivity row a ruling's tag disable writes per image; `details` holds `kind` and each
+ *  tag's attributes before the write, so it can be undone. */
+export const MINOR_TAGS_DISABLED_ACTIVITY = 'minorTagsDisabled';
+/** `explicit`: the moderator chose to clear the flag. `implicit`: a plain minor-queue accept left the
+ *  image unflagged (it cleared the flag itself at R+, or the image was already unflagged).
+ *  `backfill`: disabled later, for a ruling made before rulings did this. */
+export type MinorTagsDisabledKind = 'explicit' | 'implicit' | 'backfill';
+/** The `MINOR_TAGS_DISABLED_ACTIVITY` rows for the tags `minorTagsToDisableSql` returned, one per
+ *  image. `moderatorId` is the row's actor; a backfill's is the system user, naming the moderator
+ *  whose ruling it carries out in `rulingModeratorId`. */
+export function minorTagsDisabledActivityRows(
+  tags: { imageId: number; tagId: number; attributes: number }[],
+  {
+    moderatorId,
+    kind,
+    rulingModeratorId,
+  }: { moderatorId: number; kind: MinorTagsDisabledKind; rulingModeratorId?: number }
+) {
+  const byImage = new Map<number, { tagId: number; attributes: number }[]>();
+  for (const { imageId, tagId, attributes } of tags)
+    byImage.set(imageId, [...(byImage.get(imageId) ?? []), { tagId, attributes }]);
+  return [...byImage].map(([imageId, imageTags]) => ({
+    userId: moderatorId,
+    entityId: imageId,
+    details: JSON.stringify({ kind, rulingModeratorId, tags: imageTags }),
+  }));
+}
+
+/** SQL: the ModActivity row aliased `alias` is a minor-queue accept that left the image unflagged. */
+export const minorQueueAcceptUnflaggedSql = (alias: string) =>
+  `(${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' = 'false')`;
+
+/** SQL: the ModActivity row aliased `alias` is a moderator's ruling that the image does not show a
+ *  minor, through any door. */
+export const minorClearedSql = (alias: string) =>
+  `(${minorReleasedSql(alias)} OR ${minorQueueAcceptUnflaggedSql(alias)})`;
+
+/** SQL: the image whose id is `imageIdExpr` has a moderator's not-a-minor ruling that no kept ruling
+ *  (`minorKeptSql`) and no owner's own flag came after. One lookup on ModActivity's (entityType,
+ *  entityId, createdAt) index. */
+export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
+  SELECT 1 FROM "ModActivity" r
+  WHERE r."entityType" = 'image' AND r."entityId" = ${imageIdExpr}
+    AND ${minorClearedSql('r')}
+    AND NOT EXISTS (
+      SELECT 1 FROM "ModActivity" k
+      WHERE k."entityType" = 'image' AND k."entityId" = r."entityId"
+        AND k."createdAt" > r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
+    )
+)`;
+
+/**
+ * SQL: the `TagsOnImageDetails` row aliased `tag` is a live minor-related tag on the "Image" row aliased
+ * `image`, and that image is now ruled not a minor: unflagged and not marked a realistic depiction
+ * of a minor. A moderator's ruling that clears the flag disables these rows on the image.
+ */
+export const liveMinorTagOnClearedImageSql = (tag: string, image: string) => `(
+  ${tag}."tagId" IN (${minorRelatedTagIds.join(', ')})
+  AND ${tag}.disabled = false
+  AND ${image}.minor = false
+  AND ${image}."acceptableMinor" = false
+)`;

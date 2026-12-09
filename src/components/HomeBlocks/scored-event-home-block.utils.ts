@@ -3,16 +3,25 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import type { EventPromo } from '~/shared/constants/nav-banner.constants';
 
 // Entries in the strip's dismiss cookie, so the server render already knows, and closing the strip
-// and the block stay independent. The first close collapses the block to a bar; the bar's close hides it.
+// and the block stay independent.
 export const eventHomeBlockCollapseId = (event: string) => `home:event:${event}:collapsed`;
+/** Written by the bar's old X, which hid the block. Still in viewers' cookies, so read as collapsed. */
 export const eventHomeBlockDismissId = (event: string) => `home:event:${event}`;
-/** Key for the Flag Race row's dismiss and collapse ids, distinct from the event's own so the two hide independently. */
+/** Key for the Flag Race row's collapse id, distinct from the event's own so the two collapse independently. */
 export const flagRaceHomeKey = (event: string) => `${event}:flags`;
 
-export type EventHomeBlockDisplay = 'full' | 'collapsed' | 'hidden';
+/** Every entry that keeps the block collapsed; Show restores them all. */
+export const eventHomeBlockCollapsedIds = (event: string) => [
+  eventHomeBlockCollapseId(event),
+  eventHomeBlockDismissId(event),
+];
+
+export type EventHomeBlockDisplay = 'full' | 'collapsed';
 export function eventHomeBlockDisplay(event: string, dismissed: string[]): EventHomeBlockDisplay {
-  if (dismissed.includes(eventHomeBlockDismissId(event))) return 'hidden';
-  return dismissed.includes(eventHomeBlockCollapseId(event)) ? 'collapsed' : 'full';
+  return dismissed.includes(eventHomeBlockCollapseId(event)) ||
+    dismissed.includes(eventHomeBlockDismissId(event))
+    ? 'collapsed'
+    : 'full';
 }
 
 type EventInfo = {

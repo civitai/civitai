@@ -7,7 +7,8 @@
  *  - auto-`cleanup()` the rendered tree after every test
  *
  * `renderWithProviders` wraps the unit-under-test in the providers a generation
- * leaf needs: a fresh React-Query client (`retry: false`) + MantineProvider.
+ * leaf needs: a fresh React-Query client (`retry: false`), MantineProvider, a fixed
+ * feature-flag set (all off unless `flags` sets them) and a fixed session.
  * tRPC hooks are mocked per-test with `vi.mock('~/utils/trpc')` as we climb to
  * data-driven inputs — this scaffold stays network-free.
  */
@@ -18,6 +19,8 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type * as SessionModule from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import type { AuthedUser } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 // Raw text, NOT a stylesheet import — see the block below for why that distinction
 // is the whole point.
 import globalsCss from '~/styles/globals.css?raw';
@@ -246,8 +249,26 @@ function Providers({ children }: { children: React.ReactNode }) {
 // Loaded after the test file has registered its `vi.mock`s: a setup file's static imports
 // evaluate first, and those mocks would then miss every module this graph pulls in.
 let session: typeof SessionModule;
+// A test that mocks `~/providers/FeatureFlagsProvider` with a factory usually leaves this
+// provider out (reading a missing export off a factory mock can throw). Its mocked
+// `useFeatureFlags` never reads the context, so render without one there. (Not
+// `vi.importActual`: in browser mode that is a second module instance, whose context the
+// component's `useFeatureFlags` never sees.)
+let FlagsProvider: (props: {
+  flags: Partial<FeatureAccess>;
+  children: React.ReactNode;
+}) => React.ReactElement;
+function NoFlagsProvider({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
+  const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsProvider');
+  try {
+    FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? NoFlagsProvider;
+  } catch {
+    FlagsProvider = NoFlagsProvider;
+  }
 });
 
 /**
@@ -265,18 +286,24 @@ export function renderWithProviders(ui: React.ReactElement, options: ViewerOptio
   return render(ui, { wrapper: viewerWrapper(options) });
 }
 
-type ViewerOptions = { user?: Partial<AuthedUser> & { id: number } };
+type ViewerOptions = {
+  user?: Partial<AuthedUser> & { id: number };
+  /** Every flag is off unless set here, so a component that reads `useFeatureFlags()` renders. */
+  flags?: Partial<FeatureAccess>;
+};
 
-function viewerWrapper({ user }: ViewerOptions) {
+function viewerWrapper({ user, flags = {} }: ViewerOptions) {
   return function Viewer({ children }: { children: React.ReactNode }) {
     const { FixedSessionProvider, SignedOutSessionProvider } = session;
     return (
       <Providers>
-        {user ? (
-          <FixedSessionProvider user={user}>{children}</FixedSessionProvider>
-        ) : (
-          <SignedOutSessionProvider>{children}</SignedOutSessionProvider>
-        )}
+        <FlagsProvider flags={flags}>
+          {user ? (
+            <FixedSessionProvider user={user}>{children}</FixedSessionProvider>
+          ) : (
+            <SignedOutSessionProvider>{children}</SignedOutSessionProvider>
+          )}
+        </FlagsProvider>
       </Providers>
     );
   };

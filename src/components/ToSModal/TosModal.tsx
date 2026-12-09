@@ -45,8 +45,8 @@ export default function TosModal({
   showBackButton?: boolean;
   /**
    * Element id to scroll the document to once it renders — the section a struck user was sent here to
-   * read. The ToS files carry the id themselves; `rehypeTosSectionIds` re-derives it for a document
-   * that has lost one.
+   * read. The ToS files carry the 9.6 id themselves; `rehypeTosSectionIds` re-derives it for a
+   * document that has lost one, and adds the ids the files don't carry (8.10).
    */
   scrollToId?: string;
 }) {

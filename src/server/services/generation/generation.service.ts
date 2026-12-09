@@ -72,6 +72,7 @@ import { getFeaturedModels } from '~/server/services/model.service';
 import { bustMvCache, getLinkedVaeIds } from '~/server/services/model-version.service';
 import type { GenerationAlias, ModelVersionMeta } from '~/server/schema/model-version.schema';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
+import { songAllowsRemix } from '~/shared/form-graph/generation/audio/song-metadata';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -373,6 +374,7 @@ export const getGenerationData = async ({
   switch (query.type) {
     case 'image':
     case 'video':
+    case 'audio':
       return await getMediaGenerationData({
         id: query.id,
         user,
@@ -401,14 +403,6 @@ export const getGenerationData = async ({
         site,
       });
     default:
-      // 🔴 REACHABLE, and it is a CLIENT error: `getGenerationDataSchema` accepts
-      // `type: 'audio'` but this switch has no arm for it, so `?type=audio&id=1`
-      // lands here. `/api/generation/data` used to answer its whole catch with a
-      // 400, which made this a 400 by accident; now that the route delegates to
-      // `handleEndpointError`, a plain `Error` would be classified as a server
-      // fault and collapse into a generic 500. `throwBadRequestError` keeps BOTH
-      // the 400 and this exact text on the wire — the helper's 4xx arm passes a
-      // non-JSON message through as `{ message }`, byte-identical to before.
       throw throwBadRequestError('unsupported generation data type');
   }
 };
@@ -576,6 +570,7 @@ async function getMediaGenerationData({
       type: true,
       url: true,
       meta: true,
+      metadata: true,
       hideMeta: true,
       userId: true,
       height: true,
@@ -584,6 +579,16 @@ async function getMediaGenerationData({
     },
   });
   if (!media) throw throwNotFoundError();
+
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const ownerOrModerator =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
+  if (media.type === 'audio' && !ownerOrModerator) {
+    // Hide prompt promises the owner it hides the seed and removes the remix, not just the prompt.
+    if (media.hideMeta) throw throwAuthorizationError('The owner of this song hides its recipe');
+    if (!songAllowsRemix(media.metadata))
+      throw throwAuthorizationError('The owner of this song does not allow remixes');
+  }
 
   const width = media.width ? media.width : 0;
   const height = media.height ? media.height : 0;
@@ -600,11 +605,8 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const promptViewer = ownerOrModeratorViewer(mediaViewer);
-  const canSeeHiddenPrompt =
-    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
-    media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
+    media.hideMeta && !ownerOrModerator ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);
 
   await dbRead.imageResourceNew
@@ -643,21 +645,16 @@ async function getMediaGenerationData({
   const type = baseModel ? getBaseModelMediaType(baseModel) ?? media.type : media.type;
   const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
 
+  // A song's dimensions are its cover's, which the audio generator has no aspect ratio for.
+  const isAudio = type === 'audio';
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
     engine,
     allResources,
-    width,
-    height,
+    width: isAudio ? 0 : width,
+    height: isAudio ? 0 : height,
   });
-
-  // Same reclassification as the `default:` arm of `getGenerationData`: the caller
-  // asked for generation data derived from a media item we cannot derive it from.
-  // A plain `Error` here would now be genericized into a 500 by
-  // `handleEndpointError`; `throwBadRequestError` preserves the pre-fix 400 and
-  // this exact message.
-  if (type === 'audio') throw throwBadRequestError('not implemented');
 
   // Return flat resources array - clients use splitResourcesByType() to route to graph nodes
   return {
@@ -895,6 +892,9 @@ type PerEntryMarkerKey =
 const hasStringId = (value: unknown): value is { id: string } =>
   !!value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string';
 
+// How long a process trusts a migration marker it has read set before reading it again.
+const PER_ENTRY_MARKER_RECHECK_MS = 60_000;
+
 /**
  * A config store kept as one sysRedis hash (field = entry id), migrated on first
  * use from an older single JSON array in the features hash. The array is left in
@@ -925,22 +925,40 @@ function perEntryStore<T extends { id: string }>({
   const ensureMigrated = async () => {
     if (!(await sysRedis.get(markerKey))) await migrate();
   };
+  const parse = (values: Record<string, string>) =>
+    parseEntries(
+      schema,
+      Object.values(values).map((value) => fromJson(value))
+    );
+  // The marker is never cleared, so for PER_ENTRY_MARKER_RECHECK_MS after this process read it set, a read
+  // needs only the hash; an empty hash reads the marker alone. A marker found missing is forgotten
+  // until it is read set again, so a store that lost it migrates, and retries a failed copy, as
+  // before. The recheck bounds how long a process that saw the marker can serve a hash another
+  // process half-copied after the marker was lost: it re-reads the marker and finishes the copy.
+  let markerSeenAt: number | null = null;
+  const markerFresh = () =>
+    markerSeenAt !== null && Date.now() - markerSeenAt < PER_ENTRY_MARKER_RECHECK_MS;
+  const migrateAndRead = async () => {
+    markerSeenAt = null;
+    await migrate();
+    return sysRedis.hGetAll(hashKey);
+  };
 
   return {
     async read(): Promise<T[]> {
+      if (markerFresh()) {
+        const stored = await sysRedis.hGetAll(hashKey);
+        if (Object.keys(stored).length > 0) return parse(stored);
+        if (await sysRedis.get(markerKey)) return [];
+        return parse(await migrateAndRead());
+      }
       const [migrated, stored] = await Promise.all([
         sysRedis.get(markerKey),
         sysRedis.hGetAll(hashKey),
       ]);
-      let values = stored;
-      if (!migrated) {
-        await migrate();
-        values = await sysRedis.hGetAll(hashKey);
-      }
-      return parseEntries(
-        schema,
-        Object.values(values).map((value) => fromJson(value))
-      );
+      if (!migrated) return parse(await migrateAndRead());
+      markerSeenAt = Date.now();
+      return parse(stored);
     },
     async save(entry: T) {
       await ensureMigrated();

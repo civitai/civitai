@@ -29,6 +29,7 @@ import {
   type ImageEntry,
 } from '../defs';
 import { familyScope, textBlock, type FamilyExt, narrowKey } from '../shared';
+import { UPSCALER } from '../workflows/image-upscale.graph';
 
 /**
  * Stable Diffusion family (SD1 / SDXL / Pony / Illustrious / NoobAI).
@@ -170,6 +171,10 @@ export const sd = defineGraph<FamilyExt>({ scope: familyScope })
     const max = alwaysShow || isImg2Img || hasImages(images) ? 1 : 0.75;
     return sliderDef({ min: 0, max, step: 0.01, default: 0.75 });
   })
+  .field(
+    'upscaler',
+    workflowScoped(({ _ext }) => (_ext.workflow.endsWith(':hires-fix') ? UPSCALER : null))
+  )
   .computed(
     'upscaleWidth',
     ({ images, aspectRatio, _ext }) => upscaleDims(_ext.workflow, images, aspectRatio)?.width

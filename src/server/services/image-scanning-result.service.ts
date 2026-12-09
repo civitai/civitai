@@ -30,7 +30,13 @@ import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
-import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
+import { NO_HUMAN_LABEL, skippedForNoHuman } from '~/server/services/search-upload-gate';
+import type { AgeVerdict } from '~/server/utils/tag-rules';
+import {
+  extractedNoFrames,
+  framesOfType,
+  isFrameRepeatOf,
+} from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -54,6 +60,8 @@ export type ImageScanningResult = {
   csam: boolean | null;
   ageDetections: ImageScanningJointAgeDetection[];
   minorDetected: boolean;
+  /** The age classifier's verdict, one per frame. */
+  ageFrames: AgeVerdict[];
   /** Set when the orchestrator refuses the image; null when it passes. */
   blockedReason: string | null;
   aiRecognition?: Recognition;
@@ -67,6 +75,26 @@ type RawStep = { $type?: string; name?: string; status?: string; output?: unknow
 
 // wdTagging only ever returned general tags; the other categories would write tags no image had before.
 const INGESTED_TAG_CATEGORIES = new Set(['general']);
+
+// Fails closed: a flag always counts. Zero detections read as clear only when the human recognizer
+// ran and found no one; anything else short of a completed run is unknown.
+function readAgeVerdict({
+  jointAgeClassification: age,
+  humanRecognition: human,
+}: ImageScanningOutput): AgeVerdict {
+  const verdict = {
+    skipReason: age?.skipReason ?? null,
+    minor: age?.minorDetected === true,
+    child: age?.childDetected === true,
+    personCount: (age?.detections ?? []).filter((d) => d.personDetected).length,
+  };
+  if (verdict.minor || verdict.child) return { state: 'ran', ...verdict };
+  if (age && skippedForNoHuman(age, human)) return { state: 'no-person', ...verdict };
+  const ran = !!age?.ran && !age.error;
+  const noHuman = human?.ran === true && human.label === NO_HUMAN_LABEL;
+  if (ran && ((age.detections ?? []).length > 0 || noHuman)) return { state: 'ran', ...verdict };
+  return { state: 'unknown', ...verdict };
+}
 
 function readScan(output: ImageScanningOutput, workflowId: string): ImageScanningResult {
   const { tagging, jointAgeClassification } = output;
@@ -88,6 +116,7 @@ function readScan(output: ImageScanningOutput, workflowId: string): ImageScannin
     csam: output.csam ?? null,
     ageDetections: jointAgeClassification?.detections ?? [],
     minorDetected: !!jointAgeClassification?.minorDetected,
+    ageFrames: [readAgeVerdict(output)],
     blockedReason: output.blockedReason || null,
     aiRecognition: output.aiRecognition,
     animeRecognition: output.animeRecognition,
@@ -113,6 +142,7 @@ function combineFrames(frames: ImageScanningResult[]): ImageScanningResult {
       csam: acc.csam || frame.csam ? true : acc.csam ?? frame.csam,
       ageDetections: [...acc.ageDetections, ...frame.ageDetections],
       minorDetected: acc.minorDetected || frame.minorDetected,
+      ageFrames: [...acc.ageFrames, ...frame.ageFrames],
       blockedReason: acc.blockedReason ?? frame.blockedReason,
       aiRecognition: higher(acc.aiRecognition, frame.aiRecognition),
       animeRecognition: higher(acc.animeRecognition, frame.animeRecognition),
@@ -138,8 +168,14 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   if (single) return { ...readScan(single as ImageScanningOutput, workflowId), perceptualHash };
 
   const frames = framesOfType(steps, 'imageScanning') as RawStep[];
-  if (!frames.length || !frames.every((frame) => frame.output))
+  if (!frames.length || !frames.every((frame) => frame.output)) {
+    // "Unscannable" classifies permanent, so the video is not resubmitted to extract nothing again.
+    if (extractedNoFrames(steps))
+      throw new Error(
+        `Unscannable video: ${workflowId}. Every frame extraction returned no frames`
+      );
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
+  }
 
   return {
     ...combineFrames(
@@ -288,6 +324,7 @@ export async function processImageScanningWorkflow({
       prompt,
       negativePrompt,
       axes: scan.axes,
+      ageFrames: scan.ageFrames,
       log: IMAGE_SCANNING_LOG,
     });
   } catch (error) {
@@ -312,7 +349,14 @@ export async function processImageScanningWorkflow({
   // orchestrator re-run it.
   try {
     await removeImageScanJobQueue([imageId]);
-    await recordImageScanningResult({ workflowId, imageId, scan, startedAt, completedAt });
+    await recordImageScanningResult({
+      workflowId,
+      imageId,
+      scan,
+      minorDecision: outcome.audit?.minorDecision,
+      startedAt,
+      completedAt,
+    });
     if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
     await applyIngestionSideEffects({ image, outcome });
   } catch (error) {

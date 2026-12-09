@@ -26,7 +26,8 @@ import {
   ownerSelfFlagUnruledSql,
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
-import { upsertTagsOnImageNew } from './tags-on-image.service';
+import { logToAxiom } from './axiom';
+import { disableMinorTagsAfterRuling, upsertTagsOnImageNew } from './tags-on-image.service';
 import {
   applyBlockSideEffects,
   applyAcceptSideEffects,
@@ -347,6 +348,24 @@ const rescanIfUnrated = async (imageId: number, csamReview: boolean) => {
     .execute();
 };
 
+// A song is rated only by its own scans, never by the recompute, so the lift's level 0 would stay:
+// the main app's song rating rates it again. Best-effort, as the lift has committed.
+const rerateIfSong = async (imageId: number, type: string | null) => {
+  if (type !== 'audio') return;
+  let error: string | undefined;
+  try {
+    // Loaded here: its `$app/server` import resolves only inside SvelteKit, not in this service's
+    // unit tests.
+    const { callModEndpoint } = await import('./user-actions.service');
+    const result = await callModEndpoint('image/rerate-song', { songId: imageId }, 'Re-rate song');
+    if (!result.ok) error = result.error;
+  } catch (e) {
+    error = (e as Error).message;
+  }
+  if (error)
+    void logToAxiom({ type: 'error', name: 'song-rerate-after-lift', message: error, imageId });
+};
+
 // pHash is a signed 64-bit value; the Kysely clients parse INT8 as a float, which rounds it.
 const pHashText = sql<string | null>`"pHash"::text`.as('pHash');
 
@@ -651,13 +670,26 @@ async function acceptImageUnder(
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
   }
+  // A plain accept that left the image unflagged is a ruling too. The accept has committed: a failed
+  // tag disable is logged, never thrown.
+  if (nr === 'minor' && updated.minor === false)
+    await disableMinorTagsAfterRuling({
+      imageIds: [imageId],
+      moderatorId: userId,
+      kind: removeMinorFlag ? 'explicit' : 'implicit',
+    }).catch((error) =>
+      console.error('[acceptImage] minor tag disable failed', { imageId, error })
+    );
   if (!restored) syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });
   // A minor-queue accept rewrites "minor", which no trigger watches.
   if (nr === 'minor') {
     await queueArticlesForCoverImages([imageId]);
     await queueDocumentsForImageMinorChanges({ minorImageIds: [imageId] });
   }
-  if (restored) await rescanIfUnrated(imageId, csamReview);
+  if (restored) {
+    await rerateIfSong(imageId, img.type);
+    await rescanIfUnrated(imageId, csamReview);
+  }
 
   // Only a moderator removal is logged as one, so only its undoing is a restore. A scanner block
   // (`AiNotVerified` in the POI queue) has no removal event to pair with.
@@ -1496,6 +1528,7 @@ export async function resolveImageAppeal({
     if (restored) {
       await dropBlockedImageDeleteQueue(imageId);
       await recompute(imageId);
+      await rerateIfSong(imageId, row?.type ?? null);
       await rescanIfUnrated(imageId, csamReview);
     }
     syncSearchIndex({

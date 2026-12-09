@@ -171,6 +171,9 @@
     "HappyHorse": [
       "Checkpoint"
     ],
+    "HappyWan": [
+      "Checkpoint"
+    ],
     "HiDream": [
       "Checkpoint",
       "LORA"
@@ -208,12 +211,16 @@
     ],
     "Krea 2": [
       "Checkpoint",
+      "DoRA",
       "LORA",
+      "LoCon",
       "VAE"
     ],
     "Krea 2 Turbo": [
       "Checkpoint",
+      "DoRA",
       "LORA",
+      "LoCon",
       "VAE"
     ],
     "Krea 3": [
@@ -221,7 +228,9 @@
     ],
     "Krea2": [
       "Checkpoint",
+      "DoRA",
       "LORA",
+      "LoCon",
       "VAE"
     ],
     "Krea3": [
@@ -638,6 +647,9 @@
     "HappyHorse": [
       "HappyHorse"
     ],
+    "HappyWan": [
+      "HappyWan"
+    ],
     "HiDream": [
       "HiDream"
     ],
@@ -949,6 +961,7 @@
     "Gemini Omni",
     "Grok",
     "HappyHorse",
+    "HappyWan",
     "HiDream",
     "HiDream-O1",
     "Hunyuan Video",

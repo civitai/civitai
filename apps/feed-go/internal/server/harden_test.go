@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
@@ -753,12 +754,41 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_v1_images_username_miss_total (seeded on v1-images); 44: feed_go_v1_images_input_port_total
 	// (seeded on v1-images); 45: feed_go_votable_tags_cache_total (seeded on votable-tags); 46:
 	// feed_go_check_notifications_degraded_total (seeded on check-notifications); 47:
-	// feed_go_generation_data_resources_cache_total (seeded on generation-data). Gone with site search's
+	// feed_go_generation_data_resources_cache_total (seeded on generation-data); 48:
+	// feed_go_personal_lead_compute_seconds and 49: feed_go_personal_lead_timeout_total (both seeded on
+	// model-getall). Gone with site search's
 	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
 	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
 	// churn check).
-	if checked != 47 {
-		t.Fatalf("checked %d per-endpoint families, want 47 (a family was renamed or lost)", checked)
+	if checked != 49 {
+		t.Fatalf("checked %d per-endpoint families, want 49 (a family was renamed or lost)", checked)
+	}
+}
+
+// Page 1's lead compute: each outcome and the timeout counter exported from the start reading 0; an
+// observation lands in its outcome's histogram, and only a timeout counts against the budget.
+func TestPersonalLeadComputeMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+	for _, o := range modelfeed.PersonalLeadComputeOutcomes {
+		if v, found := metricValue(t, reg, "feed_go_personal_lead_compute_seconds", map[string]string{EndpointLabel: EndpointModelGetAll, "outcome": o}); !found || v != 0 {
+			t.Errorf("compute{outcome=%q} = %v (found %v), want an exported 0", o, v, found)
+		}
+	}
+	timeouts := map[string]string{EndpointLabel: EndpointModelGetAll}
+	if v, found := metricValue(t, reg, "feed_go_personal_lead_timeout_total", timeouts); !found || v != 0 {
+		t.Errorf("timeout = %v (found %v), want an exported 0", v, found)
+	}
+	m.ObservePersonalLeadCompute("computed", 40*time.Millisecond)
+	m.ObservePersonalLeadCompute("timeout", 150*time.Millisecond)
+	m.ObservePersonalLeadCompute("timeout", 151*time.Millisecond)
+	for o, want := range map[string]float64{"computed": 1, "timeout": 2, "failed": 0} {
+		if v, _ := metricValue(t, reg, "feed_go_personal_lead_compute_seconds", map[string]string{EndpointLabel: EndpointModelGetAll, "outcome": o}); v != want {
+			t.Errorf("compute{outcome=%q} count %v, want %v", o, v, want)
+		}
+	}
+	if v, _ := metricValue(t, reg, "feed_go_personal_lead_timeout_total", timeouts); v != 2 {
+		t.Errorf("timeout = %v, want 2", v)
 	}
 }
 

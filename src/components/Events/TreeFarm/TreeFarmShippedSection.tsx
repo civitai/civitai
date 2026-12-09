@@ -1,7 +1,7 @@
 import { Loader, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -11,12 +11,15 @@ import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlace
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
 import { TREE_FARM_ART } from './tree-farm.types';
+import { useTreeFarmLiveSurface } from './tree-farm-live';
 
-export function TreeFarmShippedSection() {
+// Memo on a prop-less component is deliberate: it stops page re-renders (line push, poll) here.
+export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
+  const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   const imageIds = useMemo(() => data.map((t) => t.id), [data]);
   return (
-    <section className="flex flex-col gap-4" aria-label="Shipped trees">
+    <section ref={surfaceRef} className="flex flex-col gap-4" aria-label="Shipped trees">
       <EventSectionHeading
         icon={IconTruckDelivery}
         color="green"
@@ -63,27 +66,7 @@ export function TreeFarmShippedSection() {
         <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
           <div className="grid grid-cols-2 gap-3 @sm:grid-cols-3 @md:grid-cols-4">
             {data.map((t) => (
-              <div
-                key={t.id}
-                className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}
-              >
-                <div className="relative overflow-hidden rounded-lg">
-                  <NextLink href={t.href} className="block">
-                    <EdgeMedia
-                      src={t.url}
-                      width={450}
-                      alt={t.number ? `Tree ${t.number}` : 'Shipped tree'}
-                      className="block aspect-[2/3] w-full object-cover"
-                    />
-                  </NextLink>
-                  <CardStickerOverlay imageId={t.id} revealStickers />
-                </div>
-                {!!t.number && (
-                  <Text size="sm" fw={700} className="px-1">
-                    Tree #{t.number}
-                  </Text>
-                )}
-              </div>
+              <ShippedTreeCard key={t.id} id={t.id} url={t.url} href={t.href} number={t.number} />
             ))}
           </div>
           {hasNextPage && (
@@ -97,4 +80,45 @@ export function TreeFarmShippedSection() {
       )}
     </section>
   );
-}
+});
+
+/**
+ * Ornaments are drawn small on a feed card, so the CDN's smallest rung (96) is enough. Asked as 80 so a
+ * crop of up to 1.2x still snaps to 96, not 320. Size against the tree-farm:ornament-scale KV row if it is retuned.
+ */
+const ORNAMENT_ARTWORK_WIDTH = 80;
+
+// Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
+// object would defeat memo). Their sticker overlays still redraw when the placement batch changes.
+const ShippedTreeCard = memo(function ShippedTreeCard({
+  id,
+  url,
+  href,
+  number,
+}: {
+  id: number;
+  url: string;
+  href: string;
+  number: number | null;
+}) {
+  return (
+    <div className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
+      <div className="relative overflow-hidden rounded-lg">
+        <NextLink href={href} className="block">
+          <EdgeMedia
+            src={url}
+            width={450}
+            alt={number ? `Tree ${number}` : 'Shipped tree'}
+            className="block aspect-[2/3] w-full object-cover"
+          />
+        </NextLink>
+        <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+      </div>
+      {!!number && (
+        <Text size="sm" fw={700} className="px-1">
+          Tree #{number}
+        </Text>
+      )}
+    </div>
+  );
+});

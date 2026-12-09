@@ -7,14 +7,11 @@ import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import type { GetInfiniteImagesInput } from '~/server/schema/image.schema';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { SearchRetryBanner } from '~/components/EndOfFeed/SearchRetryBanner';
 import { FeedWrapper } from '~/components/Feed/FeedWrapper';
@@ -33,12 +30,16 @@ import { VirtualList } from '~/components/MasonryColumns/VirtualList';
 import { SONG_CARD_TEXT_HEIGHT, SONG_COVER_RATIO } from '~/components/Music/song-card.constants';
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { setRefusedHot } from '~/components/Filters/refused-hot.store';
+import { ImageSort } from '~/server/common/enums';
 import { NoContent } from '~/components/NoContent/NoContent';
 import type { ImageFeedSearchSort } from '~/components/Image/Infinite/image-feed-search';
 import {
   parseExcludeOwn,
   searchModelVersionIds,
   parsePrefer,
+  parseSteerText,
+  toSearchUploadSearchInput,
   toSemanticImageSearchInput,
 } from '~/components/Image/Infinite/image-feed-search';
 import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
@@ -46,13 +47,21 @@ import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
 import { shownRefusalOf, type SearchRefusal } from '~/components/Search/search-refusal';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MoreLikeThisPrefer } from '~/components/Image/Infinite/MoreLikeThisPrefer';
+import { MoreLikeThisText } from '~/components/Image/Infinite/MoreLikeThisText';
 import {
   useImageFeedSearchQuery,
   useImageFeedSearchSort,
   useImageFeedSimilarTo,
   useSearchPeriod,
+  useSearchUploadFeed,
   useSemanticImageFeed,
 } from '~/components/Image/Infinite/useImageFeedSearch';
+import type { SearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
+import {
+  clearSearchUpload,
+  searchUploadErrorKind,
+} from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { useSearchUpload } from '~/components/Search/ImageSearchUpload/useSearchUpload';
 import type { ImageGetInfinite } from '~/types/router';
 import { removeEmpty } from '~/utils/object-helpers';
 import { queryClient, trpc } from '~/utils/trpc';
@@ -141,8 +150,30 @@ function SearchableImagesFeed(props: ImagesInfiniteProps) {
   // A ?query= can arrive by link or redirect, past the search bar's own checks.
   const { refusal } = useSearchRefusal(query, 'images_semantic', 'semantic');
   // A feed with its own filters (a profile tab) keeps its period: the saved one is the images feed's.
-  const period = useSearchPeriod(!props.disableStoreFilters && (!!query || !!similarTo));
-  return <ImagesFeed {...props} feedSearch={{ query, similarTo, sort, refusal, period }} />;
+  const upload = useFeedSearchUpload(query, similarTo);
+  const period = useSearchPeriod(
+    !props.disableStoreFilters && (!!query || !!similarTo || !!upload)
+  );
+  return <ImagesFeed {...props} feedSearch={{ query, similarTo, sort, refusal, period, upload }} />;
+}
+
+/**
+ * The image dropped on the search bar, on the `/images` page only: the profile, collection and
+ * model feeds that share this component ignore it. A new query or "more like this" clears it.
+ */
+function useFeedSearchUpload(query: string | undefined, similarTo: number | undefined) {
+  const { pathname } = useRouter();
+  const features = useFeatureFlags();
+  const upload = useSearchUpload();
+  const search = query || similarTo ? `${query ?? ''}|${similarTo ?? ''}` : undefined;
+  // Starts empty, so a feed that opens on a search (a query submitted from another page) clears it too.
+  const lastSearch = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // Only a change TO a search: the drop itself navigates away from one.
+    if (search && search !== lastSearch.current) clearSearchUpload();
+    lastSearch.current = search;
+  }, [search]);
+  return pathname === '/images' && features.imageSearchUpload ? upload ?? undefined : undefined;
 }
 
 type FeedSearch = {
@@ -153,6 +184,8 @@ type FeedSearch = {
   refusal?: SearchRefusal;
   /** The saved feed period while `useSearchPeriod` is still writing it. */
   period?: MetricTimeframe;
+  /** The image dropped to search with: in place of a query or `similarTo` while set. */
+  upload?: SearchUpload;
 };
 
 function ImagesFeed({
@@ -190,9 +223,10 @@ function ImagesFeed({
         }),
     withTags,
   });
-  const refusal = rawSearchQuery ? feedSearch?.refusal : undefined;
-  const searchQuery = rawSearchQuery && !refusal ? feedSearch?.query : undefined;
-  const similarTo = rawSearchQuery ? undefined : feedSearch?.similarTo;
+  const upload = feedSearch?.upload;
+  const refusal = rawSearchQuery && !upload ? feedSearch?.refusal : undefined;
+  const searchQuery = rawSearchQuery && !refusal && !upload ? feedSearch?.query : undefined;
+  const similarTo = rawSearchQuery || upload ? undefined : feedSearch?.similarTo;
   // Stabilize identity so effects/query keys only fire on real content change.
   const filtersRef = useRef(computedFilters);
   if (!isEqual(filtersRef.current, computedFilters)) filtersRef.current = computedFilters;
@@ -201,22 +235,20 @@ function ImagesFeed({
   const infiniteQueryKey = useMemo(() => getQueryKey(trpc.image.getInfinite), []);
   const searchQueryKey = useMemo(() => getQueryKey(trpc.semanticImageSearch.search), []);
 
-  const rawBrowsingLevel = useBrowsingLevelDebounced();
-  const domainColor = useDomainColor();
-  // On the green (SFW) domain we default to PG only on image/video feeds.
-  // Users opt in to PG-13 via the feed filter; otherwise narrow the forced
-  // domain cap (sfwBrowsingLevelsFlag = PG | PG-13) down to PG.
   // Read from merged `filters` (not just the Zustand store) so callers that
   // pass `filterOverrides` via URL params (Collection, UserMediaInfinite)
   // still drive the cap correctly.
-  const capToPublic = domainColor === 'green' && !filters.includePG13;
-  const browsingLevel = capToPublic
-    ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
-    : rawBrowsingLevel;
+  const browsingLevel = useFeedBrowsingLevel(filters.includePG13);
   const routeQuery = useRouter().query;
   const excludeOwn = parseExcludeOwn(routeQuery.excludeOwn);
+  const steerText = features.moreLikeThisText && similarTo;
+  const steer = steerText ? parseSteerText(routeQuery.steer) : undefined;
+  const steerNot = steerText ? parseSteerText(routeQuery.steerNot) : undefined;
+  // Prefer is not applied to a steered search, so it is not sent or shown as on.
   const preferTagId =
-    features.moreLikeThisSteer && similarTo ? parsePrefer(routeQuery.prefer) : undefined;
+    features.moreLikeThisSteer && similarTo && !steer && !steerNot
+      ? parsePrefer(routeQuery.prefer)
+      : undefined;
   const rawModelVersionIds = features.imageSearchResources ? routeQuery.modelVersionIds : undefined;
   const feedVersionId = features.imageSearchResources ? filters.modelVersionId : undefined;
   const modelVersionIds = useMemo(
@@ -238,6 +270,8 @@ function ImagesFeed({
               sort: feedSearch?.sort,
               excludeOwn,
               preferTagId,
+              steer,
+              steerNot,
               modelVersionIds,
             }),
             ...spellcheckFor(asTyped && !!searchQuery),
@@ -251,6 +285,8 @@ function ImagesFeed({
       feedSearch?.sort,
       excludeOwn,
       preferTagId,
+      steer,
+      steerNot,
       modelVersionIds,
       asTyped,
     ]
@@ -258,20 +294,54 @@ function ImagesFeed({
   const search = useSemanticImageFeed(searchInput, {
     videos: filterType === 'videos' && !!features.semanticVideoSearch,
   });
-  useScrollToTopOnChange(searchInput && JSON.stringify(searchInput));
+  const uploadReady = upload?.step === 'ready' ? upload : undefined;
+  const uploadInput = useMemo(
+    () =>
+      uploadReady &&
+      toSearchUploadSearchInput(uploadReady, { filters, browsingLevel, modelVersionIds }),
+    [uploadReady, filters, browsingLevel, modelVersionIds]
+  );
+  const uploadSearch = useSearchUploadFeed(uploadInput);
+  // Uploading or being checked: the feed waits for it rather than showing the plain feed.
+  const uploadPending = upload?.step === 'uploading' || upload?.step === 'checking';
+  const uploadErrorKind =
+    upload?.step === 'error'
+      ? upload.error
+      : uploadInput && uploadSearch.isError
+      ? searchUploadErrorKind(uploadSearch.error)
+      : uploadInput && uploadSearch.serverRefusal
+      ? 'refused'
+      : undefined;
+  useScrollToTopOnChange(
+    (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))
+  );
   // A search that fails falls back to the plain feed with a banner, never an empty page.
   const searchFailed = !!searchInput && search.isError;
   // "More like this" from an image it can't search answers NOT_FOUND: say so, rather than outage.
   const similarUnavailable =
     searchFailed && !!searchInput?.imageId && search.error?.data?.code === 'NOT_FOUND';
-  const searching = !!searchInput && !searchFailed;
+  // An upload that failed falls back to the plain feed too, its message under the chip.
+  const searchingUpload = !!upload && !uploadErrorKind;
+  const searching = (!!searchInput && !searchFailed) || searchingUpload;
   const feed = useQueryImages(
     { ...filters, browsingLevel, include: ['cosmetics'] },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;
-  const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isFetching, isError } =
-    searching ? search : feed;
+  const firstPage = feed.data?.pages[0];
+  const refusedHot =
+    !searching &&
+    filters.sort === ImageSort.Hot &&
+    !!firstPage &&
+    'servedSort' in firstPage &&
+    !!firstPage.servedSort;
+  useEffect(() => {
+    setRefusedHot(refusedHot);
+    return () => setRefusedHot(false);
+  }, [refusedHot]);
+  const source = searchingUpload ? uploadSearch : searching ? search : feed;
+  const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
+  const isFetching = source.isFetching || (searchingUpload && uploadPending);
 
   //#region [abort orphaned in-flight feed requests on filter change]
   // When filters change, the previous useInfiniteQuery observer
@@ -423,17 +493,38 @@ function ImagesFeed({
 
   return (
     <>
+      {upload && (
+        <ImageFeedSearchSummary
+          query=""
+          upload={upload}
+          uploadError={uploadErrorKind}
+          filters={filters}
+          failed={false}
+          onRetry={() => uploadSearch.refetch()}
+        />
+      )}
       {searchInput && (
         <ImageFeedSearchSummary
           query={searchInput.query ?? ''}
           similarTo={searchInput.imageId}
           preferRow={
-            features.moreLikeThisSteer &&
-            searchInput.imageId && (
-              <MoreLikeThisPrefer
-                imageId={searchInput.imageId}
-                preferTagId={searchInput.preferTagIds?.[0]}
-              />
+            searchInput.imageId &&
+            (features.moreLikeThisSteer || features.moreLikeThisText) && (
+              <div className="flex flex-col gap-2">
+                {features.moreLikeThisText && (
+                  <MoreLikeThisText
+                    steer={searchInput.steerText}
+                    steerNot={searchInput.steerNotText}
+                  />
+                )}
+                {features.moreLikeThisSteer && (
+                  <MoreLikeThisPrefer
+                    imageId={searchInput.imageId}
+                    preferTagId={searchInput.preferTagIds?.[0]}
+                    disabled={!!(searchInput.steerText || searchInput.steerNotText)}
+                  />
+                )}
+              </div>
             )
           }
           correctedQuery={searching ? search.correctedQuery : undefined}

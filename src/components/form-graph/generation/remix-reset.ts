@@ -7,13 +7,14 @@
  *
  * `baseModel` and `workflow` are excluded because staging them is what makes the target family
  * active, which also makes THEM active addresses — the reset would otherwise take the base model
- * with it. `denoise` is excluded for an unrelated reason: it describes the operation, not the
- * source image. A caller that means to replay either still wins, via the patch afterwards.
+ * with it. `denoise` and `upscaler` are excluded for an unrelated reason: they describe the
+ * operation, not the source image. A caller that means to replay one still wins, via the patch
+ * afterwards.
  *
  * Its own module, with no imports, so a unit test can bind to this object instead of restating
  * the list: `ingestion.ts` and `store.ts` both carry import graphs too heavy for a unit suite.
  */
 export const REMIX_RESET = {
-  exclude: ['quantity', 'priority', 'outputFormat', 'denoise', 'baseModel', 'workflow'],
+  exclude: ['quantity', 'priority', 'outputFormat', 'denoise', 'upscaler', 'baseModel', 'workflow'],
   scope: 'active',
 } as const;

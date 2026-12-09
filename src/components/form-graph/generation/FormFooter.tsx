@@ -31,6 +31,7 @@ import {
   useGenerationContextStore,
 } from '~/components/ImageGeneration/GenerationProvider';
 import { useMembershipUpsell } from '~/components/ImageGeneration/MembershipUpsell';
+import { LicenseUsageTerms } from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useServerDomains } from '~/providers/AppProvider';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
 import { QueueSnackbar } from '~/components/ImageGeneration/QueueSnackbar';
@@ -794,37 +795,42 @@ function BlueBuzzMatureReminder() {
 }
 
 // =============================================================================
-// Attribution
+// Licence notices
 // =============================================================================
 
-/** Licences that oblige naming the model in the product's own UI. */
-function BaseModelAttribution() {
+/** Licences that oblige naming the model in the product's own UI, or bind the user to terms by its use. */
+function BaseModelLicenceNotices() {
   return (
     <Controller
       graph={generationHub}
       name="baseModel"
       render={({ value: baseModel }) => {
         const license = baseModel ? getBaseModelLicence(baseModel) : undefined;
-        if (!license?.attribution) return null;
+        if (!license?.attribution && !license?.usageTerms) return null;
         return (
-          <Text size="xs" ta="center">
-            {license.attribution}
-            {license.url && (
-              <>
-                {' · '}
-                <Text
-                  component="a"
-                  href={license.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  td="underline"
-                  inherit
-                >
-                  License
-                </Text>
-              </>
+          <>
+            {license.attribution && (
+              <Text size="xs" ta="center">
+                {license.attribution}
+                {license.url && (
+                  <>
+                    {' · '}
+                    <Text
+                      component="a"
+                      href={license.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      td="underline"
+                      inherit
+                    >
+                      License
+                    </Text>
+                  </>
+                )}
+              </Text>
             )}
-          </Text>
+            {license.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
+          </>
         );
       }}
     />
@@ -1233,7 +1239,7 @@ export function FormFooter({
         </div>
       )}
 
-      <BaseModelAttribution />
+      <BaseModelLicenceNotices />
     </>
   );
 }

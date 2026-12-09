@@ -471,6 +471,7 @@ export function tablesFromConstants(
     notice: l.notice ?? null,
     poweredBy: l.poweredBy ?? null,
     attribution: l.attribution ?? null,
+    usageTerms: l.usageTerms ?? null,
     nonCommercial: !!l.nonCommercial,
     requiresSameLicense: !!l.requiresSameLicense,
   }));

@@ -172,6 +172,7 @@ CREATE TABLE "hot_reads_6_parity"."ModelFile" (
   "replacedAt"     TIMESTAMP(3),
   "pickleScanResult" TEXT                                      NOT NULL DEFAULT 'Pending',
   "virusScanResult"  TEXT                                      NOT NULL DEFAULT 'Pending',
+  "dataPurged"     BOOLEAN                                     NOT NULL DEFAULT false,
   "deletedAt"      TIMESTAMP(3)
 );
 

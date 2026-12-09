@@ -25,6 +25,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { logToAxiom } from '~/server/logging/client';
+import { countMiniModerationCaller } from '~/server/prom/mini-moderation-caller.metrics';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { matchesOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
 import {
@@ -871,6 +872,8 @@ async function handler(
     file: targetFile,
     versionFiles: files,
   };
+  // An epoch response downloads the epoch, not the file this summary describes.
+  const tensorSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
@@ -897,10 +900,8 @@ async function handler(
     downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
     weightsLocked,
     format, // nullable
-    // An epoch response downloads the epoch, not the file this summary describes.
-    precision: trainingResults
-      ? null
-      : readStoredTensorSummary(targetFile.tensorSummary)?.precision ?? null,
+    precision: tensorSummary?.precision ?? null,
+    upscalerArchitecture: tensorSummary?.upscalerArchitecture ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,
@@ -922,7 +923,7 @@ async function handler(
     ...(includeModeration ? { moderation } : {}),
     ...(downloadLink ? { downloadLink } : {}),
   };
-  logMiniModerationCaller(req, user, modelVersion, includeModeration);
+  countMiniModerationCallerFor(req, user, modelVersion, includeModeration);
   if (includeModeration || downloadLink || weightsLocked)
     res.setHeader('Cache-Control', 'private, no-store');
   const preset = res.getHeader?.('X-Expires');
@@ -996,11 +997,14 @@ async function isLockedWeightsCaller(
   return !!credential && mayFetchLockedWeights(credential) && !(await isScopeRefused());
 }
 
-/** Logs which principal the request's credential resolves to. */
-function logMiniModerationCaller(
+/**
+ * Counts which principal the request's credential resolves to. A counter, not a log event: the
+ * orchestrator's calls are all credentialed, and an event each sent one outbound write per call.
+ */
+function countMiniModerationCallerFor(
   req: NextApiRequest,
   user: Session['user'] | undefined,
-  { id: modelVersionId, modelUserId: ownerId }: { id: number; modelUserId: number },
+  { modelUserId: ownerId }: { modelUserId: number },
   moderationIncluded: boolean
 ) {
   const orchestrator = matchesOrchestratorServiceToken(req);
@@ -1013,14 +1017,7 @@ function logMiniModerationCaller(
     : user?.id && user.id === ownerId
     ? 'owner'
     : 'other';
-  logToAxiom({
-    type: 'info',
-    name: 'mini-moderation-caller',
-    modelVersionId,
-    resolvedAs,
-    principal,
-    moderationIncluded,
-  });
+  countMiniModerationCaller(resolvedAs, principal, moderationIncluded);
 }
 
 const RESIGN_TIMEOUT_MS = 3000;

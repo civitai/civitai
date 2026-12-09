@@ -35,13 +35,15 @@ ordinary vote in every way a player can see.
   reviewed this way. The rules live in those two services.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
-  alike. An image already in another pool moves here with its counters reset; a core trial image never moves. The pool keeps
+  alike, but only when that level is the players' consensus: two moderators overruling the players still set the image's level
+  and confirm the review, but add no check, and a check the image already was at another level retires
+  (`knights_skill_checks_retired_total{reason="overruled"}`). An image already in another pool moves here with its counters reset; a core trial image never moves. The pool keeps
   500 active checks (`DEFAULT_SKILL_CHECKS.poolCap`) and retires the oldest when a new one comes in. An image under
   a review or hold never enters, checked again at every serve: the shared safety predicates, listed in
   `skill-check/eligible.ts`. A check that cannot be read keeps the image out (fail closed): the serve skips the pool rather than
   failing. An answered check's image is shown again (notices, the Acolyte recap, `/judgments`) only while it still passes
   them, and is hidden when they cannot be read. The pool is served only while the inquisitor queue is switched on. These checks have no age limit; they leave by the cap, by Knights' own
-  failures (below), or when a moderator moves the image off their level (the harvest job's stale sweep).
+  answers (below), or when a moderator moves the image off their level (the harvest job's stale sweep).
 
 - The draw (`pickHiddenCheck`) is balanced across level buckets: each bucket (the reference's `answer`: PG, PG-13, R, X,
   XXX, with any other answer as a group of its own) that still has a check the player can take is equally likely, whatever
@@ -77,9 +79,19 @@ ordinary vote in every way a player can see.
   half (`retireFailureRate` 0.5) of at least 20 (`retireMinAnswers`)
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
   Agreement intake never takes a retired image again (`imageId` is unique).
-  A mod-confirmed check skips that shared-counter rule, since Acolytes' exact-match misses land on the same counters; it
-  retires when Knights' graded answers in the ledger (correct or failed; close answers are inconclusive) pass the same two
-  thresholds, counting only answers since the check entered the pool (`knights_skill_checks_retired_total{reason="failures"}`).
+  A mod-confirmed check skips that shared-counter rule, since Acolytes' exact-match misses land on the same counters. It
+  retires on Knights' answers in the ledger, counting only answers since the check entered the pool (`unreliableCheck`), when
+  either holds: more than 15% (`skillCheckRetireFailureRate`) of at least 20 graded answers failed, so players split on it
+  (`reason="failures"`); or more than half (`skillCheckRetireMissRate`) of at least 30 (`skillCheckRetireMissMinAnswers`)
+  answers, close ones included, missed it, so it is borderline (`reason="misses"`). Both rates are set on the moderator
+  Config page ("Retire on hard failures", "Retire on misses"); the answer counts are fixed. Each retirement is logged to
+  Axiom as `knights-skill-check-retired` with the check id, the rule and its counts. The answer that retires a check costs
+  nothing, and once the grading commits, the active smites the check cost (matched through the vote that cost each, settled
+  when the smite was written) are cleansed with reason `Skill check retired` (`pardonSmitesOf`,
+  `knights_smites_pardoned_total`, and a `knights-smites-pardoned` log per check). A smite is matched to its check by player
+  and moment only, so a moment holding more than one smite is left alone and logged as `knights-smite-pardon-ambiguous`; a
+  repeat pardon lifts nothing. Only the grading that retires a check pardons for it: a check an overrule retired while a
+  grading ran costs that grading's answers nothing, but its earlier smites stay. Each rate accepts 5% to 100%. A career the smite limit already reset stays reset.
   A check whose answers were already graded at another level is never moved into the mod-confirmed pool.
   A check still pending when its reference is retired (by this rule or by hand) is graded `inconclusive`: no pay, no penalty.
 - A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`,

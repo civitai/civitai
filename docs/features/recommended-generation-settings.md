@@ -112,11 +112,11 @@
   out of the cards client-side, since the toggle owns them. A pinned picker
   (`turboOnly`) hides the chip as well. Saving the version queues the model for
   reindex like any version edit.
-- **`versions.accelerator`** (filterable) holds the version's accelerator LoRA kind,
-  ahead of `settings.accelerator` replacing the turbo block: that key where it is
-  set, even to null, otherwise `turbo` for a turbo block (`getLoraAccelerator`).
-  Nothing filters on it yet. `queue-accelerator-models-reindex` queues the models
-  whose documents predate it.
+- **`versions.samplingMode`** (filterable) holds the sampling mode a LoRA version
+  switches its checkpoint to: the `accelerator` key where it is set, even to null,
+  otherwise `turbo` for a turbo block (`getLoraAccelerator`). It replaces
+  `versions.accelerator`. `queue-sampling-mode-models-reindex` queues the models
+  whose documents predate the field.
 
 ## Version editor
 

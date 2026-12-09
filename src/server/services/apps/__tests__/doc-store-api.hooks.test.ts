@@ -323,6 +323,19 @@ const P_MANIFEST = {
       notes: { visibility: 'private', hook: hookOf(P_NOTES_SHA) },
       boom: { visibility: 'shared', write: 'own', hook: hookOf(BOOM_SHA) },
       plain: { visibility: 'shared', write: 'own', marks: ['star'] },
+      // The host stamps `origin`; the schema requires it, so only a stamped body passes.
+      stamped: {
+        visibility: 'shared',
+        write: 'own',
+        stampOrigin: 'origin',
+        schema: {
+          type: 'object',
+          required: ['title', 'origin'],
+          additionalProperties: false,
+          properties: { title: { type: 'string' }, origin: { enum: ['com', 'red'] } },
+        },
+        hook: hookOf(CARDS_SHA),
+      },
     },
   },
 };
@@ -448,7 +461,8 @@ async function mint(
   app: AppRow,
   uid: number,
   scopes = SCOPES,
-  review?: { publishRequestId: string }
+  review?: { publishRequestId: string },
+  domain: 'green' | 'red' = 'green'
 ): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: uid,
@@ -461,7 +475,7 @@ async function mint(
     scopes,
     ctx: {},
     maxBrowsingLevel: 1,
-    domain: 'green',
+    domain,
   });
   return token;
 }
@@ -992,6 +1006,33 @@ describe.each(['stub', 'real'] as const)('every write op calls the hook (%s runn
     });
     expect(denied.status).toBe(403);
     expect(runner.seen).toHaveLength(1);
+  });
+
+  it('🔴 a stampOrigin collection: the schema and the hook see the stamped body, and it is stored', async () => {
+    const { P } = freshApps();
+    const red = await mint(P, V1, SCOPES, undefined, 'red');
+    const created = await call({
+      token: red,
+      method: 'POST',
+      path: '/stamped',
+      body: { data: { title: 'a clip', origin: 'com' } },
+    });
+    expect(created.status).toBe(201);
+    expect(runner.seen.map((s) => s.input.after)).toEqual([{ title: 'a clip', origin: 'red' }]);
+    const key = created.body.key as string;
+    const got = await call({ token: red, method: 'GET', path: `/stamped/${key}` });
+    expect(got.body.data).toEqual({ title: 'a clip', origin: 'red' });
+
+    // A put with no origin at all passes the schema that requires one.
+    const green = await mint(P, V1);
+    const put = await call({
+      token: green,
+      method: 'PUT',
+      path: `/stamped/${key}`,
+      body: { data: { title: 'renamed' }, ifVersion: created.body.version },
+    });
+    expect(put.status).toBe(200);
+    expect(runner.seen.at(-1)?.input.after).toEqual({ title: 'renamed', origin: 'com' });
   });
 
   it("?from=P runs P's hook (told the importer), and F's own hook is never consulted", async () => {
@@ -1711,6 +1752,13 @@ const VK_MANIFEST = {
         hook: hookOf(CARDS_SHA),
       },
       likes: { visibility: 'shared', write: 'own', keyedBy: 'viewer', hook: hookOf(CARDS_SHA) },
+      clips: {
+        visibility: 'shared',
+        write: 'own',
+        keyedBy: 'author',
+        showAuthor: true,
+        hook: hookOf(CARDS_SHA),
+      },
     },
   },
 };
@@ -1760,6 +1808,29 @@ describe.each(['stub', 'real'] as const)(
         ['put', 'votes', key, 'rec-7'],
         ['delete', 'votes', key, 'rec-7'],
         ['put', 'likes', like.body.key, null],
+      ]);
+    });
+
+    it('🔴 keyedBy author: the hook sees the stored key and, as `parent`, the client key', async () => {
+      seq += 1;
+      const A = appRow('vk', VK_MANIFEST);
+      const token = await mint(A, V1);
+      const put = await call({
+        token,
+        method: 'PUT',
+        path: '/clips/@me/slot:1',
+        body: { data: { title: 'clip' } },
+      });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      const key = put.body.key as string;
+      expect(key).toMatch(/^[a-z2-7]{26}:slot:1$/);
+      const del = await call({ token, method: 'DELETE', path: '/clips/@me/slot:1' });
+      expect(del.status, JSON.stringify(del.body)).toBe(200);
+      expect(
+        runner.seen.map((x) => [x.input.op, x.input.collection, x.input.key, x.input.parent])
+      ).toEqual([
+        ['put', 'clips', key, 'slot:1'],
+        ['delete', 'clips', key, 'slot:1'],
       ]);
     });
 
@@ -2520,6 +2591,13 @@ describe('read hooks on the read path', () => {
             keyedBy: 'parent+viewer',
             readHook: hookOf(READ_SHA),
           },
+          clips: {
+            visibility: 'shared',
+            write: 'own',
+            keyedBy: 'author',
+            showAuthor: true,
+            readHook: hookOf(READ_SHA),
+          },
         },
       },
     };
@@ -2558,6 +2636,26 @@ describe('read hooks on the read path', () => {
       const absent = await call({ token, method: 'GET', path: '/votes/@me/post-3' });
       expect(hidden.status).toBe(404);
       expect(JSON.stringify(hidden.body)).toBe(JSON.stringify(absent.body));
+    });
+
+    it('keyedBy author: an `@me` get shows the hook the stored key and the client key', async () => {
+      seq += 1;
+      const A = appRow('vk', READ_VK_MANIFEST);
+      const token = await mint(A, V1);
+      const put = await call({
+        token,
+        method: 'PUT',
+        path: '/clips/@me/slot:1',
+        body: { data: { title: 'up' } },
+      });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      expect(put.body.key).toMatch(/^[a-z2-7]{26}:slot:1$/);
+      runner.reads.length = 0;
+      const r = await call({ token, method: 'GET', path: '/clips/@me/slot:1' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(runner.reads.map((x) => x.input.docs.map((d) => [d.key, d.parent]))).toEqual([
+        [[put.body.key, 'slot:1']],
+      ]);
     });
   });
 

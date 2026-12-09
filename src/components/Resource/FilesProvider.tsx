@@ -75,6 +75,8 @@ export type FileFromContextProps = {
   format?: ModelFileFormat | null;
   quantType?: ModelFileQuantType | null;
   isRequired?: boolean | null;
+  /** Its bytes were deleted from storage (old training data); the row stays as a record. */
+  dataPurged?: boolean;
   versionId?: number;
   file?: File;
   uuid: string;
@@ -138,6 +140,7 @@ function toFileFromContext(
     format: file.metadata?.format,
     quantType: file.metadata?.quantType,
     isRequired: file.metadata?.isRequired ?? null,
+    dataPurged: file.dataPurged,
     versionId,
     uuid,
     modelType,

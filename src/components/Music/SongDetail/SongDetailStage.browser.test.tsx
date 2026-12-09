@@ -220,6 +220,88 @@ describe('synced lyrics', () => {
     await expect.element(lyricsBox().getByText('[Verse 1]')).toBeInTheDocument();
     await expect.element(line('[Verse 1]')).not.toBeInTheDocument();
   });
+
+  // The stage beside the 450px sidebar, at the 1024, 1280 and 1440px windows the lyrics were
+  // reported clipped at, and with the sidebar folded at 1024.
+  const LONG_LINES: LyricLine[] = [
+    // Long ordinary words, as in the reported song; a single word wider than the column is the
+    // next test's.
+    {
+      t: 1000,
+      text: "Let's talk about sex, beads and glory holes underneath the overpass tonight",
+    },
+    { t: 5000, text: 'Everybody remembers the electricity of the unforgettable afternoon' },
+    { t: 9000, text: 'Every high score' },
+  ];
+
+  /** Words of a lyric line laid out across more than one line box: broken mid-word. */
+  function splitWords(element: Element) {
+    const split: string[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent ?? '';
+      for (const match of text.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const tops = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+        if (tops.size > 1) split.push(match[0]);
+      }
+    }
+    return split;
+  }
+
+  /**
+   * The stage as the detail view lays it out: inside the detail's container (the whole window),
+   * the 450px sidebar beside it when open.
+   */
+  function renderInDetail(windowWidth: number, sidebar: boolean) {
+    return renderWithProviders(
+      <div className="flex @container" style={{ width: windowWidth, height: 800 }}>
+        <div style={{ width: sidebar ? windowWidth - 450 : windowWidth, height: 800 }}>
+          <SongDetailStage image={midnight} revealed />
+        </div>
+      </div>
+    );
+  }
+
+  test.each([
+    ['1024px, sidebar open', 1024, true],
+    ['1280px, sidebar open', 1280, true],
+    ['1440px, sidebar open', 1440, true],
+    ['1024px, sidebar folded', 1024, false],
+  ] as const)('at %s no lyric line is clipped or broken mid-word', async (_, width, sidebar) => {
+    lyrics.lines = LONG_LINES;
+    await page.viewport(1440, 900);
+    await renderInDetail(width, sidebar);
+    // Stacked under the cover when the stage is narrow: the lyrics are one tap away.
+    if (toggle('Lyrics').query()) await choose('Lyrics');
+    await expect.element(line('Every high score')).toBeVisible();
+    const column = lyricsBox().element().closest('[data-lyrics-scroll]')!;
+    const { left, right, width: columnWidth } = column.getBoundingClientRect();
+    const stage = page.getByTestId('song-detail-stage').element().getBoundingClientRect();
+    // Beside the cover only with room for the lines; otherwise in the cover's place.
+    if (left > stage.left + 360) expect(columnWidth).toBeGreaterThanOrEqual(240);
+    expect(column.scrollWidth).toBeLessThanOrEqual(column.clientWidth);
+    for (const text of lyricsBox().element().querySelectorAll('button span:last-child')) {
+      const box = text.getBoundingClientRect();
+      expect(Math.round(box.left)).toBeGreaterThanOrEqual(Math.floor(left));
+      expect(Math.round(box.right)).toBeLessThanOrEqual(Math.round(right));
+      expect(splitWords(text), text.textContent ?? '').toEqual([]);
+    }
+  });
+
+  test('a single word wider than the column breaks rather than running past its edge', async () => {
+    lyrics.lines = [
+      { t: 1000, text: 'Supercalifragilisticexpialidociouslyunbreakableanthemoftheneonarcade' },
+      { t: 9000, text: 'Every high score' },
+    ];
+    await page.viewport(1440, 900);
+    await renderInDetail(1280, true);
+    await expect.element(line('Every high score')).toBeVisible();
+    const column = lyricsBox().element().closest('[data-lyrics-scroll]')!;
+    expect(column.scrollWidth).toBeLessThanOrEqual(column.clientWidth);
+  });
 });
 
 describe('lyrics without times', () => {
@@ -240,6 +322,16 @@ describe('lyrics without times', () => {
 
 test('a song with no lyrics shows the instrumental stage', async () => {
   lyrics.lines = null;
+  await render();
+  await expect.element(page.getByText('No lyrics on this one.')).toBeInTheDocument();
+  await expect.element(lyricsBox()).not.toBeInTheDocument();
+});
+
+test('lyrics that are only bracketed directions show the instrumental stage', async () => {
+  lyrics.lines = [
+    { t: null, text: '[Instrumental Intro]' },
+    { t: null, text: '[Acoustic guitar, bass, and percussion enter]' },
+  ];
   await render();
   await expect.element(page.getByText('No lyrics on this one.')).toBeInTheDocument();
   await expect.element(lyricsBox()).not.toBeInTheDocument();
@@ -386,4 +478,28 @@ describe('the More from card', () => {
     const art = link.firstElementChild!.getBoundingClientRect();
     expect(art.top - link.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
   });
+});
+
+describe('a short stage', () => {
+  // A 1080p window at 125% scale with the player bar open leaves the stage about 430px tall.
+  test.each([
+    ['1086 x 429 (1536px window, sidebar open)', 1086, 429],
+    ['1280 x 389', 1280, 389],
+    ['830 x 389', 830, 389],
+  ] as const)(
+    'at %s keeps the whole cover and title inside the stage',
+    async (_, width, height) => {
+      await renderWithProviders(
+        <div className="@container" style={{ width, height }}>
+          <SongDetailStage image={midnight} revealed />
+        </div>
+      );
+      await expect.element(heading()).toBeVisible();
+      const stage = page.getByTestId('song-detail-stage').element().getBoundingClientRect();
+      const art = cover().element().getBoundingClientRect();
+      const title = heading().element().getBoundingClientRect();
+      expect(Math.round(art.top)).toBeGreaterThanOrEqual(Math.floor(stage.top));
+      expect(Math.round(title.bottom)).toBeLessThanOrEqual(Math.round(stage.bottom));
+    }
+  );
 });

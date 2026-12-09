@@ -122,7 +122,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "CrucibleEntry" (
       id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int,
-      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0
+      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0, "referenceDetail" jsonb
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" (
@@ -253,6 +253,14 @@ describe('team points for accepted crucible entrants', () => {
       expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 3 });
       expect(await acceptCrucibleEntry(unchecked)).toBe(false);
       expect(await acceptCrucibleEntry(retrying)).toBe(false);
+
+      // Out of tries with no verdict, it is accepted once the owner keeps it from the review queue.
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceAttempts" = 3 WHERE id = 1`);
+      expect(await acceptCrucibleEntry(unchecked)).toBe(false);
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceDetail" = '{"flag": {"review": {"decision": "keep"}}}' WHERE id = 1`
+      );
+      expect(await acceptCrucibleEntry(unchecked)).toBe(true);
     } finally {
       await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
     }

@@ -471,3 +471,41 @@ describe('applyGenerationData: SD sampler names on Comfy-named families', () => 
     expect(store.getField('sampler')?.value).toBe('heun');
   });
 });
+
+// Hires Fix from the generated-image menu is a `replay` of the source image, which usually
+// carries no upscaler.
+describe('applyGenerationData: the picked upscaler survives applying Hires Fix', () => {
+  const SDXL = res({ id: 128713, baseModel: 'SDXL 1.0', model: { type: 'Checkpoint' } });
+  const REMACRI = { id: 164821, model: { type: 'Upscaler' } };
+  const IMG = { url: 'https://image.civitai.com/a.png', width: 1024, height: 1024 };
+  const hiresFix = (resources: Payload['resources']): Payload => ({
+    runType: 'replay',
+    params: { workflow: 'img2img:hires-fix', ecosystem: 'SDXL', prompt: 'src', images: [IMG] },
+    resources,
+  });
+  const upscalerId = (store: ReturnType<typeof makeStore>) =>
+    (state(store).upscaler as { id?: number } | undefined)?.id;
+
+  it('keeps the pick when the source image carries no upscaler', () => {
+    const store = makeStore();
+    applyGenerationData(store, hiresFix([SDXL]));
+    store.set({ upscaler: REMACRI });
+
+    applyGenerationData(store, hiresFix([SDXL]));
+
+    expect(upscalerId(store)).toBe(REMACRI.id);
+  });
+
+  it("a replay that carries the source's upscaler still applies it", () => {
+    const store = makeStore();
+    applyGenerationData(store, hiresFix([SDXL]));
+    store.set({ upscaler: REMACRI });
+
+    applyGenerationData(
+      store,
+      hiresFix([SDXL, res({ id: 99, model: { type: 'Upscaler' }, baseModel: 'Other' })])
+    );
+
+    expect(upscalerId(store)).toBe(99);
+  });
+});

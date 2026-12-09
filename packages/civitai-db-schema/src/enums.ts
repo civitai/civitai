@@ -969,6 +969,7 @@ export const JobQueueType = {
   ImageCdnPersistRetry: 'ImageCdnPersistRetry',
   CsamArchive: 'CsamArchive',
   PendingDelete: 'PendingDelete',
+  UpdateArticleImages: 'UpdateArticleImages',
 } as const;
 
 export type JobQueueType = (typeof JobQueueType)[keyof typeof JobQueueType];
@@ -1528,3 +1529,11 @@ export const PrizeSourceType = {
 } as const;
 
 export type PrizeSourceType = (typeof PrizeSourceType)[keyof typeof PrizeSourceType];
+
+export const LandingSpotlightSurface = {
+  Models: 'Models',
+  Music: 'Music',
+} as const;
+
+export type LandingSpotlightSurface =
+  (typeof LandingSpotlightSurface)[keyof typeof LandingSpotlightSurface];

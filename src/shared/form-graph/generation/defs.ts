@@ -63,7 +63,7 @@ export function resolveAspectRatioLabel<T extends AspectRatioOption>(
 
 export * from '../defs';
 import { cachedFactory } from 'form-graph';
-import { snapToStep, type NumberMeta } from '../defs';
+import { boolDef, snapToStep, type NumberMeta } from '../defs';
 import { imageObjectSchema, type ImageObjectValue } from '~/shared/generation/values';
 
 /**
@@ -132,6 +132,11 @@ export function img2imgImages(config: Parameters<typeof imagesDef>[0]) {
   return workflowScoped(({ _ext }: { _ext: { workflow: string } }) =>
     !_ext.workflow.startsWith('txt') ? imagesDef(config) : null
   );
+}
+
+/** The transparent-background toggle, offered only on png output. */
+export function transparentDef({ _ext }: { _ext: { outputFormat?: string } }) {
+  return _ext.outputFormat === 'png' ? boolDef(false) : null;
 }
 
 /**

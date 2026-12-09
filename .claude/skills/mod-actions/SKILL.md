@@ -1,6 +1,6 @@
 ---
 name: mod-actions
-description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, and moderator blocklists (profanity, benign words, email domains). All via the Civitai API."
+description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, moderator blocklists (profanity, benign words, email domains), and the /models and /music landing heroes (spotlight). All via the Civitai API."
 ---
 
 # Moderator Actions
@@ -43,6 +43,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
 | `blocklists.mjs` | Moderator blocklists | list, add, remove |
+| `spotlight.mjs` | /models and /music landing heroes | list, resolve, create, update, disable, delete |
 
 ---
 
@@ -319,16 +320,16 @@ node .claude/skills/mod-actions/csam.mjs create-report 3879899 --type GeneratedI
 ## shop.mjs — Creator Shop
 
 ```bash
-node .claude/skills/mod-actions/shop.mjs refund <buzzTransactionId...> --reason <text> (--clawback | --no-clawback) [--writable]
+node .claude/skills/mod-actions/shop.mjs refund <buzzTransactionId...> --reason <text> (--clawback | --no-clawback) [--include-top-ups] [--writable]
 ```
 
 | Command | R/W | Description |
 |---------|-----|-------------|
-| `refund <ids...>` | WRITE | Refund purchases: Buzz back to the buyer, payouts reversed with `--clawback`, cosmetic revoked, purchase marked refunded (`creatorShop.refundPurchases`) |
+| `refund <ids...>` | WRITE | Refund purchases: Buzz back to the buyer, payouts reversed with `--clawback`, cosmetic revoked, purchase marked refunded; `--include-top-ups` also refunds the buyer's unspent sticker top-up uses (`creatorShop.refundPurchases`) |
 
-Dry run unless `--writable` (the server's dry run lists each purchase's ledger legs). Re-running is safe.
+Dry run unless `--writable` (the server's dry run lists each purchase's ledger legs, and the top-up legs with `--include-top-ups`). Top-ups are refunded only with that flag. Re-running is safe.
 `--no-clawback` means Civitai pays the refund, `--clawback` the creator. Choose per case: an agent's
-`--writable` run needs Justin's approval card, and the card must name the clawback value.
+`--writable` run needs a moderator lead's approval, and the approval must name the clawback value.
 Refusals and behaviour: `docs/features/creator-shop.md` → "Refunding a purchase by hand".
 
 ---
@@ -355,9 +356,53 @@ prints it: profanity entries can carry `|` word-boundary marks.
 
 ---
 
+## spotlight.mjs — /models and /music Landing Heroes
+
+```bash
+node .claude/skills/mod-actions/spotlight.mjs list --surface Models|Music
+node .claude/skills/mod-actions/spotlight.mjs resolve --surface Models|Music --url <link> [--article]
+node .claude/skills/mod-actions/spotlight.mjs create --surface Models --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs create --surface Music --title <text> --song <id> [--hook <text>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs update <id> [--title ...] [--cover <imageId>] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs disable <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs delete <id> [--writable]
+```
+
+| Command | R/W | Description |
+|---------|-----|-------------|
+| `list` | READ | Every row of a surface in order, live or not, with why a live row is skipped right now and its place on the hero (`heroPosition`) (`/api/mod/landing-spotlight/list`) |
+| `resolve` | READ | What a civitai link features and whether `create` would take it, with the reasons it would not (the write's and the hero's own checks); on Models the image ids `create` accepts as `--cover` (`landing-spotlight/resolve`) |
+| `create` | WRITE | Add a row first in order, disabled (`landing-spotlight/create`) |
+| `update <id>` | WRITE | Change a row; any change disables it (`landing-spotlight/update`) |
+| `disable <id>` | WRITE | Take a row out of the hero (`landing-spotlight/disable`) |
+| `delete <id>` | WRITE | Delete a disabled row (`landing-spotlight/delete`) |
+
+Run `resolve` before `create`: a link on any domain or its path (`/models/<id>[?modelVersionId=<id>]`,
+`/images/<id>` for a song, `/articles/<id>` with `--article`), and pick `--cover` from its list.
+Dry run unless `--writable`. `--surface` is required on `list`, `resolve` and `create`; a row keeps its surface.
+Each hero shows the first 7 enabled rows of its surface that pass its checks. Title ≤ 80 and hook ≤ 160
+characters, plain text.
+
+- **Models** (/models): the model must be published, public (not private, unlisted or marked mature)
+  and owned by the Civitai official account; the cover must be that account's published PG image on
+  the model, or one featured in its civitai.com showcase. An article must be published, scanned and SFW.
+- **Music** (/music): `--song` is the song's image id. Any creator's song, published, open to a
+  signed-out viewer, rated PG and not removed or blocked. The tile shows the song's own cover, so a
+  Music row takes no `--cover`, `--version`, `--article` or `--launch` (refused, on update too). The
+  hero is behind the `music` flag.
+
+An agent prepares rows; a person puts them live. Enabling, reordering and deleting a live row need a
+moderator's signed-in session, on the main app's `/moderator/spotlight` page: those routes refuse
+every API key and token. To take something down fast, `disable` it; signed-out pages can keep showing
+it for a few minutes (edge copy 180 s plus 30 s stale, then up to 60 s in a browser; the /music hero
+is not edge-cached, so only its 180 s server cache applies). The `models-landing` Flipt flag hides the
+/models hero, the `music` flag the /music one.
+
+---
+
 ## Global Options
 
-All scripts except `shop.mjs` and `blocklists.mjs` (dry run by default; `--writable` writes) support:
+All scripts except `shop.mjs`, `blocklists.mjs` and `spotlight.mjs` (dry run by default; `--writable` writes) support:
 
 | Flag | Description |
 |------|-------------|

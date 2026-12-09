@@ -47,6 +47,7 @@ import {
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
+import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
 import { getInputTypeForWorkflow, workflowConfigByKey } from '~/shared/generation/config/workflows';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -987,9 +988,9 @@ function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTe
  * Handle img2img:upscale workflow.
  * Returns an array of step inputs — one per non-excluded image in the batch.
  */
-function createImageUpscaleSteps(
+export function createImageUpscaleSteps(
   data: LooseGenerationData,
-  handlerCtx: GenerationHandlerCtx,
+  handlerCtx: Pick<GenerationHandlerCtx, 'airs'>,
   sourceCtx?: SourceCtx
 ): StepInput[] {
   const images = data.images ?? [];
@@ -1016,7 +1017,7 @@ function createImageUpscaleSteps(
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: upscalerAir,
+        model: upscalerStepModel(data.upscaler.id, upscalerAir, image),
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),
@@ -3165,6 +3166,22 @@ export function formatStepOutputs(
 // =============================================================================
 
 /**
+ * Whether a step's output is kept from the user. Hires and face fix workflows submitted between
+ * #11640 and its fix carry `suppressOutput` on the txt2img first pass, but that pass is the base
+ * image both deliver and charge for, so it is shown. Remove 30 days after the fix deploys, once
+ * those workflows are past orchestrator retention.
+ */
+function isOutputSuppressed(step: WorkflowStep, workflowMetadata?: Record<string, unknown> | null) {
+  if ((step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true) return false;
+  const params = workflowMetadata?.params as { workflow?: unknown } | undefined;
+  const isBasePass =
+    (params?.workflow === 'txt2img:hires-fix' || params?.workflow === 'txt2img:face-fix') &&
+    step.$type === 'imageGen' &&
+    (step.input as { operation?: unknown } | undefined)?.operation === 'createImage';
+  return !isBasePass;
+}
+
+/**
  * Simplified step formatting that works for all step types.
  * Uses mapDataToGraphInput to handle workflow/ecosystem/aspectRatio resolution uniformly.
  *
@@ -3303,7 +3320,7 @@ function formatStep(
         // the `output` parent path in orchestrator storage).
         output: (metadata as any).output as NormalizedStepMetadata['output'],
         images: metadata.images as NormalizedStepMetadata['images'],
-        suppressOutput: metadata.suppressOutput as boolean | undefined,
+        suppressOutput: isOutputSuppressed(step, workflowMetadata) || undefined,
         // Flag (not a pre-merge): tells the client to spread the small `params` delta over
         // workflow params. Kept as a flag so the API payload stays minimal.
         partialParams: partialParams && finalParams ? true : undefined,
@@ -3366,9 +3383,10 @@ export async function assertUnlockReleasesOutput({
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
   const matureLevels = (workflow.steps ?? [])
-    // A hidden intermediate (an SD first pass before face fix or hires) is never released.
+    // A hidden intermediate (a hires upscale, a ControlNet preprocess) is never released.
     .filter(
-      (step) => (step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true
+      (step) =>
+        !isOutputSuppressed(step, workflow.metadata as Record<string, unknown> | null | undefined)
     )
     .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
     .map((item) => item.nsfwLevel)

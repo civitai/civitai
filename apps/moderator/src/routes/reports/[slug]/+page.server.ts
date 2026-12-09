@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import {
@@ -110,7 +111,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok)
       return fail(410, { error: `Delisted${forks}, but ${result.error}`, gone: true });
@@ -143,7 +144,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Taken down, but ${result.error}`, gone: true });
     return {
@@ -189,7 +190,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Taken down, but ${result.error}`, gone: true });
     return {
@@ -237,7 +238,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Unactioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Released, but ${result.error}`, gone: true });
     return { success: true, serviceOfferingTakedown: 'Released' };

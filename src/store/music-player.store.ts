@@ -82,6 +82,8 @@ type PlayerData = {
   showTimedComments: boolean;
   /** Ids of the last songs started, newest first, each once; kept per browser. */
   recentlyPlayed: number[];
+  /** False while the viewer hides /music's Recently played: plays then go unrecorded. */
+  recordsRecentlyPlayed: boolean;
 };
 
 type PlayerActions = {
@@ -121,12 +123,17 @@ type PlayerActions = {
   setMinimizedPosition: (position: MinimizedPosition) => void;
   /** Stops playback and removes every player surface. */
   close: () => void;
-  markError: () => void;
+  /**
+   * Skips to the next song and returns true when the failed song was playing and there is
+   * somewhere to go; otherwise stays on it with the error showing.
+   */
+  markError: () => boolean;
   /** The audio element's position, on every `timeupdate`. */
   reportTime: (currentTime: number) => void;
   /** The audio element's own length, once known. */
   reportDuration: (durationSec: number) => void;
   toggleTimedComments: () => void;
+  setRecordsRecentlyPlayed: (records: boolean) => void;
 };
 
 export type MusicPlayerState = PlayerData & PlayerActions;
@@ -246,6 +253,8 @@ export function createMusicPlayerStore({
   // Position and listen sampling change on every `timeupdate`; nothing renders from them.
   let position = 0;
   let lastSample: { time: number; at: number } | null = null;
+  // Consecutive load failures since a song last loaded or was picked; bounds the auto-skips.
+  let failedInARow = 0;
 
   const shuffled = (tracks: MusicTrack[]) => {
     const out = [...tracks];
@@ -291,11 +300,14 @@ export function createMusicPlayerStore({
           });
         };
 
-        const playedNow = (track: MusicTrack) =>
-          [track.id, ...get().recentlyPlayed.filter((id) => id !== track.id)].slice(
+        const playedNow = (track: MusicTrack) => {
+          const { recentlyPlayed, recordsRecentlyPlayed } = get();
+          if (!recordsRecentlyPlayed) return recentlyPlayed;
+          return [track.id, ...recentlyPlayed.filter((id) => id !== track.id)].slice(
             0,
             RECENTLY_PLAYED_MAX
           );
+        };
 
         const restart = (playing: boolean) => {
           const { current } = get();
@@ -334,6 +346,7 @@ export function createMusicPlayerStore({
           from: { name: string; after: MusicTrack[] } | null,
           startAtSec = 0
         ) => {
+          failedInARow = 0;
           const s = get();
           const queued = without(s.queued, track.id);
           const list: MusicTrack[] = [];
@@ -379,7 +392,9 @@ export function createMusicPlayerStore({
           repeat: 'off',
           showTimedComments: takeLegacyShowTimedComments(storage),
           recentlyPlayed: [],
+          recordsRecentlyPlayed: true,
 
+          setRecordsRecentlyPlayed: (recordsRecentlyPlayed) => set({ recordsRecentlyPlayed }),
           playTrack: (track, options) => {
             if (!options?.list) return startFrom(track, null);
             const { name, tracks } = options.list;
@@ -460,6 +475,7 @@ export function createMusicPlayerStore({
               unshuffled: s.shuffle ? { queued: [], list: [] } : null,
             })),
           playFromUpNext: (id) => {
+            failedInARow = 0;
             const s = get();
             const section = sectionOf(s, id);
             if (!section) return;
@@ -511,7 +527,18 @@ export function createMusicPlayerStore({
             lastSample = null;
             set(emptySession);
           },
-          markError: () => set({ error: true, playing: false }),
+          markError: () => {
+            const s = get();
+            set({ error: true, playing: false });
+            if (!s.current || !s.playing) return false;
+            failedInARow++;
+            // Up next is used up as it plays; only repeat all can come back round to a failed song.
+            const ahead = s.queued.length + s.list.length;
+            const loop = repeatingAfterUpNext(s).length;
+            if (!ahead && (loop < 2 || failedInARow >= loop)) return false;
+            advance(false);
+            return true;
+          },
 
           reportTime: (currentTime) => {
             position = currentTime;
@@ -532,8 +559,9 @@ export function createMusicPlayerStore({
           toggleTimedComments: () => set((s) => ({ showTimedComments: !s.showTimedComments })),
           reportDuration: (durationSec) => {
             const { playback } = get();
-            if (playback && isFinite(durationSec) && durationSec > 0)
-              set({ playback: { ...playback, durationSec } });
+            if (!playback || !isFinite(durationSec) || durationSec <= 0) return;
+            failedInARow = 0;
+            set({ playback: { ...playback, durationSec } });
           },
         };
       },
