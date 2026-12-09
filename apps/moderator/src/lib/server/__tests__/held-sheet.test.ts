@@ -70,6 +70,7 @@ vi.mock('$lib/server/db', async () => {
 // and is caught by the test that asserts it is never called.
 const getSysRedis = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/redis', () => ({ getRedis: () => redis, getSysRedis }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/auth', () => ({
   guard: { check: guardCheck },
   isRevoked,
