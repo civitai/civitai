@@ -510,25 +510,35 @@ describe('chargeInitialPrize externalTransactionId', () => {
   });
 });
 
-describe('chargeEntryFees fromAccountType', () => {
-  it('forwards fromAccountType to both house and pool legs', async () => {
-    mockCreateBuzzTransactionMany
-      .mockResolvedValueOnce(batchResult(1)) // house batch
-      .mockResolvedValueOnce(batchResult(1)); // pool batch
+describe('chargeEntryFees account colour', () => {
+  it.each(['green', 'yellow'] as const)(
+    'debits the payer and credits account 0 in %s on both house and pool legs',
+    async (colour) => {
+      mockCreateBuzzTransactionMany
+        .mockResolvedValueOnce(batchResult(1)) // house batch
+        .mockResolvedValueOnce(batchResult(1)); // pool batch
 
-    await chargeEntryFees({
-      challengeId: CHALLENGE_ID,
-      collectionId: ENTRY_COLLECTION_ID,
-      userId: 1,
-      imageIds: [10],
-      entryFee: 100,
-      fromAccountType: 'green',
-    });
+      await chargeEntryFees({
+        challengeId: CHALLENGE_ID,
+        collectionId: ENTRY_COLLECTION_ID,
+        userId: 1,
+        imageIds: [10],
+        entryFee: 100,
+        fromAccountType: colour,
+      });
 
-    for (const call of mockCreateBuzzTransactionMany.mock.calls) {
-      expect(call[0][0]).toEqual(expect.objectContaining({ fromAccountType: 'green' }));
+      expect(mockCreateBuzzTransactionMany).toHaveBeenCalledTimes(2);
+      for (const call of mockCreateBuzzTransactionMany.mock.calls) {
+        expect(call[0][0]).toEqual(
+          expect.objectContaining({
+            toAccountId: 0,
+            fromAccountType: colour,
+            toAccountType: colour,
+          })
+        );
+      }
     }
-  });
+  );
 });
 
 describe('buildWinnerPrizes', () => {
