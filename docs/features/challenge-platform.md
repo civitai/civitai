@@ -139,6 +139,14 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
   exactly the reviewed proposals, re-deriving rubric and judge server-side and refusing a row that changed.
   `rubricOnly=true` changes only rubric and judge, and may touch a visible daily that has not started;
   `mode=defaults&rubricOnly=true` puts rubric and judge back to the default.
+- **Hand edits to a queued daily** (applied by hand per environment, like §9):
+  - *Open the model requirement:* set `modelVersionIds` to `'{}'`; an empty list skips the resource check
+    everywhere (§4). The generated article is written around the required resource, so edit its text in the same
+    change.
+  - *Replace the cover:* do what creation does. `duplicateImage()` (`daily-challenge-processing.ts`) copies the
+    source image as a postless `Image` owned by the judge's user, and both `Challenge.coverImageId` and the
+    challenge collection's `Collection.imageId` point at the copy. Point both at a new copy, not at the source.
+    The copy shares the source's file URL, so keep the source image and its post.
 
 **Runtime jobs**
 
