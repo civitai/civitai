@@ -164,21 +164,29 @@ function SimilarTab({
   const browsingLevel = useFeedBrowsingLevel(
     useFiltersContext((state) => state.images.includePG13)
   );
-  const { data, isPending, isError, refetch } = trpc.image.getSimilar.useQuery(
+  const { data, isPending, error, refetch } = trpc.image.getSimilar.useQuery(
     { imageId, browsingLevel },
     { retry: false, refetchOnWindowFocus: false }
   );
+  // The viewer's search rate limit: a pause, not a failure.
+  const busy = error?.data?.code === 'TOO_MANY_REQUESTS';
 
   return (
     <div className="flex flex-col gap-3 pt-3">
-      <SimilarImagesGrid
-        items={data}
-        isPending={isPending}
-        isError={isError}
-        refetch={() => void refetch()}
-        columns={4}
-        onTileClick={onTileClick}
-      />
+      {busy ? (
+        <Text size="sm" c="dimmed">
+          Too many searches just now. Try again in a minute.
+        </Text>
+      ) : (
+        <SimilarImagesGrid
+          items={data}
+          isPending={isPending}
+          isError={!!error}
+          refetch={() => void refetch()}
+          columns={4}
+          onTileClick={onTileClick}
+        />
+      )}
       {/* That page also needs `moreLikeThis`: without it the link would open a refusal. */}
       {features.imageSearch && features.moreLikeThis && (
         <Anchor component={NextLink} href={`/search/images?similarTo=${imageId}`} size="sm">

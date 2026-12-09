@@ -1,3 +1,4 @@
+import { TRPCClientError } from '@trpc/client';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import '~/styles/globals.css';
@@ -319,5 +320,19 @@ describe('the Similar tab', () => {
     await tab('Similar').click();
     await expect.element(page.getByText('Similar images are unavailable.')).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  });
+
+  test('a rate-limited read shows a pause, not an error', async () => {
+    similar = TRPCClientError.from({
+      error: {
+        message: 'Too many requests',
+        code: -32029,
+        data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
+      },
+    });
+    render({ flags: SIMILAR });
+    await tab('Similar').click();
+    await expect.element(page.getByText(/Too many searches just now/)).toBeVisible();
+    expect(page.getByText('Similar images are unavailable.').query()).toBeNull();
   });
 });
