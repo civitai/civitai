@@ -497,13 +497,16 @@ export function manifestDeclaresReadHook(manifest: unknown, collection?: string)
  * {@link manifestDeclaresReadHook} reads hooks). The app-data service does not serve author keys
  * yet, so such an app is never routed to it.
  */
-export function manifestDeclaresAuthorKeyed(manifest: unknown): boolean {
+export function manifestDeclaresAuthorKeyed(manifest: unknown, collection?: string): boolean {
   if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
   const collections = manifest.storage.collections;
   if (!isPlainObject(collections)) return false;
-  return Object.values(collections).some(
-    (decl) => isPlainObject(decl) && decl.keyedBy === 'author'
-  );
+  const keyed = (name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
+    const decl = collections[name];
+    return isPlainObject(decl) && decl.keyedBy === 'author';
+  };
+  return collection === undefined ? Object.keys(collections).some(keyed) : keyed(collection);
 }
 
 /**

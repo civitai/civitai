@@ -201,6 +201,36 @@ describe('resolveAppDataInit: imported source collections', () => {
     expect(out).toEqual({});
   });
 
+  const AUTHOR_SOURCE = {
+    ...UNHOOKED_MANIFEST,
+    storage: {
+      collections: {
+        ...UNHOOKED_MANIFEST.storage.collections,
+        clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+      },
+    },
+  };
+
+  it('🔴 an imported collection that is keyedBy "author" in its source: the key is ABSENT', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['clips'], access: 'readwrite' }]),
+        d
+      )
+    ).toEqual({});
+  });
+
+  it('an author-keyed source collection that is NOT imported: { url, slug }', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['notes'], access: 'read' }]),
+        d
+      )
+    ).toEqual({ appData: { url: URL_OK, slug: BLOCK_ID } });
+  });
+
   it('a hooked source whose hooked collection is NOT imported: { url, slug }', async () => {
     const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
     expect(
