@@ -115,17 +115,19 @@ export async function validateRemixApp(
       answer === null ? [] : [{ type: 'ask', answer }]
     );
     const twice = suffixes.flatMap((suffix) => [suffix, suffix]);
+    // Only a call whose logs answer with the reference carries it: a runner older than references
+    // refuses the key, and a dry run of an app with no image ask must not depend on it.
+    const references = [...log, ...suffixes.flat()].some(
+      (entry) => entry.type === 'ask' && entry.answer === VALIDATION_REFERENCE_ID
+    )
+      ? VALIDATION_REFERENCES
+      : undefined;
     const replayed: Replayed[] = [];
     try {
       for (let i = 0; i < twice.length; i += REMIX_MAX_BRANCHES)
         replayed.push(
           ...(
-            await replayBranches(
-              source,
-              log,
-              twice.slice(i, i + REMIX_MAX_BRANCHES),
-              VALIDATION_REFERENCES
-            )
+            await replayBranches(source, log, twice.slice(i, i + REMIX_MAX_BRANCHES), references)
           ).slice(1)
         );
     } catch (error) {

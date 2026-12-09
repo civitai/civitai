@@ -395,7 +395,10 @@ import { createHash, createHmac } from 'crypto';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { OnboardingSteps } from '~/server/common/enums';
-import { verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
+import {
+  resolveSourceImageIds,
+  verifyProvenance,
+} from '~/server/services/orchestrator/remix-provenance';
 import {
   advanceRemixRun,
   MAX_RUN_SEGMENTS,
@@ -2189,6 +2192,7 @@ describe('a user app', () => {
         dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(rowOf(source) as never);
       };
       const refUrl = () => getRemixSourceUrl(h.images.get(REF_ID) as never);
+      const sourceUrl = () => getRemixSourceUrl(h.images.get(SOURCE_ID) as never);
       const sentTo = (calls: unknown[]) => JSON.stringify(calls);
       let imageRunner: ReturnType<typeof fakeRemixRunner>;
       beforeEach(() => {
@@ -2239,8 +2243,10 @@ describe('a user app', () => {
         const bodies = [...whatIfs().map(([args]) => args), ...submits()];
         expect(bodies.length).toBeGreaterThan(2);
         for (const body of bodies) {
-          const images = JSON.stringify(body).match(/"images":\[[^\]]*\]/g) ?? [];
-          expect(images.join()).not.toContain('remix-image:');
+          // Outside the prompt, which keeps the handle, no graph names one; each names a real image.
+          const inputs = JSON.stringify(body).replace(/"prompt":"(?:[^"\\]|\\.)*"/g, '');
+          expect(inputs).not.toContain('remix-image:');
+          expect(inputs.includes(refUrl()) || inputs.includes(sourceUrl())).toBe(true);
         }
         // The upscale of the reference is sized from its row.
         expect(JSON.stringify(submits().at(-1))).toContain(refUrl());
@@ -2259,6 +2265,48 @@ describe('a user app', () => {
         expect(imageRunner.calls.at(-1)).toMatchObject({
           input: { references: [{ imageId: REF_ID, url: HANDLE }] },
         });
+      });
+
+      it('numbers the source answered as a reference in the same one call on a re-read', async () => {
+        addImage(SOURCE_ID, { userId: USER_ID });
+        const { runId } = await startWith([SOURCE_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        const before = imageRunner.calls.length;
+        await advanceRemixRun({ runId, caller: flagOn() });
+        expect(imageRunner.calls.length - before).toBe(1);
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: SOURCE_ID, url: HANDLE }] },
+        });
+      });
+
+      it('loads only answered images from provenance, not the rows its input urls resolve to', async () => {
+        // An input url resolving to an older row the viewer does not own (Image.url is not unique).
+        const ALIAS = 99;
+        addImage(ALIAS, { userId: USER_ID + 1 });
+        vi.mocked(resolveSourceImageIds).mockResolvedValue([ALIAS]);
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        expect(verifyProvenance(submits()[0].metadata?.provenance, USER_ID)).toContain(ALIAS);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('refuses the next submit once a reference is deleted mid-run', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        // POSITIVE CONTROL: still there, the upscale is priced.
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        h.images.delete(REF_ID);
+        await expect(
+          advanceRemixRun({ runId, quote: h.upscalePrice, caller: flagOn() })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', message: /no longer available/ });
+        expect(submits()).toHaveLength(1);
       });
 
       it('reads a finished run back after its reference is deleted', async () => {
@@ -2288,13 +2336,13 @@ describe('a user app', () => {
         const sent = imageRunner.calls.length;
         await expect(startWith(ids)).rejects.toMatchObject({ code: 'CONFLICT' });
         expect(imageRunner.calls.length - sent).toBe(5);
-        // One read of each of the four loaded; none of the fifth.
+        // Each of the four loaded once (a load reads its row twice), none of the fifth.
         expect(
           dbMock.dbRead.image.findUnique.mock.calls.some(
             ([args]) => (args as { where: { id: number } }).where.id === 35
           )
         ).toBe(false);
-        expect(loads()).toBeGreaterThanOrEqual(4);
+        expect(loads()).toBe(4 * 2);
       });
 
       it('quotes a user app that asks for an image, on the stand-in for the source', async () => {
@@ -2358,6 +2406,12 @@ describe('a user app', () => {
       it.each([
         ["another user's image", () => addImage(REF_ID, { userId: USER_ID + 1 }), 'FORBIDDEN'],
         ['a video', () => addImage(REF_ID, { userId: USER_ID, type: 'video' }), 'BAD_REQUEST'],
+        [
+          // The reference rates the run: this app has no mature engine.
+          'a mature image for an app with no mature engine',
+          () => addImage(REF_ID, { userId: USER_ID, nsfwLevel: 8 }),
+          'FORBIDDEN',
+        ],
         [
           'an unscanned image',
           () => addImage(REF_ID, { userId: USER_ID, ingestion: 'Pending' }),

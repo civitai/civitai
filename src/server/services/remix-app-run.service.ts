@@ -40,6 +40,7 @@ import {
   remixWhatIfArgs,
   runtimeSourceOf,
   viewerOf,
+  REMIX_REFERENCE_UNAVAILABLE,
   type RemixAppCaller,
   type RemixReferenceRow,
 } from '~/server/services/remix-app.service';
@@ -635,10 +636,15 @@ async function advance({
       height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
     });
   };
-  // The references the run's segments were submitted with, in the order they were numbered: a
-  // re-read is then one replay, not one more per image answer.
-  for (const id of segments.flatMap((segment) => segment.sourceImageIds))
-    if (id !== image.id && !references.has(id)) await addReference(id, false);
+  // Load the log's image answers the segments' signed provenance vouches for up front, in log
+  // order (the order the run numbered them): a re-read is then one replay, not one more per image
+  // answer. Only ids that are also answers: provenance holds other ids too (each input url's row).
+  const proven = new Set(segments.flatMap((segment) => segment.sourceImageIds));
+  const answeredIds = log.flatMap((entry) =>
+    entry.type === 'ask' && typeof entry.answer === 'number' ? [entry.answer] : []
+  );
+  for (const id of new Set(answeredIds))
+    if (proven.has(id) && !references.has(id)) await addReference(id, false);
   const replay = async (): Promise<RemixReplayOutcome> => {
     // Bounded by the log: each pass loads an image answer it had not.
     for (;;) {
@@ -667,6 +673,8 @@ async function advance({
       // The stand-in is for quotes; a viewer names a real image.
       (spec.kind === 'image' && answer === REMIX_IMAGE_STAND_IN ? 'Not an image' : undefined);
     if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+    if (spec.kind === 'image' && typeof answer === 'number' && unavailable.has(answer))
+      throw new TRPCError({ code: 'FORBIDDEN', message: REMIX_REFERENCE_UNAVAILABLE });
     if (spec.kind === 'image' && typeof answer === 'number' && !references.has(answer))
       await addReference(answer, true);
     log.push({ type: 'ask', answer });
@@ -733,7 +741,7 @@ async function advance({
   if (unavailable.size)
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'An image this run uses is no longer available',
+      message: REMIX_REFERENCE_UNAVAILABLE,
     });
   const run = buildRuntimeRequest({
     app,

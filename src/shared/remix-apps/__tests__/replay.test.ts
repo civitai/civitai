@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { RemixReplayRequest } from '../../../../apps/storage-hook-runner/src/contract';
 import {
   defineRemixApp,
   type RemixAnswer,
@@ -12,6 +13,8 @@ import {
   checkRemixReplay,
   REMIX_RUN_LIMITS,
   remixImageAnswer,
+  remixImageHandle,
+  remixImageHandleOrdinal,
   RemixMissingReference,
   RemixReplayError,
   replayRemixApp,
@@ -350,5 +353,22 @@ describe('image limits', () => {
     await expect(replayRemixApp(withImages(at + 1), source, [])).rejects.toThrow(
       'a step the host does not run'
     );
+  });
+
+  it("names a handle exactly as the runner's contract accepts one", () => {
+    const parses = (url: string) =>
+      RemixReplayRequest.shape.input.safeParse({
+        source,
+        base: [],
+        references: [{ imageId: 1, url, width: 1, height: 1 }],
+      }).success;
+    for (const n of [1, 4, 999]) {
+      expect(remixImageHandleOrdinal(remixImageHandle(n))).toBe(n);
+      expect(parses(remixImageHandle(n))).toBe(true);
+    }
+    for (const url of ['remix-image:0', 'remix-image:1000', 'remix-image:01', source.url]) {
+      expect(remixImageHandleOrdinal(url)).toBeUndefined();
+      expect(parses(url)).toBe(false);
+    }
   });
 });

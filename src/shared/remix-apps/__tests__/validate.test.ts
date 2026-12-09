@@ -173,4 +173,29 @@ describe('validateRemixApp', () => {
       { ...refused, answers: [''] },
     ]);
   });
+
+  it('hands the replayer a reference only on a path that answers with it', async () => {
+    const seen: unknown[] = [];
+    const spy =
+      (app: RemixApp) =>
+      (...args: Parameters<ReturnType<typeof replayerOf>>) => {
+        seen.push(args[2]);
+        return replayerOf(app)(...args);
+      };
+    // No image ask: a runner older than references must still dry-run it.
+    await validateRemixApp(spy(pickOfFour));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((references) => references === undefined)).toBe(true);
+    // POSITIVE CONTROL: an image ask's reference path carries it.
+    seen.length = 0;
+    await validateRemixApp(
+      spy(
+        app(async (ctx) => {
+          const picked = await ctx.ask({ kind: 'image', prompt: 'Which?' });
+          return (await ctx.workflow(image('p', [picked ?? ctx.source]))).images;
+        })
+      )
+    );
+    expect(seen.some((references) => references !== undefined)).toBe(true);
+  });
 });

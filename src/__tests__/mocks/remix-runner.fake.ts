@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'crypto';
 import type { RemixApp } from '~/shared/remix-apps/define';
+import { remixImageAnswer } from '~/shared/remix-apps/replay';
 import { RemixReplayRequest } from '../../../apps/storage-hook-runner/src/contract';
 
 /**
@@ -75,13 +76,13 @@ const firstAnswer = (spec: { kind: string; options?: { value: string }[] }) =>
     : spec.kind === 'pick' || spec.kind === 'image'
     ? 0
     : 'remix';
-/** As the runner hands an `image` answer over: undefined when it has no reference for it. */
+/** As the runner hands an `image` answer over, by the host's own rule: undefined when not loaded. */
 const imageAnswer = (input: ReplayInput, answer: string | number) => {
-  if (answer === '') return null;
-  if (answer === 0)
-    return { url: input.source.url, width: input.source.width, height: input.source.height };
-  const ref = input.references?.find((r) => r.imageId === answer);
-  return ref && { url: ref.url, width: ref.width, height: ref.height };
+  const references = new Map(
+    (input.references ?? []).map(({ imageId, ...image }) => [imageId, image] as const)
+  );
+  const image = remixImageAnswer(answer, input.source, references);
+  return image && 'missing' in image ? undefined : image;
 };
 
 async function replayOne(app: Pick<RemixApp, 'run'> | undefined, input: ReplayInput, log: Entry[]) {
