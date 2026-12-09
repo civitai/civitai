@@ -911,22 +911,47 @@ const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
 const isUnverifiedSignature = (sig: string) =>
   sig.startsWith('Heuristics.Encrypted.') || sig.startsWith('Heuristics.Limits.Exceeded');
 
+const clamSignatures = (text: string | null | undefined) =>
+  [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
+
+type ClamScanOutput = NonNullable<ModelClamScanStep['output']>;
+
 /**
  * The verdict the scanner's FOUND lines give, or null when they give none. Encrypted and over-limit
  * alerts share exit codes with errors and with clean scans, so the exit code cannot tell them apart.
  */
 function clamSignatureResult(text: string | null | undefined): ScanResultCode | null {
-  const signatures = [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
+  const signatures = clamSignatures(text);
   if (signatures.some((sig) => !isUnverifiedSignature(sig))) return ScanResultCode.Danger;
   if (signatures.length) return ScanResultCode.Error;
   return null;
+}
+
+/**
+ * The virus verdict for a scan that neither cleared the file nor found malware (status Encrypted or
+ * LimitsExceeded, or FOUND lines that are all encrypted or limit alerts), or null for any other
+ * scan. A dataset waits as Pending for a scan that reads it; any other file keeps the verdict it
+ * has ('keep'). Infected, any other signature, or a legacy exit 1 is never unverified.
+ */
+export function unverifiedVirusVerdict(
+  output: ClamScanOutput,
+  { trainingData }: { trainingData: boolean }
+): 'keep' | typeof ScanResultCode.Pending | null {
+  if (output.infected === true) return null;
+  const status = output.status?.toLowerCase();
+  const signatures = status || output.exitCode === 1 ? [] : clamSignatures(output.output);
+  const unverified = status
+    ? UNVERIFIED_CLAM_STATUSES.has(status)
+    : signatures.length > 0 && signatures.every(isUnverifiedSignature);
+  if (!unverified) return null;
+  return trainingData ? ScanResultCode.Pending : 'keep';
 }
 
 // Orchestrator now reports scan outcomes via a `status` enum (and explicit
 // boolean flags) instead of POSIX exit codes. Map the known status strings,
 // fall through to the legacy exitCode path to remain compatible with any
 // in-flight workflows that pre-date the orchestrator update.
-function deriveClamScanResult(output: NonNullable<ModelClamScanStep['output']>): ScanResultCode {
+function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (output.infected === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
   if (status) {
@@ -1107,8 +1132,12 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     },
   };
 
-  if (clamScan?.output && finished(clamScan)) {
-    const derived = deriveClamScanResult(clamScan.output);
+  const unverified =
+    clamScan?.output &&
+    unverifiedVirusVerdict(clamScan.output, { trainingData: !!trainingDataUrl });
+  // 'keep' writes no virus result, so the file's verdict, coverage and scannedAt stay as they are.
+  if (clamScan?.output && finished(clamScan) && unverified !== 'keep') {
+    const derived = unverified || deriveClamScanResult(clamScan.output);
     // A zip's scan that read no files has not cleared it.
     const readNothing =
       !!trainingDataUrl &&
