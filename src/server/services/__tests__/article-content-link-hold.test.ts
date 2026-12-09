@@ -50,6 +50,7 @@ const {
   recomputeArticleIngestion,
 } = await import('~/server/services/article.service');
 const {
+  recordedKeys,
   recordUploadKeyOwner,
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
   ARTICLE_CONTENT_LINK_UNAVAILABLE_MESSAGE,
@@ -575,6 +576,23 @@ describe('content naming an existing row by url', () => {
       (e: { code?: string }) => e.code ?? e
     );
     expect(result).toBe('BAD_REQUEST');
+  });
+
+  it('🔴 gives a stored key with no record no row and no record for the moderator who saves', async () => {
+    await link({ userId: EDITOR });
+    expect(await rows()).toEqual([]);
+    const { recorded } = await recordedKeys([KEY], { issuedTo: [EDITOR, AUTHOR], now: T0 });
+    expect(recorded.size).toBe(0);
+  });
+
+  it("links the author's row for a key the moderator's edit uploaded, recorded to the moderator", async () => {
+    await recordUploadKeyOwner(KEY, EDITOR);
+    await link({ userId: EDITOR });
+    expect(await q(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY])).toEqual([
+      { userId: AUTHOR },
+    ]);
+    const { recorded } = await recordedKeys([KEY], { issuedTo: [EDITOR], now: T0 });
+    expect([...recorded]).toEqual([KEY]);
   });
 
   it("🔴 keeps an image a moderator's edit uploads linked through the author's next save", async () => {
