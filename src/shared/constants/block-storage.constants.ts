@@ -481,15 +481,28 @@ export const STORAGE_HOOK_KEY_OF: Readonly<Record<StorageHookKind, 'hook' | 'rea
  * Fails closed: any `readHook` value, valid or not, counts.
  */
 export function manifestDeclaresReadHook(manifest: unknown, collection?: string): boolean {
+  return rawCollectionMatches(
+    manifest,
+    collection,
+    (decl) => decl[STORAGE_HOOK_KEY_OF.read] !== undefined
+  );
+}
+
+/** Whether `collection` (any collection when omitted) of a RAW manifest's storage satisfies `test`. */
+function rawCollectionMatches(
+  manifest: unknown,
+  collection: string | undefined,
+  test: (decl: Record<string, unknown>) => boolean
+): boolean {
   if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
   const collections = manifest.storage.collections;
   if (!isPlainObject(collections)) return false;
-  const hooked = (name: string) => {
+  const matches = (name: string) => {
     if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
     const decl = collections[name];
-    return isPlainObject(decl) && decl[STORAGE_HOOK_KEY_OF.read] !== undefined;
+    return isPlainObject(decl) && test(decl);
   };
-  return collection === undefined ? Object.keys(collections).some(hooked) : hooked(collection);
+  return collection === undefined ? Object.keys(collections).some(matches) : matches(collection);
 }
 
 /**
@@ -498,15 +511,7 @@ export function manifestDeclaresReadHook(manifest: unknown, collection?: string)
  * yet, so such an app is never routed to it.
  */
 export function manifestDeclaresAuthorKeyed(manifest: unknown, collection?: string): boolean {
-  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
-  const collections = manifest.storage.collections;
-  if (!isPlainObject(collections)) return false;
-  const keyed = (name: string) => {
-    if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
-    const decl = collections[name];
-    return isPlainObject(decl) && decl.keyedBy === 'author';
-  };
-  return collection === undefined ? Object.keys(collections).some(keyed) : keyed(collection);
+  return rawCollectionMatches(manifest, collection, (decl) => decl.keyedBy === 'author');
 }
 
 /**

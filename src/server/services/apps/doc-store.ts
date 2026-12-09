@@ -157,6 +157,7 @@ import {
   DOC_STORE_BOUNDS as B,
   DocStoreError,
   DocStoreMigrationPendingError,
+  DOT_ONLY_KEY,
   isDocStoreError,
   LEVEL_STREAM_BITS,
   REPORT_MARK,
@@ -340,9 +341,6 @@ export function refuseViewerKeyed(coll: DocCollection, what: string): void {
     { reason: 'viewer_keyed', collection: coll.name }
   );
 }
-
-/** A key made only of dots (`.`, `..`, …) is a path step to every URL client, not a name. */
-const DOT_ONLY_KEY = /^\.+$/;
 
 function assertKey(key: string): void {
   if (typeof key !== 'string' || !B.key.test(key)) {

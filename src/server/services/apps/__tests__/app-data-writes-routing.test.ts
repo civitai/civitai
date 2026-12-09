@@ -274,6 +274,11 @@ describe('resolveAppDataInit: imported source collections', () => {
     expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
   });
 
+  it('🔴 an import entry whose collections are not a list: an author-keyed source counts', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
+    expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
+  });
+
   it('no imports: the source lookup is never made', async () => {
     const d = depsWith({});
     expect(await resolveAppDataInit(ALL_HOLD, d)).toEqual({
