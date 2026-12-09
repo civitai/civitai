@@ -70,7 +70,9 @@ summary and the code, not taken from that summary. They are open to review.
      string `"true"`/`"false"` (`buildFliptContext`, covered by
      `src/server/flipt/__tests__/flipt-eval-context.test.ts`). Confirm the live rule before merge.
    - `image-search-upload` is on for one user today. A flag-state change adds the moderators
-     segment. It is prepared alongside this PR and merges only after this PR is live.
+     segment. It is prepared alongside this PR and merges only after this PR is live and the
+     `search-v3-feed` check above has passed. That one user gets the new drop as soon as this PR
+     deploys (see Order).
 
 ## Checks
 
@@ -102,13 +104,18 @@ Ship in this order; each step needs the one before it live:
 1. #11557 (the no-source upload and its refusal alerts) deployed to production, and its table
    applied by hand in production and read back.
 2. This PR merged and deployed. Moderators see no change yet: the upload flag is still off for
-   them.
-3. The flag-state change adding moderators to `image-search-upload`.
-4. Confirm `search-v3-feed` is on for every moderator.
+   them. The one user who already has `image-search-upload` on loses the old page and gets the
+   drop on the bar at once. That is intended, not a regression.
+3. Confirm `search-v3-feed` is on for every moderator; if it is not, a flag-state change turns it
+   on for them first. The bar takes a file drop only with `feedSearch`, so adding moderators to
+   the upload flag before this would give them a flag that does nothing.
+4. The flag-state change adding moderators to `image-search-upload`.
 
-Roll back in reverse:
+Roll back in exact reverse:
 
-1. Turn moderators off `image-search-upload` (revert the flag-state change). The bar stops taking
-   file drops and the server refuses uploads; nothing else changes.
-2. Revert this PR. The separate page and its source picker come back.
-3. #11557 is reverted only after this PR is, since this PR depends on the "no source" kind.
+1. Turn moderators off `image-search-upload` (revert the flag-state change from order step 4).
+   The bar stops taking file drops and the server refuses uploads; nothing else changes.
+2. If order step 3 needed a flag-state change for `search-v3-feed`, revert it only if feed search
+   itself is the problem; it is not needed to undo upload search.
+3. Revert this PR. The separate page and its source picker come back.
+4. #11557 is reverted only after this PR is, since this PR depends on the "no source" kind.
