@@ -143,9 +143,8 @@ export async function chargeEntryFees({
   // House legs first: if the payer runs dry mid-submission the orphaned leg is the (small,
   // non-refundable anyway) house cut rather than the pool contribution.
   //
-  // Only legs missing from the ledger are sent. Buzz reports a replayed leg in `transactions`
-  // (with the existing id) today and in `conflicts` once it stops pre-checking duplicates, so a
-  // batch count alone cannot tell a first charge from a re-validation of the same image.
+  // Only legs missing from the ledger are sent. Buzz returns only legs it inserted in
+  // `transactions` and a duplicate external id in `conflicts`.
   const houseCharged = await filterChargedImageIds(imageIds, (imageId) =>
     houseFeeExternalId(challengeId, imageId)
   );

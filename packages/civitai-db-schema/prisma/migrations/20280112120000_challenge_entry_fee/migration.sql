@@ -25,9 +25,13 @@ CREATE INDEX "ChallengeEntryFee_collectionId_imageId_idx" ON "ChallengeEntryFee"
 -- Statement-level, so a bulk delete or an image-delete cascade on CollectionItem costs one join
 -- against the deleted rows per statement, not a lookup per row. Rows outside paid contests match
 -- nothing in ChallengeEntryFee.
-CREATE FUNCTION challenge_entry_fee_mark_removed() RETURNS trigger LANGUAGE plpgsql AS $$
+-- SECURITY DEFINER: it fires on every DELETE on CollectionItem, even one matching no rows, and the
+-- UPDATE is checked against the deleting role, so any role that can delete collection items but
+-- holds no rights on this table would otherwise fail every delete.
+CREATE FUNCTION public.challenge_entry_fee_mark_removed() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
-  UPDATE "ChallengeEntryFee" f SET "entryRemovedAt" = CURRENT_TIMESTAMP
+  UPDATE public."ChallengeEntryFee" f SET "entryRemovedAt" = CURRENT_TIMESTAMP
   FROM removed r
   WHERE r."imageId" IS NOT NULL
     AND f."collectionId" = r."collectionId" AND f."imageId" = r."imageId"
@@ -39,4 +43,4 @@ $$;
 CREATE TRIGGER challenge_entry_fee_mark_removed
   AFTER DELETE ON "CollectionItem"
   REFERENCING OLD TABLE AS removed
-  FOR EACH STATEMENT EXECUTE FUNCTION challenge_entry_fee_mark_removed();
+  FOR EACH STATEMENT EXECUTE FUNCTION public.challenge_entry_fee_mark_removed();
