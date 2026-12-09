@@ -264,7 +264,6 @@ describe('comFaceRemovedMessage', () => {
 
 // Policy: docs/features/model-com-face.md (civitai/civitai#12086): a mature model's own title shows
 // on .com only with a clean-check record for that title and no hold.
-// Policy: Justin's decision, card hub:request:2026-12-09-143629-824ec30a (restore a mature model's real title on civitai.com unless held).
 describe('a mature model on .com', () => {
   const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null };
   const viewer = { kind: 'viewer', showSfwFace: true } as const;

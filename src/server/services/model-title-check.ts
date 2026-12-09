@@ -5,12 +5,15 @@ export type TitleVerdict = 'clean' | 'unchecked';
 
 /**
  * The managed filter's reading of a model's title, as the save-time check reads a title. A match of
- * any kind, or a filter that cannot be read, is `unchecked`: the title is then not shown on
- * civitai.com. It never throws, so a filter failure cannot fail a save.
+ * any kind, or a filter that is not the moderators' managed list, is `unchecked`: the title is then
+ * not shown on civitai.com. Only a managed list, or the shipped one while the managed-list flag is
+ * off by design, can clear a title: a fallback or stale copy leaves it unchecked, because a stamp is
+ * not re-read. It never throws, so a filter failure cannot fail a save.
  */
 export async function readTitleVerdict(name: string): Promise<TitleVerdict> {
   try {
-    const { filter } = await getServerProfanityFilter();
+    const { filter, source } = await getServerProfanityFilter();
+    if (source !== 'managed' && source !== 'shipped') return 'unchecked';
     const evaluation = filter.evaluateContent(name);
     return evaluation.shouldMarkNSFW || evaluation.metrics.matchCount > 0 ? 'unchecked' : 'clean';
   } catch {

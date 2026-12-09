@@ -4713,7 +4713,8 @@ export const upsertModel = async (
   }
 
   // A mature model's title shows on civitai.com only with a clean check of exactly that title. Read
-  // for every save that carries a title; a failed read leaves it unchecked and never fails the save.
+  // for every save of a mature model that carries a title; a failed read leaves it unchecked and
+  // never fails the save.
   const titleVerdict =
     data.name != null && (data.nsfw ?? beforeUpdate?.nsfw)
       ? await readTitleVerdict(data.name)

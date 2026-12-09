@@ -3,7 +3,6 @@ package modelface
 import "testing"
 
 // Policy: docs/features/model-com-face.md (civitai/civitai#12086), mirrored from isComTitleHeld.
-// Policy: Justin's decision, card hub:request:2026-12-09-143629-824ec30a (restore a mature model's real title on civitai.com unless held).
 func TestServedMatureOnCom(t *testing.T) {
 	mature := Model{Nsfw: true, NsfwLevel: 28}
 	intent := map[string]any{"systemNsfwLock": map[string]any{"source": "com-face-intent"}}

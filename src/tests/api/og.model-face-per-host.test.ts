@@ -137,7 +137,7 @@ describe('/api/og?type=model face by host', () => {
     expect(drawnCard.description).toBe('');
   });
 
-  // Policy: Justin's decision, card hub:request:2026-12-09-143629-824ec30a.
+  // Policy: docs/features/model-com-face.md.
   it('the civitai.com card shows the stored title of a mature model nothing holds back, with no description', async () => {
     const drawnCard = await card(matureClean, 'civitai.com');
     expect(drawnCard.title).toBe(RED_TITLE);
