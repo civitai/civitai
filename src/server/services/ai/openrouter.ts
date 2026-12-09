@@ -12,6 +12,7 @@ import type {
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
 import { agentLog } from '~/server/freshdesk-agent/freshdesk-debug';
+import { logToAxiom } from '~/server/logging/client';
 import { APP_ERROR_MESSAGES } from '~/server/services/ai/provider-error';
 
 // Model aliases for easier usage
@@ -392,6 +393,8 @@ function createOpenRouterClient() {
 
     let turnsUsed = 0;
     let toolCallsExecuted = 0;
+    // The model can name any tool, not only the ones it was offered this call.
+    const offeredTools = new Set(tools.map((t) => t.function.name));
 
     while (turnsUsed < maxTurns) {
       turnsUsed++;
@@ -428,11 +431,25 @@ function createOpenRouterClient() {
         // Execute each tool call and collect results
         const toolResults: ToolResponseMessage[] = await Promise.all(
           toolCalls.map(async (tc: ChatMessageToolCall) => {
+            const name = tc.function.name;
+            if (!offeredTools.has(name)) {
+              agentLog(`TOOL NOT OFFERED: ${name}`);
+              logToAxiom({
+                name: 'openrouter-agent-loop',
+                type: 'tool-not-offered',
+                payload: { tool: name },
+              });
+              return {
+                role: 'tool' as const,
+                content: `Error: ${name} is not available in this phase.`,
+                toolCallId: tc.id,
+              };
+            }
             toolCallsExecuted++;
             let result: string;
             try {
               const args = JSON.parse(tc.function.arguments);
-              result = await executeToolCall(tc.function.name, args);
+              result = await executeToolCall(name, args);
             } catch (err) {
               result = `Error: ${err instanceof Error ? err.message : String(err)}`;
             }
