@@ -202,7 +202,7 @@ describe('NotificationList link to another host', () => {
   });
 });
 
-// A row the server sent with its title and rating: the viewer's current level decides whether it shows.
+// Policy: civitai/civitai#12164. A row the server sent with its title and rating: the viewer's current level decides whether it shows.
 describe('NotificationList new article from someone you follow', () => {
   const PG = 1;
   const R = 4;

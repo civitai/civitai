@@ -24,7 +24,7 @@ const listed = {
   availability: 'Public',
   user: author,
 };
-const articles: Record<string, unknown>[] = [
+const articles: ({ id: number } & Record<string, unknown>)[] = [
   { ...listed, id: 11, title: TITLE, nsfwLevel: R },
   { ...listed, id: 12, title: 'A PG title', nsfwLevel: PG },
   { ...listed, id: 13, title: TITLE, nsfwLevel: R },
