@@ -1131,6 +1131,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
         fileId,
         url: trainingDataUrl,
         etag: data.metadata?.etag,
+        b2FileId: data.metadata?.b2FileId,
         size: data.metadata?.size,
       }))
     ) {

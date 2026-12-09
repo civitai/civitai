@@ -1474,6 +1474,19 @@ describe('model-file-scan.service', () => {
         return { result: data.virusScanResult, message: data.virusScanMessage };
       };
 
+      it("checks a B2 zip's clean verdict against the B2 file id it was scanned by", async () => {
+        dataset();
+        const b2 = { scan: 'training-data-blob', url: ZIP, b2FileId: '4_zB2', size: 2048 };
+        scanned({ scannedFileCount: 3 }, b2);
+
+        await deliver();
+
+        expect(mockTrainingDataObjectUnchanged).toHaveBeenCalledTimes(1);
+        expect(mockTrainingDataObjectUnchanged).toHaveBeenCalledWith(
+          expect.objectContaining({ b2FileId: '4_zB2', size: 2048 })
+        );
+      });
+
       beforeEach(() => {
         dataset();
         mockTrainingDataObjectUnchanged.mockReset().mockResolvedValue(true);

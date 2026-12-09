@@ -68,6 +68,47 @@ export async function resolveTrainingDataSource(fileId: number, url: string) {
   }
 }
 
+/**
+ * About the largest zip the copy can move inside UPLOAD_TIMEOUT_MS. A bigger zip is not copied and
+ * stays Pending (hidden) until the copy can take it; a copy that times out would never count toward
+ * a give-up.
+ */
+export const TRAINING_DATA_MAX_SCAN_BYTES = 4 * 1024 ** 3;
+
+/** Gives up on a zip still Pending at `url`; a zip swapped in meanwhile is untouched. */
+async function markTrainingDataScanError(fileId: number, url: string, message: string) {
+  await dbWrite.modelFile.updateMany({
+    where: { id: fileId, url, type: 'Training Data', virusScanResult: ScanResultCode.Pending },
+    data: {
+      virusScanResult: ScanResultCode.Error,
+      virusScanMessage: message,
+      scannedAt: new Date(),
+    },
+  });
+}
+
+/**
+ * Which bytes the object at a url holds: its ETag, or, where storage sends none (Backblaze B2's
+ * native download), its B2 file id, which changes on every upload. Undefined when it has neither.
+ * Last-Modified is no substitute: B2 sends none, and the CDN in front stamps the request time.
+ */
+type SourceIdentity = { etag: string } | { b2FileId: string };
+
+function sourceIdentity(headers: Headers): SourceIdentity | undefined {
+  const etag = headers.get('etag');
+  if (etag) return { etag };
+  const b2FileId = headers.get('x-bz-file-id');
+  if (b2FileId) return { b2FileId };
+  return undefined;
+}
+
+function sameIdentity(scanned: SourceIdentity, now: SourceIdentity | undefined) {
+  if (!now) return false;
+  return 'etag' in scanned
+    ? 'etag' in now && now.etag === scanned.etag
+    : 'b2FileId' in now && now.b2FileId === scanned.b2FileId;
+}
+
 export type TrainingDataScanTarget = {
   fileId: number;
   modelVersionId: number;
@@ -77,8 +118,8 @@ export type TrainingDataScanTarget = {
 
 /**
  * Submits one Training Data file to the scan. Throws when it could not be submitted; the file stays
- * Pending. Outside production without an orchestrator token nothing is submitted and the file stays
- * Pending: a scan is never faked.
+ * Pending. Returns false, leaving the file Pending, when nothing is submitted: outside production
+ * without an orchestrator token (a scan is never faked), or for a zip too large to copy in time.
  */
 export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
@@ -106,13 +147,24 @@ export async function submitTrainingDataScan(
   }).finally(() => clearTimeout(noAnswer));
   let blobId: string;
   // What the verdict is checked against: the object must still be these bytes when it lands.
-  const etag = source.headers.get('etag');
+  const identity = sourceIdentity(source.headers);
   const size = Number(source.headers.get('content-length'));
   try {
     if (!source.ok || !source.body)
       throw new Error(`Training data source unreadable: ${source.status}`);
     if (!(size > 0)) throw new TrainingDataSourceUnreadable('Training data source has no length');
-    if (!etag) throw new TrainingDataSourceUnreadable('Training data source has no ETag');
+    if (!identity)
+      throw new TrainingDataSourceUnreadable('Training data source has no ETag or B2 file id');
+    if (size > TRAINING_DATA_MAX_SCAN_BYTES) {
+      await source.body.cancel().catch(() => undefined);
+      logToAxiom({
+        type: 'warning',
+        name: 'training-data-scan-too-large',
+        fileId,
+        payload: { size },
+      });
+      return false;
+    }
     blobId = await uploadConsumerBlob({ body: source.body, size, timeoutMs: UPLOAD_TIMEOUT_MS });
   } catch (error) {
     // Releases the connection now rather than at the deadline.
@@ -125,7 +177,7 @@ export async function submitTrainingDataScan(
     fileId,
     modelVersionId,
     url,
-    etag,
+    ...identity,
     size,
     scan: TRAINING_DATA_BLOB_SCAN,
     ...(op && { op }),
@@ -167,21 +219,30 @@ export async function submitTrainingDataScan(
 }
 
 /**
- * Whether the object at `url` is still the one a scan copied: the same ETag and length. False when
- * either is missing or the check itself fails, so a verdict that can't be confirmed is never kept.
+ * Whether the object at `url` is still the one a scan copied: the same identity (ETag, or B2 file
+ * id) and length. False when either is missing or the check itself fails, so a verdict that can't
+ * be confirmed is never kept.
  */
 export async function trainingDataObjectUnchanged({
   fileId,
   url,
   etag,
+  b2FileId,
   size,
 }: {
   fileId: number;
   url: string;
   etag?: unknown;
+  b2FileId?: unknown;
   size?: unknown;
 }): Promise<boolean> {
-  if (typeof etag !== 'string' || !etag || typeof size !== 'number' || !(size > 0)) return false;
+  const scanned: SourceIdentity | undefined =
+    typeof etag === 'string' && etag
+      ? { etag }
+      : typeof b2FileId === 'string' && b2FileId
+      ? { b2FileId }
+      : undefined;
+  if (!scanned || typeof size !== 'number' || !(size > 0)) return false;
   try {
     const sourceUrl = await resolveTrainingDataSource(fileId, url);
     const res = await fetch(sourceUrl, {
@@ -195,7 +256,7 @@ export async function trainingDataObjectUnchanged({
           : res.status === 200
           ? Number(res.headers.get('content-length'))
           : NaN;
-      return res.headers.get('etag') === etag && total === size;
+      return sameIdentity(scanned, sourceIdentity(res.headers)) && total === size;
     } finally {
       await res.body?.cancel().catch(() => undefined);
     }
@@ -431,6 +492,7 @@ export async function healStalledTrainingDataScans() {
 
   const gaveUp: number[] = [];
   let unreadableRuns = 0;
+  let skippedRuns = 0;
   const { claimed, submitted, failed } = await claimAndSubmit(files, HEAL_OP, {
     neverSubmitted: false,
     quietUnreadable: true,
@@ -452,19 +514,7 @@ export async function healStalledTrainingDataScans() {
           : undefined;
       if (!reason) return true;
 
-      await dbWrite.modelFile.updateMany({
-        where: {
-          id: file.id,
-          url: file.url,
-          type: 'Training Data',
-          virusScanResult: ScanResultCode.Pending,
-        },
-        data: {
-          virusScanResult: ScanResultCode.Error,
-          virusScanMessage: 'The virus scan could not be completed.',
-          scannedAt: new Date(),
-        },
-      });
+      await markTrainingDataScanError(file.id, file.url, 'The virus scan could not be completed.');
       gaveUp.push(file.id);
       logToAxiom({
         type: 'error',
@@ -475,6 +525,7 @@ export async function healStalledTrainingDataScans() {
       return false;
     },
     onSubmitted: async (file, outcome) => {
+      if (outcome === 'skipped') skippedRuns++;
       const key =
         outcome === 'submitted'
           ? healAttemptsKey(file)
@@ -485,17 +536,21 @@ export async function healStalledTrainingDataScans() {
       if (outcome === 'unreadable') unreadableRuns++;
       try {
         await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
+        // takeClusterWindowCount sets the TTL only on a new key; without renewal, counts the heal
+        // adds about every 11 days would lapse before reaching the cap.
+        await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
       } catch {
         // An uncounted resubmit only allows one more.
       }
     },
   });
-  // Unreadable zips are logged once, when they are given up on.
-  if (failed.length > unreadableRuns)
+  // Unreadable zips are logged once, when they are given up on; a skipped zip is not an outage.
+  const outageRuns = failed.length - unreadableRuns - skippedRuns;
+  if (outageRuns > 0)
     logToAxiom({
       type: 'warning',
       name: 'training-data-scan-heal-submit-failed',
-      count: failed.length - unreadableRuns,
+      count: outageRuns,
     });
   return { picked: claimed.length, submitted, failed, gaveUp };
 }

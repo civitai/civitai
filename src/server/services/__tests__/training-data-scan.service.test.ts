@@ -32,12 +32,16 @@ const TARGET = { fileId: 56, modelVersionId: 7, url: 'https://bucket/data.zip' }
 const ZIP_BYTES = 2048;
 
 const ETAG = '"e1"';
-const source = (init: { status?: number; length?: string | null; etag?: string | null } = {}) =>
+const B2_FILE_ID = '4_z27c88f1d_f1_d20261209_m134020_c004_v0402011_t0004_u01700000000000';
+const source = (
+  init: { status?: number; length?: string | null; etag?: string | null; b2FileId?: string } = {}
+) =>
   new Response(init.status && init.status >= 400 ? null : 'zipbytes', {
     status: init.status ?? 200,
     headers: {
       ...(init.length !== null && { 'content-length': init.length ?? String(ZIP_BYTES) }),
       ...(init.etag !== null && { etag: init.etag ?? ETAG }),
+      ...(init.b2FileId && { 'x-bz-file-id': init.b2FileId }),
     },
   });
 
@@ -125,6 +129,47 @@ describe('submitTrainingDataScan', () => {
         url: 'https://civitai.example/api/webhooks/model-file-scan-result?token=hook',
       }),
     ]);
+  });
+
+  it('scans a B2 zip, which has no ETag, by its B2 file id', async () => {
+    h.fetch.mockImplementation(async (input: string) =>
+      input.endsWith('/v2/consumer/blobs')
+        ? new Response(JSON.stringify({ id: 'BLOB1' }))
+        : source({ etag: null, b2FileId: B2_FILE_ID })
+    );
+
+    expect(await submitTrainingDataScan(TARGET)).toBe(true);
+
+    const { metadata } = h.submitWorkflow.mock.calls[0][0].body;
+    expect(metadata).toMatchObject({ b2FileId: B2_FILE_ID, size: ZIP_BYTES });
+    expect(metadata).not.toHaveProperty('etag');
+  });
+
+  it('refuses a zip with neither an ETag nor a B2 file id, and copies nothing', async () => {
+    h.fetch.mockImplementation(async () => source({ etag: null }));
+
+    await expect(submitTrainingDataScan(TARGET)).rejects.toBeInstanceOf(
+      TrainingDataSourceUnreadable
+    );
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('leaves a zip too large to copy in time Pending, and copies nothing', async () => {
+    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    expect(await submitTrainingDataScan(TARGET)).toBe(false);
+
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'training-data-scan-too-large',
+        fileId: 56,
+        payload: { size: 5 * 1024 ** 3 },
+      })
+    );
   });
 
   it("doesn't rate a Studio dataset's zip, whose rating the archive writes", async () => {
@@ -269,6 +314,28 @@ describe('trainingDataObjectUnchanged', () => {
   ])('does not confirm a scan that recorded %s, without asking', async (_, scanned) => {
     expect(await trainingDataObjectUnchanged(scanned)).toBe(false);
     expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  describe('a B2 zip, which has no ETag', () => {
+    const B2_SCANNED = { fileId: 56, url: TARGET.url, b2FileId: B2_FILE_ID, size: ZIP_BYTES };
+
+    it('confirms the same B2 file id and length', async () => {
+      answer(206, { 'x-bz-file-id': B2_FILE_ID, 'content-range': `bytes 0-0/${ZIP_BYTES}` });
+      expect(await trainingDataObjectUnchanged(B2_SCANNED)).toBe(true);
+    });
+
+    it.each([
+      [
+        'another B2 file id (a re-upload, or a stale cached copy)',
+        { 'x-bz-file-id': '4_zOTHER', 'content-range': `bytes 0-0/${ZIP_BYTES}` },
+      ],
+      ['another length', { 'x-bz-file-id': B2_FILE_ID, 'content-range': 'bytes 0-0/4096' }],
+      ['no file id', { 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
+      ['an ETag in its place', { etag: B2_FILE_ID, 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
+    ])('does not confirm %s', async (_, headers) => {
+      answer(206, headers);
+      expect(await trainingDataObjectUnchanged(B2_SCANNED)).toBe(false);
+    });
   });
 });
 
@@ -473,6 +540,21 @@ describe('healStalledTrainingDataScans', () => {
     });
   });
 
+  it('leaves a zip too large to copy Pending, uncounted, and not logged as a failed resubmit', async () => {
+    loggingMock.logToAxiom.mockClear();
+    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    const result = await healStalledTrainingDataScans();
+
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(redisMock.redis.incrBy).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'training-data-scan-heal-submit-failed' })
+    );
+    expect(result).toMatchObject({ submitted: 0, gaveUp: [] });
+  });
+
   describe('a zip whose source answers', () => {
     const counts = new Map<string, number>();
     beforeEach(() => {
@@ -644,5 +726,70 @@ describe('healStalledTrainingDataScans', () => {
 
     expect(h.submitWorkflow).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+  });
+
+  // The heal comes back to a zip about every 11 days; each count must renew the 14-day TTL.
+  it('reaches the cap when the zip comes round only every 11 days', async () => {
+    const DAY = 24 * 60 * 60_000;
+    const store = new Map<string, { value: number; expiresAt: number }>();
+    const live = (key: string) => {
+      const entry = store.get(key);
+      if (entry && entry.expiresAt <= Date.now()) store.delete(key);
+      return store.get(key);
+    };
+    redisMock.redis.get.mockImplementation(async (key: string) => {
+      const entry = live(key);
+      return entry ? String(entry.value) : null;
+    });
+    redisMock.redis.incrBy.mockImplementation(async (key: string, by: number) => {
+      const entry = live(key) ?? { value: 0, expiresAt: Infinity };
+      entry.value += by;
+      store.set(key, entry);
+      return entry.value;
+    });
+    redisMock.redis.expire.mockImplementation(async (key: string, seconds: number) => {
+      const entry = live(key);
+      if (entry) entry.expiresAt = Date.now() + seconds * 1000;
+      return entry ? 1 : 0;
+    });
+    redisMock.redis.multi.mockImplementation(() => {
+      const queued: Array<() => unknown> = [];
+      const chain = {
+        set: vi.fn((key: string, _value: string, opts: { NX: boolean; EX: number }) => {
+          queued.push(() => {
+            if (!live(key)) store.set(key, { value: 0, expiresAt: Date.now() + opts.EX * 1000 });
+            return 'OK';
+          });
+          return chain;
+        }),
+        incr: vi.fn((key: string) => {
+          queued.push(() => redisMock.redis.incrBy(key, 1));
+          return chain;
+        }),
+        exec: vi.fn(async () => {
+          const replies = [];
+          for (const op of queued) replies.push(await op());
+          return replies;
+        }),
+      };
+      return chain;
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      // Three accepted resubmits, then the fourth turn gives up.
+      for (let turn = 0; turn < 4; turn++) {
+        vi.setSystemTime(start + turn * 11 * DAY);
+        await healStalledTrainingDataScans();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
+    );
   });
 });
