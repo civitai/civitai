@@ -262,11 +262,6 @@ describe('image.getResources: the names the model page serves', () => {
   };
   beforeEach(() => {
     dbMock.dbRead.model.findMany.mockResolvedValue([mature] as never);
-    // Display order, newest first: version 32 is the second of two listed.
-    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
-      { id: 33, modelId: 3 },
-      { id: 32, modelId: 3 },
-    ] as never);
   });
   const read = async (canViewNsfw: boolean) => {
     const cache = { canCache: true, skip: false };
@@ -276,10 +271,12 @@ describe('image.getResources: the names the model page serves', () => {
   };
 
   it('civitai.com names a mature model not listed there, and its version, by their own names', async () => {
-    const { resources } = await read(false);
+    const { resources, skip } = await read(false);
     expect(resources).toEqual([
       expect.objectContaining({ modelName: 'Red title', modelVersionName: 'Red version' }),
     ]);
+    // A mature model's name still depends on the viewer, so the edge does not replay it.
+    expect(skip).toBe(true);
   });
 
   it('control: a model that is not mature and has no .com face keeps its stored names', async () => {

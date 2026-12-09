@@ -277,9 +277,7 @@ describe('the public sibling reads of a version', () => {
   // Every read of these rows goes through `dbRead.modelVersion.findMany` with an id list.
   const serveRows = (rows: ReturnType<typeof row>[]) => {
     dbMock.dbRead.modelVersion.findMany.mockImplementation(async (args: any) =>
-      args.where.id
-        ? rows.filter((r) => args.where.id.in.includes(r.id))
-        : rows.map((r) => ({ id: r.id, modelId: r.model.id }))
+      rows.filter((r) => args.where.id.in.includes(r.id))
     );
     dbMock.dbRead.model.findMany.mockResolvedValue([]);
     mockExistingIds.mockImplementation(async (_db: unknown, ids: number[]) =>
