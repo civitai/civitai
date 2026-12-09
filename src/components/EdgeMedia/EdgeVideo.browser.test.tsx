@@ -10,6 +10,7 @@ import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
 import { StrictMode, useRef } from 'react';
 
 const SRC = '00000001-0000-4000-8000-000000000000';
+const OTHER_SRC = '00000002-0000-4000-8000-000000000000';
 
 const hoverFor = (ms: number) => {
   const video = document.querySelector('video')!;
@@ -461,6 +462,55 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     await nextFrames();
 
     expect(playingNow()).toBe(4);
+  });
+
+  const feed = (ids: number[], srcOf: (id: number) => string = () => SRC, autoPlayId?: number) => (
+    <>
+      {ids.map((id) => (
+        <EdgeVideo key={id} src={srcOf(id)} options={{ anim: true }} autoPlay={id === autoPlayId} />
+      ))}
+    </>
+  );
+
+  test('a granted preview that unmounts frees its slot for a waiting one', async () => {
+    previewBudget.resetForTest(4);
+    const view = await renderWithProviders(feed([0, 1, 2, 3, 4]));
+    await vi.waitFor(() => expect(observers.length).toBe(5));
+    await allInView();
+    expect(play).toHaveBeenCalledTimes(4);
+
+    await view.rerender(feed([1, 2, 3, 4]));
+    await nextFrames();
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(5));
+  });
+
+  test('a granted preview whose source changes frees its slot for a waiting one', async () => {
+    previewBudget.resetForTest(4);
+    const view = await renderWithProviders(feed([0, 1, 2, 3, 4]));
+    await vi.waitFor(() => expect(observers.length).toBe(5));
+    await allInView();
+    expect(play).toHaveBeenCalledTimes(4);
+
+    await view.rerender(feed([0, 1, 2, 3, 4], (id) => (id === 0 ? OTHER_SRC : SRC)));
+    await nextFrames();
+
+    const waitingOne = [...document.querySelectorAll('video')].at(-1);
+    await vi.waitFor(() => expect(play.mock.contexts).toContain(waitingOne));
+  });
+
+  test('a granted preview that becomes autoPlay frees its slot for a waiting one', async () => {
+    previewBudget.resetForTest(4);
+    const view = await renderWithProviders(feed([0, 1, 2, 3, 4]));
+    await vi.waitFor(() => expect(observers.length).toBe(5));
+    await allInView();
+    expect(play).toHaveBeenCalledTimes(4);
+
+    await view.rerender(feed([0, 1, 2, 3, 4], () => SRC, 0));
+    await nextFrames();
+
+    const waitingOne = [...document.querySelectorAll('video')].at(-1);
+    await vi.waitFor(() => expect(play.mock.contexts).toContain(waitingOne));
   });
 
   test('a preview that has loaded keeps its slot', async () => {

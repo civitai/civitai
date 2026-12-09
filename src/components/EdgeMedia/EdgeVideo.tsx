@@ -366,7 +366,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         ([{ intersectionRatio }]) => {
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
-          // Already playing and still in view (a ratio crossing): keep the slot, no restart.
+          // Holding a slot (granted or still queued) and still in view, e.g. a ratio crossing: keep it.
           if (inView && isPreview && slotRef.current) return;
           releaseSlot();
           if (!inView || !isPreview) return setCanPlay(inView);
