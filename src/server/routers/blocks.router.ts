@@ -3600,9 +3600,9 @@ export const blocksRouter = router({
 
   /**
    * AGENTIC MOD CODE-REVIEW (App Blocks P1) — dispatch an ephemeral, sandboxed
-   * review agent for a PENDING publish request. Provisions the agent pod (pulls
+   * review agent for a pending or approved on-site publish request. Provisions the agent pod (pulls
    * the reviewed bundle, produces a structured report, posts it back), torn down
-   * on the approve/reject decision.
+   * on the approve/reject decision, or when the report lands if the request was already decided.
    *
    * GATING: moderatorProcedure, NOT appDeveloperProcedure. The agent analyses an
    * ADVERSARIAL bundle and produces mod decision-support; letting authors trigger
@@ -3655,7 +3655,7 @@ export const blocksRouter = router({
 
   /**
    * AGENTIC MOD CODE-REVIEW (App Blocks P2) — READ path. Returns the latest agent
-   * report row for a PENDING publish request (or null). This is the poll + render
+   * report row for a publish request (or null). This is the poll + render
    * source for the `AgentReviewPanel` in the on-site review modal.
    *
    * Gated IDENTICALLY to startAgentReview (moderatorProcedure + the isModerator
@@ -7812,6 +7812,8 @@ export const blocksRouter = router({
             imageUrl: item.url,
             width: item.width,
             height: item.height,
+            // A post from an app holds images only.
+            mediaType: 'image',
             userId,
             appId: claims.appId,
           });

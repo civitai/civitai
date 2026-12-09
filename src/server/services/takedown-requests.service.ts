@@ -1,12 +1,16 @@
 import * as z from 'zod';
 import { caseIntakeInput, createModeratorClient, ModeratorClientError } from '@civitai/moderation';
 import type {
+  CaseDetailInput,
   CaseIntakeInput,
   CasePartyActionInput,
   CasePartyViewInput,
 } from '@civitai/moderation';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
+import { TRPCError } from '@trpc/server';
+import { hasModeratorPageAccess } from '~/server/services/moderator-grants';
+import { asRefusal } from '~/server/utils/moderator-refusal';
 import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
 // Filed in the moderator app, which owns the case engine. This client holds only the scoped intake
@@ -19,6 +23,41 @@ const casesClient = createModeratorClient({
 });
 
 export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
+
+// One case for a moderator, on a credential of its own: `casesClient`'s cannot read a case.
+const caseDetailClient = createModeratorClient({
+  endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
+  token: env.MOD_CASE_DETAIL_TOKEN,
+  onFailure: (failure) =>
+    logToAxiom({ type: 'error', name: 'case-detail-failed', ...failure }, 'moderator-app'),
+});
+
+type Actor = { id: number; roles?: string[] };
+
+const caseDetailShape = z.looseObject({ ref: z.string(), pii: z.boolean() });
+
+export type CaseReadDeps = {
+  hasPageAccess: (actor: Actor) => Promise<boolean>;
+  read: (input: CaseDetailInput) => Promise<unknown>;
+};
+
+const caseReadDeps: CaseReadDeps = {
+  hasPageAccess: (actor) => hasModeratorPageAccess(actor, '/cases'),
+  read: (input) => caseDetailClient.caseDetail(input),
+};
+
+/** One case as the moderator app's /cases page shows it to `actor`; `pii` says whether contact is included. */
+export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps = caseReadDeps) {
+  if (!env.MOD_CASE_DETAIL_TOKEN)
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Case reads are not configured.' });
+  if (!(await deps.hasPageAccess(actor)))
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Reading cases needs access to the moderator app’s /cases page.',
+    });
+  const detail = await deps.read({ ref, userId: actor.id }).catch(asRefusal);
+  return caseDetailShape.parse(detail);
+}
 
 const caseTickResult = z.object({
   evaluated: z.number(),

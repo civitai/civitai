@@ -2932,6 +2932,18 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
+/// A no-source search-by-image upload the scan refused or never finished, kept for the moderator
+/// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
+model SearchUploadAlert {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  reason     String
+  workflowId String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([createdAt])
+}
+
 /// Free-text feedback captured from in-product prompts. `area` is a plain
 /// string, not an enum, so adding a feedback surface needs no migration.
 model Feedback {
@@ -4038,6 +4050,33 @@ model AppListingMetric {
   updatedAt         DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("app_listing_metrics")
+}
+
+/// "What's new" for one App version: the developer's typed notes and the notes generated from
+/// the version's diff, keyed by the publish request they describe — an `AppBlockPublishRequest`
+/// (`pubreq_…`, request_kind 'block') or an `AppListingPublishRequest` (`alpr_…`, 'listing').
+/// No foreign key (two parent tables); a row for a request that never got created is inert.
+/// The public store shows only approved requests' rows (`app-release-notes.service.ts`).
+/// MANUAL-APPLY migration `20280110120000_app_release_notes`; every read degrades to "no notes"
+/// while the table is absent, and a submit's typed notes are then not stored (the submit succeeds).
+model AppReleaseNote {
+  publishRequestId String    @id @map("publish_request_id")
+  requestKind      String    @map("request_kind") // 'block' | 'listing'
+  slug             String
+  // The publish request's submitter: whose notes these are (the personal-data export reads it).
+  submittedByUserId Int?     @map("submitted_by_user_id")
+  developerNotes   String?   @map("developer_notes")
+  generatedNotes   String?   @map("generated_notes")
+  generatedAt      DateTime? @map("generated_at") @db.Timestamptz(6)
+  // The last moderator to edit either text; the edit itself is in app_listing_moderation_events.
+  editedByUserId   Int?      @map("edited_by_user_id")
+  editedAt         DateTime? @map("edited_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([slug], map: "app_release_notes_slug_idx")
+  @@index([submittedByUserId], map: "app_release_notes_submitted_by_idx")
+  @@map("app_release_notes")
 }
 
 /// Sibling to AppBlockPublishRequest, for the OFF-SITE submission + unified
@@ -13026,6 +13065,26 @@ model CrucibleEntry {
   @@index([crucibleId], type: Hash)
   @@index([userId], type: Hash)
   @@index([crucibleId, score(sort: Desc)])
+}
+
+// A crucible entry removed from the check review queue (removing deletes the entry row, so this is
+// the only record moderators can read on the crucible page). No foreign keys: it outlives the entry.
+model CrucibleEntryRemoval {
+  id             Int      @id @default(autoincrement())
+  crucibleId     Int
+  entryId        Int
+  entrantId      Int
+  removerId      Int
+  // 'owner' | 'moderator'
+  role           String
+  checkFlagged   Boolean  @default(false)
+  // 'starting-image' | 'theme'
+  check          String?
+  reason         String?
+  refundedAmount Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([crucibleId])
 }
 
 enum PrizeSourceType {

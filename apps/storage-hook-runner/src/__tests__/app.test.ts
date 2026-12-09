@@ -361,10 +361,18 @@ describe('health', () => {
   // Readiness must not queue behind hook work: an overloaded pool is still a ready pod.
   it('/readyz stays 200 while the pool is saturated', async () => {
     const m = createMetrics();
-    const p = await HookPool.start({ size: 1, maxQueue: 1, maxPerApp: 8 });
+    // The idle worker holds each call until the backstop, so the pool stays saturated until it is
+    // closed: a cold self-test slower than any hook budget cannot drain it first.
+    const p = await HookPool.start({
+      size: 1,
+      maxQueue: 1,
+      maxPerApp: 8,
+      backstopMs: 60_000,
+      createWorker: () => new Worker(new URL('../test-support/idle-worker.mjs', import.meta.url)),
+    });
     const a = buildApp({ secret: SECRET, mode: 'check', pool: p, metrics: m });
     try {
-      const slow = JSON.stringify(checkBody(LOOP, { timeoutMs: 300 }));
+      const slow = JSON.stringify(checkBody(ALLOW));
       const inflight = [post2(a, slow), post2(a, slow)]; // one running, one queued: queue full
       await waitFor('one call running and one queued', () => {
         const s = p.stats();
@@ -378,7 +386,8 @@ describe('health', () => {
       });
       // Still saturated when /readyz answered, so it did not wait for the pool.
       expect(p.stats()).toMatchObject({ busy: 1, queued: 1 });
-      await Promise.all(inflight);
+      await p.close();
+      await Promise.allSettled(inflight);
     } finally {
       await a.close();
       await p.close();

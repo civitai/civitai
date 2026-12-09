@@ -1,4 +1,5 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
+import { building } from '$app/environment';
 import {
   isNavigationRequest,
   parseCookieHeader,
@@ -7,7 +8,7 @@ import {
   withSetCookies,
 } from '@civitai/auth';
 import { civitaiAppUrl } from '$lib/server/civitai-url';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { applyGrants, canAccess, resolvePermissions } from '$lib/server/access';
 import { movedViewTarget } from '$lib/moved-pages';
 import { loadPageAccessGrants } from '$lib/server/page-access';
@@ -161,6 +162,9 @@ function logCredentialAttribution(
 // Boot has no session, so no scan can resume here. Releasing this host's dead leases lets runs resume on
 // the next Test sets page load instead of after the lease goes stale.
 export const init: ServerInit = async () => {
+  // The server listens only after init settles, so the first signed-in request finds the session store
+  // already connected.
+  if (!building) await isRevoked.warm();
   // Every send this app makes is a send row in the main app's emailEvents, through its internal route.
   registerEmailSendRecorder();
   // Its links to the main app go out tracked, signed by the main app (its internal route).
@@ -195,13 +199,15 @@ export const handle: Handle = async ({ event, resolve }) => {
     if (token.kind === 'refused') return token.response;
     if (token.kind === 'authenticated') {
       logCredentialAttribution(event, token.credential);
-      // 'cases' and 'cases-read' are distinct values so the existing wrappers don't admit them:
-      // 'cases' only /api/mod/[action] does, for case actions; 'cases-read' only defineCasesReadEndpoint.
+      // Each scoped class gets its own value: 'cases' is admitted only by /api/mod/[action], and each
+      // other scoped value only by its own define*Endpoint wrapper.
       event.locals.tokenClient =
         token.credential === 'MOD_CASES_TOKEN'
           ? 'cases'
           : token.credential === 'MOD_CASES_READ_TOKEN'
           ? 'cases-read'
+          : token.credential === 'MOD_CASE_DETAIL_TOKEN'
+          ? 'case-detail'
           : 'webhook';
       event.locals.grants = {};
       return resolve(event);

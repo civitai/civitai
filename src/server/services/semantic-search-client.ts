@@ -55,11 +55,18 @@ const GATE_KIND = {
 
 export type SearchCollection = keyof typeof GATE_KIND;
 
-/** `spellcheck: false`: the service searches the text as typed, without its spelling correction. */
+/** `/v1/steer`'s 404 detail when the anchor is not in the index. */
+const STEER_ANCHOR_NOT_FOUND = 'anchor not found';
+
 export type SearchQuery =
+  // `spellcheck: false`: the service searches the text as typed, without its spelling correction.
   | { text: string; spellcheck?: false }
-  | { similarTo: number }
+  // `steer` / `steerNot`: text the results move toward / away from, sent as typed.
+  | { similarTo: number; steer?: string; steerNot?: string }
   | { imageUrl: string };
+
+export const isSteered = (query: SearchQuery) =>
+  'similarTo' in query && !!(query.steer || query.steerNot);
 
 export type QdrantCondition = Record<string, unknown>;
 type PayloadValue = string | number | boolean;
@@ -221,7 +228,7 @@ export const searchServiceAuth = (): Record<string, string> =>
 async function searchServiceRequest<T>(
   path: string,
   body: unknown,
-  notFound: string,
+  notFound: string | ((res: Response) => Promise<string | undefined>),
   headers: Record<string, string> = {},
   timeoutMs = SEARCH_SERVICE_TIMEOUT_MS
 ): Promise<T> {
@@ -233,8 +240,11 @@ async function searchServiceRequest<T>(
   }).catch((err) => {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Search is unavailable', cause: err });
   });
-  // Only "more like this" can 404: the source is not in the index.
-  if (res.status === 404) throw new TRPCError({ code: 'NOT_FOUND', message: notFound });
+  // A 404 is a missing source only when `notFound` names it; any other 404 is a service error.
+  if (res.status === 404) {
+    const message = typeof notFound === 'string' ? notFound : await notFound(res);
+    if (message) throw new TRPCError({ code: 'NOT_FOUND', message });
+  }
   if (!res.ok)
     throw new TRPCError({ code: 'BAD_GATEWAY', message: `Search service error (${res.status})` });
   return (await res.json()) as T;
@@ -260,6 +270,35 @@ export function searchServiceSource(
     const qdrantFilter = buildQdrantFilter(collection, filter);
     const audit = await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SEARCH_AUDIT);
     const headers = audit ? requestIdHeader() : {};
+    if ('similarTo' in query && isSteered(query)) {
+      const { hits, guard } = await searchServiceRequest<{
+        hits: { id: number | string }[];
+        guard?: unknown;
+      }>(
+        '/v1/steer',
+        {
+          collection,
+          anchor_id: query.similarTo,
+          ...(query.steer ? { text: query.steer } : {}),
+          ...(query.steerNot ? { not_text: query.steerNot } : {}),
+          filter: qdrantFilter,
+          offset,
+          limit,
+          with_payload: false,
+          ...(audit
+            ? { browsing_levels: filter.gate.nsfwLevels, viewer_is_moderator: viewer.isModerator }
+            : {}),
+        },
+        // Any other 404 (a route not deployed yet) is the service's failure, not a missing image.
+        async (res) =>
+          ((await res.json().catch(() => undefined)) as { detail?: unknown } | undefined)
+            ?.detail === STEER_ANCHOR_NOT_FOUND
+            ? notFoundMessage
+            : undefined,
+        headers
+      );
+      return { ids: hits.map((h) => Number(h.id)), guard: readGuard(guard) };
+    }
     if ('similarTo' in query) {
       // The source is always its own best match.
       qdrantFilter.must_not.push({ has_id: [query.similarTo] });
@@ -450,7 +489,7 @@ export function withPreferredTagFirst(
       }>
     | undefined;
   return async (args) => {
-    if (!('similarTo' in args.query)) return source(args);
+    if (!('similarTo' in args.query) || isSteered(args.query)) return source(args);
     split ??= (async () => {
       const first = await readInOrder(source, args, window);
       const plain = first.ids;

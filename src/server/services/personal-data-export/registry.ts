@@ -96,6 +96,9 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   AppListingPublishRequest: { subject: ['submittedByUserId'], staff: ['reviewedByUserId'] },
   AppListingReport: { subject: ['reporterUserId'], staff: ['resolvedByUserId'] },
   AppListingModerationEvent: { subject: ['actorUserId'] },
+  // An app version's release notes, the submitter's: their typed notes and the notes generated
+  // for their app. A moderator who corrected them is written as `[staff]`.
+  AppReleaseNote: { subject: ['submittedByUserId'], staff: ['editedByUserId'] },
   // The review-thread messages the user wrote. Who was notified (a reviewer, for a developer's
   // reply) is written as `[staff]`; a moderator's reply to them is the moderator's row, not theirs.
   AppReviewMessage: { subject: ['authorUserId'], staff: ['recipientUserId'] },
@@ -277,6 +280,8 @@ export const EXCLUDED: Record<string, string> = {
   CsamQueueSetAside: 'safety record; never exported',
   CsamReportAudit: 'safety record; never exported',
   CsamFlagRelease: 'safety record; never exported',
+  SearchUploadAlert:
+    'safety record of refused search uploads (detection internals); never exported',
   PersonalDataExport: 'this export log itself',
   PurchasableReward:
     'catalog item; names the user only as its staff author (purchases are exported)',

@@ -132,6 +132,25 @@ export function minorTagsDisabledActivityRows(
 export const minorQueueAcceptUnflaggedSql = (alias: string) =>
   `(${alias}.activity = '${MINOR_KEPT_ACTIVITY}' AND ${alias}.details->>'minor' = 'false')`;
 
+/** SQL: the ModActivity row aliased `alias` is a moderator's ruling that the image does not show a
+ *  minor, through any door. */
+export const minorClearedSql = (alias: string) =>
+  `(${minorReleasedSql(alias)} OR ${minorQueueAcceptUnflaggedSql(alias)})`;
+
+/** SQL: the image whose id is `imageIdExpr` has a moderator's not-a-minor ruling that no kept ruling
+ *  (`minorKeptSql`) and no owner's own flag came after. One lookup on ModActivity's (entityType,
+ *  entityId, createdAt) index. */
+export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
+  SELECT 1 FROM "ModActivity" r
+  WHERE r."entityType" = 'image' AND r."entityId" = ${imageIdExpr}
+    AND ${minorClearedSql('r')}
+    AND NOT EXISTS (
+      SELECT 1 FROM "ModActivity" k
+      WHERE k."entityType" = 'image' AND k."entityId" = r."entityId"
+        AND k."createdAt" > r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
+    )
+)`;
+
 /**
  * SQL: the `TagsOnImageDetails` row aliased `tag` is a live minor-related tag on the "Image" row aliased
  * `image`, and that image is now ruled not a minor: unflagged and not marked a realistic depiction

@@ -2715,6 +2715,9 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }: the semanticSearchAudit
     // ClickHouse rows. Missing or 0 = off.
     SEMANTIC_SEARCH_AUDIT: 'system:semantic-search-audit',
+    // Sorted set, score = prepared at (ms): each no-source search upload not yet decided, so the
+    // sweep job decides and alerts it whether or not the uploader polls. See image-search-upload.service.ts.
+    SEARCH_UPLOAD_NO_SOURCE_SWEEP: 'system:search-upload-no-source-sweep',
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
@@ -3524,6 +3527,9 @@ const REDIS_KEYS_UNPREFIXED = {
     },
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
+    // Integer (INCRBY), no TTL: bumped by every bustFeaturedModelsCache after the entry above is
+    // refilled. Each pod drops its in-process copy of the featured list when this moves.
+    FEATURED_MODELS_STAMP: 'caches:featured-models-stamp',
     OFFICIAL_MODELS: 'packed:caches:official-models',
     // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
     // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/

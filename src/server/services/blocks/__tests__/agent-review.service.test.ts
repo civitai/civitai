@@ -410,11 +410,28 @@ describe('startAgentReview — app-key resolution', () => {
     expect(calls.some((c) => c.method === 'POST')).toBe(true);
   });
 
-  it('rejects a non-pending request', async () => {
+  it('🔴 lets a moderator re-run the review on an APPROVED request', async () => {
     mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
-    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow(
-      /not pending/i
+    await startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 });
+    expect(createdRow()).toMatchObject({ publishRequestId: PUBREQ, status: 'running' });
+    expect(calls.some((c) => c.method === 'POST')).toBe(true);
+  });
+
+  it('keeps the automatic start (no moderator) pending-only', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: null })).rejects.toThrow(
+      /not reviewable \(status=approved\)/
     );
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['rejected', 'withdrawn'])('refuses a %s request', async (status) => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status }));
+    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow(
+      new RegExp(`not reviewable \\(status=${status}\\)`)
+    );
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
   it('rejects a missing request', async () => {
@@ -440,6 +457,16 @@ describe('startAgentReview — double-provision guard (audit #3)', () => {
       where: { publishRequestId: PUBREQ, status: 'running' },
       select: { id: true },
     });
+  });
+
+  it('still refuses while a review is running on an APPROVED request', async () => {
+    mockFindUnique.mockResolvedValue(pendingRequest({ status: 'approved' }));
+    mockReportFindFirst.mockResolvedValue({ id: 'arar_running' });
+    await expect(startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow(
+      /already running/i
+    );
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 });
 
