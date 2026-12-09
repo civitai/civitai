@@ -2715,6 +2715,9 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }: the semanticSearchAudit
     // ClickHouse rows. Missing or 0 = off.
     SEMANTIC_SEARCH_AUDIT: 'system:semantic-search-audit',
+    // Sorted set, score = prepared at (ms): each no-source search upload not yet decided, so the
+    // sweep job decides and alerts it whether or not the uploader polls. See image-search-upload.service.ts.
+    SEARCH_UPLOAD_NO_SOURCE_SWEEP: 'system:search-upload-no-source-sweep',
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
