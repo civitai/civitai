@@ -3013,8 +3013,10 @@ describe('the finals malware scan', () => {
         ]),
         'Failed',
       ],
+      // Deliberate: an unread-part alert fails rather than retries, as the encrypted and
+      // limitsExceeded statuses above do, because a rescan of the same bytes reads no more.
       [
-        'clean, but the only alert is a limit',
+        'clean, but the only alert is a limit: fails, not a retry',
         workflow('succeeded', [
           {
             $type: 'modelClamScan',
@@ -3025,6 +3027,16 @@ describe('the finals malware scan', () => {
             },
           },
           NOT_PICKLE,
+        ]),
+        'Failed',
+      ],
+      [
+        'a signature found while the workflow still runs',
+        workflow('processing', [
+          {
+            $type: 'modelClamScan',
+            output: { status: 'clean', output: '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n' },
+          },
         ]),
         'Failed',
       ],
