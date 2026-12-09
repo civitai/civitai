@@ -253,6 +253,13 @@ describe('reviewFlaggedEntry', () => {
     expect((await detailOf(11)).flag.review).toMatchObject({ decision: 'keep', by: OWNER });
   });
 
+  it('refuses to remove a flagged entry its entrant has withdrawn, so the forfeited fee stays in the pool', async () => {
+    await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = 12`;
+    await expect(review(12, 'remove')).rejects.toThrow('withdrawn');
+    expect((await detailOf(12)).flag.review).toBeUndefined();
+    expect(await getReviewQueueRemovals(7)).toEqual([]);
+  });
+
   it('a theme Keep leaves a stranded enforce entry unaccepted and its other flag listed; a starting-image Keep accepts it', async () => {
     expect(await passed(16)).toBe(false);
     await review(16, 'keep', OWNER, 'theme');

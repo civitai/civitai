@@ -228,6 +228,7 @@ import {
   CRUCIBLE_OWNER_REMOVAL_CAP,
   getCrucibleOwnerRemovalReasonText,
   getCrucibleOwnerRemovalsLeft,
+  type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -5616,19 +5617,24 @@ export const removeCrucibleEntry = ({
  * The crucible's owner removes an entry, at most CRUCIBLE_OWNER_REMOVAL_CAP times per crucible.
  * Everything else, the refund included, is a moderator's removal.
  */
+/** The entrant-facing text of an owner's removal reason; 'other' requires a note. */
+export function ownerRemovalReasonText(reason: CrucibleOwnerRemovalReason, note?: string) {
+  const cleanNote = note ? removeTags(note).trim() : '';
+  if (reason === 'other' && !cleanNote)
+    throw throwBadRequestError('A reason is required to remove an entry');
+  return getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote });
+}
+
 export const removeCrucibleEntryAsOwner = async ({
   entryId,
   ownerId,
   reason,
   note,
 }: OwnerRemoveCrucibleEntrySchema & { ownerId: number }) => {
-  const cleanNote = note ? removeTags(note).trim() : '';
-  if (reason === 'other' && !cleanNote)
-    throw throwBadRequestError('A reason is required to remove an entry');
   return removeEntry(entryId, {
     role: 'owner',
     userId: ownerId,
-    reasonText: getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote }),
+    reasonText: ownerRemovalReasonText(reason, note),
   });
 };
 

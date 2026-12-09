@@ -358,7 +358,6 @@ export function startingImageActions(
   return mode === 'shadow' ? (['accepted'] as const) : (['reported', 'accepted'] as const);
 }
 
-/** Each judge's verdict and reason, as the owner's review queue shows them (no model names). */
 const flagJudges = (check: StartingImageCheck | undefined): StartingImageFlag['judges'] =>
   check
     ? [check.decision, ...check.recorded].flatMap((j) =>

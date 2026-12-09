@@ -9,6 +9,7 @@ import {
   startingImageSelect,
 } from '~/server/services/crucible-starting-image-rules';
 import {
+  ownerRemovalReasonText,
   removeCrucibleEntryFromReviewQueue,
   sendCrucibleNotification,
 } from '~/server/services/crucible.service';
@@ -22,11 +23,9 @@ import { NotificationCategory } from '~/server/common/enums';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import {
   crucibleOwnerRemovalReasons,
-  getCrucibleOwnerRemovalReasonText,
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
 import { Flags } from '~/shared/utils/flags';
-import { removeTags } from '~/utils/string-helpers';
 
 export const STARTING_IMAGE_REMOVAL_REASON = "Doesn't edit one of this crucible's starting images";
 
@@ -142,10 +141,7 @@ function removalReasonText(
     return check === 'starting-image'
       ? STARTING_IMAGE_REMOVAL_REASON
       : crucibleOwnerRemovalReasons['off-topic'];
-  const cleanNote = note ? removeTags(note).trim() : '';
-  if (reason === 'other' && !cleanNote)
-    throw throwBadRequestError('A reason is required to remove an entry');
-  return getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote });
+  return ownerRemovalReasonText(reason, note);
 }
 
 /**
@@ -172,10 +168,15 @@ export async function reviewFlaggedEntry({
   isModerator: boolean;
 }) {
   const key = FLAG_KEY[check];
-  // primary: the flag and its review are claimed on the primary next; read what they hold now.
+  // primary: claimReview writes the flag there next.
   const entry = await dbWrite.crucibleEntry.findUnique({
     where: { id: entryId },
-    select: { crucibleId: true, referenceDetail: true, crucible: { select: { userId: true } } },
+    select: {
+      crucibleId: true,
+      imageId: true,
+      referenceDetail: true,
+      crucible: { select: { userId: true } },
+    },
   });
   if (!entry) throw throwNotFoundError('Entry not found');
   const isOwner = entry.crucible.userId === userId;
@@ -185,6 +186,8 @@ export async function reviewFlaggedEntry({
     throw throwBadRequestError("This crucible's check review queue is off");
   if (!flagsOf(entry.referenceDetail)[key])
     throw throwBadRequestError(`The ${CHECK_LABEL[check]} didn't flag this entry`);
+  // A withdrawal forfeits the fee to the pool; a Remove now would refund it, outside the owner's cap.
+  if (entry.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
 
   const reasonText = decision === 'remove' ? removalReasonText(check, reason, note) : undefined;
   const review: FlagReview = {
@@ -195,7 +198,7 @@ export async function reviewFlaggedEntry({
     at: new Date().toISOString(),
   };
   if (!(await claimReview(entryId, key, review))) {
-    // primary: the claim just lost on the primary; show the review that won it.
+    // primary: show the review that just won the claim.
     const current = await dbWrite.crucibleEntry.findUnique({
       where: { id: entryId },
       select: { referenceDetail: true },

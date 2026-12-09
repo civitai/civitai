@@ -228,7 +228,7 @@ async function apply(
   entry: ThemeReviewEntry,
   verdict: ThemeVerdict,
   summary: string,
-  /** Set when the crucible's review queue is on: a reported entry is flagged instead, with these prompts scrubbed from its summary. */
+  /** Set when the crucible's review queue is on; these prompts are scrubbed from the flag's summary. */
   queue?: { prompts: string[] }
 ) {
   if (action === 'removed') {
