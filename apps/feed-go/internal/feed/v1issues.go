@@ -247,8 +247,7 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 				s.imageSorts[v] = true
 			}
 			if len(issue.Values) > 0 {
-				// schemas.json lists Hot since the app's enum gained it; set here too so a `sort=Hot`
-				// falls back (`v1-sort`) whatever copy of the schema this build embeds.
+				// Forced so a `sort=Hot` falls back (`v1-sort`) whatever copy of the schema this build embeds.
 				s.imageSorts[SortHot] = true
 			}
 		}

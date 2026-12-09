@@ -32,7 +32,6 @@ import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { GetInfiniteImagesOutput } from '~/server/schema/image.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { ImageSort } from '~/server/common/enums';
-import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { isFeedWithoutHot, isSortAvailable } from '~/components/Filters/sort-availability';
 import { useRefusedHotStore } from '~/components/Filters/refused-hot.store';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -321,7 +320,9 @@ export function MediaFiltersDropdown({
   const turfHydrated = hatSorted || myHats;
   // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
   // Only where Hot is what the feed is served in: the same answer the sort menu and the query get.
-  const sortAvailability = useSortAvailability();
+  // Hot's availability reads only the flag, so the viewer's mature-content fields stay false here
+  // (useSortAvailability would also need the browsing-settings provider this dropdown runs without).
+  const hotSort = !!useOptionalFeatureFlags()?.imageHotSort;
   const refusedHot = useRefusedHotStore((state) => state.refused);
   const hotSorted =
     !hatSorted &&
@@ -330,7 +331,10 @@ export function MediaFiltersDropdown({
     isSortAvailable(
       { type: filterType, value: ImageSort.Hot },
       {
-        ...sortAvailability,
+        isModerator: false,
+        canViewNsfw: false,
+        showNsfw: false,
+        hotSort,
         withoutHot: isFeedWithoutHot(mergedFilters as Parameters<typeof isFeedWithoutHot>[0]),
         refusedHot,
       }

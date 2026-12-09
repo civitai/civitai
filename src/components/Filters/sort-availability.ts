@@ -93,7 +93,6 @@ export function withheldSortReason(
   availability: SortAvailability
 ) {
   if (resolveFeedSort({ type, value }, availability) === value) return null;
-  // Hot is never withheld for the viewer's mature-content setting, so it never gets that reason.
   if (value === ImageSort.Hot)
     return availability.hotSort
       ? `${value} isn't available on this feed yet.`
