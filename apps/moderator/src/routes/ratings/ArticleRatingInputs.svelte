@@ -42,19 +42,23 @@
       return async ({ result, update }) => {
         if (result.type === 'failure')
           refusal = { imageId, error: String(result.data?.error ?? 'Could not set that rating.') };
-        await update({ reset: false });
-        busy = null;
+        // `update` applies the result (`applyAction`) and reloads the inputs.
+        try {
+          await update({ reset: false });
+        } finally {
+          busy = null;
+        }
       };
     };
 </script>
 
 <TriageCard title="What sets this rating" dense>
   <p class="m-0 text-sm text-dark-2">
-    Derived <span class="font-semibold text-white">{label(inputs.derivedLevel)}</span>
+    Derived from its inputs <span class="font-semibold text-white">{label(inputs.derivedLevel)}</span>
     · author {label(inputs.authorLevel)}
     {#if inputs.moderatorLevel != null}
-      · pinned by a moderator at {label(inputs.moderatorLevel)}: a re-rate fixes the image, the
-      article stays pinned until this dispute is ruled
+      · pinned by a moderator at {label(inputs.moderatorLevel)}: a re-rate fixes the image, not
+      the article
     {/if}
   </p>
 
@@ -64,7 +68,7 @@
         <li class="flex gap-3 rounded-lg border border-dark-4 p-2">
           <div class="size-20 shrink-0 overflow-hidden rounded bg-dark-6">
             {#if s.withheld}
-              <div class="flex size-full items-center justify-center text-[10px] text-dark-2">
+              <div class="flex size-full items-center justify-center text-xs text-dark-2">
                 Withheld
               </div>
             {:else}
@@ -72,6 +76,7 @@
                 href={getEdgeUrl(s.url, { type: s.type === 'video' ? 'video' : 'image', original: true })}
                 target="_blank"
                 rel="noreferrer"
+                aria-label="Open image #{s.id} original"
                 class="block size-full"
               >
                 <EdgeMedia
@@ -145,6 +150,9 @@
     {#if inputs.belowCount}
       <li>{inputs.belowCount} other {inputs.belowCount === 1 ? 'image' : 'images'} below</li>
     {/if}
+    {#if !inputs.setters.length && !textFloorSets && !otherFloorSets && !authorSets}
+      <li>No input sets this rating{inputs.derivedLevel ? '' : ': it is unrated'}</li>
+    {/if}
     {#if inputs.uncountedCount}
       <li>
         {inputs.uncountedCount} {inputs.uncountedCount === 1 ? 'image does' : 'images do'} not count
@@ -153,6 +161,7 @@
     {/if}
   </ul>
   <p class="m-0 mt-2 text-xs text-dark-2">
-    A re-rate updates the image now; the article's own level follows within a minute.
+    A re-rate updates the image now; an unpinned article follows within a minute. Ruling the
+    dispute pins the article at the level applied.
   </p>
 </TriageCard>

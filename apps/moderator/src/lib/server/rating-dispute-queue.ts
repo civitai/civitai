@@ -9,7 +9,7 @@ import { RATING_REVIEW_ENTITY_TYPES } from '@civitai/shared/rating-review';
 import { dbRead } from './db';
 import { listWithheldIds, withheldCoverImages } from './retracted-media';
 import { getArticleRatingInputs, type ArticleRatingInputs } from './article-rating-inputs';
-import { recordModActivity } from './mod-activity';
+import { insertModActivity } from './mod-activity';
 import { MINOR_FLAGGED_VIEW_ACTIVITY } from '$lib/mod-activity';
 import { escapeLike } from './like';
 import { int4Id, parseQueryKeys } from './query';
@@ -262,7 +262,8 @@ async function decorate(
 
 /**
  * The Article rows' rating inputs. An image withheld from moderators without the CSAM grant is sent
- * with no key to everyone, grant or not; a minor-flagged one is sent, and its view logged per review.
+ * with no key and no minor flag to everyone, grant or not. A minor-flagged one is sent only once its view
+ * is logged per review: a failed log throws, and the caller sends no inputs.
  */
 async function articleRatingInputs(
   rows: RatingReviewRow[],
@@ -280,7 +281,9 @@ async function articleRatingInputs(
   );
   for (const a of found.values())
     a.setters = a.setters.map((s) =>
-      withheld.has(s.id) ? { ...s, url: '', type: 'image', withheld: true as const } : s
+      withheld.has(s.id)
+        ? { ...s, url: '', type: 'image', minor: false, withheld: true as const }
+        : s
     );
   if (user)
     await Promise.all(
@@ -289,7 +292,7 @@ async function articleRatingInputs(
           .filter((s) => s.minor && !s.withheld)
           .map((s) => s.id);
         return imageIds.length
-          ? recordModActivity({
+          ? insertModActivity({
               userId: user.id,
               entityType: 'ratingReview',
               entityId: r.id,

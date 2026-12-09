@@ -809,7 +809,9 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     const held = await fileOf('held-key');
     const minor = await fileOf('minor-key');
     const plain = await fileOf('plain-key');
-    await db.query(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = $1`, [held]);
+    await db.query(`UPDATE "Image" SET "needsReview" = 'csam', "minor" = true WHERE id = $1`, [
+      held,
+    ]);
     await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [minor]);
     const reviewId = await fileReview({ entityType: 'Article', entityId: articleId });
     return { reviewId, held, minor, plain };
@@ -827,7 +829,7 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
       const item = (await load('?tab=articles', user)).items.find((i) => i.id === reviewId)!;
       const setters = item.ratingInputs!.setters;
       expect(setters.map((s) => s.id)).toEqual([held, minor, plain]);
-      expect(setters[0]).toMatchObject({ url: '', withheld: true });
+      expect(setters[0]).toMatchObject({ url: '', withheld: true, minor: false });
       expect(JSON.stringify(item.ratingInputs)).not.toContain('held-key');
       expect(setters[1]).toMatchObject({ url: 'minor-key', minor: true });
     }
@@ -842,5 +844,14 @@ describe('ratingDisputeTriageLoad article rating inputs', () => {
     expect(await viewRows()).toEqual([
       { userId: 2, entityId: reviewId, details: { imageIds: [minor] } },
     ]);
+  });
+
+  it('sends no inputs when the view of a minor-flagged one cannot be logged', async () => {
+    const { reviewId } = await disputedArticle();
+    await db.exec('DROP TABLE "ModActivity"');
+
+    const item = (await load('?tab=articles')).items.find((i) => i.id === reviewId)!;
+
+    expect(item.ratingInputs).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import { fail, type Action } from '@sveltejs/kit';
 import { z } from 'zod';
+import { browsingLevels } from '@civitai/shared';
 import { isCountedArticleImage } from './article-rating-inputs';
 import { dbRead } from './db';
 import { rateImages } from './image-rate';
@@ -9,7 +10,7 @@ import { listWithheldIds } from './retracted-media';
 const rateInputSchema = z.object({
   reviewId: int4Id,
   imageId: int4Id,
-  nsfwLevel: z.string(),
+  nsfwLevel: z.coerce.number().refine((l) => (browsingLevels as readonly number[]).includes(l)),
 });
 
 /**
@@ -37,8 +38,8 @@ export const rateDisputeInputAction: Action = async ({ request, locals }) => {
 
   const form = new FormData();
   form.set('imageIds', String(imageId));
-  form.set('nsfwLevel', nsfwLevel);
+  form.set('nsfwLevel', String(nsfwLevel));
   const result = await rateImages(form, locals, `Rating dispute #${reviewId}`);
-  if ('success' in result) return { success: true, ratedImageId: imageId };
+  if ('success' in result) return { success: true };
   return refuse(result.status, result.data.error);
 };

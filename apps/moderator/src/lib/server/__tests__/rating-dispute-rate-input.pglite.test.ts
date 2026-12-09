@@ -125,10 +125,7 @@ describe('rateDisputeInputAction', () => {
   it('re-rates an image that sets the article, logs it against the dispute, and queues the re-derive', async () => {
     const { reviewId, raiser } = await disputedArticle();
 
-    expect(await rate({ reviewId, imageId: raiser, nsfwLevel: PG })).toEqual({
-      success: true,
-      ratedImageId: raiser,
-    });
+    expect(await rate({ reviewId, imageId: raiser, nsfwLevel: PG })).toEqual({ success: true });
 
     expect(await levelOf(raiser)).toBe(PG);
     expect(
@@ -154,6 +151,13 @@ describe('rateDisputeInputAction', () => {
       status: 409,
     });
     expect(await levelOf(foreign)).toBe(R);
+  });
+
+  it('refuses a level the card does not offer, such as Blocked', async () => {
+    const { reviewId, raiser } = await disputedArticle();
+
+    expect(await rate({ reviewId, imageId: raiser, nsfwLevel: 32 })).toMatchObject({ status: 400 });
+    expect(await levelOf(raiser)).toBe(R);
   });
 
   it('refuses a CSAM-marked image to a moderator holding the grant', async () => {

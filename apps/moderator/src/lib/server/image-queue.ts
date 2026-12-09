@@ -61,7 +61,6 @@ import { violationInputSchema } from '$lib/violations';
 import { parseImageFlagValue } from '$lib/image-flags';
 import { setImageFlag } from '$lib/server/user-actions.service';
 import { rateImages } from '$lib/server/image-rate';
-export { rateImages };
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
 import { allBrowsingLevelsWithBlockedFlag } from '@civitai/shared';
