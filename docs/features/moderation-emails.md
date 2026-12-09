@@ -51,7 +51,7 @@ type ModerationActionEmailData = {
   username: string;
   kind: ModerationActionKind;
   reason?: string;   // sanitized label only (e.g. publicBanReasonLabel). Mod free-text is NOT emailed — see "Policy links + free-text removal" below.
-  ctaUrl?: string;   // defaults to https://support.civitai.com on negative kinds
+  ctaUrl?: string;   // defaults to https://civitai.com/support on negative kinds
 };
 ```
 
@@ -59,7 +59,7 @@ type ModerationActionEmailData = {
 - `header` → subject per `kind`.
 - `html` → `simpleEmailWithTemplate()` with per-kind heading, reason block (rendered only
   when `reason` present), and CTA button.
-- Negative kinds → **Contact Support** button (`https://support.civitai.com`).
+- Negative kinds → **Contact Support** button (`https://civitai.com/support`).
 - Positive kinds → reinstatement copy, no CTA (or a link back to the site).
 
 **Edit** `src/server/email/templates/index.ts`:
@@ -120,7 +120,7 @@ Single choke point — the `mod/ban-user.ts` webhook routes through this service
 - **CTA caveat** — there's no self-serve appeal *page* for account bans/strikes; users
   appeal via support email. Entity appeals happen in-app (`AppealDialog.tsx`) and a
   rejected appeal can't be re-appealed. So the CTA is **Contact Support**
-  (`https://support.civitai.com`). Add a real Appeal deep-link only if/when an appeal
+  (`https://civitai.com/support`). Add a real Appeal deep-link only if/when an appeal
   surface exists.
 
 ## Build sequence
@@ -135,7 +135,7 @@ Single choke point — the `mod/ban-user.ts` webhook routes through this service
 - Unban / overturn copy → standard reinstatement wording. Positive kinds carry no reason and
   no ToS link (updated 2026-06).
 - `force` unban → **skip** email.
-- Negative emails → **Contact Support** CTA (`https://support.civitai.com`); no dead appeal link.
+- Negative emails → **Contact Support** CTA (`https://civitai.com/support`); no dead appeal link.
 
 ## Policy links + free-text removal (update 2026-06)
 

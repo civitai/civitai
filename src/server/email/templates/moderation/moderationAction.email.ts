@@ -20,13 +20,15 @@ export type ModerationActionEmailData = {
   kind: ModerationActionKind;
   reason?: string; // brief explanation; rendered only when present
   intro?: string; // replaces the kind's intro, for copy that names what changed
-  ctaUrl?: string; // optional override; negative kinds default to the support site
+  ctaUrl?: string; // optional override; negative kinds default to the site support page
   // Affected content (used by appeal kinds): rendered as a list after the intro,
   // each linked when a public `url` is available. `label` is always shown.
   items?: { url?: string; label: string }[];
 };
 
-export const SUPPORT_URL = 'https://support.civitai.com';
+// A fixed public address, not getBaseUrl(): an email can render on a host or env where the base is
+// not the public site, and the support site behind support.civitai.com sends signed-out visitors to a login.
+export const SUPPORT_URL = 'https://civitai.com/support';
 
 type ModerationActionConfig = {
   subject: string;
