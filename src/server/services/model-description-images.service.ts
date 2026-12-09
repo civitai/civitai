@@ -226,11 +226,11 @@ export async function linkModelDescriptionImages({
 }
 
 /** Whether a description may show media the reader filter has to decide on. */
-export function mayHoldDescriptionMedia(text: string | null | undefined): text is string {
+function mayHoldDescriptionMedia(text: string | null | undefined): text is string {
   return !!text && (/<img|<edge-media/i.test(text) || keysInText(text).length > 0);
 }
 
-export type ModelDescriptionViewer = {
+type ModelDescriptionViewer = {
   userId?: number;
   isModerator?: boolean;
   reportListed: ReportListedViewer;

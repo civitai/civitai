@@ -34,6 +34,7 @@ async function seed({
     CREATE TABLE "Image" (id int PRIMARY KEY, "postId" int, "nsfwLevel" int, index int,
       "needsReview" text, "acceptableMinor" boolean DEFAULT false,
       "tosViolation" boolean DEFAULT false, ingestion text DEFAULT 'Scanned');
+    CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
   `);
   // A mature model whose versions still hold the PG level of their images.
   await db.query(`INSERT INTO "Model" VALUES ($1, $2, true, 61, NULL, NULL)`, [SOURCE, OWNER]);

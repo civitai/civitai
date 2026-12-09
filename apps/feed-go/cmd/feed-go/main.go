@@ -378,6 +378,9 @@ func descriptionMediaRawSwitch(ctx context.Context, cfg *config.Config, log *slo
 		log.Error("flag unread past its staleness bound; reads as off", "flag", v1models.DescriptionMediaRawFlag,
 			"since_last_good", age.Round(time.Second).String())
 	}
+	// Read once before serving: a never-read flag reads off, which would filter every description
+	// on a restart while the flag is on.
+	sw.Refresh(ctx)
 	sw.Start(ctx)
 	return sw.On, nil
 }

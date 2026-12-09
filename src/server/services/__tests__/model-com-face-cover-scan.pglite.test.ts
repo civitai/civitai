@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Hooks from '~/server/events/points/hooks';
+import { NsfwLevel } from '~/server/common/enums';
 
 /**
  * `updateModelNsfwLevels` against real rows: a mature model reaches civitai.com only through a .com
@@ -141,6 +142,12 @@ describe('a model description image', () => {
   it('adds nothing until it is scanned', async () => {
     await db.exec(`INSERT INTO "Model" VALUES (9, ${OWNER}, false, 2, NULL, NULL);`);
     await descriptionImage(52, 9, 'Model', { level: X, ingestion: 'Pending' });
+    expect(await modelLevel(9)).toBe(2);
+  });
+
+  it('adds nothing when it is rated Blocked', async () => {
+    await db.exec(`INSERT INTO "Model" VALUES (9, ${OWNER}, false, 2, NULL, NULL);`);
+    await descriptionImage(53, 9, 'Model', { level: NsfwLevel.Blocked });
     expect(await modelLevel(9)).toBe(2);
   });
 });

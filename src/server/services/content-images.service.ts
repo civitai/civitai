@@ -180,7 +180,7 @@ const CONTENT_URL_LOCK_NAMESPACE = 71_003;
  * Locks each url (case-folded) for the rest of `tx`, in sorted order so two linkers never
  * deadlock: `Image.url` is not unique, so this is what stops two of them making a row each.
  */
-export async function lockContentUrls(tx: Pick<Tx, '$queryRaw'>, urls: string[]) {
+async function lockContentUrls(tx: Pick<Tx, '$queryRaw'>, urls: string[]) {
   const keys = [...new Set(urls.map((url) => url.toLowerCase()))];
   if (!keys.length) return;
   await tx.$queryRaw`

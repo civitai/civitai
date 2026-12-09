@@ -570,6 +570,9 @@ describe('the advisory locks have exactly one call site', () => {
    * which files it was happy with.
    */
   const ADVISORY_LOCK = /pg_advisory/;
+  // content-images takes one per content image url (classed two-arg form, 71003), all in sorted
+  // order inside the linking transaction before its Image lookup: Image.url is not unique, so this is
+  // what stops a save and a backfill making two rows for one url.
   // creator-announcement takes one to serialise a creator's announcement-allowance spend:
   // the cap is a count-then-insert, so without it two concurrent saves both see the same
   // free slot. Classed two-arg form (0x414e0001), so it cannot collide with the bare
@@ -656,6 +659,7 @@ describe('the advisory locks have exactly one call site', () => {
     'services/blocks/publish-request-holds.service.ts',
     'services/blocks/review-autodeploy.service.ts',
     'services/buzz-charge-lock.ts',
+    'services/content-images.service.ts',
     'services/creator-announcement.service.ts',
     'services/creator-gallery-hidden-users.service.ts',
     'services/creator-mystery-pack.service.ts',

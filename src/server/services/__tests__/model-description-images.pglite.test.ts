@@ -403,11 +403,13 @@ describe('the served description', () => {
     expect(await serve({ userId: MODERATOR, isModerator: true })).toBe(TEXT);
   });
 
-  it('serves a description of a model with another owner only its own linked images', async () => {
+  it("serves a reader of another owner's model only that owner's linked images", async () => {
+    await connect([2]);
     const [served] = await servedModelDescriptions(
-      [{ id: MODEL, ownerId: OTHER, field: 'description', text: TEXT }],
+      [{ id: MODEL, ownerId: OTHER, field: 'description', text: TEXT + img(OTHERS_ROW) }],
       { userId: 99, reportListed: { userId: 99, seesReportListed: false } }
     );
+    expect(served).toContain(OTHERS_ROW);
     expect(served).not.toContain(OWN_ROW);
   });
 });

@@ -331,6 +331,8 @@ describe('privateModelFromTraining — description images', () => {
 
     await privateFromTraining({ user: owner, description });
 
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledTimes(1);
     expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         data: [expect.objectContaining({ url: KEY, userId: OWNER_ID, ingestion: 'Pending' })],
