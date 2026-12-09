@@ -83,6 +83,19 @@ describe('getInfiniteImagesHandler and the Hot sort', () => {
     expect(sentSort()).toBe('Hot');
     expect(result).toMatchObject({ servedSort: 'Most Reactions' });
   });
+
+  // getAllImages has no Hot order: left as Hot, the page would come back newest-first under a Hot menu.
+  it('serves a DB-path Hot request as Most Reactions and says so', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
+    const input = { ...(dbBoundInput as object), sort: 'Hot' } as never;
+    const result = await getInfiniteImagesHandler({ input, ctx: hotCtx });
+    expect(getAllImagesMock.mock.calls[0][0].sort).toBe('Most Reactions');
+    expect(result).toMatchObject({ source: 'db', servedSort: 'Most Reactions' });
+  });
 });
 
 describe('getInfiniteImagesHandler names the backend that served the page', () => {
