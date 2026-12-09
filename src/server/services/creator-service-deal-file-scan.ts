@@ -178,16 +178,15 @@ export function readFinalScan(
   const clamStatus = clam?.status?.toLowerCase();
   if (clamStatus === 'encrypted' || clamStatus === 'limitsexceeded') return 'Failed';
   // A pickle scan reads a model's code; a video, an image or a text document has none, so its parse
-  // error says nothing about it. An image or text that the scan read any import from before it
-  // stopped is not cleared. Plain text that opens with a pickle opcode letter reads as a global named
-  // by its next lines, so only an entry shaped like an import counts.
+  // error says nothing about it, unless the scan read an import from it before it stopped. Plain text
+  // that opens with a pickle opcode letter reads as a global named by its next lines, so only an
+  // entry shaped like an import counts.
   const pickleParseError = pickle?.status?.toLowerCase() === 'parseerror';
-  const readNoImport =
-    !pickle?.globalImports?.some(isPickleGlobal) &&
-    !pickle?.dangerousImports?.length &&
-    !pickle?.dangerousGlobalCount;
   const parseErrorClears =
-    acceptedAs === 'video' || ((acceptedAs === 'image' || acceptedAs === 'text') && readNoImport);
+    !!acceptedAs &&
+    !pickle?.dangerousImports?.length &&
+    !pickle?.dangerousGlobalCount &&
+    !pickle?.globalImports?.some(isPickleGlobal);
   if (pickleParseError && !parseErrorClears) return 'Failed';
   if (!TERMINAL.has(workflow.status ?? '')) return 'Running';
   if (workflow.status !== 'succeeded') return 'Retry';

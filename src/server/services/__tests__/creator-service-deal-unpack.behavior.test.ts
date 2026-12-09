@@ -3157,7 +3157,7 @@ describe('the finals malware scan', () => {
           CLEAN,
           pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
         ]),
-        'Passed',
+        'Failed',
       ],
       [
         'a text document the scan found a dangerous import in before it stopped',
@@ -3211,6 +3211,24 @@ describe('the finals malware scan', () => {
           CLEAN,
           pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
         ]),
+        'Failed',
+      ],
+      [
+        'an image the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
         'Failed',
       ],
       [

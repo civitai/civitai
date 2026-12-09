@@ -470,10 +470,10 @@ export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) 
   TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
 
 /**
- * Whether unpack accepted this Final as an image. A Final that is not an archive gets an entry only
- * from `unpackImage`, whose bytes the preview step read as an image, or from `unpackVideo`, which
- * marks it (`acceptedAsVideo`); a video name without that marker is neither. The Final passing still
- * rests on that entry's content scan.
+ * Whether unpack accepted this Final as an image: not an archive, not a video name, without the
+ * video marker, and holding the entry `unpackImage` writes once the preview step has read its bytes
+ * as an image. Its malware scan is submitted only after unpack succeeded, and that entry must still
+ * pass its content scan for the Final to pass.
  */
 export const acceptedAsImage = (file: {
   fileName: string;
