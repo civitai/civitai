@@ -302,6 +302,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'events.points-reads': '60:60',
   'events.settings': '60:20',
   'events.tree-farm-reads': '60:60',
+  'feedback.feature-comment-list-reads': '60:120',
   'feedback.feature-comment-reads': '60:30',
   'feedback.feature-vote-reads': '60:30',
   'feedback.feature-votes': '60:30',
