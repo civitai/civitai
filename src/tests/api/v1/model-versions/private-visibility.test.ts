@@ -363,6 +363,20 @@ describe('a weights-locked version', () => {
     }
   );
 
+  it('GET and POST by-hash read the flags', async () => {
+    session.user = VIEWERS.moderator as never;
+    dbMock.dbRead.modelFile.findFirst.mockClear();
+    dbMock.dbRead.modelFile.findMany.mockClear();
+    dbMock.dbRead.modelFile.findFirst.mockResolvedValueOnce(null);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce([]);
+    await invoke(byHashHandler, { method: 'GET', query: { hash: 'aaaa' } });
+    await invoke(byHashBatchHandler, { method: 'POST', body: ['A'.repeat(64)] });
+
+    const selected = { select: { modelVersion: { select: { flags: true } } } };
+    expect(dbMock.dbRead.modelFile.findFirst.mock.calls[0][0]).toMatchObject(selected);
+    expect(dbMock.dbRead.modelFile.findMany.mock.calls[0][0]).toMatchObject(selected);
+  });
+
   it('POST by-hash leaves it out, as if its hash had not matched', async () => {
     session.user = VIEWERS.moderator as never;
     dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce(
