@@ -15,7 +15,7 @@ The face follows the viewer's browsing level, not only the site:
 - A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
   anyone signed out, and a civitai.red viewer who has mature content turned off. On civitai.red
   such a viewer sees a mature model that has no .com title, or one the listing re-check took off
-  .com, under a neutral name instead. The name is `NEUTRAL_MODEL_NAME` (Go reads it from
+  .com, under a neutral name instead. The name is `NEUTRAL_MODEL_NAME`, "Mature model (hidden by your browsing settings)" (Go reads it from
   `modelface.json`); a model page under it shows a notice saying why (`titleHidden`), uses the bare
   `/models/<id>` as its URL and canonical rather than a slug of the stand-in, and a notification
   for it names the model type, never the title.
