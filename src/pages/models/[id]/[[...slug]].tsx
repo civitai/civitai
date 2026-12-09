@@ -149,6 +149,7 @@ import { useSsrDeferredShell } from '~/hooks/useSsrDeferredShell';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { TrackRecentModel } from '~/components/Model/Landing/TrackRecentModel';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import type { ModelMeta } from '~/server/schema/model.schema';
@@ -1064,6 +1065,7 @@ export default function ModelDetailsV2({
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
+        <TrackRecentModel modelId={model.id} />
         <div
           className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
         >

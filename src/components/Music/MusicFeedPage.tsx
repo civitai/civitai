@@ -18,12 +18,14 @@ import {
   useSongsInOrder,
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
+import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { SemanticSearchError } from '~/components/SemanticSearch/SemanticSearchError';
 import { Meta } from '~/components/Meta/Meta';
 import { SONG_ROW_HEIGHT, SongRow } from '~/components/Music/SongRow';
 import { songTextBright } from '~/components/Music/song-styles';
+import { useHiddenMusicSections } from '~/components/Music/useHiddenMusicSections';
 import {
   SongViewToggle,
   useSongFeedView,
@@ -61,6 +63,7 @@ export function MusicFeedPage() {
   });
   const listName = genres.find((genre) => genre.id === activeId)?.label ?? ALL_MUSIC;
   const searchText = query.query?.trim();
+  const { isShown } = useHiddenMusicSections();
 
   return (
     <>
@@ -104,10 +107,12 @@ export function MusicFeedPage() {
               </IsClient>
             ) : (
               <>
-                {/* Client only: Recently played lives in this browser's storage. */}
+                {/* Client only: Recently played lives in this browser's storage, and the Featured
+                    hero's layout depends on the viewport. */}
                 <IsClient>
-                  <RecentlyPlayedSection />
-                  <RisingSection tags={tagIds.length ? tagIds : undefined} />
+                  {isShown('featured') && <MusicSpotlight />}
+                  {isShown('recent') && <RecentlyPlayedSection />}
+                  {isShown('rising') && <RisingSection tags={tagIds.length ? tagIds : undefined} />}
                 </IsClient>
                 <AllMusicSection
                   listName={listName}

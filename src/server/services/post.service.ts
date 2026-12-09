@@ -1096,7 +1096,7 @@ type SongTrack = { coverImageId: number | null; genre?: string | null };
  * Each song's cover, in one read for all of them: the fields `coverSelect` names (by default its
  * scan state, for the editor). The link is the song's `Track.coverImageId`.
  */
-async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
+export async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
   images: { id: number; type: MediaType; track?: SongTrack | null }[],
   db: SongTrackDb,
   coverSelect: S = songCoverSelect as unknown as S

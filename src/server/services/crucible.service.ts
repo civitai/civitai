@@ -98,7 +98,6 @@ import {
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
   canChooseStartingImageMode,
   crucibleRankingsAreFinal,
-  seesEntrant,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
@@ -230,6 +229,7 @@ import {
   getCrucibleOwnerRemovalReasonText,
   getCrucibleOwnerRemovalsLeft,
   type CrucibleOwnerRemovalReason,
+  canSeeCrucibleEntryDetails,
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -2204,11 +2204,10 @@ export const getCrucibleEntries = async ({
   const items: CrucibleDetailEntry[] = rows.map((entry) => {
     if (rankingsFinal || entry.userId === userId) return entry;
     const blind = { ...entry, score: null, position: null };
-    const shown = seesEntrant({
+    const shown = canSeeCrucibleEntryDetails({
       status: crucible.status,
-      entrantId: entry.userId,
-      viewerId: userId,
       isModerator: seesEntrants,
+      isOwnEntry: entry.userId === userId,
     });
     return shown ? blind : { ...blind, userId: null, user: null };
   });
