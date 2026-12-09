@@ -242,13 +242,14 @@ token was minted on civitai.red, when it is a hub OAuth bearer, or when the clie
 `"com"` otherwise (`writerOriginOf` in `doc-store-access.ts`, `stampedOrigin` in
 `block-storage.constants.ts`). A client can move it to `"red"` but never off it.
 
+- **Fixed once approved.** `stampOrigin` can be declared only together with its collection: adding,
+  removing or renaming it on a collection any approved version declared is refused at submit
+  (`stampOriginChangeErrors` in `storage-schema-migrations.ts`), as for `keyedBy`. Declared late,
+  documents stored before would carry a client-written value in that field, indistinguishable from
+  a host stamp. So every stored document in such a collection was stamped by the host.
 - **Migrations keep the stamp.** A schema migration has no writer, so `migrateDocuments` puts the
   field back as the document stored it (`keepOriginStamp`), and the manifest refuses a migration op
   whose path covers the field.
-- **No backfill.** Declaring `stampOrigin` on a collection that already holds documents stamps only
-  later writes; the older ones carry no field until they are written again. Read an absent stamp as
-  unknown: a reader that serves only `.com` content filters on `origin === "com"`, not
-  `origin !== "red"`.
 
 ### Document store: viewer-keyed documents
 
