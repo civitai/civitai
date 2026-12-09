@@ -15,6 +15,7 @@ import {
   blobAir,
   clamInspectedBlob,
   clamReadWholeBlob,
+  clamSignatures,
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -452,7 +453,7 @@ type StoredScan = { source?: string; size?: unknown; steps?: unknown } | null;
 /**
  * Whether a stored clean verdict would still clear its zip, by its scan's summary. Only a scan result
  * the orchestrator wrote has one. The zip's size is the one the scan recorded, never the row's own:
- * without it, the summary is judged on its totals alone.
+ * without it, the summary is judged on its totals alone. A summary that names any signature does not.
  */
 function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
   const raw = rawScanResult as StoredScan;
@@ -461,6 +462,7 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     (step) => step?.$type === 'modelClamScan'
   );
   const summary = clam?.output?.output;
+  if (clamSignatures(summary).length) return false;
   return typeof raw.size === 'number'
     ? clamReadWholeBlob(summary, raw.size)
     : clamInspectedBlob(summary);
