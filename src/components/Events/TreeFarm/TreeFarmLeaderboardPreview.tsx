@@ -41,7 +41,7 @@ export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) 
           <CheerList sort={sort} preview />
           <Button
             component={NextLink}
-            href={`/events/${TREE_FARM_EVENT}/cheer-board`}
+            href={`/events/${TREE_FARM_EVENT}/celebration-board`}
             variant="light"
             size="compact-sm"
             className="self-center"
