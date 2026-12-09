@@ -133,6 +133,34 @@ describe('imageSearchUpload', () => {
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ uploadAnchor: ANCHOR }));
   });
 
+  it("searches with the feed's filters, never a query or image of the caller's", async () => {
+    const postedAfter = new Date('2026-11-01T00:00:00Z');
+    await caller(MOD).search({
+      uploadId: UPLOAD,
+      uploadUrl: BLOB,
+      browsingLevel: 1,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+      // Not upload-search fields: the parser drops them.
+      ...({ query: 'fox', imageId: 9 } as object),
+    });
+    const [{ input }] = h.search.mock.calls[0];
+    expect(input).toEqual({
+      browsingLevel: 1,
+      limit: 50,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+    });
+  });
+
   it("refuses a search by API key, a moderator's included", async () => {
     await expect(search(MOD, { apiKeyId: 1, apiKeyType: 'User' })).rejects.toMatchObject({
       code: 'FORBIDDEN',

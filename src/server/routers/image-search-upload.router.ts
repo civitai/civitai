@@ -88,8 +88,10 @@ export const imageSearchUploadRouter = router({
         // After the anchor: an upload that is refused or gone costs no site-wide page.
         await claimSearchUploadSearchSlot(ctx.req);
         const started = Date.now();
+        // Besides the upload, the input is the feed's filters; the anchor is the query.
+        const { uploadId: _uploadId, uploadUrl: _uploadUrl, ...filters } = input;
         const result = await searchSemanticImages({
-          input: { browsingLevel: input.browsingLevel, limit: input.limit, cursor: input.cursor },
+          input: filters,
           user: ctx.user,
           ...views,
           domain: getRequestBoardDomainColor(ctx.req),
