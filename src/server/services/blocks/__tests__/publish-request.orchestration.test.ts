@@ -22,7 +22,8 @@ import type * as LiveUnpublish from '~/server/services/blocks/live-unpublish.ser
 import type * as AppListingService from '~/server/services/blocks/app-listing.service';
 import JSZip from 'jszip';
 
-import { NsfwLevel } from '~/server/common/enums';
+import { BlocklistType, NsfwLevel } from '~/server/common/enums';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
 import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
@@ -151,6 +152,8 @@ const {
       // `findFirst` added: recordPendingFromPush reads the existing pending row
       // for (slug,sha) off the PRIMARY (existingForSha refresh + the P2002
       // race re-read of the winner) via dbWrite.
+      // App release notes: submitVersion stores the developer's notes here.
+      appReleaseNote: { upsert: vi.fn<DelegateMock>(async () => ({})) },
       appBlockPublishRequest: {
         create: vi.fn(),
         update: vi.fn(),
@@ -657,6 +660,84 @@ describe('submitVersion', () => {
       (c) => c[0].constructor.name === 'PutObjectCommand'
     );
     expect(putCalls).toHaveLength(1);
+  });
+
+  describe("release notes (the developer's changelog)", () => {
+    const blocklists = (domains: string[]) =>
+      redisMock.redis.get.mockImplementation(async (key: string) => {
+        if (key.endsWith(`:${BlocklistType.LinkDomain}`))
+          return JSON.stringify({ type: BlocklistType.LinkDomain, data: domains });
+        if (key.endsWith(`:${BlocklistType.MessagePattern}`))
+          return JSON.stringify({ type: BlocklistType.MessagePattern, data: [] });
+        return null;
+      });
+
+    it('stores the changelog against the new request', async () => {
+      blocklists(['blocked-link.example']);
+      const { submitVersion } = await import('../publish-request.service');
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+        changelog: '  Adds a sticker picker.  ',
+      });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(mockDbWrite.appReleaseNote.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { publishRequestId: result.publishRequestId },
+          create: expect.objectContaining({
+            developerNotes: 'Adds a sticker picker.',
+            submittedByUserId: 42,
+          }),
+        })
+      );
+    });
+
+    it('refuses a changelog with blocked content before anything is stored', async () => {
+      blocklists(['blocked-link.example']);
+      const { submitVersion } = await import('../publish-request.service');
+      await expect(
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+          changelog: 'Details at https://blocked-link.example/promo',
+        })
+      ).rejects.toThrow(/invalid urls: .*blocked-link\.example/);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+      expect(mockDbWrite.appReleaseNote.upsert).not.toHaveBeenCalled();
+    });
+
+    it('🔴 before the migration is applied, a submit with a changelog still succeeds, and says the notes were not saved', async () => {
+      blocklists([]);
+      mockDbWrite.appReleaseNote.upsert.mockRejectedValueOnce(
+        Object.assign(new Error('The table `app_release_notes` does not exist'), { code: 'P2021' })
+      );
+      const { submitVersion } = await import('../publish-request.service');
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+        changelog: 'Adds a sticker picker.',
+      });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(result.advisories).toContainEqual({
+        code: 'release-notes-not-saved',
+        message:
+          "Your release notes were not saved: release notes aren't available yet. The version was submitted without them.",
+      });
+    });
+
+    it('a submit without a changelog stores the request and no notes', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+      });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(mockDbWrite.appReleaseNote.upsert).not.toHaveBeenCalled();
+    });
   });
 
   /**

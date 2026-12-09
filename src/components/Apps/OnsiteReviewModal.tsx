@@ -100,6 +100,7 @@ import {
   SCOPE_DESCRIPTIONS,
   SLOT_DESCRIPTIONS,
 } from '~/server/services/blocks/scope-descriptions.constants';
+import { ReleaseNotesReviewCard } from '~/components/Apps/ReleaseNotesReviewCard';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -903,6 +904,11 @@ export function OnsiteReviewModalBody({
       <ReviewPlatformUpdatesMeta fileSummary={request.fileSummary} />
 
       <ReviewDecisionAlert selection={selection} now={now} />
+
+      <ReleaseNotesReviewCard
+        publishRequestId={request.id}
+        editable={selection.mode === 'pending'}
+      />
 
       {/* MOD REVIEW SANDBOX (#2831) — run the PENDING version in a temporary,
             mod-gated preview before approving. The whole gate lives in

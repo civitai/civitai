@@ -13,6 +13,7 @@ export const BROWSING_LEVEL_ATTRIBUTE: Partial<Record<SearchIndexKey, BrowsingLe
   bounties: 'nsfwLevel',
   comics: 'nsfwLevel',
   songs: 'nsfwLevel',
+  model3d: 'nsfwLevel',
 };
 
 /**

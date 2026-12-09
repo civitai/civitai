@@ -55,6 +55,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/apply-models-index-filterable-attributes'),
   'temp/apply-models-index-ranking-rules': () =>
     import('~/server/api-routes/admin/temp/apply-models-index-ranking-rules'),
+  'temp/article-category-media-rescan': () =>
+    import('~/server/api-routes/admin/temp/article-category-media-rescan'),
   'temp/backfill-announcement-cover-blurhash': () =>
     import('~/server/api-routes/admin/temp/backfill-announcement-cover-blurhash'),
   'temp/backfill-base-model-hot-score': () =>

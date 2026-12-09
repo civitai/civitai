@@ -203,7 +203,7 @@ func TestInfiniteNullFirstPathIsDeterministic(t *testing.T) {
 // refuses, or an unknown key is still the null refusal (the app's 400 either way).
 func TestInfiniteNullBeforeOtherRefusals(t *testing.T) {
 	for _, input := range []string{
-		`{"cursor":null,"sort":"Hot"}`, `{"cursor":null,"zzq":1}`, `{"cursor":null,"hatSort":"most"}`,
+		`{"cursor":null,"sort":"Nope"}`, `{"cursor":null,"zzq":1}`, `{"cursor":null,"hatSort":"most"}`,
 		`{"cursor":null,"ids":[1.5]}`, `{"cursor":null,"userId":0}`,
 	} {
 		_, _, err := readNull(parseObj(t, input), InfinitePorts{})

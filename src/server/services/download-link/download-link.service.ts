@@ -10,6 +10,7 @@ import type {
   ProviderFetchPrincipal,
 } from '~/server/services/download-link/generation-fetch.service';
 import { checkGenerationFetch } from '~/server/services/download-link/generation-fetch.service';
+import { providerLinkMinReuseMs } from '~/server/services/download-link/provider-link-refresh';
 import type { DownloadLinkCredential } from '~/server/services/download-link/download-link.store';
 import {
   createLink,
@@ -214,7 +215,9 @@ async function mintOne(
     onBehalfOfUserId,
     provider,
     now,
-    minRemainingMs: env.DOWNLOAD_LINK_MIN_REUSE_SECONDS * 1000,
+    minRemainingMs: provider
+      ? providerLinkMinReuseMs()
+      : env.DOWNLOAD_LINK_MIN_REUSE_SECONDS * 1000,
     maxExpiresAt: now + item.ttlSeconds * 1000,
   });
   if (reusable) {

@@ -790,6 +790,19 @@ export type AppPublishRequestTrace = {
   snapshot_error: string | null;
   created_at: Generated<Timestamp>;
 };
+export type AppReleaseNote = {
+  publish_request_id: string;
+  request_kind: string;
+  slug: string;
+  submitted_by_user_id: number | null;
+  developer_notes: string | null;
+  generated_notes: string | null;
+  generated_at: Timestamp | null;
+  edited_by_user_id: number | null;
+  edited_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+};
 export type AppReviewAgentReport = {
   id: string;
   publish_request_id: string;
@@ -6025,6 +6038,13 @@ export type ScannerLabelReview = {
   verdict: ReviewVerdict;
   note: string | null;
 };
+export type SearchUploadAlert = {
+  id: Generated<number>;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Generated<Timestamp>;
+};
 export type ServiceDeal = {
   id: Generated<number>;
   offeringId: number;
@@ -7403,6 +7423,7 @@ export type DB = {
   app_ownership_transfers: AppOwnershipTransfer;
   app_post_intents: AppPostIntent;
   app_publish_request_traces: AppPublishRequestTrace;
+  app_release_notes: AppReleaseNote;
   app_review_agent_report_checks: AppReviewAgentReportCheck;
   app_review_agent_reports: AppReviewAgentReport;
   app_review_messages: AppReviewMessage;
@@ -7755,6 +7776,7 @@ export type DB = {
   ScanLabelVote: ScanLabelVote;
   ScannerContentSnapshot: ScannerContentSnapshot;
   ScannerLabelReview: ScannerLabelReview;
+  SearchUploadAlert: SearchUploadAlert;
   ServiceDeal: ServiceDeal;
   ServiceDealEvent: ServiceDealEvent;
   ServiceDealFile: ServiceDealFile;

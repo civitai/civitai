@@ -40,6 +40,8 @@ import {
  */
 
 const mocks = vi.hoisted(() => ({
+  /** `appListings.getReleaseNotesForReview` (the "What's new" card); none by default. */
+  releaseNotes: undefined as unknown,
   invalidate: vi.fn().mockResolvedValue(undefined),
   mutate: vi.fn(),
   pending: false,
@@ -107,6 +109,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   return {
     ...actual,
     trpc: {
+      // The "What's new" card on the first view.
+      appListings: {
+        getReleaseNotesForReview: { useQuery: () => ({ data: mocks.releaseNotes }) },
+        updateReleaseNotes: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
+      },
       useUtils: () => ({
         blocks: {
           listPendingRequests: inert,
@@ -237,6 +244,7 @@ beforeEach(() => {
   mocks.mutate.mockClear();
   mocks.pending = false;
   mocks.diff = undefined;
+  mocks.releaseNotes = undefined;
   vi.mocked(router.replace).mockClear();
   router.query = {};
   router.pathname = '/apps/review/[publishRequestId]';
@@ -254,6 +262,34 @@ describe('the eight tabs', () => {
 });
 
 describe('OVERVIEW is the default, and it carries the decision signals without interaction', () => {
+  test('🔴 both release-notes texts show on Overview, each labelled, with what the store will show', async () => {
+    mocks.releaseNotes = {
+      publishRequestId: PENDING.id,
+      developerNotes: 'Adds a matrix export button.',
+      generatedNotes: '- Export grids as PNG.',
+      generatedAt: new Date('2026-01-01T09:05:00Z'),
+      editedByUserId: null,
+      editedAt: null,
+      shown: { text: 'Adds a matrix export button.', source: 'developer' },
+      storeEnabled: true,
+    };
+    render();
+    await expect.element(page.getByTestId('apps-review-overview')).toBeInTheDocument();
+    const card = page.getByTestId('apps-review-overview').getByTestId('apps-review-release-notes');
+    await expect.element(card).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-testid="apps-review-release-notes-developer"]')?.textContent
+    ).toBe('Adds a matrix export button.');
+    expect(
+      document.querySelector('[data-testid="apps-review-release-notes-generated"]')?.textContent
+    ).toBe('- Export grids as PNG.');
+    await expect.element(card.getByText("Developer's notes", { exact: true })).toBeInTheDocument();
+    await expect.element(card.getByText('Generated from the diff')).toBeInTheDocument();
+    await expect.element(card.getByText("store shows the developer's notes")).toBeInTheDocument();
+    // A pending version is editable from here.
+    await expect.element(page.getByTestId('apps-review-release-notes-edit')).toBeInTheDocument();
+  });
+
   test('🔴 a bare URL selects Overview and PAINTS the signals — no click needed', async () => {
     render();
     await expect.element(page.getByTestId('apps-review-overview')).toBeInTheDocument();

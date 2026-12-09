@@ -2186,6 +2186,14 @@ export interface KeyValue {
   value: JsonValue;
 }
 
+export interface SearchUploadAlert {
+  id: number;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Date;
+}
+
 export interface Feedback {
   id: number;
   area: string;
@@ -2627,6 +2635,20 @@ export interface AppListingMetric {
   visitCount: number;
   tippedCount: number;
   tippedAmountCount: number;
+  updatedAt: Date;
+}
+
+export interface AppReleaseNote {
+  publishRequestId: string;
+  requestKind: string;
+  slug: string;
+  submittedByUserId: number | null;
+  developerNotes: string | null;
+  generatedNotes: string | null;
+  generatedAt: Date | null;
+  editedByUserId: number | null;
+  editedAt: Date | null;
+  createdAt: Date;
   updatedAt: Date;
 }
 

@@ -75,9 +75,10 @@ func TestListPortsOffKeepTheOldReason(t *testing.T) {
 			t.Errorf("shadow, deps %+v: %+v %v", dd, in, err)
 		}
 	}
-	// Other unported keys still fall back in the shadow.
-	if _, err := d.ParseList("paidAccess=yes&tagname=x", false); reason(err) != "v1-models-tagname" {
-		t.Errorf("shadow tagname: %v", err)
+	// Other unported keys still fall back in the shadow (`tagname` no longer does: a shadow sample
+	// reads it, FEED_GO_V1_MODELS_SERVE_TAGNAME or not).
+	if _, err := d.ParseList("paidAccess=yes&needsReview=true", false); reason(err) != "v1-models-needsReview" {
+		t.Errorf("shadow needsReview: %v", err)
 	}
 }
 

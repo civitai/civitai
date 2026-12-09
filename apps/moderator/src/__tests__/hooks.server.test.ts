@@ -103,6 +103,7 @@ type TokenEnv = {
   MOD_INBOUND_TOKEN?: string;
   MOD_CASES_TOKEN?: string;
   MOD_CASES_READ_TOKEN?: string;
+  MOD_CASE_DETAIL_TOKEN?: string;
 };
 function setEnv(vars: TokenEnv) {
   for (const k of [
@@ -110,6 +111,7 @@ function setEnv(vars: TokenEnv) {
     'MOD_INBOUND_TOKEN',
     'MOD_CASES_TOKEN',
     'MOD_CASES_READ_TOKEN',
+    'MOD_CASE_DETAIL_TOKEN',
   ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
@@ -121,6 +123,7 @@ const saved: TokenEnv = {
   MOD_INBOUND_TOKEN: process.env.MOD_INBOUND_TOKEN,
   MOD_CASES_TOKEN: process.env.MOD_CASES_TOKEN,
   MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
+  MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
 };
 
 /**
@@ -347,6 +350,23 @@ describe('moved views', () => {
       expect(response.headers.get('location')).toBe(to);
     }
   );
+});
+
+describe('the case detail credential', () => {
+  const DETAIL_SECRET = 'sk-case-detail-8b20';
+  beforeEach(() =>
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASE_DETAIL_TOKEN: DETAIL_SECRET })
+  );
+
+  it("sets tokenClient 'case-detail' on its path", async () => {
+    const event = Object.assign(
+      eventFor({ authorization: `Bearer ${DETAIL_SECRET}`, path: '/api/cases/detail' }),
+      { getClientAddress: () => '198.51.100.4' }
+    );
+    const { resolve } = await run(event);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(event.locals.tokenClient).toBe('case-detail');
+  });
 });
 
 describe('the case feed read credential', () => {

@@ -8,7 +8,7 @@ import {
   type DatabaseConnection,
   type Dialect,
 } from 'kysely';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Flipt from '$lib/server/flipt';
 
 /**
@@ -246,7 +246,7 @@ const rows = async () =>
       expiresAt: Date;
     }>(
       `SELECT "key", "type", "userId", "clientId", COALESCE("tokenScopeWide", "tokenScope"::text) AS s,
-              "mintOrigin", "expiresAt" FROM "ApiKey" ORDER BY "id"`
+              "mintOrigin", "expiresAt" AT TIME ZONE 'UTC' AS "expiresAt" FROM "ApiKey" ORDER BY "id"`
     )
   ).rows;
 
@@ -430,7 +430,7 @@ describe('the runner grant', () => {
       [
         'an authorization made before the offline grant',
         'authorization predates offline grant',
-        () => pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = now()`),
+        () => pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = timezone('UTC', now())`),
       ],
       ['a banned user', 'user banned', () => pg.query(`UPDATE "User" SET "bannedAt" = now()`)],
       ['a deleted user', 'user deleted', () => pg.query(`UPDATE "User" SET "deletedAt" = now()`)],
@@ -462,6 +462,30 @@ describe('the runner grant', () => {
       // Only an id and handle that do not belong together count against the client.
       expect(h.counters.get(MISS_KEY) ?? 0).toBe(MISS_REASONS.has(reason) ? 1 : 0);
       expect(await rows()).toEqual([]);
+    });
+  });
+
+  // The consent column has no zone and holds UTC; the authorization's has one. Away from UTC, a
+  // grant read as local time moves by the offset, one way or the other.
+  describe.each([
+    ['America/Denver', 'mints for an authorization made after the grant', 2 * HOUR, 200],
+    ['Asia/Tokyo', 'refuses an authorization made before the grant', HOUR / 2, 400],
+  ])('in %s, %s', (zone, _, grantedAgo, status) => {
+    const processZone = process.env.TZ;
+    beforeAll(() => {
+      process.env.TZ = zone;
+    });
+    afterAll(() => {
+      if (processZone === undefined) delete process.env.TZ;
+      else process.env.TZ = processZone;
+    });
+
+    it('compares the two as instants', async () => {
+      expect(new Date(2026, 0, 1).getTimezoneOffset()).not.toBe(0);
+      await pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = $1`, [
+        new Date(Date.now() - grantedAgo),
+      ]);
+      expect((await post()).status).toBe(status);
     });
   });
 

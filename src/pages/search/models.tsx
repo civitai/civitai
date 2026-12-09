@@ -1,4 +1,5 @@
 import { Stack, Center, Loader, Title, Text, ThemeIcon, Checkbox } from '@mantine/core';
+import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
 import {
@@ -131,7 +132,12 @@ const RenderFilters = () => {
         attribute="category.name"
         limit={SEARCH_FACET_LIMIT}
       />
-      <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      <SearchableMultiSelectRefinementList
+        title="Users"
+        attribute="user.username"
+        searchable
+        lookupItems={searchUsernames}
+      />
       <SearchableMultiSelectRefinementList
         title="Tags"
         attribute="tags.name"

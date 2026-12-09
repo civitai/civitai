@@ -86,7 +86,7 @@ export const buzzRouter = router({
     .query(({ input, ctx }) => getClaimStatus({ ...input, userId: ctx.user.id })),
   claim: buzzProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .meta({ requiredScope: TokenScope.UserWrite })
     .input(getByIdStringSchema)
     .mutation(({ input, ctx }) => claimBuzz({ ...input, userId: ctx.user.id })),
   getUserMultipliers: buzzProcedure
@@ -94,7 +94,7 @@ export const buzzRouter = router({
     .query(getUserMultipliersHandler),
   claimDailyBoostReward: buzzProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .meta({ requiredScope: TokenScope.UserWrite })
     .mutation(claimDailyBoostRewardHandler),
   getEarnPotential: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
@@ -118,7 +118,7 @@ export const buzzRouter = router({
     .query(getDailyCompensationRewardHandler),
   claimWatchedAdReward: buzzProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .meta({ requiredScope: TokenScope.UserWrite })
     .input(claimWatchedAdRewardSchema)
     .mutation(({ input, ctx }) =>
       claimWatchedAdReward({ ...input, userId: ctx.user.id, ip: ctx.ip })

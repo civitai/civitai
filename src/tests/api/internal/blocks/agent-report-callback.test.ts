@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Readable } from 'node:stream';
 import type * as ImpersonationCheckService from '~/server/services/blocks/app-impersonation-check.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * AGENTIC MOD CODE-REVIEW (App Blocks P1) — POST
@@ -13,26 +14,40 @@ import type * as ImpersonationCheckService from '~/server/services/blocks/app-im
  *   - UPDATE guarded to status='running' — a torn-down/decided review is a no-op
  */
 
-const { mockFlag, mockVerify, mockUpdateMany, mockFindFirst, mockTs, mockImpersonation } =
-  vi.hoisted(() => ({
-    // Connect lane: the running row's seeded sections, read before the update.
-    mockFindFirst: vi.fn(async (_args: unknown) => null as Record<string, unknown> | null),
-    mockImpersonation: vi.fn(async (_id: string) => 'checked'),
-    mockFlag: { enabled: true },
-    mockVerify: vi.fn((): { ok: boolean; publishRequestId?: string } => ({
-      ok: true,
-      publishRequestId: 'x',
-    })),
-    mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
-    // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
-    mockTs: vi.fn((ts: unknown) => {
-      if (ts === undefined || ts === null) return { ok: true };
-      if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
-      return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
-        ? { ok: false, reason: 'skew' }
-        : { ok: true };
-    }),
-  }));
+const {
+  mockFlag,
+  mockVerify,
+  mockUpdateMany,
+  mockFindFirst,
+  mockTs,
+  mockImpersonation,
+  mockReleaseNotes,
+} = vi.hoisted(() => ({
+  // Connect lane: the running row's seeded sections, read before the update.
+  mockFindFirst: vi.fn(async (_args: unknown) => null as Record<string, unknown> | null),
+  mockImpersonation: vi.fn(async (_id: string) => 'checked'),
+  // The release-notes check: its flag, the report that landed, the notes, and the stored result.
+  mockReleaseNotes: {
+    flag: false,
+    reportFindFirst: vi.fn(async (_a: unknown) => null as { id: string } | null),
+    notesFindUnique: vi.fn(async (_a: unknown) => null as Record<string, unknown> | null),
+    kvUpsert: vi.fn(async (_a: unknown) => ({})),
+  },
+  mockFlag: { enabled: true },
+  mockVerify: vi.fn((): { ok: boolean; publishRequestId?: string } => ({
+    ok: true,
+    publishRequestId: 'x',
+  })),
+  mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
+  // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
+  mockTs: vi.fn((ts: unknown) => {
+    if (ts === undefined || ts === null) return { ok: true };
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
+    return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
+      ? { ok: false, reason: 'skew' }
+      : { ok: true };
+  }),
+}));
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
@@ -50,9 +65,39 @@ vi.mock('~/server/services/blocks/app-impersonation-check.service', async (impor
 }));
 vi.mock('~/server/db/client', () => ({
   dbWrite: {
-    appReviewAgentReport: { updateMany: mockUpdateMany },
-    appListingPublishRequest: { findFirst: mockFindFirst },
+    appReviewAgentReport: {
+      updateMany: mockUpdateMany,
+      findFirst: mockReleaseNotes.reportFindFirst,
+    },
+    // A version WITH a diff (the check is skipped without one): an on-site update, and a
+    // listing revision whose name changed.
+    appListingPublishRequest: {
+      findFirst: mockFindFirst,
+      findUnique: async () => ({ appListingId: 'apl_shadow_cb' }),
+    },
+    appListing: {
+      findUnique: async (a: { where: { id: string } }) =>
+        a.where.id === 'apl_shadow_cb'
+          ? { name: 'Photo Sync 2', revisionOfId: 'apl_parent_cb' }
+          : { name: 'Photo Sync', revisionOfId: null },
+    },
+    appBlockPublishRequest: {
+      findUnique: async () => ({
+        id: 'pubreq_cb_diff',
+        slug: 'cb-app',
+        bundleKey: '',
+        forgejoCommitSha: null,
+        fileSummary: { added: ['src/new.ts'], removed: [], changed: [] },
+        manifestDiffSummary: { kind: 'update', added: [], removed: [], changed: [] },
+      }),
+    },
+    appReleaseNote: { findUnique: mockReleaseNotes.notesFindUnique },
+    keyValue: { upsert: mockReleaseNotes.kvUpsert },
   },
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: vi.fn(async () => mockReleaseNotes.flag),
 }));
 
 import handler, {
@@ -101,6 +146,7 @@ const goodBody = (over: Record<string, unknown> = {}) =>
   });
 
 beforeEach(() => {
+  mockReleaseNotes.flag = false;
   mockFlag.enabled = true;
   mockVerify.mockReturnValue({ ok: true, publishRequestId: PUBREQ });
   mockUpdateMany.mockResolvedValue({ count: 1 });
@@ -372,6 +418,74 @@ describe('POST /api/internal/blocks/agent-report-callback', () => {
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);
     expect(mockImpersonation).not.toHaveBeenCalled();
+  });
+});
+
+describe('the release-notes check runs after the report lands, in BOTH lanes', () => {
+  const ALPR = 'alpr_0123456789ABCDEFGHJKMNPQRS';
+  const NOTES = {
+    developerNotes: 'Adds albums.',
+    generatedNotes: null,
+    generatedAt: null,
+    editedByUserId: null,
+    editedAt: null,
+  };
+  const storedFor = () =>
+    mockReleaseNotes.kvUpsert.mock.calls.map(([a]) => (a as { where: { key: string } }).where.key);
+
+  it.each([
+    ['on-site', PUBREQ, 'arar_onsite_0001'],
+    ['connect', ALPR, 'arar_connect_0002'],
+  ])(
+    '%s: a check result is stored against the report that just landed',
+    async (_lane, id, reportId) => {
+      mockReleaseNotes.flag = true;
+      mockVerify.mockReturnValue({ ok: true, publishRequestId: id });
+      mockFindFirst.mockResolvedValue({ id });
+      mockReleaseNotes.reportFindFirst.mockResolvedValue({ id: reportId });
+      mockReleaseNotes.notesFindUnique.mockResolvedValue({ publishRequestId: id, ...NOTES });
+      const { req, res } = makeReqRes(goodBody({ publishRequestId: id }));
+      await handler(req, res);
+      expect(res.body).toMatchObject({ ok: true, applied: true });
+      expect(mockReleaseNotes.reportFindFirst).toHaveBeenCalledWith({
+        where: { publishRequestId: id },
+        orderBy: { startedAt: 'desc' },
+        select: { id: true },
+      });
+      expect(storedFor()).toEqual([`app-release-notes-check:${reportId}`]);
+    }
+  );
+
+  it('🔴 the impersonation check is not held behind a slow release-notes check', async () => {
+    mockReleaseNotes.flag = true;
+    let release!: (v: { id: string }) => void;
+    mockReleaseNotes.reportFindFirst.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      })
+    );
+    const { req, res } = makeReqRes(goodBody());
+    const done = handler(req, res);
+    await vi.waitFor(() => expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ));
+    release({ id: 'arar_slow_0004' });
+    await done;
+  });
+
+  it('a failing release-notes check does not stop the impersonation check', async () => {
+    mockReleaseNotes.flag = true;
+    mockReleaseNotes.reportFindFirst.mockRejectedValueOnce(new Error('primary unreachable'));
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ);
+  });
+
+  it('stores nothing while the flag is off', async () => {
+    mockReleaseNotes.reportFindFirst.mockResolvedValue({ id: 'arar_off_0003' });
+    mockReleaseNotes.notesFindUnique.mockResolvedValue({ publishRequestId: PUBREQ, ...NOTES });
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockReleaseNotes.kvUpsert).not.toHaveBeenCalled();
   });
 });
 

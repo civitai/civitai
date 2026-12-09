@@ -31,3 +31,8 @@ export const minorRelatedTagIds = [
   6641, //shota
   115249, //teenager
 ];
+
+/** Tags that set an image's minor flag on their own. A ruling disables `minorRelatedTagIds` and
+ *  re-rates the image without them. 114467 and 6641 are deliberately in both; add no other id to
+ *  both. */
+export const explicitMinorTagIds = [114467, 124418, 6641, 190195, 161828, 163790, 164048];

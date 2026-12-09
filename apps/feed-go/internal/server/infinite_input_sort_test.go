@@ -31,7 +31,8 @@ func TestInfiniteInputSortAnswered(t *testing.T) {
 	}{
 		{"an escaped name, a resolved viewer", `"Most%20Reactions"`, true, &auth.SessionUser{ID: 5}, nil, true},
 		{"not a string, signed out", `5`, true, nil, nil, true},
-		{"a session not decided here", `"Hot"`, true, nil, fallback.New("session-cache-miss"), false},
+		{"a session not decided here", `"Nope"`, true, nil, fallback.New("session-cache-miss"), false},
+		{"Hot, declared ahead of the app's enum, a resolved viewer", `"Hot"`, true, &auth.SessionUser{ID: 5}, nil, false},
 		{"Random outside a collection", `"Random"`, true, &auth.SessionUser{ID: 5}, nil, false},
 		{"switch off", `"Most%20Reactions"`, false, &auth.SessionUser{ID: 5}, nil, false},
 	} {
