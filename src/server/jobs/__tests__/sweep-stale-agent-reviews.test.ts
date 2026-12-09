@@ -36,7 +36,6 @@ describe('sweepStaleAgentReviews', () => {
     // Cutoff = now - 90m, pinned as a literal: deriving it from the constant
     // under test would pass whatever the constant said.
     expect(found.where.startedAt.lt.toISOString()).toBe('2026-07-27T10:30:00.000Z');
-    // Flipped to failed with a completedAt + explanatory summary, and only while still running.
     const arg = mockUpdateMany.mock.calls[0][0];
     expect(arg.where).toEqual({ id: { in: ['arar_A', 'arar_B'] }, status: 'running' });
     expect(arg.data.status).toBe('failed');

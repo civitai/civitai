@@ -330,8 +330,9 @@ export const AGENT_REVIEW_REQUEST_BUSY =
 
 /**
  * Tear down the agent review of a request a moderator already decided, once no run of it is
- * running: such a request has no later decision to do it. Skipped while a start of the same
- * request holds the lock: that run's own report tears it down. Never throws.
+ * running: such a request has no later decision to do it. Skipped (and logged) when the request
+ * lock is not acquired: a start holding it tears down through its own report; with the lock
+ * service down nothing retries it. Never throws.
  */
 export async function teardownAgentReviewIfDecided(publishRequestId: string): Promise<void> {
   try {

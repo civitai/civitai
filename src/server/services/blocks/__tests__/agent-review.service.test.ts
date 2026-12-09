@@ -97,7 +97,6 @@ vi.mock('~/server/db/client', () => ({
       },
       appReviewAgentReportCheck: { create: mockCheckCreate },
       appListingPublishRequest: { findFirst: mockPendingFindFirst },
-      // The app lock and the approve-claim read the running-row insert runs under.
       $executeRaw: vi.fn(async () => 0),
       $queryRaw: mockWriteQueryRaw,
       $transaction: async (f: (tx: unknown) => unknown) => f(dbWrite),
@@ -543,13 +542,18 @@ describe('startAgentReview — per-request lock', () => {
     redisMock.redis.set.mockImplementation(async (key: string) =>
       key.endsWith(`agent-review-request:${PUBREQ}`) ? null : 'OK'
     );
+    // The lock retries on a real delay; fake timers skip the wait.
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
     try {
-      await expect(
+      const started = expect(
         startAgentReview({ publishRequestId: PUBREQ, modUserId: 7 })
       ).rejects.toMatchObject({ code: 'CONFLICT', message: AGENT_REVIEW_REQUEST_BUSY });
+      await vi.runAllTimersAsync();
+      await started;
       expect(mockCreate).not.toHaveBeenCalled();
       expect(calls.some((c) => c.method === 'POST')).toBe(false);
     } finally {
+      vi.useRealTimers();
       redisMock.redis.set.mockImplementation(async () => 'OK');
     }
   });
