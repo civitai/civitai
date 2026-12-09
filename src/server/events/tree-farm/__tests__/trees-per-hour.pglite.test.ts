@@ -15,8 +15,6 @@ import {
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
-/** The trees-per-hour hash: Postgres on PGlite, an in-memory Redis hash at the process boundary. */
-
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const SCHEMA = `
@@ -115,12 +113,21 @@ describe('trees per hour', () => {
     expect(result).toEqual({ rebuilt: true, hours: 61 });
   });
 
-  it('charts no hour after the end', async () => {
+  it('charts no hour after the end, counting the end-of-event ships in the last hour', async () => {
+    const lastHour = hourField(new Date(ENDS_AT.getTime() - 1));
+    const justBefore = new Date(ENDS_AT.getTime() - 60_000);
+    const endShip = new Date(ENDS_AT.getTime() + 60_000);
+    await ship(1, justBefore);
+    await ship(2, endShip);
+    await countShippedTree(justBefore);
+    await countShippedTree(endShip);
     const afterEnd = new Date(ENDS_AT.getTime() + 5 * HOUR_MS);
+    expect((await getTreesPerHour(afterEnd)).at(-1)).toEqual({ hour: lastHour, shipped: 2 });
+
+    // The recount agrees, and writes no hour past the end.
     await refreshTreesPerHour(afterEnd);
-    const series = await getTreesPerHour(afterEnd);
-    expect(series.at(-1)?.hour).toBe(hourField(new Date(ENDS_AT.getTime() - 1)));
-    expect([...(hash?.keys() ?? [])].sort().at(-1)).toBe(series.at(-1)?.hour);
+    expect((await getTreesPerHour(afterEnd)).at(-1)).toEqual({ hour: lastHour, shipped: 2 });
+    expect([...(hash?.keys() ?? [])].sort().at(-1)).toBe(lastHour);
   });
 
   it('counts a ship into its UTC hour, and none before the start', async () => {

@@ -22,21 +22,23 @@ export const treesPerHourKey = `${REDIS_KEYS.EVENT.TREE_FARM_BOARDS}:{${EVENT}}:
 export const hourField = (date: Date) => date.toISOString().slice(0, 13);
 
 const floorHour = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
-// No tree ships after the end, so no hour after it is charted.
-const lastHour = (now: Date) => Math.min(now.getTime(), TREE_FARM_2026_ENDS_AT.getTime() - 1);
+// The end ships every tree left on the line just after it; those count in the event's last hour, so
+// the chart ends with the event and its total matches the trees shipped.
+const lastHour = (date: Date) => Math.min(date.getTime(), TREE_FARM_2026_ENDS_AT.getTime() - 1);
+const chartHour = (date: Date) => hourField(new Date(lastHour(date)));
 
 /** After a tree ships and passes the gate. Never throws: the boards job recounts what this misses. */
 export async function countShippedTree(now = new Date()) {
   if (now < START) return;
   try {
-    await redis.hIncrBy(treesPerHourKey, hourField(now), 1);
+    await redis.hIncrBy(treesPerHourKey, chartHour(now), 1);
   } catch (e) {
     logToAxiom({ type: 'error', name: 'tree-farm-per-hour-incr', error: safeError(e) });
   }
 }
 
 /**
- * Recounts the last 48 hours from EventTree, or every hour since the start when the start's hour is
+ * Recounts the last RECOUNT_HOURS from EventTree, or every hour since the start when the start's hour is
  * missing: an increment recreates a lost hash, so the key existing proves nothing. Writes a zero for
  * an hour with none, so an increment for a tree that later failed is undone.
  */
@@ -56,7 +58,10 @@ export async function refreshTreesPerHour(now = new Date()) {
   const fields: Record<string, string> = {};
   for (let at = fromHour.getTime(); at <= lastHour(now); at += HOUR_MS)
     fields[hourField(new Date(at))] = '0';
-  for (const { hour, shipped } of rows) fields[hourField(hour)] = String(shipped);
+  for (const { hour, shipped } of rows) {
+    const field = chartHour(hour);
+    fields[field] = String(Number(fields[field] ?? 0) + shipped);
+  }
   await redis.hSet(treesPerHourKey, fields);
   await redis.expire(treesPerHourKey, TTL_S);
   return { rebuilt: rebuild, hours: Object.keys(fields).length };

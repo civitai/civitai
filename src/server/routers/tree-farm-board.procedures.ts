@@ -113,7 +113,7 @@ export const treeFarmBoardProcedures = {
       await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
       return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
     }),
-  // Separate from getGoal, the hot path; the client bumps the current hour from each line push.
+  // Separate from getGoal, the hot path.
   getTreesPerHour: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
