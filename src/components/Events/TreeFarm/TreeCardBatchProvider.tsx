@@ -29,9 +29,7 @@ export function TreeCardBatchProvider({
         .map((image) => image.id),
     [images]
   );
-  // The flag first, so a feed with the event off makes no request at all; getAccess then adds the
-  // event's dates and preview, which the flag knows nothing of. useTreeFarmAccess's query, not the
-  // hook: tree-farm.data would pull the event page into every feed.
+  // Not useTreeFarmAccess: tree-farm.data would pull the event page into every feed.
   const flagOn = !!useFeatureFlags().treeFarm2026;
   const { data: access } = trpc.event.getAccess.useQuery(
     { event: TREE_FARM_EVENT },

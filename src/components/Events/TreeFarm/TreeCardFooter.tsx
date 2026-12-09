@@ -10,8 +10,7 @@ import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import type { TreeCard } from '~/server/events/tree-farm/tree-card';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
-// A plain row, not Avatar.Group: its overlap reaches only the Mantine Avatar branch of UserAvatar,
-// and stacked on this wrapper's margin it hid every face but one.
+// A plain row, not Avatar.Group: its overlap reaches only the Mantine Avatar branch of UserAvatar.
 const stackEntry = '-ml-1.5 rounded-full ring-2 ring-[var(--mantine-color-body)] first:ml-0';
 
 /**

@@ -3,6 +3,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { profilePictureCache, userBasicCache } from '~/server/redis/caches';
+import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { ornamentOnImageSql } from './ornament-row';
@@ -20,21 +21,36 @@ type TreeCardLookup = {
   placerIds: number[];
 };
 
-/** Each shipped tree among `ids`, keyed by image id; any other image gets no entry. */
-export async function readTreeCards(db: Pick<typeof dbRead, '$queryRaw'>, ids: number[]) {
+/**
+ * Each shipped tree among `ids`, keyed by image id; any other image gets no entry. An ornament a
+ * moderator kept off the image is not drawn, so it is not counted either.
+ */
+export async function readTreeCards(
+  db: Pick<typeof dbRead, '$queryRaw'>,
+  ids: number[],
+  keptOff = keptOffPlacementIds
+) {
   if (!ids.length) return {};
-  const rows = await db.$queryRaw<{ imageId: number; placerId: number | null }[]>`
-    SELECT t."imageId", p."placerId" FROM "EventTree" t
+  const rows = await db.$queryRaw<
+    { id: number | null; imageId: number; placerId: number | null; cosmeticId: number | null }[]
+  >`
+    SELECT p.id, t."imageId", p."placerId", (p.data ->> 'cosmeticId')::int AS "cosmeticId"
+    FROM "EventTree" t
     LEFT JOIN "Placement" p ON ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}
     WHERE t.event = ${TREE_FARM_2026_EVENT} AND t.status = 'shipped'
       AND t."imageId" = ANY(${ids}::int[])
     ORDER BY p."createdAt", p.id
   `;
+  const hidden = await keptOff(
+    rows.flatMap((row) =>
+      row.id === null ? [] : [{ id: row.id, targetId: row.imageId, cosmeticId: row.cosmeticId }]
+    )
+  );
   const cards: Record<number, TreeCardLookup> = {};
   const people = new Map<number, Set<number>>();
-  for (const { imageId, placerId } of rows) {
+  for (const { id, imageId, placerId } of rows) {
     cards[imageId] ??= { imageId, ornaments: 0, people: 0, placerIds: [] };
-    if (placerId === null) continue;
+    if (id === null || placerId === null || hidden.has(id)) continue;
     const card = cards[imageId];
     const seen = people.get(imageId) ?? new Set<number>();
     people.set(imageId, seen);

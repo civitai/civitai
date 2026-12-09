@@ -449,7 +449,6 @@ describe('a shipped tree', () => {
       });
       expect(button.textContent).toContain('Hang an ornament');
       expect(card().textContent).toContain('+27 decorated this tree');
-      // Each face shows: a stack that overlapped them fully drew one.
       const faceBoxes = [...card().querySelectorAll('[data-tree-faces] > *')].map((el) =>
         el.getBoundingClientRect()
       );
@@ -471,8 +470,21 @@ describe('a shipped tree', () => {
     expect(card().textContent).not.toContain('+');
   });
 
-  test('any other image keeps its reactions', async () => {
-    await renderCard(stats, 245);
+  test('another image on a feed holding a tree keeps its reactions', async () => {
+    renderWithProviders(
+      <BrowserSettingsProvider>
+        <TreeCardBatchContext.Provider value={{ 2: { ornaments: 3, people: 2, faces } }}>
+          <IntersectionObserverProvider>
+            <div data-testid="shot" style={{ width: 245 }}>
+              <ImagesCard data={imageData(stats)} height={300} width={245} />
+            </div>
+          </IntersectionObserverProvider>
+        </TreeCardBatchContext.Provider>
+      </BrowserSettingsProvider>
+    );
+    await vi.waitFor(() =>
+      expect(card().querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
+    );
     expect(card().querySelector('a[href="/events/treefarm2026"]')).toBeNull();
   });
 });

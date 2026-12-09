@@ -38,6 +38,7 @@ beforeAll(async () => {
       "targetId" INT NOT NULL,
       "placerId" INT NOT NULL,
       status TEXT NOT NULL,
+      data JSONB NOT NULL DEFAULT '{"cosmeticId": 85}',
       "createdAt" TIMESTAMP(3) NOT NULL
     );
   `);
@@ -63,13 +64,16 @@ beforeAll(async () => {
   await hang(NOT_A_TREE, 1, 0);
 });
 
+/** No sticker here is kept off its image; the rule itself is keptOffPlacementIds'. */
+const noneKeptOff = async () => new Set<number>();
+
 afterAll(async () => {
   await h?.stop();
 });
 
 describe('readTreeCards', () => {
   it('counts approved ornaments and distinct people, faces in hanging order', async () => {
-    const cards = await readTreeCards(h.prisma, [SHIPPED]);
+    const cards = await readTreeCards(h.prisma, [SHIPPED], noneKeptOff);
     expect(cards[SHIPPED]).toEqual({
       imageId: SHIPPED,
       ornaments: 7,
@@ -79,12 +83,31 @@ describe('readTreeCards', () => {
   });
 
   it('a shipped tree with no ornaments still has a card', async () => {
-    const cards = await readTreeCards(h.prisma, [BARE]);
+    const cards = await readTreeCards(h.prisma, [BARE], noneKeptOff);
     expect(cards[BARE]).toEqual({ imageId: BARE, ornaments: 0, people: 0, placerIds: [] });
   });
 
   it('a tree on the line, another event, or a plain image gets none', async () => {
-    const cards = await readTreeCards(h.prisma, [ON_LINE, OTHER_EVENT, NOT_A_TREE, SHIPPED]);
+    const cards = await readTreeCards(
+      h.prisma,
+      [ON_LINE, OTHER_EVENT, NOT_A_TREE, SHIPPED],
+      noneKeptOff
+    );
     expect(Object.keys(cards).map(Number)).toEqual([SHIPPED]);
+  });
+
+  it('leaves out an ornament a moderator kept off the image, and its placer if that was theirs alone', async () => {
+    // Placement 2 is 9's only hang; 1 hung first and stays.
+    const keptOff = async (rows: { id: number }[]) => {
+      expect(rows.map((row) => row.id)).toContain(2);
+      return new Set([2]);
+    };
+    const cards = await readTreeCards(h.prisma, [SHIPPED], keptOff);
+    expect(cards[SHIPPED]).toEqual({
+      imageId: SHIPPED,
+      ornaments: 6,
+      people: 5,
+      placerIds: [1, 2, 3, 4, 5],
+    });
   });
 });
