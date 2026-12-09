@@ -634,6 +634,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
+  // On, with the CLICKHOUSE_METRICS_WRITER_* env all set: dual-write to the secondary metrics
+  // ClickHouse (~/server/services/metrics-secondary-dual-write). Off, unknown or unreachable:
+  // primary only. Kill: disable.
+  METRICS_SECONDARY_DUAL_WRITE = 'metrics-secondary-dual-write',
   // Arms the nightly Hot rank snapshot into ClickHouse. A missing key reads as off; add the key ON
   // only after the snapshot tables exist.
   MODEL_HOT_RANK_SNAPSHOT = 'model-hot-rank-snapshot',
@@ -767,6 +771,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // apply the nsfwAxes migration first. Shadow only: never changes the verdict. Evaluated with the
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
+
+  // The image scan's minor decision reads the age classifier's verdict. DEFAULT-OFF: created
+  // disabled; turning it on is a product decision. Evaluated with the imageId; read as off when
+  // unreadable.
+  SCAN_AGE_VERDICT = 'scan-age-verdict',
 
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.

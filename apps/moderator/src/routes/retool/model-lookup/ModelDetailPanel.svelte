@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, entityUrl, userLookupUrl, userUrl } from '$lib/entity-url';
-  import { humanizeUnpublishReason } from '$lib/articles';
+  import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
   import { LINK_CLASS, dateTime, num } from '$lib/format';
   import { modelLevelBadge } from '$lib/nsfw-levels';
   import type { PageData } from './$types';
@@ -67,7 +67,7 @@
         [
           'Unpublish reason',
           typeof meta.unpublishedReason === 'string'
-            ? humanizeUnpublishReason(meta.unpublishedReason)
+            ? modelUnpublishReasonLabel(meta.unpublishedReason)
             : null,
         ],
         ['Message to author', asText(meta.customMessage)],

@@ -35,7 +35,7 @@ export const NO_HUMAN_LABEL = 'no_human';
  * An age classifier that skipped the image passes only when it says it found no person and the
  * human recognizer ran and agrees. Any other skip, reason or error fails closed.
  */
-function skippedForNoHuman(
+export function skippedForNoHuman(
   age: NonNullable<ScanOutput['jointAgeClassification']>,
   human: ScanOutput['humanRecognition']
 ) {

@@ -11,7 +11,7 @@ import (
 // (src/shared/utils/block-provenance-metadata.ts) drops from an image's metadata:
 // BLOCK_PROVENANCE_METADATA_KEYS, then OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS (FEEDBACK_CAPTURE_METADATA_KEY,
 // JUDGE_RATING_METADATA_KEY, ruleId, ruleReason, GRACE_PRIOR_KEYS, STORED_OBJECT_ETAG_META_KEY,
-// STORED_OBJECT_ANIMATED_META_KEY, SONG_CSAM_HOLD_KEY). feed's TestServerOwnedMetadataKeysMatchNode pins it to that source.
+// STORED_OBJECT_ANIMATED_META_KEY, SONG_CSAM_HOLD_KEY, KEPT_HIDE_MARKER). feed's TestServerOwnedMetadataKeysMatchNode pins it to that source.
 var ServerOwnedMetadataKeys = map[string]bool{
 	"blockPublishedAppId":                 true,
 	"blockUploadedAppId":                  true,
@@ -29,6 +29,7 @@ var ServerOwnedMetadataKeys = map[string]bool{
 	"storedEtag":                          true,
 	"storedAnimated":                      true,
 	"csamHold":                            true,
+	"keptHide":                            true,
 }
 
 // cosmeticSidebarBackground is CosmeticType.SidebarBackground: getCosmeticsForUsers leaves it out.
