@@ -118,8 +118,8 @@ export type TrainingDataScanTarget = {
 
 /**
  * Submits one Training Data file to the scan. Throws when it could not be submitted; the file stays
- * Pending. Outside production without an orchestrator token nothing is submitted and the file stays
- * Pending: a scan is never faked.
+ * Pending. Returns false, leaving the file Pending, when nothing is submitted: outside production
+ * without an orchestrator token (a scan is never faked), or for a zip too large to copy in time.
  */
 export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
@@ -536,15 +536,15 @@ export async function healStalledTrainingDataScans() {
       if (outcome === 'unreadable') unreadableRuns++;
       try {
         await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
-        // takeClusterWindowCount sets the TTL only on a new key, and the heal can come back to a
-        // zip after more than the TTL.
+        // takeClusterWindowCount sets the TTL only on a new key; without renewal, counts the heal
+        // adds about every 11 days would lapse before reaching the cap.
         await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
       } catch {
         // An uncounted resubmit only allows one more.
       }
     },
   });
-  // Unreadable zips are logged once, when they are given up on; a skipped zip logged its own reason.
+  // Unreadable zips are logged once, when they are given up on; a skipped zip is not an outage.
   const outageRuns = failed.length - unreadableRuns - skippedRuns;
   if (outageRuns > 0)
     logToAxiom({
