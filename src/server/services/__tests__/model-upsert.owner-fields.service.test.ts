@@ -417,6 +417,73 @@ describe('moderation-flow meta keys', () => {
 });
 
 // The nsfw lock backfill's record decides what a revert touches: an owner's save cannot change it.
+describe('the civitai.com title stamp at save', () => {
+  const stamp = (name: string) => ({ name, at: expect.any(String) });
+  const hit = {
+    shouldMarkNSFW: true,
+    reason: 'x',
+    suggestedLevel: 4,
+    metrics: { matchCount: 1, uniqueWords: 1, totalWords: 2, density: 0.5 },
+    matchedWords: ['x'],
+  };
+
+  it('stamps a clean title of a mature model', async () => {
+    mockStored({ nsfw: true });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Clean title', nsfw: true });
+    expect((updateData().meta as ModelMeta).comTitleChecked).toEqual(stamp('Clean title'));
+  });
+
+  it('leaves a title the filter matches unstamped', async () => {
+    mockStored({ nsfw: true });
+    mockEvaluateContent.mockReturnValue(hit);
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Held title', nsfw: true });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('a retitle to a title the filter matches drops the old stamp', async () => {
+    mockStored({ nsfw: true, meta: { comTitleChecked: stamp('Old title') } });
+    mockEvaluateContent.mockReturnValue(hit);
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'New held title', nsfw: true });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('a clean retitle records the new title in place of the old', async () => {
+    mockStored({ nsfw: true, meta: { comTitleChecked: stamp('Old title') } });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'New clean title', nsfw: true });
+    expect((updateData().meta as ModelMeta).comTitleChecked).toEqual(stamp('New clean title'));
+  });
+
+  it('a filter that throws leaves the title unstamped and the save succeeds', async () => {
+    mockStored({ nsfw: true, meta: { comTitleChecked: stamp('Old title') } });
+    mockEvaluateContent.mockImplementation(() => {
+      throw new Error('list unavailable');
+    });
+    await expect(
+      upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Any title', nsfw: true })
+    ).resolves.toBeDefined();
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('an owner cannot send the stamp for a title that was never checked', async () => {
+    mockStored({ nsfw: true });
+    mockEvaluateContent.mockReturnValue(hit);
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      name: 'Held title',
+      nsfw: true,
+      meta: { comTitleChecked: stamp('Held title') } as ModelUpsertInput['meta'],
+    });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+
+  it('does not check the title of a model that is not mature', async () => {
+    mockStored({ nsfw: false });
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, name: 'Plain', nsfw: false });
+    expect(updateData().meta ?? {}).not.toHaveProperty('comTitleChecked');
+  });
+});
+
 describe('nsfwLockBackfill', () => {
   const STORED_BACKFILL = {
     at: '2026-11-25T00:00:00.000Z',

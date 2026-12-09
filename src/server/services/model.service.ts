@@ -187,6 +187,7 @@ import { modelFileSelect } from '~/server/selectors/modelFile.selector';
 import { simpleUserSelect } from '~/server/selectors/user.selector';
 import { evaluateAutoNsfw, writeAutoNsfw } from '~/server/services/auto-nsfw';
 import { getServerProfanityFilter } from '~/server/services/profanity-list.service';
+import { readTitleVerdict, withTitleStamp } from '~/server/services/model-title-check';
 import { holdRestrictedVerdict } from '~/server/services/text-scan/actions/hold-restricted-verdict';
 import { deleteBidsForModel, getLastAuctionReset } from '~/server/services/auction.service';
 import {
@@ -4711,6 +4712,14 @@ export const upsertModel = async (
     }
   }
 
+  // A mature model's title shows on civitai.com only with a clean check of exactly that title. Read
+  // for every save that carries a title; a failed read leaves it unchecked and never fails the save.
+  const titleVerdict =
+    data.name != null && (data.nsfw ?? beforeUpdate?.nsfw)
+      ? await readTitleVerdict(data.name)
+      : null;
+  if (titleVerdict) meta = withTitleStamp(meta ?? {}, data.name as string, titleVerdict);
+
   // Validate NSFW + restricted base model combination
   if (data.nsfw && 'modelVersions' in input && input.modelVersions) {
     const modelVersions = input.modelVersions as Array<{ baseModel: string }>;
@@ -4964,6 +4973,9 @@ export const upsertModel = async (
           throw throwBadRequestError('A model’s availability changes only through its own flows.');
         const flags = locked ? assertAllowedContentFlags(locked, data) : undefined;
         let mergedMeta: ModelMeta = { ...prevMeta, ...meta };
+        // The stored stamp is for the stored title: a verdict on this save's title replaces it.
+        if (titleVerdict)
+          mergedMeta = withTitleStamp(mergedMeta, data.name as string, titleVerdict);
         // The cover gate compared against the first read; a cover written since then (the listing
         // re-check clearing it) would be overwritten without the gate running.
         // The showcase writes both covers too, so either one changing since the first read conflicts.
