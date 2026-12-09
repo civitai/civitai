@@ -146,19 +146,16 @@ describe('epochArchiveParts', () => {
   it.each([
     ['the reported run (10 epochs)', 10],
     ['a 1500-epoch run', 1500],
-  ])(
-    'keeps every archive of %s under the URL budget without dropping an entry',
-    (_, epochs) => {
-      const parts = epochArchiveParts(bigRun(epochs, 0));
-      for (const part of parts) {
-        expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
-        expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
-      }
-      const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
-      expect(all).toHaveLength(epochs);
-      expect(new Set(all).size).toBe(epochs);
+  ])('keeps every archive of %s under the URL budget without dropping an entry', (_, epochs) => {
+    const parts = epochArchiveParts(bigRun(epochs, 0));
+    for (const part of parts) {
+      expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
+      expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
     }
-  );
+    const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
+    expect(all).toHaveLength(epochs);
+    expect(new Set(all).size).toBe(epochs);
+  });
 
   it('keeps the reported run weights in one archive', () => {
     expect(epochArchiveParts(bigRun(10, 0))).toHaveLength(1);

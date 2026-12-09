@@ -1,7 +1,7 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { backend } from '$lib/host';
-import { fetchRunBlob } from '$lib/reuse';
+import { fetchSampleBlob } from '$lib/reuse';
 import { buildDatasetZip, saveBlob } from '$lib/dataset-zip';
 import { runFileStem, sampleZipEntries, type TrainingDetail } from '$lib/data/trainingRows';
 import { resignDelayMs, signedPath } from '$lib/stable-src';
@@ -32,7 +32,7 @@ export function samplesZip(detail: () => TrainingDetail) {
       const fail = (message: string) => (failure = { run, message });
       try {
         const { blob, failed } = await buildDatasetZip(
-          entries.map((e) => ({ ...e, load: () => fetchRunBlob(e.url, run, 'sample') }))
+          entries.map((e) => ({ ...e, load: () => fetchSampleBlob(e.url, run) }))
         );
         if (!blob) return fail("Couldn't fetch the samples — nothing to download.");
         saveBlob(blob, `${runFileStem(d.name, d.base)}-samples.zip`);
