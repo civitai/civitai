@@ -22,6 +22,15 @@ import {
   pendingStartingImageCheckWhere,
   type StartingImage,
 } from '~/server/services/crucible-starting-image-rules';
+import {
+  handBackUnreviewedFlags,
+  isReviewQueueOn,
+  notifyOwnerNoUsableStartingImages,
+  notifyOwnersOfFlags,
+  setEntryFlag,
+  STARTING_IMAGE_REMOVAL_REASON,
+  type StartingImageFlag,
+} from '~/server/services/crucible-check-review';
 import { crucibleEntryReviewReport, themeActions } from '~/server/services/crucible-theme-review';
 import { MAX_UNSCORED_ATTEMPTS } from '~/server/services/crucible-theme-review-config';
 import { removeCrucibleEntryForThemeReview } from '~/server/services/crucible.service';
@@ -37,7 +46,6 @@ const MAX_CHECKS_PER_RUN = 40;
 const CHECK_CONCURRENCY = 4;
 const CHECK_IMAGE_WIDTH = 512;
 
-export const STARTING_IMAGE_REMOVAL_REASON = "Doesn't edit one of this crucible's starting images";
 const NO_USABLE_REASON = 'No usable starting images.';
 
 export type StartingImageVerdict =
@@ -69,6 +77,7 @@ export function startingImageVerdict(
 
 type CheckedCrucible = {
   id: number;
+  userId: number;
   name: string;
   nsfwLevel: number;
   startingImageMode: CrucibleStartingImageMode;
@@ -87,7 +96,7 @@ async function getCheckedCrucibles(): Promise<CheckedCrucible[]> {
       startAt: { lte: now },
       endAt: { gt: now },
     },
-    select: { id: true, name: true, nsfwLevel: true, startingImageMode: true },
+    select: { id: true, userId: true, name: true, nsfwLevel: true, startingImageMode: true },
   });
   return rows as CheckedCrucible[];
 }
@@ -286,7 +295,7 @@ export async function checkEntry(
   return check;
 }
 
-const reportHeading = (verdict: EntryVerdict['verdict'], agree: StartingImageCheck['agree']) =>
+const reportHeading = (verdict: string, agree: StartingImageCheck['agree']) =>
   verdict === 'fail'
     ? "doesn't edit a starting image"
     : verdict !== 'disputed'
@@ -297,15 +306,15 @@ const reportHeading = (verdict: EntryVerdict['verdict'], agree: StartingImageChe
 
 const reportEntry = (
   report: typeof createReport,
-  entry: PendingEntry,
-  crucible: CheckedCrucible,
-  verdict: EntryVerdict['verdict'],
+  entry: { id: number; imageId: number },
+  crucible: { id: number; name: string },
+  verdict: string,
   reason: string,
   agree?: StartingImageCheck['agree']
 ) =>
   report(
     crucibleEntryReviewReport({
-      imageId: entry.image!.id,
+      imageId: entry.imageId,
       entryId: entry.id,
       crucible,
       heading: `Crucible starting-image check: ${reportHeading(verdict, agree)}`,
@@ -328,11 +337,18 @@ const reportNoUsableStartingImages = (report: typeof createReport, crucible: Che
   });
 
 export type StartingImageReviewResult = Record<
-  EntryVerdict['verdict'] | 'reported' | 'removed' | 'retry' | 'errors' | 'waiting',
+  | EntryVerdict['verdict']
+  | 'reported'
+  | 'flagged'
+  | 'removed'
+  | 'retry'
+  | 'errors'
+  | 'waiting'
+  | 'handedBack',
   number
 > & { paused?: true };
 
-/** A disputed entry is never removed: a moderator decides it outside shadow, and it stays in meanwhile. */
+/** A disputed entry is never removed: outside shadow it is reported, and stays in meanwhile. */
 export function startingImageActions(
   mode: CrucibleStartingImageMode,
   verdict: EntryVerdict['verdict'],
@@ -341,6 +357,42 @@ export function startingImageActions(
   if (verdict !== 'disputed') return themeActions(mode, verdict, attempt);
   return mode === 'shadow' ? (['accepted'] as const) : (['reported', 'accepted'] as const);
 }
+
+const flagJudges = (check: StartingImageCheck | undefined): StartingImageFlag['judges'] =>
+  check
+    ? [check.decision, ...check.recorded].flatMap((j) =>
+        'error' in j
+          ? []
+          : [
+              {
+                verdict: j.verdict.verdict,
+                reason: j.reason,
+                matchedImageId: j.verdict.matchedImageId ?? null,
+              },
+            ]
+      )
+    : [];
+
+/**
+ * Writes a check's verdict. The detail is replaced except the review queue's flags (`flag`,
+ * `themeFlag`), which are kept as they are: a flag may carry its review.
+ */
+export const writeVerdict = (
+  entryId: number,
+  data: { verdict: string; attempts: number; detail: Prisma.InputJsonObject }
+) =>
+  dbWrite.$executeRaw`
+    UPDATE "CrucibleEntry"
+    SET "referenceVerdict" = ${data.verdict},
+      "referenceAttempts" = ${data.attempts},
+      "referenceCheckedAt" = ${new Date()},
+      "referenceDetail" = ${JSON.stringify(data.detail)}::jsonb || (
+        SELECT COALESCE(jsonb_object_agg(k, v), '{}'::jsonb)
+        FROM jsonb_each(COALESCE("referenceDetail", '{}'::jsonb)) AS kept(k, v)
+        WHERE k IN ('flag', 'themeFlag')
+      )
+    WHERE id = ${entryId}
+  `;
 
 /** Each judge's verdict, matched starting image and reason, for a moderator weighing a dispute. */
 function judgesSummary({ decision, recorded }: StartingImageCheck) {
@@ -380,7 +432,22 @@ export async function runCrucibleStartingImageReview({
     retry: 0,
     errors: 0,
     waiting: 0,
+    flagged: 0,
+    handedBack: 0,
   };
+  // Before the job flag's pause return: turning the queue off must still hand its flags back.
+  result.handedBack = await handBackUnreviewedFlags<StartingImageFlag>(
+    'starting-image',
+    (row, flag) =>
+      reportEntry(
+        report,
+        { id: row.entryId, imageId: row.imageId },
+        { id: row.crucibleId, name: row.crucibleName },
+        flag.verdict,
+        flag.judges.map((j) => `${j.verdict}: ${j.reason}`).join(' | ') ||
+          'The check returned no answer.'
+      )
+  );
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.CRUCIBLE_STARTING_IMAGES_JOB)))
     return { ...result, paused: true };
 
@@ -417,9 +484,16 @@ export async function runCrucibleStartingImageReview({
     if (!passed) unreported.add(crucible.id);
   }
 
+  const queueOn = new Map(
+    await Promise.all(ready.map(async (c) => [c.id, await isReviewQueueOn(c.id)] as const))
+  );
+  const flaggedCrucibles = new Map<number, { ownerId: number }>();
+
   const entries = await getPendingEntries(ready);
   const tasks = entries.map((entry) => async () => {
     const crucible = crucibleById.get(entry.crucibleId)!;
+    const toQueue = !!queueOn.get(crucible.id);
+    const flagCrucible = () => flaggedCrucibles.set(crucible.id, { ownerId: crucible.userId });
     const startingImages = usable.get(crucible.id)!;
     const attempt = entry.referenceAttempts + 1;
     const lineageImageIds = storedSourceImageIds(entry.image!.meta) ?? [];
@@ -428,11 +502,16 @@ export async function runCrucibleStartingImageReview({
       let detail: Prisma.InputJsonObject;
       let reportReason: string | undefined;
       let agree: StartingImageCheck['agree'];
+      let judges: StartingImageFlag['judges'] = [];
       if (!startingImages.length) {
         // Every starting image became unusable: the entrant cannot be held to them.
         verdict = { verdict: 'pass', matchedImageId: 0 };
         detail = { reason: NO_USABLE_REASON, lineageImageIds };
-        if (unreported.delete(crucible.id)) await reportNoUsableStartingImages(report, crucible);
+        if (unreported.delete(crucible.id)) {
+          if (toQueue)
+            notifyOwnerNoUsableStartingImages({ id: crucible.id, ownerId: crucible.userId });
+          else await reportNoUsableStartingImages(report, crucible);
+        }
       } else {
         const checked = await check(entry, startingImages).catch((error: unknown) => {
           logToAxiom({
@@ -447,6 +526,7 @@ export async function runCrucibleStartingImageReview({
         const decision = checked?.decision;
         verdict = checked?.verdict ?? { verdict: 'unscored' };
         agree = checked?.agree;
+        judges = flagJudges(checked);
         if (checked?.agree) reportReason = judgesSummary(checked);
         detail = {
           matchedImageId: verdict.matchedImageId ?? null,
@@ -485,10 +565,22 @@ export async function runCrucibleStartingImageReview({
             entryId: entry.id,
             reasonText: STARTING_IMAGE_REMOVAL_REASON,
           });
-        else if (action === 'reported')
+        else if (action === 'reported' && toQueue) {
+          // Written with the verdict below, to the owner's review queue instead of a report.
+          const flag: StartingImageFlag = {
+            verdict: verdict.verdict,
+            mode: crucible.startingImageMode,
+            at: new Date().toISOString(),
+            judges,
+          };
+          detail = { ...detail, flag };
+          result.flagged++;
+          flagCrucible();
+          continue;
+        } else if (action === 'reported')
           await reportEntry(
             report,
-            entry,
+            { id: entry.id, imageId: entry.image!.id },
             crucible,
             verdict.verdict,
             reportReason ?? String(detail.reason),
@@ -496,16 +588,8 @@ export async function runCrucibleStartingImageReview({
           );
         if (action !== 'accepted') result[action]++;
       }
-      // updateMany: a removal deletes the row.
-      await dbWrite.crucibleEntry.updateMany({
-        where: { id: entry.id },
-        data: {
-          referenceVerdict: verdict.verdict,
-          referenceAttempts: attempt,
-          referenceCheckedAt: new Date(),
-          referenceDetail: detail,
-        },
-      });
+      // Matches no row once a removal has deleted it.
+      await writeVerdict(entry.id, { verdict: verdict.verdict, attempts: attempt, detail });
       result[verdict.verdict]++;
       logToAxiom({
         type: 'info',
@@ -521,10 +605,28 @@ export async function runCrucibleStartingImageReview({
       await dbWrite.crucibleEntry
         .updateMany({ where: { id: entry.id }, data: { referenceAttempts: attempt } })
         .catch(() => undefined);
-      // Out of tries with no verdict, the entry is never checked or accepted again: hand it to a moderator.
+      // Out of tries with no verdict, the entry is never checked or accepted again: hand it to the
+      // owner's review queue, or a moderator.
       if (attempt >= MAX_UNSCORED_ATTEMPTS)
         await Promise.resolve()
-          .then(() => reportEntry(report, entry, crucible, 'unscored', message))
+          .then(async () => {
+            if (!toQueue)
+              return reportEntry(
+                report,
+                { id: entry.id, imageId: entry.image!.id },
+                crucible,
+                'unscored',
+                message
+              );
+            await setEntryFlag(entry.id, 'starting-image', {
+              verdict: 'unscored',
+              mode: crucible.startingImageMode,
+              at: new Date().toISOString(),
+              judges: [],
+            });
+            result.flagged++;
+            flagCrucible();
+          })
           .catch(() => undefined);
       logToAxiom({
         type: 'error',
@@ -536,5 +638,6 @@ export async function runCrucibleStartingImageReview({
     }
   });
   await limitConcurrency(tasks, CHECK_CONCURRENCY);
+  notifyOwnersOfFlags(flaggedCrucibles);
   return result;
 }

@@ -132,7 +132,11 @@ describe('a succeeded workflow with an output held for its rating', () => {
 
     const { workflow: listed, positions } = projectAppWorkflowWithPositions(workflow, SFW, { now });
     expect(listed.status).toBe('succeeded');
-    expect(listed.outputs).toStrictEqual(snap.outputs);
+    // The listing also names the kind of an available output; the snapshot does not.
+    expect(listed.outputs).toStrictEqual([
+      { pending: true },
+      { url: 'https://cdn/ok-21c9.png', nsfwLevel: 'pg', kind: 'image' },
+    ]);
     expect(listed.ratingPending).toBe(true);
     expect(JSON.stringify(listed)).not.toContain(HELD_URL);
     // Publish / post / persist still refuse it as "still being rated".

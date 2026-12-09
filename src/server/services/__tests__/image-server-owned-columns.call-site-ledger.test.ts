@@ -744,10 +744,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         "if (image.userId !== userId) { return throwBadRequestError('You can only submit your own images'); }",
     },
   },
-  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
-    writes: ['imageId: null'],
-    decision: 'clears',
-  },
   'src/server/services/image.service.ts#createEntityImages': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
@@ -891,6 +887,11 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {
     writes: ['ServiceDealFile.imageId'],
+    decision: 'clears',
+  },
+  // The entrant withdraws their own entry: the image is detached, never set.
+  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
+    writes: ['CrucibleEntry.imageId'],
     decision: 'clears',
   },
   'src/server/services/creator-service-deal-file.service.ts#releaseEntryCopies': {

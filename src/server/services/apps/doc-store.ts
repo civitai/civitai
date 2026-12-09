@@ -111,6 +111,7 @@
 // charges the quota and therefore row-locked until commit: per-(app, ns) seq
 // order equals commit order, which is what a future change-feed poller needs.
 
+import { stampOriginField } from '~/shared/constants/block-storage.constants';
 import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
@@ -2499,6 +2500,7 @@ function buildDocStore(deps: DocStoreDeps) {
     ) {
       throw invalid('ifVersion must be a non-negative integer');
     }
+    data = withStampedOrigin(ctx, coll, data);
     const json = serializeData(data);
     // Here, not only in the REST layer, so that every write of a document body is checked
     // whoever calls the store. `data` is the whole body the row will hold.
@@ -2668,6 +2670,15 @@ function buildDocStore(deps: DocStoreDeps) {
     });
   }
 
+  function withStampedOrigin(ctx: DocStoreContext, coll: DocCollection, data: unknown): unknown {
+    const field = coll.config.stampOrigin;
+    if (field === undefined) return data;
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw invalid(`a document in ${coll.name} must be an object`);
+    }
+    return stampOriginField(field, ctx.writerOrigin, data as Record<string, unknown>);
+  }
+
   /**
    * A shared `put` that would change no stored row, answered without writing: the stored document
    * with its current seq and record id, untouched (no version, seq or `updated_at` bump, no index
@@ -2714,6 +2725,8 @@ function buildDocStore(deps: DocStoreDeps) {
     let indexRows: IndexRow[];
     try {
       assertKey(key);
+      // Stamped first: a body that differs from the stored one only by its origin is not unchanged.
+      data = withStampedOrigin(ctx, coll, data) as Record<string, unknown>;
       json = serializeData(data);
       indexRows = indexRowsFor(coll, data);
     } catch {

@@ -1065,6 +1065,10 @@ workflows under one confirm, which states how many outputs it publishes. The ans
   failed.
 - **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
   The publish rate limit counts outputs, charged before anything is fetched.
+- **Kind.** Each available entry of the `outputs` list `queryAppWorkflows` returns carries
+  `kind: 'image' | 'video'` when the orchestrator declared one (optional; `POLL_WORKFLOW`
+  snapshots do not carry it). The confirm uses it to say what is published ("1 image",
+  "3 clips"). When any selected output has no reported kind, the confirm gives the count alone.
 
 ### Private generation sources (`PERSIST_GENERATION_SOURCE`)
 

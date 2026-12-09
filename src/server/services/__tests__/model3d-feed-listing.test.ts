@@ -5,6 +5,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { peopleBrowsingTagIds } from '@civitai/shared';
 import { NsfwLevel } from '~/server/common/enums';
 import { DEFAULT_BROWSING_SETTINGS_ADDONS } from '~/shared/constants/browsing-settings-addons';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getModel3DsInfinite } from '~/server/services/model3d.service';
 import type { SessionUser } from '~/types/session';
 
@@ -14,6 +15,7 @@ import type { SessionUser } from '~/types/session';
  * one entry scoped to a single surface, as the system store may hold. Ids are invented.
  */
 const SCOPED_TAG_ID = 777;
+const BLOCKED_TAG_ID = 888;
 const ADDONS = [
   ...DEFAULT_BROWSING_SETTINGS_ADDONS,
   {
@@ -48,8 +50,10 @@ const SCHEMA = `
     (9, 4, false, 'Unsearchable', false, false, false),
     (10, 4, false, 'EarlyAccess', false, false, false),
     (11, 4, false, 'Public', false, false, false);
+  INSERT INTO "Model3D" (id, "userId", "nsfwLevel") VALUES (12, 1, 0);
   CREATE TABLE "TagsOnModel3D" ("model3dId" int NOT NULL, "tagId" int NOT NULL);
-  INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1), (10, ${SCOPED_TAG_ID});
+  INSERT INTO "TagsOnModel3D" VALUES (11, ${peopleBrowsingTagIds[0]}), (9, 1), (10, ${SCOPED_TAG_ID}),
+    (1, ${BLOCKED_TAG_ID});
 `;
 
 const owner = { id: 1, username: 'maker', isModerator: false } as SessionUser;
@@ -61,6 +65,10 @@ const WITH_R = SFW | NsfwLevel.R;
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
   redisMock.sysRedis.get.mockResolvedValue(JSON.stringify(ADDONS));
+  redisMock.redis.get.mockImplementation((async (key: string) =>
+    key === REDIS_KEYS.SYSTEM.BLOCKED_BROWSING_TAGS
+      ? JSON.stringify([{ id: BLOCKED_TAG_ID, name: 'blocked' }])
+      : null) as never);
   h = await startPglitePrisma(SCHEMA);
 });
 afterAll(async () => {
@@ -118,11 +126,11 @@ describe('3D models feed listing', () => {
 
   it('shows the owner all their own models on their own listing', async () => {
     expect(await listed({ userId: owner.id, user: owner, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 7, 8,
+      1, 2, 3, 4, 7, 8, 12,
     ]);
     dbMock.dbRead.model3D.findMany.mockClear();
     expect(await listed({ username: owner.username, user: owner, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 7, 8,
+      1, 2, 3, 4, 7, 8, 12,
     ]);
   });
 
@@ -132,7 +140,27 @@ describe('3D models feed listing', () => {
 
   it('shows a moderator every published model', async () => {
     expect(await listed({ user: moderator, asModerator: true, browsingLevel: WITH_R })).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
     ]);
+  });
+  it('shows the owner their own models when their username differs only in case', async () => {
+    // username is citext in the database; the fixture's column is plain text, so the case differs
+    // on the session side here.
+    const sameOwner = { ...owner, username: 'MAKER' };
+    expect(await listed({ username: 'maker', user: sameOwner, browsingLevel: WITH_R })).toEqual([
+      1, 2, 3, 4, 7, 8, 12,
+    ]);
+  });
+
+  it("strips a blocked tag from the caller's tag filter", async () => {
+    const page = await getModel3DsInfinite({
+      limit: 50,
+      browsingLevel: SFW,
+      tagIds: [BLOCKED_TAG_ID],
+    } as Input);
+    expect(page.items).toEqual([]);
+    expect(dbMock.dbRead.model3D.findMany).not.toHaveBeenCalled();
+    // Control: the rest of the filter still applies.
+    expect(await listed({ tagIds: [BLOCKED_TAG_ID, 1] })).toEqual([9]);
   });
 });

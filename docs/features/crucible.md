@@ -98,10 +98,41 @@ Other features can act on an entry once it is accepted, for example an event tha
 Staff can turn on an AI theme review for a crucible. It is internal for now: there is no setting in the UI, and the review's prompt is kept with the operator config, outside the repo. Every few minutes the review checks each new judgeable image entry against the crucible's theme, using the daily challenge's judge. It runs in one of three modes:
 
 - **Shadow:** verdicts are only recorded, and every entry is accepted.
-- **Flag:** an off-theme entry is reported to moderators and accepted. A moderator who agrees removes it, which takes back what it earned; one who keeps it has nothing to do.
+- **Flag:** an off-theme entry is reported to moderators (or flagged to the owner's review queue, below) and accepted. A moderator who agrees removes it, which takes back what it earned; one who keeps it has nothing to do.
 - **Enforce:** an off-theme entry is removed with the reason "Off-topic for this crucible", its fee is refunded, and the entrant is told the theme review removed it.
 
-An entry that passes is accepted. When the judge can't score an entry, or the review fails outright, it is tried again a few times; after that it is reported to moderators and accepted. Entries tried least go first, so ones that keep failing never hold up new entries. If a step fails partway (say the report is filed but the accept fails), the next run finishes the remaining steps without reviewing or reporting the entry again. Code: `src/server/services/crucible-theme-review.ts`.
+An entry that passes is accepted. When the judge can't score an entry, or the review fails outright, it is tried again a few times; after that it is reported to moderators (or flagged to the owner's review queue, below) and accepted. Entries tried least go first, so ones that keep failing never hold up new entries. If a step fails partway (say the report is filed, or the flag recorded, but the accept fails), the next run finishes the remaining steps without reviewing or reporting the entry again. Code: `src/server/services/crucible-theme-review.ts`.
+
+## Starting-image check
+
+A crucible can set starting images and ask entrants to edit one of them. Every few minutes the check compares each new judgeable image entry with the crucible's usable starting images, in one of three modes:
+
+- **Shadow:** verdicts are only recorded.
+- **Flag:** an entry that edits none of them is flagged for review and stays in.
+- **Enforce:** such an entry is removed, its fee refunded, and the entrant is told why. Until its verdict is in, an entry under enforce is not accepted.
+
+An entry whose judges disagree is never removed by the check; it is flagged for review, as is one that could not be checked after its last try. If none of a crucible's starting images can be used any more (re-rated, held, or outside its levels), its entries pass unchecked and the crucible is flagged once. Code: `src/server/services/crucible-starting-image-review.ts`.
+
+## Check review queue
+
+Behind the `crucible-check-review-queue` Flipt flag, evaluated per crucible (the crucible id is the entity). With it off, what the starting-image check and the theme review flag goes to moderators as a report. With it on, it goes to the crucible owner's review queue instead, and no report is filed:
+
+- The owner gets one notification a day while new entries are flagged, and one when no starting image can be used any more.
+- The queue is the **Flagged by checks** panel on the crucible page, for the owner and moderators. Each row is one check's flag on one entry: the check, its verdict, each judge's reason (or the theme score and review), the entry image and the starting image it matched. An image outside the viewer's browsing level shows as hidden; one held or blocked is left out, as on the entries grid. Who entered follows blind judging: moderators see it, the owner does not, and a theme review summary that names the entrant is withheld from the owner.
+- **Keep** settles that flag; the entry stays. Under enforce, Keep on the starting-image flag of an entry the check could not finish also accepts it. **Remove** is the owner's removal (fee refunded, entrant told the owner removed it) and does not count toward the owner's removal limit; a moderator's Remove is a moderator removal. Every removal from the queue is logged, and moderators see the log on the crucible page.
+- A flag can be decided once. The queue lists only running crucibles, and a Remove is refused once the crucible has ended; a flag left undecided at the end stays undecided, and the entry stays in.
+- Turning the flag off for a crucible hands its undecided flags to moderators as reports at the next check run. They do not come back if it is turned on again. If the flag cannot be read, nothing is handed back.
+
+User reports, scan blocks and moderator holds on the image are unaffected.
+
+### Working the queue through the API
+
+An agent or script works the queue with the owner's API key (tRPC over HTTP, `Authorization: Bearer <key>`):
+
+1. `crucible.getFlaggedEntries` with `{ limit }` (up to 50) lists the flags in the caller's own running crucibles; add `crucibleId` for one crucible. Pass `browsingLevel`, or the account's own setting is used. Page with `cursor` set to the last `nextCursor` until it is absent. Each item carries `endAt`: decide before it.
+2. For each item, `crucible.reviewFlaggedEntry` with `{ entryId, check, decision: 'keep' | 'remove' }`. A Remove may add `reason` (`off-topic`, `breaks-rules`, `low-effort`, or `other` with a `note`); without one, the entrant is told the check's own reason. A flag already decided is refused with what was decided. An item with `removing: true` is a Remove that did not finish; Remove it again.
+
+Moderators can list every crucible with `scope: 'all'`. Code: `src/server/services/crucible-check-review.ts`.
 
 ## Team points for entrants
 
@@ -116,12 +147,12 @@ An entry hidden this way counts again once it is shown. The points never count t
 
 ## Notifications
 
-- **Creator:** new entries, and the end (with any seed refund).
+- **Creator:** new entries, the end (with any seed refund), and, with the check review queue on, entries flagged for review and starting images that can no longer be used.
 - **Entrants:** the prize they took (or their final position, without one), a cancellation and its refund, and an entry removed by a moderator.
 - **Followers and entrants:** a reminder once, 8 hours before the end.
 - **Followers:** the results, unless they are the creator or an entrant, who already hear about the end.
 
-Anyone signed in can follow an upcoming or active crucible with the bell on its page. Every crucible notification except a cancellation, a moderator's removal and the notices about its review can be turned off in notification settings.
+Anyone signed in can follow an upcoming or active crucible with the bell on its page. Every crucible notification except a cancellation, a moderator's removal, the notices about its review and the check review queue's two owner notices can be turned off in notification settings.
 
 A crucible's name appears in notifications and Buzz transaction descriptions only once its text has passed review as safe for everyone; a crucible with mature text is never named there.
 
