@@ -116,6 +116,8 @@ describe('the line size', () => {
     await setTreeFarmTuning({ lineSlots: 5, moderatorId: 9 });
     await expect(shipDueTrees()).resolves.toMatchObject({ staged: 3 });
     expect(await onLine()).toEqual([0, 1, 2]);
+    // The 4th slot fails the CHECK, and the harness drops Prisma's connection after any failure.
+    await h.recover();
   });
 });
 

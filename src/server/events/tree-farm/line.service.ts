@@ -341,7 +341,10 @@ async function freshTreesCollectionId() {
  * effects run after, so a job and a poll can never both publish. A shipped tree whose post is still
  * a draft is repaired by `repairShipped`.
  */
-async function shipTree(treeId: number, { endOfEvent = false, loadInMs = 0 } = {}) {
+async function shipTree(
+  treeId: number,
+  { endOfEvent = false, loadInMs }: { endOfEvent?: boolean; loadInMs: number }
+) {
   const shipped = await dbWrite.$transaction(async (tx) => {
     const [tree] = await tx.$queryRaw<
       { id: number; status: string; imageId: number | null; fullAt: Date | null }[]
