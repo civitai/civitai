@@ -1,4 +1,4 @@
-import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
+import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import {
@@ -389,7 +389,6 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
 /** Images a kept delete hid are left out, as if deleted. */
 export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.TransactionClient) {
   if (!articleIds.length) return;
-  const visible = (alias: string) => Prisma.raw(`AND NOT ${keptHiddenSqlText(alias)}`);
   // Run the UPDATE under the caller's transaction when one is supplied so the
   // write participates in any advisory lock / snapshot the caller established
   // (see updateArticleImageScanStatus). The search index queue call below is
@@ -397,48 +396,7 @@ export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.
   const dbClient = tx ?? dbWrite;
   const articles = await dbClient.$queryRaw<{ id: number }[]>(Prisma.sql`
       WITH level AS (
-        SELECT
-          a.id,
-          GREATEST(
-            -- Cover and banner are a single row per article, so max() is effectively identity.
-            COALESCE(max(cover."nsfwLevel"), 0),
-            COALESCE(max(banner."nsfwLevel"), 0),
-            -- Content images can be many-per-article. Take the highest rating
-            -- rather than bit_or'ing them: image nsfwLevel values are powers of
-            -- 2 (PG=1, PG13=2, R=4, X=8, XXX=16), so integer max == highest
-            -- rating. bit_or would produce multi-bit masks that leak through
-            -- the downstream (nsfwLevel & browsingLevel) != 0 filter when an
-            -- article mixes PG + NSFW images.
-            COALESCE(max(content_imgs."nsfwLevel"), 0)
-          ) AS "nsfwLevel"
-        FROM "Article" a
-
-        -- Cover image (left join - may not exist).
-        -- Include Blocked covers too: a blocked cover has a real nsfwLevel
-        -- (32 == NsfwLevel.Blocked) and MUST contribute to the derivation so
-        -- the article drops out of any browsingLevel that doesn't include
-        -- Blocked — otherwise a post-publish cover block silently leaves the
-        -- article at its author-declared PG/PG13 level.
-        LEFT JOIN "Image" cover
-          ON a."coverId" = cover.id
-          AND cover."ingestion" IN ('Scanned', 'Blocked')
-          ${visible('cover')}
-
-        -- Banner image: same rule as the cover.
-        LEFT JOIN "Image" banner
-          ON a."bannerId" = banner.id
-          AND banner."ingestion" IN ('Scanned', 'Blocked')
-          ${visible('banner')}
-
-        -- Content images (left join - may not exist)
-        LEFT JOIN "ImageConnection" ic
-          ON ic."entityId" = a.id
-          AND ic."entityType" = 'Article'
-        LEFT JOIN "Image" content_imgs
-          ON ic."imageId" = content_imgs.id
-          AND content_imgs."ingestion" = 'Scanned'
-          ${visible('content_imgs')}
-
+        ${Prisma.raw(articleImageLevelText())}
         WHERE a.id IN (${Prisma.join(articleIds)})
         GROUP BY a.id
       ),

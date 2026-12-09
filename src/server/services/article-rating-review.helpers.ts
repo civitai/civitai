@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { articleScannedImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import {
   buildRatingReviewNotification,
   textScanResultTextHash,
@@ -77,39 +78,17 @@ export type AutoApproveGateResult =
  *     legitimate "PG-or-lower" signal that must be allowed to pass gate #5.
  *   - A positive bitwise level otherwise.
  *
- * Intentional divergence from `updateArticleNsfwLevels`: this query joins on
- * `cover.ingestion = 'Scanned'` only (not `IN ('Scanned', 'Blocked')`).
+ * Intentional divergence from `updateArticleNsfwLevels`: it reads
+ * `articleScannedImageLevelText` (Scanned images only), not `articleImageLevelText`.
  * `evaluateAutoApproveGate` rejects Blocked covers up front, so the Blocked
- * branch is unreachable here and the tighter join makes that explicit. Any
- * change that allows Blocked covers through the gate must also widen this
- * join to match `updateArticleNsfwLevels`.
+ * branch is unreachable here. Allowing Blocked covers through the gate means
+ * widening `articleScannedImageLevelText` itself, which the moderator app's
+ * override-basis snapshot also reads, never this call site alone.
  */
 export async function computeArticleDerivedNsfwLevel(articleId: number): Promise<number | null> {
   const rows = await dbRead.$queryRaw<{ derived: number | null }[]>(Prisma.sql`
     WITH level AS (
-      SELECT
-        a.id,
-        GREATEST(
-          COALESCE(max(cover."nsfwLevel"), 0),
-          COALESCE(max(banner."nsfwLevel"), 0),
-          COALESCE(max(content_imgs."nsfwLevel"), 0)
-        ) AS "nsfwLevel"
-      FROM "Article" a
-      LEFT JOIN "Image" cover
-        ON a."coverId" = cover.id
-        -- Auto-approve gate rejects Blocked covers up front, so this path
-        -- only sees Scanned covers. Keep the join tight to mirror that and
-        -- avoid implying Blocked covers ever reach this computation.
-        AND cover."ingestion" = 'Scanned'
-      LEFT JOIN "Image" banner
-        ON a."bannerId" = banner.id
-        AND banner."ingestion" = 'Scanned'
-      LEFT JOIN "ImageConnection" ic
-        ON ic."entityId" = a.id
-        AND ic."entityType" = 'Article'
-      LEFT JOIN "Image" content_imgs
-        ON ic."imageId" = content_imgs.id
-        AND content_imgs."ingestion" = 'Scanned'
+      ${Prisma.raw(articleScannedImageLevelText())}
       WHERE a.id = ${articleId}
       GROUP BY a.id
     ),

@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { Kysely } from 'kysely';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
@@ -47,7 +48,7 @@ CREATE TABLE "Article" (
   "nsfwLevel" INTEGER NOT NULL DEFAULT 1, "userNsfwLevel" INTEGER NOT NULL DEFAULT 1,
   "moderatorNsfwLevel" INTEGER
 );
-CREATE TABLE "Image" ("id" INTEGER PRIMARY KEY, "nsfwLevel" INTEGER, "ingestion" TEXT);
+CREATE TABLE "Image" ("id" INTEGER PRIMARY KEY, "nsfwLevel" INTEGER, "ingestion" TEXT, "metadata" JSONB);
 CREATE TABLE "ImageConnection" ("imageId" INTEGER, "entityId" INTEGER, "entityType" TEXT);
 CREATE TABLE "EntityModeration" (
   "entityType" TEXT, "entityId" INTEGER, "status" TEXT, "blocked" BOOLEAN, "result" JSONB,
@@ -105,6 +106,32 @@ describe("a moderator's article restore", () => {
         .rows[0].status
     ).toBe('Published');
     expect(await activeLinks()).toEqual([OTHER_ARTICLE]);
+  });
+
+  describe('re-derives the level', () => {
+    const X = 8;
+    const restoredLevel = async (cover: { metadata: object | null }) => {
+      await db.query(
+        `INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata) VALUES (900, $1, 'Blocked', $2::jsonb)`,
+        [X, cover.metadata && JSON.stringify(cover.metadata)]
+      );
+      await db.exec(`UPDATE "Article" SET "coverId" = 900, metadata = '{"unpublishedBy":1}'
+        WHERE id = ${ARTICLE}`);
+      await moderateArticle({ action: 'restore', articleId: ARTICLE, userId: 1 });
+      return (
+        await db.query<{ nsfwLevel: number }>(
+          `SELECT "nsfwLevel" FROM "Article" WHERE id = ${ARTICLE}`
+        )
+      ).rows[0].nsfwLevel;
+    };
+
+    it('from a Blocked cover', async () => {
+      expect(await restoredLevel({ metadata: null })).toBe(X);
+    });
+
+    it('leaving out a cover a kept delete hid', async () => {
+      expect(await restoredLevel({ metadata: { [KEPT_HIDE_MARKER]: 1 } })).toBe(1);
+    });
   });
 
   const row = async () =>
