@@ -32,6 +32,7 @@ export function newArticleFromFollowingMessage(details: {
   const kind = details.articleCategory ? `new ${details.articleCategory} article` : 'new article';
   if (details.articleHidden)
     return `${details.username} published a ${kind}. It's hidden at your current browsing level.`;
+  if (!details.articleTitle) return `${details.username} published a ${kind}.`;
   return `${details.username} published a ${kind}: "${details.articleTitle}"`;
 }
 
@@ -42,7 +43,8 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
           ue."userId" "ownerId",
           JSONB_BUILD_OBJECT(
             'articleId', a.id,
-            'articleTitle', a.title,
+            -- No title: the row's details reach the client raw (the realtime signal), and a
+            -- follower whose level excludes the article must not get it. The detail fetcher adds it.
             'username', u.username,
             'articleCategory', ac.name,
             'articleNsfwLevel', a."nsfwLevel"

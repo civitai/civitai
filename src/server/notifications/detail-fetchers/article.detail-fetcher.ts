@@ -15,7 +15,8 @@ const isVisibleAtLevel = (nsfwLevel: unknown, browsingLevel: number | undefined)
   typeof browsingLevel === 'number' &&
   Flags.intersects(nsfwLevel, browsingLevel);
 
-/** Removed from `details`, not just the message: the in-app list sends `details` to the client. */
+/** Removed from `details`, not just the message: the in-app list sends `details` to the client. Rows
+ * written before the title left the row still carry it. */
 function hideArticle(n: BareNotification) {
   const { articleTitle: _title, ...details } = n.details;
   n.details = { ...details, articleHidden: true };
@@ -53,6 +54,7 @@ export const articleDetailFetcher = createDetailFetcher({
       if (n.type === NEW_ARTICLE_FROM_FOLLOWING_TYPE) {
         const nsfwLevel = article?.nsfwLevel ?? n.details.articleNsfwLevel;
         if (!isVisibleAtLevel(nsfwLevel, browsingLevel)) hideArticle(n);
+        else if (article) n.details.articleTitle = article.title;
       }
     }
   },

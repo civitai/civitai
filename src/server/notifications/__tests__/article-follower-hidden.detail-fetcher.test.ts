@@ -18,12 +18,17 @@ const articles = [
   { id: 13, title: TITLE, nsfwLevel: R, user: author },
 ];
 
-const row = (articleId: number, articleNsfwLevel?: number): BareNotification => ({
+/** As the job writes it now: no title. `legacy` is a row written before, which carries one. */
+const row = (
+  articleId: number,
+  articleNsfwLevel?: number,
+  { legacy = false } = {}
+): BareNotification => ({
   id: 1,
   type: NEW_ARTICLE_FROM_FOLLOWING_TYPE,
   details: {
     articleId,
-    articleTitle: articleId === 12 ? 'A PG title' : TITLE,
+    ...(legacy ? { articleTitle: articleId === 12 ? 'A PG title' : TITLE } : {}),
     username: 'author',
     articleCategory: null,
     ...(articleNsfwLevel === undefined ? {} : { articleNsfwLevel }),
@@ -65,6 +70,18 @@ describe('new-article-from-following, read at the reader’s browsing level', ()
     expect(prepared?.url).toBe('/articles/11');
     expect(JSON.stringify(n.details)).not.toContain(TITLE);
     expect(n.details.articleHidden).toBe(true);
+  });
+
+  it('a row written before the title left the row loses it for a reader whose level excludes it', async () => {
+    const n = row(11, R, { legacy: true });
+    const prepared = await render(n, reader(PG));
+    expect(prepared?.message).not.toContain(TITLE);
+    expect(JSON.stringify(n.details)).not.toContain(TITLE);
+  });
+
+  it('a deleted article with no title anywhere is announced without one', async () => {
+    const prepared = await render(row(99, PG), reader(PG));
+    expect(prepared?.message).toBe('author published a new article.');
   });
 
   it('a PG article is named to a PG reader', async () => {

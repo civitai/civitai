@@ -21,7 +21,6 @@ type Row = {
   type: string;
   details: {
     articleId: number;
-    articleTitle: string;
     username: string;
     articleCategory: string | null;
     articleNsfwLevel: number;
@@ -169,6 +168,7 @@ beforeEach(async () => {
 });
 
 describe('new-article-from-following — who gets what, executed', () => {
+  // Exact details: no title, because the realtime signal sends them to the client unrendered.
   it('positive control: an article published after the cursor reaches its followers, with its category', async () => {
     await article(11, '2026-10-16 10:00:10');
 
@@ -180,7 +180,6 @@ describe('new-article-from-following — who gets what, executed', () => {
       type: 'new-article-from-following',
       details: {
         articleId: 11,
-        articleTitle: 'Article 11',
         username: 'author',
         articleCategory: 'announcement',
         articleNsfwLevel: 1,
@@ -250,7 +249,7 @@ describe('new-article-from-following — who gets what, executed', () => {
     });
   });
 
-  it("an article outside a follower's browsing level still reaches them, carrying its rating (Justin, 2026-12-09)", async () => {
+  it("an article outside a follower's browsing level still reaches them, carrying its rating (decision 2026-12-09)", async () => {
     // F2 browses PG only; the article is rated R. Whether its title is shown is decided when the
     // notification is read, at the reader's level then.
     await db.exec(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = ${F2}`);
