@@ -1274,6 +1274,20 @@ describe('refundWithdrawnShopItem and sticker top-ups', () => {
       expect(await holding(101)).toBeUndefined();
     });
 
+    it('leaves a top-up whose refund cannot be planned in use, unfrozen, and reports it', async () => {
+      // More unspent uses than the ledger sold: no plan can price them.
+      await db.query(
+        `UPDATE "UserCosmetic" SET remaining = 50 WHERE "userId" = 101 AND "claimKey" = '${TOPUP}'`
+      );
+
+      const result = await manual({ includeTopUps: true });
+
+      expect(result.results[0]).toMatchObject({ status: 'refunded', topUp: { uses: 0 } });
+      expect(result.results[0].topUp?.error).toBeTruthy();
+      expect(sent()).toEqual([]);
+      expect(await holding(101)).toMatchObject({ remaining: 50, data: null });
+    });
+
     it('reports a top-up it could not refund and leaves it frozen, with the purchase refunded', async () => {
       const send = mocks.createBuzzTransaction.getMockImplementation()!;
       mocks.createBuzzTransaction.mockImplementation(

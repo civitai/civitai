@@ -951,6 +951,18 @@ async function settleBuyerTopUp(
   terms: RefundTerms
 ): Promise<{ result: TopUpRefundResult; payoutFailures: PayoutFailure[] }> {
   try {
+    // The sticker may still be on sale: a holding whose refund cannot be planned is left in use,
+    // not frozen with nothing paid.
+    const preview = await planTopUp(userId, cosmeticId, terms.clawback, shopItemId);
+    if (preview.error) {
+      await logRefund(
+        'error',
+        'Top-up refund failed',
+        { shopItemId, userId, error: preview.error },
+        PURCHASE_REFUND_LOG
+      );
+      return { result: { uses: 0, error: preview.error }, payoutFailures: [] };
+    }
     const run = await settleStickerTopUps({
       shopItemId,
       cosmeticId,
@@ -974,11 +986,7 @@ async function settleBuyerTopUp(
       };
     }
     const [outcome] = run.settled;
-    if (!outcome) {
-      // Nothing of this item's to settle; say so when another listing froze it.
-      const { error } = await planTopUp(userId, cosmeticId, terms.clawback, shopItemId);
-      return { result: { uses: 0, ...(error ? { error } : {}) }, payoutFailures: [] };
-    }
+    if (!outcome) return { result: { uses: 0 }, payoutFailures: [] };
     const payoutFailures = outcome.payoutFailures.map((f) => ({
       transactionId: f.id,
       recipientId: f.recipientId,
