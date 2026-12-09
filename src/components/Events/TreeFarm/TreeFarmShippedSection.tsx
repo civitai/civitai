@@ -10,6 +10,7 @@ import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
+import { useInView } from '~/hooks/useInView';
 import { TREE_FARM_ART } from './tree-farm.types';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 
@@ -101,8 +102,11 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
   href: string;
   number: number | null;
 }) {
+  // Ornaments only within about a screen of view: every loaded tree keeps its 20 ornaments
+  // otherwise, about 3,000 images after a minute of scrolling.
+  const { ref, inView } = useInView();
   return (
-    <div className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
+    <div ref={ref} className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
       <div className="relative overflow-hidden rounded-lg">
         <NextLink href={href} className="block">
           <EdgeMedia
@@ -112,7 +116,9 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
             className="block aspect-[2/3] w-full object-cover"
           />
         </NextLink>
-        <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+        {inView && (
+          <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+        )}
       </div>
       {!!number && (
         <Text size="sm" fw={700} className="px-1">
