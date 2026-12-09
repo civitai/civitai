@@ -2,8 +2,6 @@
   import { IconDownload } from '@tabler/icons-svelte';
   import type { TrainingDetailEpoch } from '$lib/data/trainingRows';
 
-  // Every checkpoint's weights one click away, so a run's epochs can be fetched one by one without
-  // selecting each card first.
   let {
     epochs,
     href,

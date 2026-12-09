@@ -182,9 +182,20 @@ describe('GET /api/dataset-blob', () => {
   it('serves a sample from an epoch that landed after the cached read of the run', async () => {
     const before = { ...trainingRun, steps: [{ ...trainingRun.steps[0], output: { epochs: [] } }] };
     getWorkflow.mockResolvedValueOnce({ data: before });
-    expect(await (await get('air=ds-1.png&workflowId=wf-1', 907)).text()).toBe('bytes');
-    const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
-    expect(await (await get(`air=${air}&workflowId=wf-1`, 907)).text()).toBe('bytes');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      expect(await (await get('air=ds-1.png&workflowId=wf-1', 907)).text()).toBe('bytes');
+      const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
+      // Inside the miss window the cached read answers: unknown ids can't each cost an upstream read.
+      expect(await status(() => get(`air=${air}&workflowId=wf-1`, 907))).toBe(404);
+      expect(getWorkflow).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(1_006_000);
+      expect(await (await get(`air=${air}&workflowId=wf-1`, 907)).text()).toBe('bytes');
+      expect(getWorkflow).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('reads the run again after a failed read', async () => {

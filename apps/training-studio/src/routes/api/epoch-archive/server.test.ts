@@ -23,14 +23,20 @@ const archive = (kind: string) =>
   } as unknown as Parameters<typeof POST>[0]);
 
 describe('POST /api/epoch-archive', () => {
-  it.each(['weights'])('refuses a withheld run its %s', async (kind) => {
+  it('refuses a withheld run its weights', async () => {
     createEpochArchive.mockClear();
     assertNotWithheld.mockRejectedValueOnce(new RunWithheldError());
-    await expect(archive(kind)).rejects.toMatchObject({ status: 403 });
+    await expect(archive('weights')).rejects.toMatchObject({ status: 403 });
     expect(assertNotWithheld).toHaveBeenLastCalledWith(
       { cookie: 'civ-token=x', userId: 1 },
       'wf-1'
     );
+    expect(createEpochArchive).not.toHaveBeenCalled();
+  });
+
+  it('refuses the removed samples kind, which the page now zips itself', async () => {
+    createEpochArchive.mockClear();
+    await expect(archive('samples')).rejects.toMatchObject({ status: 400 });
     expect(createEpochArchive).not.toHaveBeenCalled();
   });
 

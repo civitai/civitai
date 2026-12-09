@@ -58,6 +58,9 @@ export interface StudioBackend {
    *  Bearer fetch against the orchestrator), so views turn these into object URLs — a bare URL for a
    *  dataset blob is never browser-fetchable in the element. */
   datasetBlob(air: string, workflowId: string): Promise<DatasetBlob>;
+  /** One of the run's sample images, always read through the run, so its mature restriction holds
+   *  (a sample is generated output, never the user's own upload). */
+  sampleBlob(air: string, workflowId: string): Promise<Blob>;
   listGenerations(media: Media): Promise<GenerationItem[]>;
   /** Presigned blob upload target. The upload PUT/POST itself goes straight to the orchestrator
    *  ($lib/upload) — this only mints the URL. */

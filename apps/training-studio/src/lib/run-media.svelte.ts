@@ -33,7 +33,7 @@ export function samplesZip(detail: () => TrainingDetail) {
       const fail = (message: string) => (failure = { run, message });
       try {
         const { blob, failed } = await buildDatasetZip(
-          entries.map((e) => ({ ...e, load: () => fetchRunBlob(e.url, run) }))
+          entries.map((e) => ({ ...e, load: () => fetchRunBlob(e.url, run, 'sample') }))
         );
         if (!blob) return fail("Couldn't fetch the samples — nothing to download.");
         saveBlob(blob, `${runFileStem(d.name, d.base)}-samples.zip`);

@@ -168,6 +168,20 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     ? studioServerCalls(host.studioServer)
     : studioServerCalls(() => Promise.reject(new Error(TRAINING_UNAVAILABLE)));
 
+  // A blob read through its run: a mature item of a restricted run comes back as the blocked placeholder.
+  const readThroughRun = async (token: string, air: string, workflowId: string) => {
+    const res = await fetch(
+      orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
+    if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
+    // The orchestrator's CORS exposes X-NSFW-Level.
+    return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+  };
+
   return {
     listTrainings: () => call((client) => orch.listTrainingWorkflows(client)),
 
@@ -198,15 +212,11 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
             // fall through
           }
         }
-        const res = await fetch(
-          orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
-        if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
-        // The orchestrator's CORS exposes X-NSFW-Level.
-        return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+        return readThroughRun(token, air, workflowId);
       }),
+
+    sampleBlob: (air, workflowId) =>
+      call(async (_client, token) => (await readThroughRun(token, air, workflowId)).blob),
 
     listGenerations: (media) => call((client) => orch.listGenerations(client, media)),
 

@@ -29,11 +29,18 @@ export function directDatasetUrl(air: string): string | null {
     : null;
 }
 
-/** One of the run's media blobs (a dataset item or a sample): a dev stand-in fetches directly, a
- *  blob-backed one through the seam, which only serves the named run's own blobs. */
-export async function fetchRunBlob(air: string, workflowId: string): Promise<Blob> {
+/** One of the run's media blobs: a dev stand-in fetches directly, a blob-backed one through the seam,
+ *  which only serves the named run's own blobs. A sample always reads through the run. */
+export async function fetchRunBlob(
+  air: string,
+  workflowId: string,
+  kind: 'dataset' | 'sample' = 'dataset'
+): Promise<Blob> {
   const direct = directDatasetUrl(air);
-  if (!direct) return (await backend().datasetBlob(air, workflowId)).blob;
+  if (!direct)
+    return kind === 'sample'
+      ? backend().sampleBlob(air, workflowId)
+      : (await backend().datasetBlob(air, workflowId)).blob;
   const res = await fetch(direct);
   if (!res.ok) throw new Error(String(res.status));
   return res.blob();

@@ -26,18 +26,18 @@ async function readKeys(token: string, asker: Asker, workflowId: string): Promis
 }
 
 /** The blob keys `workflowId` may serve as media: a training run's dataset and its epochs' samples,
- *  or an image edit's starting images. Read with the caller's token, so another user's run gives none. Rejects
- *  with RunWithheldError for a withheld run. `fresh` skips the cached read: a training run gains
- *  sample keys as epochs land. */
+ *  or an image edit's starting images. Read with the caller's token, so another user's run gives none.
+ *  Rejects with RunWithheldError for a withheld run. `maxAgeMs` re-reads a cached answer older than
+ *  that: a training run gains sample keys as epochs land. */
 export function runDatasetKeys(
   token: string,
   asker: Asker,
   workflowId: string,
-  { fresh = false } = {}
+  { maxAgeMs = TTL_MS } = {}
 ): Promise<Set<string>> {
   const key = `${asker.userId}\n${workflowId}`;
   const hit = cache.get(key);
-  if (hit && !fresh && Date.now() - hit.at < TTL_MS) return hit.keys;
+  if (hit && Date.now() - hit.at < Math.min(maxAgeMs, TTL_MS)) return hit.keys;
   if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value!);
   const entry = { at: Date.now(), keys: readKeys(token, asker, workflowId) };
   cache.set(key, entry);

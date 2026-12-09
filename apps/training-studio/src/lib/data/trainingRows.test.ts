@@ -661,15 +661,14 @@ describe('sampleZipEntries', () => {
     `https://orch.example/v2/consumer/blobs/E${e}S${s}.jpeg?sig=1&exp=2026-12-01T00:00:00Z`;
 
   it("puts every epoch's samples in one list, ascending, named by epoch and prompt slot", () => {
-    // The tester's run: 10 epochs x 6 samples, which the server archive split into two zips.
     const d = workflowToDetail(bigRun(10, 6))!;
     const entries = sampleZipEntries({
       ...d,
       prompts: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'],
-      epochs: d.epochs.map((e) => ({
-        ...e,
-        samples: e.samples.map((_, s) => sample(e.number, s)),
-      })),
+      // Newest first, as the page holds them.
+      epochs: d.epochs
+        .map((e) => ({ ...e, samples: e.samples.map((_, s) => sample(e.number, s)) }))
+        .reverse(),
     });
     const stem = runFileStem(d.name, d.base);
     expect(entries).toHaveLength(60);

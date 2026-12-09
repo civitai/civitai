@@ -87,6 +87,9 @@ export const shellBackend: StudioBackend = {
     return (await res.json()) as DatasetItem[];
   },
 
+  // The shell's proxy always reads through the run.
+  sampleBlob: async (air, workflowId) => (await shellBackend.datasetBlob(air, workflowId)).blob,
+
   datasetBlob: async (air, workflowId) => {
     const res = await fetch(
       `/api/dataset-blob?air=${encodeURIComponent(air)}&workflowId=${encodeURIComponent(
