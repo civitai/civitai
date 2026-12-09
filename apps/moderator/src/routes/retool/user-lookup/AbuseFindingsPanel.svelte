@@ -45,7 +45,8 @@
         headers: { 'content-type': 'application/json' },
         body: '{}',
       });
-      if (!r.ok) {
+      // A 5xx or 408 may come from a proxy after the lift applied, so only a 4xx is a refusal.
+      if (!r.ok && r.status < 500 && r.status !== 408) {
         const body = (await r.json().catch(() => null)) as { message?: string } | null;
         undoNote = {
           tone: 'warn',
@@ -53,11 +54,17 @@
         };
         return;
       }
+      if (!r.ok) throw new Error(String(r.status));
       const { exclusion } = (await r.json()) as { exclusion: ExclusionOutcome };
       undoNote = exclusionMessage(exclusion);
       reload++;
     } catch {
-      undoNote = { tone: 'warn', text: 'Exclusion still active: the request did not complete.' };
+      // Lost or unreadable response: the lift may have applied. Re-read rather than guess.
+      undoNote = {
+        tone: 'warn',
+        text: 'Outcome unknown: the change may have gone through. The exclusion state below was re-read.',
+      };
+      reload++;
     } finally {
       undoing = false;
     }

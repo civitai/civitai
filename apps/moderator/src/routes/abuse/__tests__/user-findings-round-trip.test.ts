@@ -354,6 +354,11 @@ describe("the endpoint's exclusion state", () => {
   });
 
   // A failed read must not render as "not excluded" — the panel would hide the undo control.
+  it('is null when the list is capped and does not name the account', async () => {
+    const capped = Array.from({ length: 5000 }, (_, i) => ({ userId: 10_000 + i }));
+    expect(await getWith(Response.json({ count: 5000, excluded: capped }))).toBeNull();
+  });
+
   it('is null, not false, when the list cannot be read', async () => {
     expect(await getWith(Response.json({ error: 'x' }, { status: 500 }))).toBeNull();
   });

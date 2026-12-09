@@ -50,7 +50,8 @@ export const REACTION_EXCLUSION_LIST_LIMIT = 5000;
  * excluded".
  */
 export async function listReactionAbuseExclusions(): Promise<
-  { ok: true; userIds: Set<number>; truncated: boolean } | { ok: false; error: string }
+  | { ok: true; userIds: Set<number>; updatedAt: Map<number, Date | null>; truncated: boolean }
+  | { ok: false; error: string }
 > {
   const result = await postJson({
     path: '/api/admin/reaction-abuse',
@@ -63,8 +64,23 @@ export async function listReactionAbuseExclusions(): Promise<
   const rows = result.body.excluded;
   if (!Array.isArray(rows))
     return { ok: false, error: 'Exclusion list: the main app answered without a list.' };
-  const userIds = new Set(rows.map((r) => Number((r as { userId?: unknown }).userId)));
-  return { ok: true, userIds, truncated: rows.length >= REACTION_EXCLUSION_LIST_LIMIT };
+  const updatedAt = new Map<number, Date | null>();
+  for (const r of rows as { userId?: unknown; updatedAt?: unknown }[])
+    updatedAt.set(Number(r.userId), parseClickhouseTime(r.updatedAt));
+  return {
+    ok: true,
+    userIds: new Set(updatedAt.keys()),
+    updatedAt,
+    truncated: rows.length >= REACTION_EXCLUSION_LIST_LIMIT,
+  };
+}
+
+/** A ClickHouse `DateTime` as JSON gives it (`2026-12-09 22:00:00`, UTC), or `null` if unreadable. */
+function parseClickhouseTime(value: unknown): Date | null {
+  if (typeof value !== 'string') return null;
+  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 /**
@@ -72,11 +88,13 @@ export async function listReactionAbuseExclusions(): Promise<
  * and they are not in it, so their absence is not proof of "not excluded". `null` when the list could
  * not be read at all.
  */
-export async function getExclusionState(
-  userIds: number[]
-): Promise<{ excluded: Set<number>; unchecked: number[] } | null> {
+export async function getExclusionState(userIds: number[]): Promise<{
+  excluded: Set<number>;
+  unchecked: number[];
+  updatedAt: Map<number, Date | null>;
+} | null> {
   const ids = [...new Set(userIds)];
-  if (!ids.length) return { excluded: new Set(), unchecked: [] };
+  if (!ids.length) return { excluded: new Set(), unchecked: [], updatedAt: new Map() };
   const list = await listReactionAbuseExclusions();
   if (!list.ok) {
     console.error('[reaction-exclusion] exclusion read failed:', list.error);
@@ -84,7 +102,7 @@ export async function getExclusionState(
   }
   const excluded = new Set(ids.filter((id) => list.userIds.has(id)));
   const unchecked = list.truncated ? ids.filter((id) => !excluded.has(id)) : [];
-  return { excluded, unchecked };
+  return { excluded, unchecked, updatedAt: list.updatedAt };
 }
 
 /**
@@ -93,14 +111,26 @@ export async function getExclusionState(
  */
 export async function liftReactionExclusions(
   userIds: number[],
-  actorModId: number
+  actorModId: number,
+  /** An `fp` verdict's evidence time: an exclusion written after it (or of unknown time) came from
+   *  later evidence and is left for the explicit "Undo exclusion". Omitted for that explicit undo. */
+  notAfter?: Date
 ): Promise<ExclusionOutcome> {
   const state = await getExclusionState(userIds);
   if (state === null) return { state: 'unknown' };
   if (state.excluded.size === 0 && state.unchecked.length === 0) return { state: 'none' };
 
+  const laterExclusion: number[] = [];
+  const toLift = [...state.excluded].filter((id) => {
+    if (!notAfter) return true;
+    const at = state.updatedAt.get(id);
+    if (at && at.getTime() <= notAfter.getTime()) return true;
+    laterExclusion.push(id);
+    return false;
+  });
+
   const results = await Promise.all(
-    [...state.excluded].map(async (userId) => ({
+    toLift.map(async (userId) => ({
       userId,
       result: await undoReactionAbuseExclusion(userId, actorModId),
     }))
@@ -116,5 +146,13 @@ export async function liftReactionExclusions(
     } else if (result.mayHaveLanded) uncertain.push(userId);
     else failed.push({ userId, error: result.error });
   }
-  return { state: 'done', cleared, failed, uncertain, unchecked: state.unchecked, warning };
+  return {
+    state: 'done',
+    cleared,
+    failed,
+    uncertain,
+    unchecked: state.unchecked,
+    laterExclusion,
+    warning,
+  };
 }

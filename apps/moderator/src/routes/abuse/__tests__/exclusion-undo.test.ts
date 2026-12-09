@@ -41,6 +41,8 @@ const mainApp = {
   /** Account → the status the main app answers its `unexclude` with: 403 refuses, 500 is a lost
    *  response that may have written. */
   unexcludeFails: new Map<number, number>(),
+  /** Account → when the main app says it was excluded; `OLD_EXCLUSION` when unset. */
+  excludedAt: new Map<number, string>(),
   /** What the main app reports back: rows written, and whether its audit row was confirmed. */
   unexcludeReply: { unexcluded: 1, auditRecorded: true },
   unexcludeBodies: [] as Record<string, unknown>[],
@@ -53,7 +55,11 @@ const fakeFetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (mainApp.listFails) return Response.json({ error: 'Request failed' }, { status: 500 });
     return Response.json({
       count: mainApp.excluded.size,
-      excluded: [...mainApp.excluded].map((userId) => ({ userId, reason: 'r', updatedAt: 'x' })),
+      excluded: [...mainApp.excluded].map((userId) => ({
+        userId,
+        reason: 'r',
+        updatedAt: mainApp.excludedAt.get(userId) ?? OLD_EXCLUSION,
+      })),
     });
   }
   if (body.action === 'unexclude') {
@@ -68,6 +74,9 @@ const fakeFetch = vi.fn(async (url: string, init?: RequestInit) => {
 });
 
 const MOD = { id: 77, username: 'mod-a' };
+/** The run under review was reported at RUN_RECEIVED; exclusions default to before it. */
+const RUN_RECEIVED = new Date('2026-06-01T00:00:00Z');
+const OLD_EXCLUSION = '2026-05-31 23:00:00';
 
 type Out = { status?: number; data?: Record<string, unknown> } & Record<string, unknown>;
 const runAction = (name: 'verdict' | 'undoExclusion', fields: Record<string, string>) =>
@@ -86,6 +95,7 @@ beforeEach(() => {
   mainApp.excluded = new Set([501, 502]);
   mainApp.listFails = false;
   mainApp.unexcludeFails = new Map();
+  mainApp.excludedAt = new Map();
   mainApp.unexcludeReply = { unexcluded: 1, auditRecorded: true };
   mainApp.unexcludeBodies = [];
   fakeFetch.mockClear();
@@ -96,7 +106,7 @@ beforeEach(() => {
   isUserInRun.mockResolvedValue(true);
   vi.stubGlobal('fetch', fakeFetch);
   canAccess.mockReturnValue(true);
-  getAbuseRun.mockResolvedValue({ id: 4, detector: 'reaction-abuse' });
+  getAbuseRun.mockResolvedValue({ id: 4, detector: 'reaction-abuse', receivedAt: RUN_RECEIVED });
   recordAbuseVerdict.mockResolvedValue({ updated: 1, groupKey: null, userIds: [501] });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -116,6 +126,7 @@ describe('an fp verdict on a reaction-abuse finding', () => {
       failed: [],
       uncertain: [],
       unchecked: [],
+      laterExclusion: [],
       warning: undefined,
     });
   });
@@ -132,12 +143,65 @@ describe('an fp verdict on a reaction-abuse finding', () => {
   it.each(['tp', 'skip'])('%s never lifts it', async (verdict) => {
     const out = await runAction('verdict', { findingId: '9', verdict });
 
-    expect(fakeFetch).not.toHaveBeenCalled();
+    expect(unexcludeCalls()).toEqual([]);
     expect(out.exclusion).toEqual({ state: 'none' });
   });
 
+  it('tp says when a ruled account is not excluded, and never lifts or re-excludes', async () => {
+    mainApp.excluded = new Set([502]);
+    recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 502] });
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'tp' });
+
+    expect(out.notExcluded).toEqual([501]);
+    expect(unexcludeCalls()).toEqual([]);
+  });
+
+  it('refuses the card undo with a message when run membership cannot be read', async () => {
+    isUserInRun.mockRejectedValue(new Error('db down'));
+
+    const out = await runAction('undoExclusion', { userId: '502' });
+
+    expect(out.status).toBe(503);
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  it('lifts a same-run exclusion but leaves one a later run applied', async () => {
+    recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 502] });
+    // Within the margin after the run was reported: this run's own exclusion.
+    mainApp.excludedAt.set(501, '2026-06-01 00:30:00');
+    // A day later: later evidence.
+    mainApp.excludedAt.set(502, '2026-06-02 00:00:00');
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
+
+    expect(unexcludeCalls().map((b) => b.userIds)).toEqual([[501]]);
+    expect(out.exclusion).toMatchObject({ cleared: [501], laterExclusion: [502] });
+  });
+
+  it('leaves an exclusion of unknown time for the explicit undo', async () => {
+    mainApp.excludedAt.set(501, 'not a time');
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
+
+    expect(unexcludeCalls()).toEqual([]);
+    expect(out.exclusion).toMatchObject({ cleared: [], laterExclusion: [501] });
+  });
+
+  it('the explicit undo lifts a later-run exclusion', async () => {
+    mainApp.excludedAt.set(502, '2026-06-02 00:00:00');
+
+    const out = await runAction('undoExclusion', { userId: '502' });
+
+    expect(out.exclusion).toMatchObject({ cleared: [502], laterExclusion: [] });
+  });
+
   it("fp on another detector's finding never lifts it", async () => {
-    getAbuseRun.mockResolvedValue({ id: 4, detector: 'bot-account-detection' });
+    getAbuseRun.mockResolvedValue({
+      id: 4,
+      detector: 'bot-account-detection',
+      receivedAt: RUN_RECEIVED,
+    });
 
     await runAction('verdict', { findingId: '9', verdict: 'fp' });
 
@@ -339,6 +403,7 @@ describe('what the moderator is told', () => {
       failed: [],
       uncertain: [501],
       unchecked: [],
+      laterExclusion: [],
     });
     expect(note?.tone).toBe('warn');
     expect(note?.text).toMatch(/Outcome unknown for account 501.*Reload/);
@@ -353,6 +418,7 @@ describe('what the moderator is told', () => {
       failed: [{ userId: 501, error: 'no' }],
       uncertain: [],
       unchecked: [],
+      laterExclusion: [],
     });
     expect(note?.tone).toBe('warn');
     expect(note?.text).toMatch(

@@ -16,6 +16,8 @@ export type ExclusionOutcome =
       uncertain: number[];
       /** Not lifted because whether they are excluded could not be checked. */
       unchecked: number[];
+      /** Excluded after the ruled evidence, so a verdict on it does not lift them. */
+      laterExclusion: number[];
       warning?: string;
     };
 
@@ -41,11 +43,16 @@ export function exclusionMessage(
     );
   for (const id of outcome.unchecked)
     parts.push(`Could not check whether account ${id} is excluded, so it was not lifted.`);
+  for (const id of outcome.laterExclusion)
+    parts.push(
+      `Account ${id} was excluded by a later run, so this ruling did not lift it. Use "Undo exclusion" to lift it.`
+    );
   if (outcome.warning) parts.push(outcome.warning);
   const clean =
     !outcome.failed.length &&
     !outcome.uncertain.length &&
     !outcome.unchecked.length &&
+    !outcome.laterExclusion.length &&
     !outcome.warning;
   return { tone: clean ? 'ok' : 'warn', text: parts.join(' ') };
 }

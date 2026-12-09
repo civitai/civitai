@@ -17,6 +17,10 @@ import {
 } from '$lib/server/reaction-exclusion';
 import type { ExclusionOutcome } from '$lib/reaction-exclusion';
 
+/** How long after a run is reported its own exclusions may still be written. An exclusion later than
+ *  that came from later evidence, and an `fp` on this run does not lift it. */
+const FP_EVIDENCE_MARGIN_MS = 60 * 60 * 1000;
+
 const ABUSE_STORE = {
   tables: 'The abuse-detection tables',
   database: 'the abuse-detection database',
@@ -54,7 +58,7 @@ export const load: PageServerLoad = async ({ params }) => {
     const exclusion: Awaited<ReturnType<typeof getExclusionState>> =
       run.detector === REACTION_ABUSE_DETECTOR
         ? await getExclusionState(findings.findings.map((f) => f.userId))
-        : { excluded: new Set(), unchecked: [] };
+        : { excluded: new Set(), unchecked: [], updatedAt: new Map() };
     const excludedUserIds: number[] | null = exclusion === null ? null : [...exclusion.excluded];
     const exclusionUncheckedIds: number[] = exclusion?.unchecked ?? [];
     return {
@@ -136,17 +140,42 @@ export const actions: Actions = {
       // The verdict is saved and stays saved whatever happens below: lifting the exclusion is a
       // second write to another system, and its failure is reported, never rolled back into this.
       let exclusion: ExclusionOutcome = { state: 'none' };
-      if (verdict === 'fp') {
+      // `tp` never re-applies an exclusion (that is the detector's job), so a `tp` on an account that
+      // is not excluded — e.g. one an earlier `fp` lifted — says so rather than implying it is.
+      let notExcluded: number[] = [];
+      if (verdict !== 'skip') {
         try {
           const run = await getAbuseRun(runId);
-          if (run?.detector === REACTION_ABUSE_DETECTOR)
-            exclusion = await liftReactionExclusions(userIds, locals.user.id);
+          if (run?.detector === REACTION_ABUSE_DETECTOR) {
+            if (verdict === 'fp')
+              exclusion = await liftReactionExclusions(
+                userIds,
+                locals.user.id,
+                new Date(run.receivedAt.getTime() + FP_EVIDENCE_MARGIN_MS)
+              );
+            else {
+              const state = await getExclusionState(userIds);
+              if (state)
+                notExcluded = userIds.filter(
+                  (id) => !state.excluded.has(id) && !state.unchecked.includes(id)
+                );
+            }
+          }
         } catch (e) {
-          console.error('[abuse-detection] exclusion lift after fp failed', e);
-          exclusion = { state: 'unknown' };
+          console.error('[abuse-detection] exclusion step after verdict failed', e);
+          if (verdict === 'fp') exclusion = { state: 'unknown' };
         }
       }
-      return { success: true, findingId, verdict, verdictBy, updated, groupKey, exclusion };
+      return {
+        success: true,
+        findingId,
+        verdict,
+        verdictBy,
+        updated,
+        groupKey,
+        exclusion,
+        notExcluded,
+      };
     } catch (e) {
       console.error('[abuse-detection] verdict failed', e);
       // Refused, never swallowed — see `recordAbuseVerdict`. The message names the file to run,
@@ -176,8 +205,14 @@ export const actions: Actions = {
       return fail(400, { error: 'Missing user id.' });
     // This card lifts only accounts this run reported. Any excluded account can be lifted from User
     // Lookup; from here, a foreign id is a forged or stale post.
-    if (!(await isUserInRun(runId, userId)))
-      return fail(400, { error: 'That account is not part of this run.' });
+    let member: boolean;
+    try {
+      member = await isUserInRun(runId, userId);
+    } catch (e) {
+      console.error('[abuse-detection] run membership read failed', e);
+      return fail(503, { error: 'Could not check this run — nothing was changed. Try again.' });
+    }
+    if (!member) return fail(400, { error: 'That account is not part of this run.' });
 
     const exclusion = await liftReactionExclusions([userId], locals.user.id);
     if (exclusion.state === 'none')

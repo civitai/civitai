@@ -382,10 +382,7 @@ describe('the board executes nothing', () => {
       // — a pure module with no imports at all.
       './decisions',
       './main-app-fetch',
-      // The JSON poster, and nothing else — NOT `user-actions.service`, which holds ban, mute and
-      // content removal (see 'never imports the account-action service' below). It posts to the
-      // path its caller names; its only caller here is `reaction-exclusion.ts`, whose two paths are
-      // the exclusion `list` and `unexclude`.
+      // The JSON poster alone, so the board reaches the main app without `user-actions.service`.
       './main-app-post',
       './moderator-db',
       './rest-error-reason',
