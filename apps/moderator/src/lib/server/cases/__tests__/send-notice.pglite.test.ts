@@ -1,3 +1,4 @@
+import { ZodError } from 'zod';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CasesDb } from '../cases.db';
@@ -202,6 +203,18 @@ describe('importBatch', () => {
       { entityId: 8 },
     ])
       await expect(importBatch(withTarget(target), { actorId: 1, db })).rejects.toThrow();
+    expect(await notices()).toHaveLength(0);
+  });
+
+  it('refuses an item or uploader id outside a positive int4 before writing', async () => {
+    for (const target of [
+      { entityType: 'Image', entityId: 2_147_483_648 },
+      { uploaderUserId: 0 },
+      { uploaderUserId: 2_147_483_648 },
+    ])
+      await expect(importBatch(withTarget(target), { actorId: 1, db })).rejects.toBeInstanceOf(
+        ZodError
+      );
     expect(await notices()).toHaveLength(0);
   });
 });
