@@ -112,8 +112,6 @@ type Candidate = MissedDigestState & {
   email: string | null;
   hasEmail: boolean;
   isModerator: boolean;
-  browsingLevel: number | null;
-  showNsfw: boolean | null;
   lastSentAt: Date | null;
 };
 
@@ -146,8 +144,6 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL) AS "hasEmail",
       ${digestStateColumns},
       coalesce(u."isModerator", false) AS "isModerator",
-      u."browsingLevel",
-      u."showNsfw",
       d."lastSentAt"
     FROM "User" u
     LEFT JOIN "UserNotificationDigest" d ON d."userId" = u.id
@@ -163,11 +159,16 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
  * The send goes to the address read here, never the page's copy.
  */
 async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
-  const { rows } = await sql<MissedDigestState & { email: string | null; reachable: boolean }>`
+  const { rows } = await sql<
+    MissedDigestState & OffSiteRecipient & { email: string | null; reachable: boolean }
+  >`
     SELECT u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL
         AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL) AS "reachable",
-      ${digestStateColumns}
+      ${digestStateColumns},
+      coalesce(u."isModerator", false) AS "isModerator",
+      u."browsingLevel",
+      u."showNsfw"
     FROM "User" u
     WHERE u.id = ${userId}`.execute(db);
   return rows[0] ?? null;
@@ -436,12 +437,6 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['none-unseen']++;
           continue;
         }
-        const items = await renderItems(missed, user);
-        if (items.length === 0) {
-          result.skipped['unrenderable']++;
-          continue;
-        }
-
         const recipient = await recipientOnPrimary(write, user.id);
         if (!recipient?.reachable || !recipient.email) {
           result.skipped['no-verified-email']++;
@@ -449,6 +444,12 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
         }
         if (!isMissedDigestOn(recipient)) {
           result.skipped['opted-out']++;
+          continue;
+        }
+        // Rendered at the level read here, not the page's: a level lowered since must hold.
+        const items = await renderItems(missed, recipient);
+        if (items.length === 0) {
+          result.skipped['unrenderable']++;
           continue;
         }
         const to = recipient.email;

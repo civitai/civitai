@@ -14,7 +14,10 @@ import {
   verifyEmailUnsubscribe,
 } from '~/server/services/notification-email.service';
 import { getUserEmailSettings, toggleEmailSetting } from '~/server/services/notification.service';
-import { emailOptOutTypeList } from '~/server/notifications/utils.notifications';
+import {
+  emailNotificationTypeList,
+  emailOptOutTypeList,
+} from '~/server/notifications/utils.notifications';
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import { REDIS_KEYS } from '~/server/redis/client';
 
@@ -105,6 +108,35 @@ describe('sendNotificationEmails', () => {
     });
     expect(outcome.skipped).toBe('not-email-type');
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("renders each recipient's line at that recipient's saved level", async () => {
+    // No email type renders by level today; enlist the one that does, for this case only.
+    const type = 'new-article-from-following';
+    emailNotificationTypeList.push(type);
+    try {
+      dbMock.dbRead.article.findMany.mockResolvedValue([
+        { id: 11, title: 'A mature title', nsfwLevel: 4, user: { id: 7, username: 'author' } },
+      ] as never);
+      dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
+        { id: 1, email: 'all@example.com', browsingLevel: 31, showNsfw: true, isModerator: false },
+        { id: 2, email: 'pg@example.com', browsingLevel: 1, showNsfw: true, isModerator: false },
+      ] as never);
+      const outcome = await sendNotificationEmails({
+        type,
+        details: { articleId: 11, username: 'author', articleNsfwLevel: 4 },
+        userIds: [1, 2],
+      });
+      expect(outcome.sent).toBe(2);
+      const html = Object.fromEntries(
+        vi.mocked(sendEmail).mock.calls.map(([mail]) => [mail.to, mail.html as string])
+      );
+      expect(html['all@example.com']).toContain('A mature title');
+      expect(html['pg@example.com']).not.toContain('A mature title');
+      expect(html['pg@example.com']).toContain('hidden at your current browsing level');
+    } finally {
+      emailNotificationTypeList.splice(emailNotificationTypeList.indexOf(type), 1);
+    }
   });
 
   it('stops a user at the daily cap', async () => {

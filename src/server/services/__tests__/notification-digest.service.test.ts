@@ -327,6 +327,16 @@ describe('who gets the weekly digest', () => {
     expect(h.populate.mock.calls.map(([, reader]) => reader.browsingLevel)).toEqual([1, 0]);
   });
 
+  it('a level lowered after the page was read: the lines render at the new level', async () => {
+    await h.pg.exec(`UPDATE "User" SET "browsingLevel" = 31, "showNsfw" = true WHERE id = 1`);
+    h.populate.mockClear();
+    await run({
+      inRollout: between(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = 1`),
+    });
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(h.populate.mock.calls.map(([, reader]) => reader.browsingLevel)).toEqual([1, 0]);
+  });
+
   it('asks only about eligible users, leaves out the types already emailed, and never re-lists a sent item', async () => {
     await run();
     const asked = h.unseen.mock.calls.flatMap(

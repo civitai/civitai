@@ -35,10 +35,19 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
     type: n.type,
     details: n.details,
   }));
+  // One enrichment per level the entries resolve to, not one per entry.
+  const byLevel = new Map<
+    number,
+    { reader: ReturnType<typeof offSiteReader>; items: typeof bare }
+  >();
+  parsed.data.notifications.forEach((entry, i) => {
+    const reader = offSiteReader(entry);
+    const group = byLevel.get(reader.browsingLevel) ?? { reader, items: [] };
+    group.items.push(bare[i]);
+    byLevel.set(reader.browsingLevel, group);
+  });
   await Promise.all(
-    bare.map((n, i) =>
-      populateNotificationDetails([n], offSiteReader(parsed.data.notifications[i]))
-    )
+    [...byLevel.values()].map(({ reader, items }) => populateNotificationDetails(items, reader))
   );
 
   const results = bare.map((n) => {

@@ -69,4 +69,19 @@ describe('render-push: one payload per recipient browsing level', () => {
       expect(JSON.stringify(hidden)).not.toContain(TITLE);
     }
   });
+
+  it('enriches once per level the entries resolve to, not once per entry', async () => {
+    dbMock.dbRead.article.findMany.mockClear();
+    const type = 'new-article-from-following';
+    await renderPush([
+      { type, details, browsingLevel: 31, showNsfw: true },
+      { type, details, browsingLevel: 1, showNsfw: true },
+      { type, details, browsingLevel: 31, showNsfw: false },
+      { type, details, browsingLevel: 0, showNsfw: true },
+      { type, details, browsingLevel: null },
+      { type, details },
+    ]);
+    // 31; then 1 twice (saved 1, and 31 with mature off); then 0 three times.
+    expect(dbMock.dbRead.article.findMany).toHaveBeenCalledTimes(3);
+  });
 });

@@ -74,6 +74,13 @@ const readerOf = ({ browsingLevel, showNsfw, isModerator }: SubscriptionRow): Re
   isModerator,
 });
 const readerKey = (sub: SubscriptionRow) => JSON.stringify(readerOf(sub));
+/**
+ * Types whose rendering depends on the reader's level (the main app's article detail fetcher), so
+ * they render once per reader group. Every other type renders once, in one call, for everybody; a
+ * level-dependent type left off this list renders at level 0, so it hides rather than leaks.
+ */
+const LEVEL_DEPENDENT_TYPES = new Set(['new-article-from-following']);
+const NO_READER: Reader = { browsingLevel: null, showNsfw: null, isModerator: null };
 
 type PushPayload = { title: string; body: string; url: string | null };
 const RENDER_BATCH_MAX = 100;
@@ -294,7 +301,11 @@ export async function dispatchPush(
     const subscriptions = await getTargetSubscriptions(affectedUserIds, type);
     if (subscriptions.length === 0) return;
 
-    const readers = new Map(subscriptions.map((sub) => [readerKey(sub), readerOf(sub)]));
+    const byReader = LEVEL_DEPENDENT_TYPES.has(type);
+    const keyOf = (sub: SubscriptionRow) => (byReader ? readerKey(sub) : '');
+    const readers = new Map(
+      subscriptions.map((sub) => [keyOf(sub), byReader ? readerOf(sub) : NO_READER])
+    );
     // render-push takes at most 100 entries a request.
     const rendered: (PushPayload | null)[] = [];
     for (const batch of chunk([...readers.values()], RENDER_BATCH_MAX)) {
@@ -313,7 +324,7 @@ export async function dispatchPush(
 
     const jobs: { sub: SubscriptionRow; payload: PushPayload }[] = [];
     for (const [userId, subs] of byUser) {
-      const payload = subs[0] && payloadByReader.get(readerKey(subs[0]));
+      const payload = subs[0] && payloadByReader.get(keyOf(subs[0]));
       if (!payload) continue;
       const quota = await checkQuota(userId);
       if (quota === 'skip') {
