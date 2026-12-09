@@ -39,6 +39,9 @@ var nonCommercialBaseModels = []string{
 // Version flags stripped from the public API (toPublicApiVersionFlags): PartnerService, PartnerTrains.
 const partnerFlags = 1<<5 | 1<<6
 
+// weightsLockedFlag is ModelVersionFlag.WeightsLocked: the version lists no files (lockedVersionFiles).
+const weightsLockedFlag = 1 << 7
+
 // modelTypes are the ModelType enum values (packages/civitai-db-schema/src/enums.ts).
 var modelTypes = map[string]bool{
 	"AestheticGradient": true, "Checkpoint": true, "CLIP": true, "CLIPVision": true, "ComfyWorkflows": true,
