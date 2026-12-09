@@ -281,7 +281,7 @@ export function hasCompleteSfwFace(model: {
 }
 
 export type ModelFaceSite = 'com' | 'red';
-/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
+/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`NEUTRAL_MODEL_NAME`). */
 export type ServedModelFace = 'face' | 'own' | 'neutral';
 
 /**
@@ -344,10 +344,9 @@ export function servedModelText(
     sfwName?: string | null;
     sfwDescription?: string | null;
   },
-  face: ServedModelFace,
-  typeName: string
+  face: ServedModelFace
 ) {
-  if (face === 'neutral') return { name: neutralModelName(typeName), description: null };
+  if (face === 'neutral') return { name: NEUTRAL_MODEL_NAME, description: null };
   if (face === 'face' && model.sfwName != null)
     return { name: model.sfwName, description: model.sfwDescription ?? null };
   return { name: model.name, description: model.description ?? null };
@@ -440,10 +439,8 @@ export function neutralVersionText<
   );
 }
 
-/** The title a mature model gets on .com when it has no .com pair to show there. */
-export function neutralModelName(typeName: string) {
-  return `${typeName} on Civitai`;
-}
+/** The title a mature model gets where it has no face to show. One edit changes every surface. */
+export const NEUTRAL_MODEL_NAME = 'Mature model (hidden by your browsing settings)';
 
 /**
  * The cover a viewer gets: the .com one for a .com viewer when the model has a complete face, or

@@ -49,7 +49,6 @@ import {
   servedModelFace,
   servedModelText,
 } from '~/shared/utils/model-sfw-face';
-import { getDisplayName } from '~/utils/string-helpers';
 import { passedSfwFaceCheck } from '~/server/services/model-sfw-face-stamp';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { removeTags } from '~/utils/string-helpers';
@@ -124,7 +123,7 @@ export async function servedNamesForModels(
   for (const model of models) {
     const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
     if (face === 'own') continue;
-    served.models.set(model.id, servedModelText(model, face, getDisplayName(model.type)).name);
+    served.models.set(model.id, servedModelText(model, face).name);
     if (face === 'neutral') served.neutral.add(model.id);
   }
   if (!served.neutral.size) return served;

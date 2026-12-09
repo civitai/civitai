@@ -229,6 +229,20 @@ export function getModelUrl({
 }
 
 /**
+ * A notification's model path. A model shown under its stand-in name (`modelNameHidden`) gets the
+ * bare id: its slug would spell out the stand-in, and the model page serves it either way.
+ */
+export function modelSlugPath(details: {
+  modelId?: number;
+  modelName?: string;
+  modelNameHidden?: boolean;
+}): string {
+  return details.modelNameHidden
+    ? `/models/${details.modelId}`
+    : `/models/${details.modelId}/${slugit(details.modelName ?? '')}`;
+}
+
+/**
  * Build a canonical 3D-model detail URL. The `/3d-models/[id]/[[...slug]]`
  * route ignores the slug segment (id is the source of truth), so this just
  * appends the slugified name for pretty, index-friendly URLs. Falls back to

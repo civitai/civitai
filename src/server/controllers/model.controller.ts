@@ -314,7 +314,7 @@ function linkPreviewText(
   model: Parameters<typeof servedModelText>[0] & { type: string },
   face: ServedModelFace
 ) {
-  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  const { name, description } = servedModelText(model, face);
   return { face, name: removeTags(name), description: metaDescriptionText(description) };
 }
 
@@ -691,10 +691,11 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...servedModelText(model, servedFace, getDisplayName(model.type)),
+      ...servedModelText(model, servedFace),
       servedFace,
-      // Only .red tells a viewer why: its viewer can turn on a mature level, a .com one cannot.
-      titleHidden: servedFace === 'neutral' && site === 'red',
+      titleHidden: servedFace === 'neutral',
+      // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
+      titleHiddenCanReveal: site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),

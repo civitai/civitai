@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
@@ -1189,7 +1190,7 @@ describe('getImageGenerationData: the resource names the model page serves', () 
   it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([unlisted] as never);
     expect(await resourcesOn(ANON, false)).toEqual([
-      expect.objectContaining({ modelName: 'LoRA on Civitai', versionName: 'V2' }),
+      expect.objectContaining({ modelName: NEUTRAL_MODEL_NAME, versionName: 'V2' }),
     ]);
   });
 

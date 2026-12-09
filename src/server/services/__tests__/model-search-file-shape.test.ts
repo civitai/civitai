@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toApiModelFile } from '~/server/common/model-helpers';
 import {
@@ -238,7 +239,7 @@ describe('runModelSearch (GET /api/v1/models) — files named under the stored f
       items: [
         {
           ...shapedItem(),
-          name: 'Embedding on Civitai',
+          name: NEUTRAL_MODEL_NAME,
           type: 'TextualInversion',
           modelVersions: [{ ...shapedItem().modelVersions[0], name: 'V1', trainedWords: [] }],
         },

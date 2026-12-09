@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -232,8 +233,8 @@ describe('getAssociatedResourcesSimple model side', () => {
 
   it('names a mature model with no complete .com face neutrally on .com, never by its stored name', async () => {
     const id = MODELS.matureFaceless.id;
-    expect(await nameOn('com', PG, id)).toBe('LoRA on Civitai');
-    expect(await nameOn('com', ALL, id)).toBe('LoRA on Civitai');
+    expect(await nameOn('com', PG, id)).toBe(NEUTRAL_MODEL_NAME);
+    expect(await nameOn('com', ALL, id)).toBe(NEUTRAL_MODEL_NAME);
     expect(await nameOn('red', PG, id)).toBe('Clean title');
     expect(await nameOn('red', ALL, id)).toBe('matureFaceless');
   });

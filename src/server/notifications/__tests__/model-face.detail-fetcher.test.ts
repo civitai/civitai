@@ -1,3 +1,4 @@
+import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { BareNotification } from '~/server/notifications/base.notifications';
@@ -44,11 +45,11 @@ describe('model face on notifications', () => {
 
   it.each([
     ['new-model-version', { modelVersionId: 92, versionName: 'Red v2' }, 'V2'],
-    ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }, 'LoRA on Civitai: V1'],
+    ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }, `${NEUTRAL_MODEL_NAME}: V1`],
     [
       'model-version-unpublished',
       { modelVersionId: 91, modelVersionName: 'Red v1', reason: 'other' },
-      'LoRA on Civitai - V1',
+      `${NEUTRAL_MODEL_NAME} - V1`,
     ],
   ])(
     'civitai.com names a mature model not listed there, and its version, neutrally in %s',
@@ -115,7 +116,7 @@ describe('model face on notifications', () => {
   it('off-site, a mature model with a .com title it is not listed by is named neutrally', async () => {
     const n = notification('featured-model', { modelId: 10, modelName: 'Red title' });
     await populateNotificationDetails([n], OFF_SITE_READER);
-    expect(n.details.modelName).toBe('LoRA on Civitai');
+    expect(n.details.modelName).toBe(NEUTRAL_MODEL_NAME);
   });
 
   it('skips a modelId that is not a number instead of failing the page', async () => {
@@ -123,5 +124,41 @@ describe('model face on notifications', () => {
     await populateNotificationDetails([n], COM);
 
     expect(n.details.modelName).toBe('Red title');
+  });
+
+  it('a new model from someone you follow names no title once the name is the stand-in, only the type', async () => {
+    const n = notification('new-model-from-following', {
+      modelId: 9,
+      modelName: 'Red title',
+      username: 'maker',
+      modelType: 'LORA',
+    });
+    await populateNotificationDetails([n], COM);
+
+    expect(getNotificationMessage(n)?.message).toBe('maker released a new LoRA');
+  });
+
+  it('control: a new model that is not masked still names its title', async () => {
+    const n = notification('new-model-from-following', {
+      modelId: 7,
+      modelName: 'Red title',
+      username: 'maker',
+      modelType: 'LORA',
+    });
+    await populateNotificationDetails([n], RED_MATURE);
+
+    expect(getNotificationMessage(n)?.message).toBe('maker released a new LoRA: Red title');
+  });
+
+  it('links a masked model by its bare id, not a slug of the stand-in', async () => {
+    const masked = notification('model-flagged-minor', { modelId: 9, modelName: 'Red title' });
+    await populateNotificationDetails([masked], OFF_SITE_READER);
+    expect(getNotificationMessage(masked)?.url).toBe('/models/9');
+  });
+
+  it('control: a model that keeps its name keeps its slug', async () => {
+    const own = notification('model-flagged-minor', { modelId: 7, modelName: 'Red title' });
+    await populateNotificationDetails([own], RED_MATURE);
+    expect(getNotificationMessage(own)?.url).toBe('/models/7/red-title');
   });
 });

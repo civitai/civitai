@@ -346,7 +346,8 @@ export const getServerSideProps = createServerSideProps({
 
       // Redirect to canonical slug URL if slug is missing or incorrect
       if (model) {
-        const correctSlug = slugit(model.name);
+        // A stand-in name makes no slug: the bare id serves the same page.
+        const correctSlug = model.servedFace === 'neutral' ? '' : slugit(model.name);
         const currentSlug = params.slug?.join('/');
         if (correctSlug && currentSlug !== correctSlug) {
           const queryString = buildPassthroughQuery(ctx.query);
@@ -1028,7 +1029,10 @@ export default function ModelDetailsV2({
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
       ogOnViewedHost: true,
-      canonical: `/models/${model.id}/${slugit(model.name)}`,
+      canonical:
+        model.servedFace === 'neutral'
+          ? `/models/${model.id}`
+          : `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
@@ -1579,6 +1583,7 @@ export default function ModelDetailsV2({
                   </PageGroup>
                   <TitleHiddenNotice
                     titleHidden={model.titleHidden}
+                    canReveal={model.titleHiddenCanReveal}
                     signedIn={!!currentUser}
                     returnUrl={router.asPath}
                   />
