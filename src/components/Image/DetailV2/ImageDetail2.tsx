@@ -929,8 +929,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                   !active
                     ? // COLLAPSED, and on `/images/[imageId]` this 60px strip is the
                       // bottom of the layout viewport whenever no ad bar renders below
-                      // it (`hideAds`, `useBottomAdHidden`, or not a mobile device) —
-                      // the route passes `footer: null`, so
+                      // it — the route passes `footer: null`, so
                       // nothing else is down there. The strip has to grow by the
                       // inset or its controls sit 12px above the physical bottom,
                       // i.e. inside the home indicator. Same expression as the

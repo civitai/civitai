@@ -195,14 +195,16 @@ export function AdhesiveAd() {
   return useDirectAds ? <AdhesiveAdContent /> : <SparteoAdhesiveBar />;
 }
 
-/** Image detail's bottom ad off mobile devices (they get `AdhesiveAd`): under the image column so the sidebar keeps its height. */
+/**
+ * Image detail's bottom ad off mobile devices (they get `AdhesiveAd`): under the image column so the
+ * sidebar keeps its height. Server-rendered so desktop keeps its space at first paint.
+ */
 export function ImageDetailFooterAd() {
   const { useDirectAds } = useAdsContext();
 
   return (
-    // `!h-auto`: ContainerProvider is `h-full`, which would take the column's height. Rendered from the
-    // server so desktop keeps its space at first paint. CSS hides it on touch devices, which
-    // ImageDetail2 then stops rendering it for once `useIsMobileDevice` resolves.
+    // `!h-auto`: ContainerProvider is `h-full`, which would take the column's height. The media query
+    // hides it on touch devices before `useIsMobileDevice` can say so.
     <ContainerProvider
       containerName="image-detail-footer-ad"
       className="!h-auto w-full shrink-0 [@media(any-pointer:coarse)]:hidden"
