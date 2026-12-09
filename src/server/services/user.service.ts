@@ -31,6 +31,7 @@ import {
   recordCurrentModelOwnersSql,
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
+import { bannedUserUnpublishMeta } from '~/server/common/model-moderator-action';
 import {
   deleteModel3DsOfUserQuery,
   unpublishModel3DsOfBannedUser,
@@ -2910,12 +2911,9 @@ async function bulkUnpublishModelsForBannedUser({
 }) {
   const now = new Date();
   const unpublishedAt = now.toISOString();
-  const unpublishedMeta = JSON.stringify({
-    unpublishedReason: 'other',
-    customMessage: 'User banned',
-    unpublishedAt,
-    unpublishedBy: odRefuserId,
-  });
+  const unpublishedMeta = JSON.stringify(
+    bannedUserUnpublishMeta({ actorId: odRefuserId, unpublishedAt })
+  );
 
   // Get all models and their versions that need to be unpublished
   const modelsToUnpublish = await dbRead.model.findMany({
