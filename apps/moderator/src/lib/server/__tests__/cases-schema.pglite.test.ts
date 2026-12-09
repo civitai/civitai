@@ -185,6 +185,15 @@ describe('cases/schema.sql', () => {
     expect(await lockdown()).toBe('ok');
   });
 
+  it.each(CASE_CLOSED_TABLES)("the header's read-back reports a read grant on %s", async (t) => {
+    await db.exec(`CREATE ROLE internal_tools_ro`);
+    await db.exec(DDL);
+    await db.exec(`GRANT SELECT ON ${t} TO internal_tools_ro`);
+    expect((await headerReadBack())[3]).toBe(false);
+    await db.exec(DDL);
+    expect((await headerReadBack())[3]).toBe(true);
+  });
+
   it('gives PUBLIC nothing on any case table', async () => {
     await db.exec(`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`);
     await db.exec(DDL);
@@ -664,12 +673,15 @@ describe('cases/schema.sql', () => {
       expect(await lockdown()).toBe('ok');
     });
 
-    it('reports a grant on a case table to the Legal role, and a re-run takes it back', async () => {
-      await db.exec(`GRANT SELECT ON case_record TO internal_tools_legal`);
-      expect((await legalReadBack())[1]).toBe(false);
-      await db.exec(DDL);
-      expect(await legalReadBack()).toEqual([true, true, 0]);
-    });
+    it.each(CASE_CLOSED_TABLES)(
+      'reports a grant on %s to the Legal role, and a re-run takes it back',
+      async (t) => {
+        await db.exec(`GRANT SELECT ON ${t} TO internal_tools_legal`);
+        expect((await legalReadBack())[1]).toBe(false);
+        await db.exec(DDL);
+        expect(await legalReadBack()).toEqual([true, true, 0]);
+      }
+    );
 
     it.each([
       ['a read of a case table', `GRANT SELECT ON case_record TO internal_tools_legal`],
