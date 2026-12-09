@@ -28,9 +28,9 @@ var getAllYearZeroBody = regexp.MustCompile(`^\{"error":\{"json":\{"message":"An
 // errorFormatter makes client-safe. model.getAll writes it here with the published-range port on (the
 // only state the answer is marked in), counted fixed_answer, nothing proxied. Red before the change:
 // the request was the `input-published-range` hand-back.
-func TestGetAllPublishedYearZeroAnswer(t *testing.T) {
-	yearZero := nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "year-zero", "a published day in year 0"),
-		nodeanswer.Answer{Kind: "getall-published-year-zero", Status: http.StatusInternalServerError,
+func TestGetAllPublishedBoundRefusedAnswer(t *testing.T) {
+	yearZero := nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "bound-refused", "a published bound Postgres refuses as Node binds it"),
+		nodeanswer.Answer{Kind: "getall-published-bound-refused", Status: http.StatusInternalServerError,
 			TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: `date/time field value out of range: "0000-01-01T00:00:00.000Z"`})
 	refs := map[string]bool{}
 	for i := range 2 {
@@ -73,11 +73,11 @@ func TestGetAllPublishedYearZeroAnswer(t *testing.T) {
 	}
 	// Only on model.getAll, and only with the port on.
 	s := &Server{Metrics: NewMetrics(prometheus.NewRegistry()), Models: &modelfeed.Deps{}}
-	if s.fixedAnswerOn("getall-published-year-zero") {
+	if s.fixedAnswerOn("getall-published-bound-refused") {
 		t.Error("answered with the published-range port off")
 	}
 	s.Models.Config.Ports.PublishedRange = true
-	if !s.fixedAnswerOn("getall-published-year-zero") {
+	if !s.fixedAnswerOn("getall-published-bound-refused") {
 		t.Error("not answered with the published-range port on")
 	}
 	if s.answerTRPCFixed(context.Background(), trace.SpanFromContext(context.Background()), time.Now(), httptest.NewRecorder(), EndpointInfinite, ProcedureInfinite, false, yearZero) {

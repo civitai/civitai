@@ -13,9 +13,9 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
-// yearZeroKind is nodeanswer.GetAllPublishedYearZero's value, spelled out so the table below also
+// boundRefusedKind is nodeanswer.GetAllPublishedBoundRefused's value, spelled out so the table below also
 // compiles (and goes red) against a tree without it.
-const yearZeroKind = "getall-published-year-zero"
+const boundRefusedKind = "getall-published-bound-refused"
 
 // The earliest days publishedDateSchema accepts. The schema's round trip (`new Date(<day>T00:00:00.000Z)
 // .toISOString()`) passes every day of year 0 and year 1, and publishedRangeError checks only one end,
@@ -31,31 +31,39 @@ const yearZeroKind = "getall-published-year-zero"
 //     raised at bind on the first such parameter: the CTE's gte, which is always the year-0 end), so
 //     getModelsFeed's throwDbError makes it a 500 INTERNAL_SERVER_ERROR. pgx would instead send Go's
 //     year 0 as `0001 BC`, which Postgres accepts, so the page query must never be sent: the answer
-//     is Node's 500 (nodeanswer.GetAllPublishedYearZero), after every early return getModelsRaw
+//     is Node's 500 (nodeanswer.GetAllPublishedBoundRefused), after every early return getModelsRaw
 //     makes ahead of the page query.
+//   - the latest day, 9999-12-31, as publishedTo: the lt is the midnight after it, which toISOString
+//     writes `+010000-01-01T00:00:00.000Z` and Postgres refuses (`22009 time zone displacement out
+//     of range`): the same 500. pgx would send Go's year 10000 in binary, which Postgres accepts.
 //
-// Red before the change: every one of these was the `input-published-range` hand-back (detail
-// `day-out-of-range`).
+// Red before the change: every year-0 range and every range starting 0001-01-01 was the
+// `input-published-range` hand-back (detail `day-out-of-range`); the year-10000 lt was computed.
 func TestPublishedRangeEarliestDays(t *testing.T) {
-	if yearZeroKind != nodeanswer.GetAllPublishedYearZero {
-		t.Fatalf("yearZeroKind %q is not nodeanswer.GetAllPublishedYearZero", yearZeroKind)
+	if boundRefusedKind != nodeanswer.GetAllPublishedBoundRefused {
+		t.Fatalf("boundRefusedKind %q is not nodeanswer.GetAllPublishedBoundRefused", boundRefusedKind)
 	}
+	y0 := func(v string) string { return `date/time field value out of range: "` + v + `"` }
 	for _, c := range []struct {
 		from, to string
 		// gte and lt are publishedRangeBounds: from's midnight and the midnight after to.
 		gte, lt time.Time
-		// pgValue is the first parameter Postgres refuses ("" for a year-1 range): gte's toISOString.
-		pgValue string
+		// refused is the message of the error Postgres raises on the first parameter it refuses ("" for
+		// a range it reads).
+		refused string
 	}{
 		{"0001-01-01", "0001-01-05", day(1, 1, 1), day(1, 1, 6), ""},
 		{"0001-01-01", "0001-01-01", day(1, 1, 1), day(1, 1, 2), ""},
 		{"0001-01-02", "0001-01-05", day(1, 1, 2), day(1, 1, 6), ""},
 		{"0001-12-31", "0002-01-31", day(1, 12, 31), day(2, 2, 1), ""},
-		{"0000-01-01", "0000-01-10", day(0, 1, 1), day(0, 1, 11), "0000-01-01T00:00:00.000Z"},
-		{"0000-01-01", "0000-01-01", day(0, 1, 1), day(0, 1, 2), "0000-01-01T00:00:00.000Z"},
-		{"0000-12-31", "0001-01-02", day(0, 12, 31), day(1, 1, 3), "0000-12-31T00:00:00.000Z"},
-		{"0000-12-31", "0000-12-31", day(0, 12, 31), day(1, 1, 1), "0000-12-31T00:00:00.000Z"},
-		{"0000-02-29", "0000-03-01", day(0, 2, 29), day(0, 3, 2), "0000-02-29T00:00:00.000Z"},
+		{"0000-01-01", "0000-01-10", day(0, 1, 1), day(0, 1, 11), y0("0000-01-01T00:00:00.000Z")},
+		{"0000-01-01", "0000-01-01", day(0, 1, 1), day(0, 1, 2), y0("0000-01-01T00:00:00.000Z")},
+		{"0000-12-31", "0001-01-02", day(0, 12, 31), day(1, 1, 3), y0("0000-12-31T00:00:00.000Z")},
+		{"0000-12-31", "0000-12-31", day(0, 12, 31), day(1, 1, 1), y0("0000-12-31T00:00:00.000Z")},
+		{"0000-02-29", "0000-03-01", day(0, 2, 29), day(0, 3, 2), y0("0000-02-29T00:00:00.000Z")},
+		{"9999-12-01", "9999-12-31", day(9999, 12, 1), day(10000, 1, 1), `time zone displacement out of range: "+010000-01-01T00:00:00.000Z"`},
+		{"9999-12-31", "9999-12-31", day(9999, 12, 31), day(10000, 1, 1), `time zone displacement out of range: "+010000-01-01T00:00:00.000Z"`},
+		{"9999-12-01", "9999-12-30", day(9999, 12, 1), day(9999, 12, 31), ""},
 	} {
 		name := c.from + ".." + c.to
 		raw := fmt.Sprintf(`{"json":{"publishedFrom":%q,"publishedTo":%q,"limit":2,"browsingLevel":1,"period":"AllTime"}}`, c.from, c.to)
@@ -69,7 +77,7 @@ func TestPublishedRangeEarliestDays(t *testing.T) {
 		}
 		e := newEnv([]testRow{})
 		ans, err := serve(t, e, in, nil)
-		if c.pgValue == "" {
+		if c.refused == "" {
 			// The normal compute: the page query runs with both bounds bound, in the CTE and the WHERE.
 			if err != nil {
 				t.Errorf("%s: %v (%q), want the page", name, err, fallback.Reason(err))
@@ -103,8 +111,8 @@ func TestPublishedRangeEarliestDays(t *testing.T) {
 			t.Errorf("%s: %v (%q), want Node's 500", name, err, fallback.Reason(err))
 			continue
 		}
-		want := nodeanswer.Answer{Kind: yearZeroKind, Status: http.StatusInternalServerError, TRPCCode: "INTERNAL_SERVER_ERROR",
-			TRPCMessage: `date/time field value out of range: "` + c.pgValue + `"`}
+		want := nodeanswer.Answer{Kind: boundRefusedKind, Status: http.StatusInternalServerError, TRPCCode: "INTERNAL_SERVER_ERROR",
+			TRPCMessage: c.refused}
 		if !reflect.DeepEqual(a, want) {
 			t.Errorf("%s: answer %+v, want %+v", name, a, want)
 		}
@@ -126,5 +134,23 @@ func TestPublishedRangeYearZeroAfterEarlyReturns(t *testing.T) {
 	ans, err := serve(t, e, in, nil)
 	if err != nil || len(items(t, ans)) != 0 || len(e.queries) != 0 {
 		t.Fatalf("blocked tag, year-0 range: %v (%q) queries=%d; want the empty page, no query", err, fallback.Reason(err), len(e.queries))
+	}
+}
+
+// Node parses the cursor (getCursorClauses' parseCursor, whose wrong token count is its 400) before it
+// sends the page query, so a cursor it refuses answers ahead of a year-0 range's 500: the cursor's own
+// answer, never the published bound's.
+func TestPublishedRangeYearZeroAfterCursorRefusal(t *testing.T) {
+	in, err := parseWith(t, `{"json":{"publishedFrom":"0000-01-01","publishedTo":"0000-01-10","limit":2,"browsingLevel":1}}`,
+		Ports{PublishedRange: true})
+	if err != nil {
+		t.Fatalf("handed back %q (detail %q): %v; want served", fallback.Reason(err), fallback.SafeDetail(err), err)
+	}
+	in.Cursor = "1|2|3|4"
+	e := newEnv([]testRow{})
+	_, err = serve(t, e, in, nil)
+	if a, ok := nodeanswer.From(err); fallback.Reason(err) != "model-cursor" || (ok && a.Kind == nodeanswer.GetAllPublishedBoundRefused) || len(e.queries) != 0 {
+		t.Fatalf("year-0 range, a 4-token cursor: %v (%q, answer %+v), queries=%d; want the cursor's model-cursor, no query",
+			err, fallback.Reason(err), a, len(e.queries))
 	}
 }

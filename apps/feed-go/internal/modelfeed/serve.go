@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -681,12 +682,13 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if in.HasPublishedTo {
 		q.PublishedLt, q.HasPublishedLt = in.PublishedTo.AddDate(0, 0, 1), true
 	}
-	// Where Node sends its page query, after every early return above.
-	if err := publishedYearZero(q); err != nil {
-		return nil, err
-	}
 	stmt, err := q.Build()
 	if err != nil {
+		return nil, err
+	}
+	// Where Node sends its page query: after every early return above and after Build, whose cursor
+	// refusals (getCursorClauses' parseCursor 400) Node also throws before the query is sent.
+	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
 	pgRows, err := d.DB.Query(ctx, stmt.Text, stmt.Args...)
@@ -1791,29 +1793,47 @@ func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
 	}
 }
 
-// publishedYearZero is the page query's answer to a published bound in year 0, nil for any other.
-// getModelsRaw binds each bound through pgDbRead.cancellableQuery, which sends a Date as its
-// toISOString (formatSqlParam, packages/civitai-db/src/db-helpers.ts): `0000-…T00:00:00.000Z`, an
-// untyped parameter Postgres reads as the column's timestamp(3) and refuses at bind (22008
-// `date/time field value out of range: "<value>"`, on the first such parameter in statement order:
-// the gte, which is the earlier bound). getModelsFeed's throwDbError makes it a 500
-// INTERNAL_SERVER_ERROR, which errorFormatter writes client-safe (trpc.WriteAppError). The statement
-// is never sent from here: pgx encodes a Go year 0 as 1 BC, which Postgres accepts.
-// nodeanswer.GetAllPublishedYearZero, written with the published-range port on (the only state a
-// year-0 day is parsed in).
-func publishedYearZero(q PageQuery) error {
-	for _, b := range []struct {
-		t   time.Time
-		has bool
-	}{{q.PublishedGte, q.HasPublishedGte}, {q.PublishedLt, q.HasPublishedLt}} {
-		if b.has && b.t.Year() <= 0 {
-			v := b.t.UTC().Format("2006-01-02T15:04:05.000Z")
-			return nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "year-zero", "a published bound in year 0: %s", v),
-				nodeanswer.Answer{Kind: nodeanswer.GetAllPublishedYearZero, Status: http.StatusInternalServerError,
-					TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: `date/time field value out of range: "` + v + `"`})
-		}
+// publishedBoundRefused is the page query's answer to a published bound Postgres refuses as Node
+// binds it, nil for any other. getModelsRaw binds each bound through pgDbRead.cancellableQuery, which
+// sends a Date as its toISOString (formatSqlParam, packages/civitai-db/src/db-helpers.ts), an untyped
+// parameter Postgres reads as the column's timestamp(3) and refuses at bind, on the first such
+// parameter in statement order:
+//
+//   - a gte in year 0 (`0000-…T00:00:00.000Z`): 22008 `date/time field value out of range`;
+//   - an lt in year 10000, the midnight after publishedTo 9999-12-31 (`+010000-01-01T00:00:00.000Z`,
+//     JS's expanded year): 22009 `time zone displacement out of range`.
+//
+// The gte is the earlier bound, so a year-0 range is refused on it and a year-10000 lt only when the
+// gte is readable. getModelsFeed's throwDbError makes either a 500 INTERNAL_SERVER_ERROR, which
+// errorFormatter writes client-safe (trpc.WriteAppError). The statement is never sent from here: pgx
+// encodes a Go year 0 as 1 BC and year 10000 in binary, both of which Postgres accepts.
+// nodeanswer.GetAllPublishedBoundRefused, written with the published-range port on (the only state a
+// published day is parsed in).
+func publishedBoundRefused(q PageQuery) error {
+	refused := func(t time.Time, msg string) error {
+		v := jsISOString(t)
+		return nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "bound-refused", "a published bound Postgres refuses as Node binds it: %s", v),
+			nodeanswer.Answer{Kind: nodeanswer.GetAllPublishedBoundRefused, Status: http.StatusInternalServerError,
+				TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: msg + `: "` + v + `"`})
+	}
+	if q.HasPublishedGte && q.PublishedGte.Year() <= 0 {
+		return refused(q.PublishedGte, "date/time field value out of range")
+	}
+	if q.HasPublishedLt && q.PublishedLt.Year() > 9999 {
+		return refused(q.PublishedLt, "time zone displacement out of range")
 	}
 	return nil
+}
+
+// jsISOString is Date.prototype.toISOString for a UTC midnight in years 0..999999: a four-digit year,
+// or past 9999 the expanded `+YYYYYY` form.
+func jsISOString(t time.Time) string {
+	t = t.UTC()
+	rest := t.Format("-01-02T15:04:05.000Z")
+	if y := t.Year(); y > 9999 {
+		return fmt.Sprintf("+%06d%s", y, rest)
+	}
+	return fmt.Sprintf("%04d%s", t.Year(), rest)
 }
 
 // userNotFound is getModelsRaw's 404 to a creator name neither database has a user for

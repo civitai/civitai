@@ -518,10 +518,10 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 }
 
 // The earliest published days against Postgres (DESIGN.md §15.2.9). A year-1 range is bound and run
-// as any other: no seeded model is published then, an empty page. A year-0 bound is why the page
-// query is never sent for one (publishedYearZero): as Node binds it (the Date's toISOString, a text
-// parameter Postgres reads as timestamp(3)) Postgres refuses it with 22008, naming the gte, while the
-// same statement with Go's time.Time (which pgx encodes as 1 BC) runs.
+// as any other: no seeded model is published then, an empty page. A year-0 gte, or the year-10000 lt
+// after 9999-12-31, is why the page query is never sent for one (publishedBoundRefused): as Node binds
+// it (the Date's toISOString, a text parameter Postgres reads as timestamp(3)) Postgres refuses it,
+// while the same statement with Go's time.Time runs.
 func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integSeedModels(t, pool)
@@ -529,7 +529,7 @@ func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
 	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
 	q := base
 	q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = d(1, 1, 1), d(1, 1, 6), true, true
-	if err := publishedYearZero(q); err != nil {
+	if err := publishedBoundRefused(q); err != nil {
 		t.Fatalf("year 1: %v, want it computed", err)
 	}
 	integWant(t, "year 1", integIDs(integPage(t, pool, q)), []int{})
@@ -537,36 +537,47 @@ func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
 	q.PublishedGte, q.PublishedLt = d(2026, 6, 2), d(2026, 6, 3)
 	integWant(t, "the publish day", integIDs(integPage(t, pool, q)), []int{3101001, 3101002})
 
-	y0 := base
-	y0.PublishedGte, y0.PublishedLt, y0.HasPublishedGte, y0.HasPublishedLt = d(0, 12, 31), d(1, 1, 3), true, true
-	stmt, err := y0.Build()
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
+	// Each bound Postgres refuses as Node binds it: a year-0 gte (22008) and the year-10000 lt after
+	// 9999-12-31 (22009). Bound as Go times (pgx: 1 BC, binary year 10000) the same statement runs.
 	ctx := integtest.Ctx(t)
-	rows, err := pool.Query(ctx, stmt.Text, stmt.Args...)
-	if err == nil {
-		_, err = scanModelRows(rows)
-	}
-	if err != nil {
-		t.Fatalf("year 0 bound as a Go time: %v, want it run (pgx sends 1 BC)", err)
-	}
-	nodeArgs := make([]any, len(stmt.Args))
-	for i, a := range stmt.Args {
-		nodeArgs[i] = a
-		if tm, ok := a.(time.Time); ok {
-			nodeArgs[i] = tm.UTC().Format("2006-01-02T15:04:05.000Z")
+	for _, c := range []struct {
+		name    string
+		gte, lt time.Time
+		msg     string
+		state   string
+	}{
+		{"year 0", d(0, 12, 31), d(1, 1, 3), `date/time field value out of range: "0000-12-31T00:00:00.000Z"`, "22008"},
+		{"year 10000", d(9999, 12, 31), d(10000, 1, 1), `time zone displacement out of range: "+010000-01-01T00:00:00.000Z"`, "22009"},
+	} {
+		rq := base
+		rq.PublishedGte, rq.PublishedLt, rq.HasPublishedGte, rq.HasPublishedLt = c.gte, c.lt, true, true
+		stmt, err := rq.Build()
+		if err != nil {
+			t.Fatalf("%s: Build: %v", c.name, err)
 		}
-	}
-	rows, err = pool.Query(ctx, stmt.Text, nodeArgs...)
-	if err == nil {
-		_, err = scanModelRows(rows)
-	}
-	const want = `ERROR: date/time field value out of range: "0000-12-31T00:00:00.000Z" (SQLSTATE 22008)`
-	if err == nil || err.Error() != want {
-		t.Fatalf("year 0 bound as Node binds it: %v, want %s", err, want)
-	}
-	if a, ok := nodeanswer.From(publishedYearZero(y0)); !ok || a.TRPCMessage != `date/time field value out of range: "0000-12-31T00:00:00.000Z"` {
-		t.Fatalf("publishedYearZero: %+v %v, want the 22008 message", a, ok)
+		rows, err := pool.Query(ctx, stmt.Text, stmt.Args...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if err != nil {
+			t.Fatalf("%s bound as a Go time: %v, want it run", c.name, err)
+		}
+		nodeArgs := make([]any, len(stmt.Args))
+		for i, a := range stmt.Args {
+			nodeArgs[i] = a
+			if tm, ok := a.(time.Time); ok {
+				nodeArgs[i] = jsISOString(tm)
+			}
+		}
+		rows, err = pool.Query(ctx, stmt.Text, nodeArgs...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if want := "ERROR: " + c.msg + " (SQLSTATE " + c.state + ")"; err == nil || err.Error() != want {
+			t.Fatalf("%s bound as Node binds it: %v, want %s", c.name, err, want)
+		}
+		if a, ok := nodeanswer.From(publishedBoundRefused(rq)); !ok || a.TRPCMessage != c.msg {
+			t.Fatalf("%s: publishedBoundRefused %+v %v, want %s", c.name, a, ok, c.msg)
+		}
 	}
 }

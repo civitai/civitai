@@ -748,8 +748,8 @@ func publishedDay(m map[string]any, key string) (time.Time, bool, error) {
 // publishedRangeError is publishedRangeError (published-range.ts): neither end is no range; one end
 // only, an end before the start, or more than PUBLISHED_RANGE_MAX_DAYS between them is Node's 400
 // (`input-published-range`). Every other range is computed, year 0 and 0001-01-01 included: Node
-// checks nothing else, and the page query answers a year-0 bound with Node's 500
-// (publishedYearZero).
+// checks nothing else, and the page query answers a bound Postgres refuses as Node binds it (year 0,
+// or the year-10000 midnight after 9999-12-31) with Node's 500 (publishedBoundRefused).
 func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 	switch {
 	case !hasFrom && !hasTo:

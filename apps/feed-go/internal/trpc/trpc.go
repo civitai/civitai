@@ -308,10 +308,13 @@ func clientSafe(shape superjson.Object, ref string) superjson.Object {
 //     devalue answer sets that same value).
 //
 // The route's per-caller and per-pod headers are not written, as on WriteResult (DESIGN.md §7).
-func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) {
+//
+// It returns the errorRef it wrote ("" for none), which the app's onError logs beside the error.
+func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) (errorRef string) {
 	shape := errorShape(path, e)
 	if e.HTTPStatus >= 500 && e.HTTPStatus != http.StatusServiceUnavailable {
-		shape = clientSafe(shape, newErrorRef())
+		errorRef = newErrorRef()
+		shape = clientSafe(shape, errorRef)
 	}
 	var (
 		enc []byte
@@ -325,7 +328,7 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	}
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return ""
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
@@ -335,6 +338,7 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	_, _ = w.Write([]byte(`{"error":`))
 	_, _ = w.Write(enc)
 	_, _ = w.Write([]byte(`}`))
+	return errorRef
 }
 
 // WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).

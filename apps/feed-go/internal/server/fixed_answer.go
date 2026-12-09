@@ -39,6 +39,9 @@ const OutcomeFixedAnswer = "fixed_answer"
 // attrFixedAnswer is the span attribute naming which fixed answer was written (nodeanswer.Kind).
 var attrFixedAnswer = attribute.Key("feed_go.fixed_answer")
 
+// attrErrorRef is the span attribute carrying the errorRef of a fixed 5xx answer (trpc.WriteAppError).
+var attrErrorRef = attribute.Key("feed_go.error_ref")
+
 // fixedAnswerOn reports whether the switch of a fixed answer's kind is on.
 func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	switch k {
@@ -123,7 +126,7 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.GetAllServeCredential
 	case nodeanswer.GetAllUserNotFound:
 		return s.GetAllServeUsernameMiss
-	case nodeanswer.GetAllPublishedYearZero:
+	case nodeanswer.GetAllPublishedBoundRefused:
 		// Marked only with the port on (modelfeed.Ports.PublishedRange,
 		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
 		return s.Models != nil && s.Models.Config.Ports.PublishedRange
@@ -583,7 +586,7 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
 		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
-	case a.Kind == nodeanswer.GetAllPublishedYearZero && endpoint == EndpointModelGetAll:
+	case a.Kind == nodeanswer.GetAllPublishedBoundRefused && endpoint == EndpointModelGetAll:
 		// getModelsFeed's throwDbError over the page query's pg error: a 500, which WriteAppError
 		// writes client-safe (its own message is never sent).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
@@ -598,7 +601,17 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		h.Set(x.Name, x.Value)
 	}
 	h.Set(ServedByHeader, ServedByGo)
-	trpc.WriteAppError(w, procedure, &e, asDevalue)
+	if ref := trpc.WriteAppError(w, procedure, &e, asDevalue); ref != "" {
+		// A server fault the app's onError would log with its errorRef: the ref a user quotes reaches
+		// this line and the span. e.Message is the fault's (never sent to the client).
+		if span.IsRecording() {
+			span.SetAttributes(attrErrorRef.String(ref))
+		}
+		if s.Log != nil {
+			s.Log.Warn("fixed answer: server fault", "endpoint", endpoint, "kind", string(a.Kind), "error_ref", ref,
+				"status", e.HTTPStatus, "message", e.Message)
+		}
+	}
 	s.countFixed(ctx, span, start, endpoint, a, err)
 	return true
 }
