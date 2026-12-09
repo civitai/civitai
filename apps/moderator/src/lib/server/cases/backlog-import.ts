@@ -91,6 +91,23 @@ export const importInputSchema = z.object({
 });
 export type ImportInput = z.infer<typeof importInputSchema>;
 
+/**
+ * The import file's own field names, the only path parts a refusal may name besides row numbers. A
+ * record key is the file's text (an `expected` key can be a name), so anything not listed shows as `…`.
+ */
+const IMPORT_FIELDS = new Set([
+  ...Object.keys(importInputSchema.shape),
+  ...Object.keys(caseSchema.shape),
+  ...Object.keys(noticeSchema.shape),
+  ...['name', 'email', 'key', 'url', 'entityType', 'entityId', 'uploaderUserId'],
+]);
+
+/** Where in the file an issue is, e.g. `cases.3.targets.0.uploaderUserId`. */
+export const importIssuePath = (path: readonly PropertyKey[]) =>
+  path
+    .map((p) => (typeof p === 'number' || IMPORT_FIELDS.has(String(p)) ? String(p) : '…'))
+    .join('.');
+
 export class ImportRefusedError extends Error {
   readonly status = 409;
 }

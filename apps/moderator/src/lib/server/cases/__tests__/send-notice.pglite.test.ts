@@ -217,6 +217,16 @@ describe('importBatch', () => {
       );
     expect(await notices()).toHaveLength(0);
   });
+
+  it('names the row and field of a refused id, so the file can be fixed', async () => {
+    let thrown: unknown;
+    await importBatch(withTarget({ uploaderUserId: 0 }), { actorId: 1, db }).catch(
+      (e) => (thrown = e)
+    );
+    expect(caseActionFailure('import', thrown).data).toMatchObject({
+      error: expect.stringMatching(/^cases\.0\.targets\.0\.uploaderUserId: /),
+    });
+  });
 });
 
 describe('sendNotice', () => {
