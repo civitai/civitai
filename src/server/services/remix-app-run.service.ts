@@ -41,6 +41,7 @@ import {
   runtimeSourceOf,
   viewerOf,
   type RemixAppCaller,
+  type RemixReferenceRow,
 } from '~/server/services/remix-app.service';
 import {
   getRegisteredRemixApp,
@@ -69,6 +70,7 @@ import { isDefined } from '~/utils/type-guards';
 import {
   remixAnswerRefusal,
   REMIX_IMAGE_STAND_IN,
+  remixImageHandle,
   remixLogSize,
   RemixMissingReference,
   RemixReplayError,
@@ -282,7 +284,7 @@ async function optionPrices({
   replay: RemixReplayer;
   branches?: RemixBranchReplayer;
   image: RemixSourceImage;
-  references: readonly RemixSourceImage[];
+  references: readonly RemixReferenceRow[];
   source: RemixAppSource;
   log: RemixLogEntry[];
   spec: Extract<RemixAsk, { kind: 'choice' }>;
@@ -598,11 +600,14 @@ async function advance({
   // A finished run stays readable and postable whatever its references became: they are gated
   // when a segment is built, not when the run is read.
   const references = new Map<number, RemixImage>();
-  const referenceRows: RemixSourceImage[] = [];
+  const referenceRows: RemixReferenceRow[] = [];
   /** Recorded answers that no longer load (deleted, or no longer the viewer's): nothing more runs. */
   const unavailable = new Set<number>();
   /** `asked`: answered just now, so refused at once rather than at the submit. */
   const addReference = async (imageId: number, asked: boolean) => {
+    // A user app is handed a handle, never the url, which it could write into a public prompt.
+    // Numbered in the order the run met them, so a re-read numbers them the same.
+    const handle = author ? remixImageHandle(references.size + 1) : undefined;
     const row = await loadReference(imageId, caller).catch((error) => {
       if (asked) throw error;
       return null;
@@ -610,7 +615,12 @@ async function advance({
     if (!row) {
       unavailable.add(imageId);
       // A url no step may submit: the submit refuses first.
-      references.set(imageId, { url: `remix-unavailable:${imageId}` });
+      references.set(
+        imageId,
+        handle
+          ? { url: handle, ...REMIX_FALLBACK_DIMENSIONS }
+          : { url: `remix-unavailable:${imageId}` }
+      );
       return;
     }
     if (asked) {
@@ -618,13 +628,17 @@ async function advance({
       if ('refusal' in resolved)
         throw new TRPCError({ code: 'FORBIDDEN', message: resolved.refusal });
     }
-    referenceRows.push(row);
+    referenceRows.push(handle ? { ...row, handle } : row);
     references.set(imageId, {
-      url: getRemixSourceUrl(row),
+      url: handle ?? getRemixSourceUrl(row),
       width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
       height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
     });
   };
+  // The references the run's segments were submitted with, in the order they were numbered: a
+  // re-read is then one replay, not one more per image answer.
+  for (const id of segments.flatMap((segment) => segment.sourceImageIds))
+    if (id !== image.id && !references.has(id)) await addReference(id, false);
   const replay = async (): Promise<RemixReplayOutcome> => {
     // Bounded by the log: each pass loads an image answer it had not.
     for (;;) {
@@ -699,7 +713,7 @@ async function advance({
         branches:
           branches &&
           ((from, base, logs) =>
-            branches(from, base, logs).catch(async (error) => {
+            branches(from, base, logs, references).catch(async (error) => {
               throw await quarantined(error);
             })),
         image,
@@ -746,7 +760,7 @@ async function advance({
   const othersApp = !!author && author.userId !== caller.user.id && request.kind === 'image';
   const part =
     othersApp && authorPrompt
-      ? await authorPrompt(source, log).catch(async (error) => {
+      ? await authorPrompt(source, log, references).catch(async (error) => {
           throw await quarantined(error);
         })
       : null;

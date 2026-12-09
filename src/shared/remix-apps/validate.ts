@@ -8,7 +8,9 @@ import { firstAnswer, mockResult } from '~/shared/remix-apps/mock-host';
 import {
   REMIX_RUN_LIMITS,
   RemixReplayError,
+  remixImageHandle,
   type RemixLogEntry,
+  type RemixReferences,
   type RemixReplayOutcome,
   type RemixReplayer,
 } from '~/shared/remix-apps/replay';
@@ -36,7 +38,8 @@ export const REMIX_VALIDATE_MAX_PATHS = 32;
 export type RemixBranchReplayer = (
   source: RemixAppSource,
   base: readonly RemixLogEntry[],
-  branches: readonly (readonly RemixLogEntry[])[]
+  branches: readonly (readonly RemixLogEntry[])[],
+  references?: RemixReferences
 ) => Promise<(RemixReplayOutcome | RemixReplayError)[]>;
 
 /** At most this many branches beside `base` in one runner call (the runner's `MAX_REMIX_BRANCHES`). */
@@ -44,8 +47,13 @@ export const REMIX_MAX_BRANCHES = 12;
 
 type Replayed = RemixReplayOutcome | RemixReplayError;
 
-const inPlace = (replay: RemixReplayer, source: RemixAppSource, log: RemixLogEntry[]) =>
-  replay(source, log).catch((error: unknown) => {
+const inPlace = (
+  replay: RemixReplayer,
+  source: RemixAppSource,
+  log: RemixLogEntry[],
+  references: RemixReferences | undefined
+) =>
+  replay(source, log, references).catch((error: unknown) => {
     if (error instanceof RemixReplayError) return error;
     throw error;
   });
@@ -53,10 +61,10 @@ const inPlace = (replay: RemixReplayer, source: RemixAppSource, log: RemixLogEnt
 /** One replay at a time, for a replayer that answers one log per call. */
 const oneByOne =
   (replay: RemixReplayer): RemixBranchReplayer =>
-  async (source, base, branches) => {
+  async (source, base, branches, references) => {
     const results: Replayed[] = [];
     for (const branch of [[], ...branches])
-      results.push(await inPlace(replay, source, [...base, ...branch]));
+      results.push(await inPlace(replay, source, [...base, ...branch], references));
     return results;
   };
 
@@ -69,10 +77,17 @@ export const VALIDATION_SOURCE: RemixAppSource = {
   height: 1024,
 };
 
+/** The image a dry run answers an `image` ask with beside the stand-in, handed over as a user app gets one. */
+export const VALIDATION_REFERENCE_ID = 2;
+const VALIDATION_REFERENCES: RemixReferences = new Map([
+  [VALIDATION_REFERENCE_ID, { url: remixImageHandle(1), width: 1024, height: 1024 }],
+]);
+
 /**
  * Dry-runs an app down every path with no orchestrator: each workflow gets placeholder images, a
- * pick its first image, a text ask a word, and a choice each of its options. `replay` is the
- * sandbox for a user app; this never runs an app's code itself.
+ * pick its first image, a text ask a word, an image ask the stand-in, a reference and (when
+ * optional) a skip, and a choice each of its options. `replay` is the sandbox for a user app; this
+ * never runs an app's code itself.
  */
 export async function validateRemixApp(
   replay: RemixReplayer | { branches: RemixBranchReplayer },
@@ -104,7 +119,14 @@ export async function validateRemixApp(
     try {
       for (let i = 0; i < twice.length; i += REMIX_MAX_BRANCHES)
         replayed.push(
-          ...(await replayBranches(source, log, twice.slice(i, i + REMIX_MAX_BRANCHES))).slice(1)
+          ...(
+            await replayBranches(
+              source,
+              log,
+              twice.slice(i, i + REMIX_MAX_BRANCHES),
+              VALIDATION_REFERENCES
+            )
+          ).slice(1)
         );
     } catch (error) {
       return answered.map(({ answers }) =>
@@ -162,10 +184,13 @@ export async function validateRemixApp(
       const next = await walk([...log, { type: 'workflow', result }], answers, workflows + 1);
       return { type: 'workflow', request: effect.request, next };
     }
+    const { spec } = effect;
     const options =
-      effect.spec.kind === 'choice'
-        ? effect.spec.options.map((option) => option.value)
-        : [firstAnswer(effect.spec)];
+      spec.kind === 'choice'
+        ? spec.options.map((option) => option.value)
+        : spec.kind === 'image'
+        ? [firstAnswer(spec), VALIDATION_REFERENCE_ID, ...(spec.optional ? [''] : [])]
+        : [firstAnswer(spec)];
     const branches: { answer: RemixAnswer; next: RemixGraphNode }[] = [];
     // Every option's next step at once: one sandbox call holds several branches.
     const nextOutcomes = await outcomesOf(

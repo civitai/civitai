@@ -60,6 +60,7 @@ type ReplayInput = {
   base: Entry[];
   branches?: Entry[][];
   autoAnswer?: 'first';
+  references?: { imageId: number; url: string; width: number; height: number }[];
 };
 
 async function replayAll(app: Pick<RemixApp, 'run'> | undefined, input: ReplayInput) {
@@ -69,7 +70,19 @@ async function replayAll(app: Pick<RemixApp, 'run'> | undefined, input: ReplayIn
 
 const STOP = Symbol('stop');
 const firstAnswer = (spec: { kind: string; options?: { value: string }[] }) =>
-  spec.kind === 'choice' ? spec.options![0].value : spec.kind === 'pick' ? 0 : 'remix';
+  spec.kind === 'choice'
+    ? spec.options![0].value
+    : spec.kind === 'pick' || spec.kind === 'image'
+    ? 0
+    : 'remix';
+/** As the runner hands an `image` answer over: undefined when it has no reference for it. */
+const imageAnswer = (input: ReplayInput, answer: string | number) => {
+  if (answer === '') return null;
+  if (answer === 0)
+    return { url: input.source.url, width: input.source.width, height: input.source.height };
+  const ref = input.references?.find((r) => r.imageId === answer);
+  return ref && { url: ref.url, width: ref.width, height: ref.height };
+};
 
 async function replayOne(app: Pick<RemixApp, 'run'> | undefined, input: ReplayInput, log: Entry[]) {
   if (!app) return { cause: 'error', detail: 'no such app' };
@@ -87,7 +100,9 @@ async function replayOne(app: Pick<RemixApp, 'run'> | undefined, input: ReplayIn
       if (input.autoAnswer && effect.type === 'ask') {
         const answer = firstAnswer(effect.spec as never);
         effects.push({ ...effect, answer });
-        return answer;
+        return (effect.spec as { kind?: string }).kind === 'image'
+          ? imageAnswer(input, answer)
+          : answer;
       }
       effects.push(effect);
       stopped = true;
@@ -99,7 +114,14 @@ async function replayOne(app: Pick<RemixApp, 'run'> | undefined, input: ReplayIn
       throw STOP;
     }
     used++;
-    return entry.type === 'workflow' ? entry.result : entry.answer;
+    if (entry.type === 'workflow') return entry.result;
+    if ((effect.spec as { kind?: string }).kind !== 'image') return entry.answer;
+    const image = imageAnswer(input, entry.answer);
+    if (image === undefined) {
+      stopped = true;
+      throw STOP;
+    }
+    return image;
   };
   try {
     const outputs = await app.run({

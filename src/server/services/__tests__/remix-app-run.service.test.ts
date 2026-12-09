@@ -6,7 +6,7 @@ import type * as InputUrls from '~/server/services/generation-input-urls';
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as OrchestrationNew from '~/server/services/orchestrator/orchestration-new.service';
 import type * as RemixProvenance from '~/server/services/orchestrator/remix-provenance';
-import type { RemixApp, RemixImage } from '~/shared/remix-apps/define';
+import type { RemixAnswer, RemixApp, RemixImage } from '~/shared/remix-apps/define';
 import type * as Registry from '~/server/services/remix-app-registry.service';
 
 /**
@@ -2137,6 +2137,240 @@ describe('a user app', () => {
         quote: 30,
         caller: flagOn(),
       });
+
+    describe('an image ask', () => {
+      const REF_ID = 21;
+      const HANDLE = 'remix-image:1';
+      // Its text, so the ask-text audit reads every string it shows.
+      const WEAR_SOURCE = `export default defineRemixApp({ async run(ctx) { return []; } }); const t = ['Pick the jacket', 'How?', 'up', 'Upscale it', 'edit', 'Wear it']`;
+      /** Asks for an image, then whether to upscale it or wear it; the prompt names what it was handed. */
+      const wearApp: Pick<RemixApp, 'run'> = {
+        async run(ctx) {
+          const jacket = (await ctx.ask({
+            kind: 'image',
+            prompt: 'Pick the jacket',
+          })) as RemixImage;
+          const how = await ctx.ask({
+            kind: 'choice',
+            prompt: 'How?',
+            options: [
+              { value: 'up', label: 'Upscale it' },
+              { value: 'edit', label: 'Wear it' },
+            ],
+          });
+          if (how === 'up')
+            return (await ctx.workflow({ kind: 'upscale', image: jacket, scale: 2 })).images;
+          const worn = await ctx.workflow({
+            kind: 'image',
+            prompt: `wear ${jacket.url}`,
+            images: [ctx.source, jacket],
+            aspectRatio: 'source',
+            quantity: 1,
+          });
+          // A second segment, so a re-read replays over a log with a workflow in it.
+          return (await ctx.workflow({ kind: 'upscale', image: worn.images[0], scale: 2 })).images;
+        },
+      };
+      const FIVE_SOURCE = `export default defineRemixApp({ async run(ctx) { return []; } }); const t = ['One more?']`;
+      const fiveApp: Pick<RemixApp, 'run'> = {
+        async run(ctx) {
+          for (let i = 0; i < 5; i++) await ctx.ask({ kind: 'image', prompt: 'One more?' });
+          return [];
+        },
+      };
+      const rowOf = (source: string) => {
+        const row = userRow();
+        (row.manifest.remix as { source: string }).source = source;
+        return row;
+      };
+      /** Listed, and read back as the source a run loads. */
+      const serveSource = (source: string) => {
+        serve(rowOf(source));
+        dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(rowOf(source) as never);
+      };
+      const refUrl = () => getRemixSourceUrl(h.images.get(REF_ID) as never);
+      const sentTo = (calls: unknown[]) => JSON.stringify(calls);
+      let imageRunner: ReturnType<typeof fakeRemixRunner>;
+      beforeEach(() => {
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: {
+            [createHash('sha256').update(WEAR_SOURCE).digest('hex')]: wearApp,
+            [createHash('sha256').update(FIVE_SOURCE).digest('hex')]: fiveApp,
+          },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        addImage(REF_ID, { userId: USER_ID, width: 600, height: 900 });
+        serveSource(WEAR_SOURCE);
+      });
+      const startWith = (answers: RemixAnswer[], quote?: number) =>
+        startRemixRun({
+          slug: 'u5-mine',
+          imageId: SOURCE_ID,
+          nonce: `nonce-image-${nonce++}`,
+          answers,
+          quote,
+          caller: flagOn(),
+        });
+
+      it('hands the runner a handle, prices the choice after it, and submits the image itself', async () => {
+        expect(await startWith([REF_ID])).toMatchObject({
+          status: 'ask',
+          ask: { kind: 'choice' },
+          // Each option replays with the reference: neither is left unpriced.
+          prices: { up: h.upscalePrice, edit: h.price },
+        });
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE, width: 600, height: 900 }] },
+        });
+        await startWith([REF_ID, 'edit'], h.price);
+        const [edit] = submits();
+        // The prompt keeps the handle; the step's input is the image.
+        expect(JSON.stringify(edit)).toContain(`wear ${HANDLE}`);
+        expect(JSON.stringify(edit)).toContain(refUrl());
+        expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
+        // The sandbox never holds the image's address.
+        expect(sentTo(imageRunner.calls)).not.toContain(refUrl());
+      });
+
+      it('swaps the handle in every graph it builds: the option prices, the submit, an upscale', async () => {
+        await startWith([REF_ID]);
+        await startWith([REF_ID, 'up'], h.upscalePrice);
+        const bodies = [...whatIfs().map(([args]) => args), ...submits()];
+        expect(bodies.length).toBeGreaterThan(2);
+        for (const body of bodies) {
+          const images = JSON.stringify(body).match(/"images":\[[^\]]*\]/g) ?? [];
+          expect(images.join()).not.toContain('remix-image:');
+        }
+        // The upscale of the reference is sized from its row.
+        expect(JSON.stringify(submits().at(-1))).toContain(refUrl());
+        expect(JSON.stringify(submits().at(-1))).toContain('"width":600,"height":900');
+      });
+
+      it('numbers the reference the same on a re-read, in one runner call', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        const before = imageRunner.calls.length;
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        // Seeded from the segment's signed sourceImageIds: no replay stops for a load.
+        expect(imageRunner.calls.length - before).toBe(1);
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('reads a finished run back after its reference is deleted', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        await advanceRemixRun({ runId, quote: h.upscalePrice, caller: flagOn() });
+        finish(submits()[1].id, [blob('big')], { [blob('big')]: 'pg' });
+        h.images.delete(REF_ID);
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'done',
+          outputs: [{ url: blob('big') }],
+        });
+        // Sent as the handle it had, never as the image or a marker the runner refuses.
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('refuses a fifth image ask after four loads, before a fifth', async () => {
+        serveSource(FIVE_SOURCE);
+        const ids = [31, 32, 33, 34, 35];
+        for (const id of ids) addImage(id, { userId: USER_ID });
+        const loads = () =>
+          dbMock.dbRead.image.findUnique.mock.calls.filter(([args]) =>
+            ids.includes((args as { where: { id: number } }).where.id)
+          ).length;
+        const sent = imageRunner.calls.length;
+        await expect(startWith(ids)).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect(imageRunner.calls.length - sent).toBe(5);
+        // One read of each of the four loaded; none of the fifth.
+        expect(
+          dbMock.dbRead.image.findUnique.mock.calls.some(
+            ([args]) => (args as { where: { id: number } }).where.id === 35
+          )
+        ).toBe(false);
+        expect(loads()).toBeGreaterThanOrEqual(4);
+      });
+
+      it('quotes a user app that asks for an image, on the stand-in for the source', async () => {
+        const {
+          prices: [quote],
+        } = await quoteRemixApps({
+          imageId: SOURCE_ID,
+          slug: 'u5-mine',
+          caller: flagOn(),
+        });
+        expect(quote).toMatchObject({ slug: 'u5-mine' });
+        expect(quote).not.toHaveProperty('refusal');
+        expect(JSON.stringify(whatIfs().at(-1))).not.toContain('remix-image:');
+      });
+
+      it("refuses an image ask whose prompt is not in the app's source", async () => {
+        const unread = WEAR_SOURCE.replace("'Pick the jacket', ", '');
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: { [createHash('sha256').update(unread).digest('hex')]: wearApp },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        serveSource(unread);
+        await expect(startWith([])).rejects.toMatchObject({ code: 'CONFLICT' });
+        // POSITIVE CONTROL: the source that names it asks it.
+        serveSource(WEAR_SOURCE);
+        await bumpRemixAppRegistry();
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: { [createHash('sha256').update(WEAR_SOURCE).digest('hex')]: wearApp },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        await expect(startWith([])).resolves.toMatchObject({ ask: { kind: 'image' } });
+      });
+
+      it('builds no graph from a handle the run has no image for', () => {
+        const build = (handle: string) =>
+          buildRuntimeRequest({
+            app: {
+              name: 'Mine',
+              engine: { safe: { ecosystem: 'NanoBanana', versionId: NANO_V2_LITE } },
+            },
+            image: h.images.get(SOURCE_ID) as never,
+            request: {
+              kind: 'image',
+              prompt: 'p',
+              images: [{ url: handle }],
+              aspectRatio: 'source',
+              quantity: 1,
+            },
+            viewer: { isGreen: false, showNsfw: true },
+            author: { userId: OTHER_AUTHOR },
+            log: [],
+            references: [{ ...(h.images.get(REF_ID) as object), handle: HANDLE } as never],
+          });
+        // POSITIVE CONTROL: the handle it has an image for is swapped.
+        expect(build(HANDLE).inputUrls).toEqual([refUrl()]);
+        expect(() => build('remix-image:2')).toThrow('no longer available');
+      });
+
+      it.each([
+        ["another user's image", () => addImage(REF_ID, { userId: USER_ID + 1 }), 'FORBIDDEN'],
+        ['a video', () => addImage(REF_ID, { userId: USER_ID, type: 'video' }), 'BAD_REQUEST'],
+        [
+          'an unscanned image',
+          () => addImage(REF_ID, { userId: USER_ID, ingestion: 'Pending' }),
+          'FORBIDDEN',
+        ],
+      ])('refuses %s as the answer', async (_, change, code) => {
+        // POSITIVE CONTROL: the viewer's own scanned image is taken.
+        await expect(startWith([REF_ID])).resolves.toMatchObject({ status: 'ask' });
+        change();
+        await expect(startWith([REF_ID])).rejects.toMatchObject({ code });
+        expect(submits()).toHaveLength(0);
+      });
+    });
 
     it("refuses a marked author's app on a mature source, through the real runner path", async () => {
       // POSITIVE CONTROL: unmarked, the same app runs on the same mature source.

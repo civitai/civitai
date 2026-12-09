@@ -5,13 +5,17 @@ import { replayRemixApp } from '~/shared/remix-apps/replay';
 import { SEED_REMIX_APPS } from '~/shared/remix-apps/seed';
 import { CODE_REMIX_APPS, pickOfFour } from '~/shared/remix-apps/system-apps';
 import { DEFAULT_ENGINE } from '~/shared/constants/remix-apps.constants';
-import { validateRemixApp } from '~/shared/remix-apps/validate';
+import { VALIDATION_REFERENCE_ID, validateRemixApp } from '~/shared/remix-apps/validate';
 
 /** The in-process replayer a system app uses; a user app's is the sandbox. */
 const replayerOf =
   (app: RemixApp) =>
-  (source: Parameters<typeof replayRemixApp>[1], log: Parameters<typeof replayRemixApp>[2]) =>
-    replayRemixApp(app, source, log);
+  (
+    source: Parameters<typeof replayRemixApp>[1],
+    log: Parameters<typeof replayRemixApp>[2],
+    references?: Parameters<typeof replayRemixApp>[3]
+  ) =>
+    replayRemixApp(app, source, log, references);
 
 const app = (run: RemixApp['run']) =>
   defineRemixApp({
@@ -148,6 +152,25 @@ describe('validateRemixApp', () => {
     expect(paths).toBe(1);
     expect(issues).toEqual([
       { kind: 'refused', message: expect.stringContaining('steps'), answers: expect.any(Array) },
+    ]);
+  });
+
+  it("walks an image ask as a skip and as the viewer's own image, beside the stand-in", async () => {
+    // Fine on the source; on anything else it is handed, names an image from nowhere.
+    const onlyTheSource = app(async (ctx) => {
+      const picked = await ctx.ask({ kind: 'image', prompt: 'Which?', optional: true });
+      const input = picked?.url === ctx.source.url ? picked : { url: 'https://elsewhere/x.png' };
+      return (await ctx.workflow(image('p', [input]))).images;
+    });
+    const { graph, issues } = await validateRemixApp(replayerOf(onlyTheSource));
+    expect(graph).toMatchObject({
+      type: 'ask',
+      branches: [{ answer: 0 }, { answer: VALIDATION_REFERENCE_ID }, { answer: '' }],
+    });
+    const refused = { kind: 'refused', message: expect.stringContaining('neither the source') };
+    expect(issues).toEqual([
+      { ...refused, answers: [VALIDATION_REFERENCE_ID] },
+      { ...refused, answers: [''] },
     ]);
   });
 });
