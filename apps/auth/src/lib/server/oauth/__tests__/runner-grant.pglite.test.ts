@@ -54,17 +54,18 @@ vi.mock('$lib/server/redis', () => {
     if (h.redisMode === 'throws' || h.redisMode === 'limits-throw') throw new Error('redis down');
     return [incr(options.keys[0]), 60];
   };
-  // The miss limit's scripts: reserve (INCR, replies the count) and release (DECR while positive).
+  // The miss limit reserves with the same script and releases with DECR while positive.
   const evalScript = async (script: string, options: { keys: string[] }) => {
-    if (script.includes('{count, ttl}')) return consume(script, options);
-    if (h.redisMode === 'throws' || h.redisMode === 'miss-throws') throw new Error('redis down');
     const key = options.keys[0];
+    if (!key.includes(':runner-grant-miss:')) return consume(script, options);
+    if (h.redisMode === 'throws' || h.redisMode === 'miss-throws') throw new Error('redis down');
     if (script.includes('DECR')) {
       const count = h.counters.get(key) ?? 0;
       if (count > 0) h.counters.set(key, count - 1);
       return Math.max(0, count - 1);
     }
-    return incr(key);
+    if (!script.includes('{count, ttl}')) throw new Error('unexpected miss script');
+    return [incr(key), 60];
   };
   const store = {
     evalSha: consume,
