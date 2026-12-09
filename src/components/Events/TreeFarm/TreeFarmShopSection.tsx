@@ -10,8 +10,8 @@ export const TreeFarmShopSection = memo(function TreeFarmShopSection() {
       event={TREE_FARM_EVENT}
       color="red"
       boxColor="var(--mantine-color-red-6)"
-      subtitle={(boxesShown) =>
-        boxesShown
+      subtitle={(boxListed) =>
+        boxListed
           ? 'More ornaments to hang. Some only come from the Mystery Box.'
           : 'More ornaments to hang.'
       }

@@ -60,6 +60,7 @@ vi.mock('~/components/Events/events.utils', async (importOriginal) => ({
   useTeamColor: () => () => '#339af0',
 }));
 
+import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
 import { HatCatalogPreview } from '~/components/Events/ScoredEvent/HatCatalogPreview';
 import type { MysteryBoxCatalogView } from '../mystery-box.utils';
 
@@ -183,5 +184,35 @@ describe('the mystery box in the hat catalog', () => {
     state.flags = { mysteryBox: false };
     await render();
     expect(byTestId('mystery-box-catalog-card')).toBeNull();
+  });
+});
+
+describe('the event shop heading', () => {
+  const renderShop = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(EventShop, {
+            event: 'birthday2026',
+            color: 'red',
+            subtitle: (boxListed: boolean) => (boxListed ? 'with box' : 'no box'),
+          })
+        )
+      )
+    );
+
+  // The server lists no box in a blocked country, behind the event gate, or off-status, while the
+  // viewer's own setting still says boxes are shown: the heading must not promise one then.
+  it('mentions the box only when the server listed one', async () => {
+    state.boxes = [];
+    await renderShop();
+    expect(container.textContent).toContain('no box');
+
+    state.boxes = [box()];
+    await renderShop();
+    expect(byTestId('mystery-box-catalog-card')).not.toBeNull();
+    expect(container.textContent).toContain('with box');
   });
 });
