@@ -192,6 +192,18 @@ describe('retriggerBuild — happy path', () => {
     expect(result).toEqual({ publishRequestId: REQ_ID, appBlockId: APB, forgejoCommitSha: SHA });
   });
 
+  it('sends the build callback to the internal base URL when one is set', async () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
+    try {
+      await callRetrigger();
+      expect(mockTriggerBuild.mock.calls[0][0].callbackUrl).toBe(
+        'http://web.internal.example:3000/api/internal/blocks/build-callback'
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('sets a pending commit status before triggering', async () => {
     await callRetrigger();
     expect(mockSetCommitStatus).toHaveBeenCalledWith(

@@ -25,7 +25,10 @@ import {
 } from '~/server/jobs/job-queue';
 import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
-import { recomputeArticleIngestionInTx } from '~/server/services/article.service';
+import {
+  recomputeArticleIngestionInTx,
+  updateArticleImageScanStatus,
+} from '~/server/services/article.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 30_000 });
 
@@ -73,7 +76,8 @@ beforeAll(async () => {
       id int PRIMARY KEY, title text NOT NULL DEFAULT '', content text NOT NULL DEFAULT '',
       "userId" int NOT NULL DEFAULT ${OWNER}, "publishedAt" timestamp(3), status "ArticleStatus" NOT NULL,
       ingestion "ArticleIngestionStatus" NOT NULL,
-      "coverId" int UNIQUE REFERENCES "Image"(id) ON DELETE SET NULL,
+      -- As on prod: no foreign key, so a deleted cover leaves "coverId" pointing at no row.
+      "coverId" int UNIQUE,
       "bannerId" int UNIQUE REFERENCES "Image"(id) ON DELETE SET NULL,
       "nsfwLevel" int NOT NULL DEFAULT 0, "userNsfwLevel" int NOT NULL DEFAULT 1,
       "moderatorNsfwLevel" int, metadata jsonb, "contentScannedAt" timestamp(3), "scanRequestedAt" timestamp(3)
@@ -182,6 +186,10 @@ describe('an image deleted outside the editor', () => {
     await rerateQueuedArticles();
 
     expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+    const { rows } = await h.pg.query<{ coverId: number }>(
+      `SELECT "coverId" FROM "Article" WHERE id = ${ARTICLE}`
+    );
+    expect(rows[0].coverId).toBe(COVER);
   });
 
   it('keeps an article Blocked when its blocked cover is purged', async () => {
@@ -460,5 +468,69 @@ describe('a failed re-rate', () => {
     const after = await row();
     expect(after.data).toEqual({ attempts: ARTICLE_RERATE_MAX_ATTEMPTS - 1 });
     expect(after.createdAt.getUTCFullYear()).toBeGreaterThan(2020);
+  });
+});
+
+describe('a scan or editor save', () => {
+  const hideCover = () =>
+    h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${COVER}, 32, 'Blocked', 'moderated', '{"keptHide": "h1"}')`);
+
+  it.each(['coverId', 'bannerId'] as const)(
+    'rates an article whose %s a kept delete hid as it rates one whose image was deleted',
+    async (slot) => {
+      await article({ images: [PG_IMAGE], nsfwLevel: 1 });
+      await updateArticleImageScanStatus([ARTICLE]);
+      const deleted = await state();
+
+      await h.pg.exec(`DELETE FROM "Article"; DELETE FROM "ImageConnection";`);
+      await hideCover();
+      await article({ images: [PG_IMAGE], [slot]: COVER, nsfwLevel: 1 });
+      await updateArticleImageScanStatus([ARTICLE]);
+
+      expect(deleted).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+      expect(await state()).toEqual(deleted);
+    }
+  );
+
+  it('rates an article whose cover row is gone as one with no cover', async () => {
+    await article({ images: [PG_IMAGE], coverId: COVER, nsfwLevel: 8, ingestion: 'Pending' });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion: 'Scanned' });
+  });
+
+  it.each([
+    ['rates an article without a content image a kept delete hid', '{"keptHide": "h1"}', 'Scanned'],
+    ['still blocks on a blocked content image without the marker', '{}', 'Blocked'],
+  ])('%s', async (_name, metadata, ingestion) => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor", metadata)
+      VALUES (${KEPT_HIDDEN}, 32, 'Blocked', 'moderated', '${metadata}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], nsfwLevel: 1, ingestion: 'Pending' });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ nsfwLevel: 1, ingestion });
+  });
+
+  it('waits on an unscanned image that carries the marker', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata)
+      VALUES (${KEPT_HIDDEN}, 0, 'Pending', '{"keptHide": "h1"}')`);
+    await article({ images: [PG_IMAGE, KEPT_HIDDEN], nsfwLevel: 1, ingestion: 'Pending' });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ ingestion: 'Pending' });
+  });
+
+  it('still counts a cover blocked without a kept delete', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, "nsfwLevel", ingestion, "blockedFor")
+      VALUES (${COVER}, 32, 'Blocked', 'moderated')`);
+    await article({ images: [PG_IMAGE], coverId: COVER, nsfwLevel: 1 });
+
+    await updateArticleImageScanStatus([ARTICLE]);
+
+    expect(await state()).toMatchObject({ nsfwLevel: 32, ingestion: 'Blocked' });
   });
 });

@@ -80,6 +80,7 @@ export async function finaliseOnsiteApprove(
     holdDecision: { slug: string; overrideReason?: string | null; shownHoldIds?: number[] | null };
     reviewerUserId: number;
     approvalNotes?: string | null;
+    agentReviewOverrideReason?: string | null;
     publishRequestId: string;
     appBlockId: string;
     forgejoCommitSha: string;
@@ -108,11 +109,28 @@ export async function finaliseOnsiteApprove(
         reviewedByUserId: input.reviewerUserId,
         reviewedAt: new Date(),
         approvalNotes: input.approvalNotes,
+        // Omitted unless set: naming the column fails every approve while the manual-apply
+        // migration is unapplied.
+        ...(input.agentReviewOverrideReason
+          ? { agentReviewOverrideReason: input.agentReviewOverrideReason }
+          : {}),
         forgejoCommitSha: input.forgejoCommitSha,
         appBlockId: input.appBlockId,
       },
     });
     if (count !== 1) throw new Error(NO_LONGER_PENDING_REFUSAL);
+    if (input.agentReviewOverrideReason)
+      await (
+        await import('~/server/services/moderator.service')
+      ).trackModActivity(
+        input.reviewerUserId,
+        {
+          entityType: 'publishRequest',
+          activity: 'publishRequestAgentReviewOverride',
+          details: { publishRequestId: input.publishRequestId, slug: input.holdDecision.slug },
+        },
+        tx
+      );
   }
   if (late.length) await lockAppBlockClientRows(tx, input.appBlockId);
   // Throws (P2025) for a remix app's row: never suspended or stamped as a store app.

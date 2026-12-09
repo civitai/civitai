@@ -2715,6 +2715,9 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }: the semanticSearchAudit
     // ClickHouse rows. Missing or 0 = off.
     SEMANTIC_SEARCH_AUDIT: 'system:semantic-search-audit',
+    // Sorted set, score = prepared at (ms): each no-source search upload not yet decided, so the
+    // sweep job decides and alerts it whether or not the uploader polls. See image-search-upload.service.ts.
+    SEARCH_UPLOAD_NO_SOURCE_SWEEP: 'system:search-upload-no-source-sweep',
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
@@ -3524,6 +3527,9 @@ const REDIS_KEYS_UNPREFIXED = {
     },
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
+    // Integer (INCRBY), no TTL: bumped by every bustFeaturedModelsCache after the entry above is
+    // refilled. Each pod drops its in-process copy of the featured list when this moves.
+    FEATURED_MODELS_STAMP: 'caches:featured-models-stamp',
     OFFICIAL_MODELS: 'packed:caches:official-models',
     // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
     // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/
@@ -3533,6 +3539,9 @@ const REDIS_KEYS_UNPREFIXED = {
     PERSONAL_HOT_LEAD: 'packed:caches:personal-hot-lead',
     // Global: models with a recent new version, the lead's candidates.
     PERSONAL_HOT_LEAD_CANDIDATES: 'packed:caches:personal-hot-lead-candidates',
+    // Per domain and browsing level: the /models landing's Hot row, as a signed-out viewer sees it.
+    MODELS_LANDING_HOT: 'packed:caches:models-landing-hot',
+    LANDING_SPOTLIGHT: 'packed:caches:landing-spotlight',
     HOME_BLOCKS_PERMANENT: 'packed:caches:home-blocks-permanent',
     HOME_BLOCKS_SYSTEM: 'packed:caches:home-blocks-system',
     IMAGE_META: 'packed:caches:image-meta',
@@ -3676,6 +3685,16 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<apiKeyId>` — set-if-absent marker that lets one request per key per hour write
     // `ApiKey.lastUsedAt`. Plain string value.
     API_KEY_LAST_USED: 'caches:api-key-last-used',
+    // `<prefix>:<window>:<client address>` -> hash of accountId -> the first API key id that account
+    // presented from that address in the window. One fixed window per key, with a TTL; see
+    // src/server/auth/api-key-client-accounts.ts.
+    API_KEY_CLIENT_ACCOUNTS: 'caches:api-key-client-accounts',
+    // `<prefix>:<window>:<client address>` -> count of privileged-route refusals the app issued to
+    // that address in the window, with a TTL; see src/server/auth/privileged-route-rejections.ts.
+    PRIVILEGED_ROUTE_REJECTIONS: 'caches:privileged-route-rejections',
+    // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
+    // a key from an address once per window. Plain string value, with a TTL.
+    API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

@@ -323,6 +323,19 @@ const P_MANIFEST = {
       notes: { visibility: 'private', hook: hookOf(P_NOTES_SHA) },
       boom: { visibility: 'shared', write: 'own', hook: hookOf(BOOM_SHA) },
       plain: { visibility: 'shared', write: 'own', marks: ['star'] },
+      // The host stamps `origin`; the schema requires it, so only a stamped body passes.
+      stamped: {
+        visibility: 'shared',
+        write: 'own',
+        stampOrigin: 'origin',
+        schema: {
+          type: 'object',
+          required: ['title', 'origin'],
+          additionalProperties: false,
+          properties: { title: { type: 'string' }, origin: { enum: ['com', 'red'] } },
+        },
+        hook: hookOf(CARDS_SHA),
+      },
     },
   },
 };
@@ -448,7 +461,8 @@ async function mint(
   app: AppRow,
   uid: number,
   scopes = SCOPES,
-  review?: { publishRequestId: string }
+  review?: { publishRequestId: string },
+  domain: 'green' | 'red' = 'green'
 ): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: uid,
@@ -461,7 +475,7 @@ async function mint(
     scopes,
     ctx: {},
     maxBrowsingLevel: 1,
-    domain: 'green',
+    domain,
   });
   return token;
 }
@@ -992,6 +1006,33 @@ describe.each(['stub', 'real'] as const)('every write op calls the hook (%s runn
     });
     expect(denied.status).toBe(403);
     expect(runner.seen).toHaveLength(1);
+  });
+
+  it('🔴 a stampOrigin collection: the schema and the hook see the stamped body, and it is stored', async () => {
+    const { P } = freshApps();
+    const red = await mint(P, V1, SCOPES, undefined, 'red');
+    const created = await call({
+      token: red,
+      method: 'POST',
+      path: '/stamped',
+      body: { data: { title: 'a clip', origin: 'com' } },
+    });
+    expect(created.status).toBe(201);
+    expect(runner.seen.map((s) => s.input.after)).toEqual([{ title: 'a clip', origin: 'red' }]);
+    const key = created.body.key as string;
+    const got = await call({ token: red, method: 'GET', path: `/stamped/${key}` });
+    expect(got.body.data).toEqual({ title: 'a clip', origin: 'red' });
+
+    // A put with no origin at all passes the schema that requires one.
+    const green = await mint(P, V1);
+    const put = await call({
+      token: green,
+      method: 'PUT',
+      path: `/stamped/${key}`,
+      body: { data: { title: 'renamed' }, ifVersion: created.body.version },
+    });
+    expect(put.status).toBe(200);
+    expect(runner.seen.at(-1)?.input.after).toEqual({ title: 'renamed', origin: 'com' });
   });
 
   it("?from=P runs P's hook (told the importer), and F's own hook is never consulted", async () => {

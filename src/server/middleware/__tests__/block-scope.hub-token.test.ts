@@ -46,7 +46,7 @@ const savedDomainEnv = vi.hoisted(() => {
   Object.assign(process.env, env);
   return saved;
 });
-import { dbMock } from '~/__tests__/mocks';
+import { dbMock, redisMock } from '~/__tests__/mocks';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { withBlockScope, type BlockScopedNextApiRequest } from '../block-scope.middleware';
 import { BlockTokenService } from '~/server/services/block-token.service';
@@ -96,7 +96,7 @@ function makeRes() {
   return res as unknown as NextApiResponse & { statusCode: number; body: unknown };
 }
 
-async function drive(bearer: string, host?: string) {
+async function drive(bearer: string, host?: string, extraHeaders: Record<string, string> = {}) {
   let seen: BlockScopedNextApiRequest['blockClaims'];
   const handler = vi.fn(async (req: NextApiRequest, res: NextApiResponse) => {
     seen = (req as BlockScopedNextApiRequest).blockClaims;
@@ -105,7 +105,7 @@ async function drive(bearer: string, host?: string) {
   const route = withBlockScope(handler as never, { endpoint: 'me', requiredScope: SCOPE });
   const req = {
     method: 'GET',
-    headers: { authorization: `Bearer ${bearer}`, ...(host ? { host } : {}) },
+    headers: { authorization: `Bearer ${bearer}`, ...(host ? { host } : {}), ...extraHeaders },
     query: {},
     url: '/api/v1/blocks/me',
     socket: { remoteAddress: '127.0.0.1' },
@@ -393,6 +393,31 @@ describe('withBlockScope with a hub-issued OAuth token', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(claims).toBeUndefined();
     expect(dbMock.dbRead.appBlock.findFirst).not.toHaveBeenCalled();
+  });
+
+  // A personal key is passed on here, but this wrapper did resolve it: the API-key client signals
+  // (src/server/auth/api-key-client-signals.ts) run for it from this lookup.
+  it('runs the API-key client signals for a personal API key it resolves', async () => {
+    // A fixture threshold: the signal is off while unset.
+    setEnv({ API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
+    redisMock.redis.get.mockReset().mockResolvedValue(null);
+    sessionMock.mockResolvedValue({
+      user: { id: USER_ID },
+      apiKeyId: 5,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 5 },
+    });
+
+    await drive('civ_personal_key', undefined, {
+      'cf-connecting-ip': '203.0.113.11',
+      'cf-ray': 'test-ray',
+    });
+
+    await vi.waitFor(() =>
+      expect(redisMock.redis.get).toHaveBeenCalledWith(
+        expect.stringMatching(/^caches:privileged-route-rejections:\d+:203\.0\.113\.11$/)
+      )
+    );
   });
 
   it('binds the borrowed dev client of a never-submitted app to its author’s live tunnel', async () => {

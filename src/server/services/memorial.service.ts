@@ -133,7 +133,6 @@ export type MemorialEffects = {
     userId: number
   ) => Promise<{ expired: number; orchestratorConfirmed: boolean }>;
   bustUserCreator: (userId: number, opts: { usernames: string[] }) => Promise<unknown>;
-  /** Revokes every run authorization the account gave any recipe runner. */
   revokeRunnerAuthorizations: (userId: number) => Promise<unknown>;
   /** Re-reads the event-points exclusion into live rosters and hats, as `setEventPointsExclusion` does. */
   syncEventStanding: (userId: number) => Promise<unknown>;

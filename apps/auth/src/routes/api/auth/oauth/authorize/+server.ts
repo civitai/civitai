@@ -1,5 +1,6 @@
 import { json, redirect, type RequestHandler } from '@sveltejs/kit';
 import { TokenScope } from '@civitai/auth/token-scope';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { db } from '$lib/server/db/db';
 import { oauthServer } from '$lib/server/oauth/server';
 import {
@@ -362,9 +363,10 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
         .insertInto('OauthConsent')
         .values({ userId: user.id, clientId, scope: scopeToColumn(requestedScope) })
         .onConflict((oc) =>
-          oc
-            .columns(['userId', 'clientId'])
-            .doUpdateSet({ scope: scopeToColumn(requestedScope), updatedAt: new Date() })
+          oc.columns(['userId', 'clientId']).doUpdateSet({
+            scope: scopeToColumn(requestedScope),
+            updatedAt: toUtcTimestamp(new Date()),
+          })
         )
         .execute();
     }

@@ -26,7 +26,7 @@ import React, {
 import type { SearchBoxProps } from 'react-instantsearch';
 import { InstantSearch, useInstantSearch, useSearchBox } from 'react-instantsearch';
 import { ClearableAutoComplete } from '~/components/ClearableAutoComplete/ClearableAutoComplete';
-import { slugit } from '~/utils/string-helpers';
+import { getModel3DUrl, slugit } from '~/utils/string-helpers';
 import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
 import { createAutocompleteSearchClient } from '~/components/AutocompleteSearch/autocomplete-search-client';
 import { isSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
@@ -77,6 +77,7 @@ import { useFeedSearchSync } from '~/components/AutocompleteSearch/useFeedSearch
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
 import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
+import { Model3DSearchItem } from '~/components/AutocompleteSearch/renderItems/model3d';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SearchPolicyMessage } from '~/components/Search/SearchRefusalNotice';
 
@@ -693,6 +694,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         return `/comics/${hit.id as number}`;
       case 'songs':
         return `/images/${hit.id as number}`;
+      case 'model3d':
+        return getModel3DUrl({ id: hit.id as number, name: hit.name as string });
       case 'models':
       default:
         return `/${indexName}/${hit.id as number}/${slugit(
@@ -858,4 +861,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
   songs: SongsSearchItem,
+  model3d: Model3DSearchItem,
 };

@@ -185,7 +185,6 @@ Unknown scopes are rejected at runtime (deny-by-default in middleware).
 | `GET /api/v1/blocks/me`                        | block JWT            | `user:read:self` — the viewer self-read, and **not deprecated**: a viewer read is data movement, so the API is its default surface. Its host-mediated twin is the `useViewer()` hook (`GET_VIEWER` bridge); both stay |
 | `GET /api/v1/models/[id]`                      | session OR block JWT | `models:read:self` (block path)                                                                                                                                                                                       |
 | `POST /api/v1/developer/block-manifests`       | `JOB_TOKEN`          | —                                                                                                                                                                                                                     |
-| `POST /api/internal/blocks/workflow-completed` | `JOB_TOKEN` + Flipt  | —                                                                                                                                                                                                                     |
 
 ⚠️ **This table is a sample, not the register.** It carries no count on purpose:
 block-token-authed routes also live under `/api/v1/blocks/*` (the catalog reads
@@ -233,6 +232,23 @@ Code: `src/shared/constants/block-storage.constants.ts` (`parseCollectionSchema`
 (`validateDocAgainstCollectionSchema`, compiled validators cached per app,
 collection and schema text). The published shape is the `storage.collections.*.schema`
 property of `public/schemas/app-block/v1.json` (`$defs.storageCollectionSchema`).
+
+### Document store: host-stamped origin (`stampOrigin`)
+
+A collection may name one top-level field with `stampOrigin`; the host sets it on every write
+(`withStampedOrigin` in `src/server/services/apps/doc-store.ts`). It holds `"red"` when the writer's
+token was minted on civitai.red, when it is a hub OAuth bearer, or when the client sent `"red"`, and
+`"com"` otherwise (`writerOriginOf` in `doc-store-access.ts`, `stampedOrigin` in
+`block-storage.constants.ts`). A client can move it to `"red"` but never off it.
+
+- **Fixed once approved.** `stampOrigin` can be declared only together with its collection: adding,
+  removing or renaming it on a collection any approved version declared is refused at submit
+  (`stampOriginChangeErrors` in `storage-schema-migrations.ts`), as for `keyedBy`. Declared late,
+  documents stored before would carry a client-written value in that field, indistinguishable from
+  a host stamp. So every stored document in such a collection was stamped by the host.
+- **Migrations keep the stamp.** A schema migration has no writer, so `migrateDocuments` puts the
+  field back as the document stored it (`keepOriginStamp`), and the manifest refuses a migration op
+  whose path covers the field.
 
 ### Document store: viewer-keyed documents
 
@@ -301,7 +317,7 @@ viewer-keyed documents (above); reports go through the report API
 ## Feature flag
 
 `appBlocks` (Flipt key: `app-blocks-enabled`) gates the BlockSlot mount
-on model pages AND `/api/internal/blocks/workflow-completed`. Off by
+on model pages. Off by
 default. The per-block emergency kill list
 (`system:blocks:emergency-kill-list` SET in sys Redis) is the
 fine-grained tool for ops.
@@ -1065,6 +1081,10 @@ workflows under one confirm, which states how many outputs it publishes. The ans
   failed.
 - **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
   The publish rate limit counts outputs, charged before anything is fetched.
+- **Kind.** Each available entry of the `outputs` list `queryAppWorkflows` returns carries
+  `kind: 'image' | 'video'` when the orchestrator declared one (optional; `POLL_WORKFLOW`
+  snapshots do not carry it). The confirm uses it to say what is published ("1 image",
+  "3 clips"). When any selected output has no reported kind, the confirm gives the count alone.
 
 ### Private generation sources (`PERSIST_GENERATION_SOURCE`)
 
@@ -1351,6 +1371,18 @@ approval**, never on a git push:
    `app_blocks.current_version_sha`**, finalises the publish request
    (`status='approved'`, `forgejo_commit_sha=<sha>`), and **triggers the Tekton
    build itself**. → build-callback → apply Job → deploy.
+   - **Agentic-review gate** (only when the `app-blocks-agentic-review` flag is on for the
+     moderator; `checkAgentReviewBeforeApprove` in `publish-request-holds.service.ts`, UI
+     `useAgentReviewApproveGate` / `AgentReviewApproveNotice` in
+     `components/Apps/AgentReviewApproveGate.tsx`, used by `ReviewActionBar`): Approve is refused
+     while the newest agent review report is running, and otherwise needs a typed override reason
+     unless the newest report completed with every analysis producing a result (so a failed,
+     cost-capped or errored-analysis newest report needs one, as does no report at all).
+     The gate is read again when the approve takes its claim, under the per-app lock an agent
+     review start also takes, and a start refuses while that claim is live. The reason is stored in
+     `app_block_publish_requests.agent_review_override_reason` (never in
+     the developer-visible approval notes) and logged as a `publishRequestAgentReviewOverride`
+     ModActivity row.
 3. **git-push webhook** (`/api/internal/blocks/git-push`) — fires on every push
    to `civitai-apps/<slug>:main`, including the moderator's commit from (2).
    It **never auto-approves and never triggers a build**:
@@ -1550,8 +1582,8 @@ documented above, so they're dropped from this list.
   moderator surface to change it on an existing block afterward.
 - **ClickHouse block telemetry.** Render tracking is wired
   (`Tracker.blockRender()` → the block-render insert, `sendBlockRender.ts`,
-  `/api/track/block-render`) and workflow attribution flows through
-  `/api/internal/blocks/workflow-completed`, but the analytics tables are still
+  `/api/track/block-render`) and workflow status is mirrored by `blocks.pollWorkflow`,
+  but the analytics tables are still
   being stood up (the hosts note "until the … ClickHouse table exists"). Custom
   events are forwarded by both hosts, recorded, and shown to owners (see "Custom
   events").

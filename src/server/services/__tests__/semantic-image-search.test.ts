@@ -906,6 +906,97 @@ describe('"more like this" with a preferred tag', () => {
   });
 });
 
+// More like this steered by text (docs/features/semantic-image-search-page.md): each text is judged as a query is.
+describe('"more like this" steered by text', () => {
+  const MOD = { id: 501, isModerator: true } as SessionUser;
+  const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
+  const SAFE = [1, 2];
+  const MINOR_TEXT = 'judged minor';
+  const POI_TEXT = 'judged poi';
+  const run = (
+    over: Partial<SemanticImageSearchInput>,
+    user: SessionUser = VIEWER,
+    anchorLevel = 16
+  ) => {
+    const { source, calls } = rankedSource([101, 102]);
+    h.fakeGetAllImages = async ({ ids }) => ({
+      items: ids.map((id) => ({ id, nsfwLevel: id === ANCHOR ? anchorLevel : PG })),
+      nextCursor: undefined,
+    });
+    return searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ browsingLevel: ALL_LEVELS, ...over }),
+      user,
+      candidateSource: source,
+    }).then((result) => ({ result, calls, audited: h.recordAudit.mock.lastCall?.[0] }));
+  };
+  beforeEach(() => {
+    h.recordAudit.mockReset();
+    // 'minor' is the verdict that refuses a moderator and only narrows anyone else.
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === MINOR_TEXT ? 'minor' : false
+    );
+  });
+
+  it.each([
+    ['less-of', { steerText: 'monochrome', steerNotText: MINOR_TEXT }],
+    ['more-of', { steerText: MINOR_TEXT, steerNotText: 'people' }],
+  ])('refuses a moderator whose %s text is refused, before asking the index', async (_, texts) => {
+    const { result, calls, audited } = await run(texts, MOD);
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+      refusedBy: 'minor',
+    });
+    expect(calls).toHaveLength(0);
+    expect(audited).toMatchObject({ searchPath: 'refused_steer', wordVerdict: 'minor' });
+  });
+
+  it('searches the steered query and records both texts', async () => {
+    const { result, calls, audited } = await run(
+      { steerText: 'monochrome', steerNotText: 'people', preferTagIds: [55] },
+      MOD
+    );
+    expect(result.items.map((i) => i.id)).toEqual([101, 102]);
+    // One call: the preferred tag is not applied to a steered search.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].query).toEqual({ similarTo: ANCHOR, steer: 'monochrome', steerNot: 'people' });
+    expect(audited).toMatchObject({
+      searchPath: 'steered',
+      query: 'monochrome',
+      negativeQuery: 'people',
+    });
+  });
+
+  it('narrows a non-moderator to the safe levels on a minor steer text', async () => {
+    const plain = await run({ steerText: 'monochrome' });
+    expect(plain.calls[0].filter.gate.nsfwLevels).toContain(16);
+    const { calls, audited } = await run({ steerText: MINOR_TEXT });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual(SAFE);
+    expect(audited).toMatchObject({ searchPath: 'narrowed' });
+  });
+
+  it.each([
+    ['a narrowing more-of', { steerText: MINOR_TEXT, steerNotText: POI_TEXT }],
+    ['a narrowing less-of', { steerText: POI_TEXT, steerNotText: MINOR_TEXT }],
+  ])('refuses a non-moderator when %s sits beside a refused text', async (_, texts) => {
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === MINOR_TEXT ? 'minor' : prompt === POI_TEXT ? 'poi' : false
+    );
+    const { result, calls, audited } = await run(texts);
+    expect(result).toMatchObject({ items: [], refused: true });
+    expect(calls).toHaveLength(0);
+    expect(audited).toMatchObject({ searchPath: 'refused_steer' });
+  });
+
+  it('caps the steered search at its anchor, as "more like this" does', async () => {
+    const { calls } = await run({ steerNotText: 'people' }, VIEWER, PG);
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+  });
+});
+
 describe('the query audit and the browsing level', () => {
   const MOD = { id: 501, isModerator: true } as SessionUser;
   const SAFE = 1 | 2;

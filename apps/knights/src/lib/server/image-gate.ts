@@ -3,6 +3,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import {
   heldPHashTwinProbeSql,
   heldPHashTwinSql,
+  openRealisticFlagSql,
   ownerHeldImageSql,
 } from '@civitai/shared/held-media';
 import { minorSafetyBannedOwnerSql, postHeldImageSql } from '@civitai/shared/held-url';
@@ -62,13 +63,7 @@ const narrowed =
  * An open scan label item, in any lane, with a scan flag that reads the image as photographic. Knights columns only:
  * `sweepServable` and `modReviewContent` leave it out, so the sweeps do not close a question for it.
  */
-export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
-    SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
-      AND EXISTS (
-        SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
-      ))`;
+export const OPEN_REALISTIC_FLAG_SQL = openRealisticFlagSql('img.id');
 const servedToKnights =
   (column: (eb: Builder) => Expression<SqlBool>) =>
   (eb: Builder): Expression<SqlBool> =>

@@ -11,6 +11,8 @@ import {
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseDetailInput,
+  type CaseDetailInput,
   caseTickInput,
   type CaseIntakeInput,
   type CasePartyActionInput,
@@ -71,15 +73,16 @@ export class ModeratorClientError extends Error {
 export function createModeratorClient(config: ModeratorClientConfig = {}) {
   const doFetch = config.fetch ?? fetch;
 
-  async function call(
-    action: ModActionName,
+  async function post(
+    path: string,
+    action: string,
     body: unknown,
     { timeoutMs = config.timeoutMs ?? 15_000 }: { timeoutMs?: number } = {}
   ): Promise<unknown> {
     const endpoint = (config.endpoint ?? process.env.MODERATOR_APP_URL ?? '').replace(/\/$/, '');
     const token = config.token ?? process.env.WEBHOOK_TOKEN;
     try {
-      const res = await doFetch(`${endpoint}/api/mod/${action}`, {
+      const res = await doFetch(`${endpoint}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token ?? ''}` },
         body: JSON.stringify(body),
@@ -121,6 +124,9 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
     }
   }
 
+  const call = (action: ModActionName, body: unknown, opts?: { timeoutMs?: number }) =>
+    post(`/api/mod/${action}`, action, body, opts);
+
   /** Public intake is on a person's request path, so it fails fast rather than hold the page. */
   const CASE_TIMEOUT_MS = 5_000;
 
@@ -139,6 +145,9 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
       call(MOD_ACTION.casePartyView, casePartyViewInput.parse(input), {
         timeoutMs: CASE_TIMEOUT_MS,
       }),
+    /** One case for the moderator `userId` names. Not a mod action: it has its own path and credential. */
+    caseDetail: (input: CaseDetailInput): Promise<unknown> =>
+      post('/api/cases/detail', 'case-detail', caseDetailInput.parse(input)),
     /** A party's public action on its case (a counter-notice, say), through its link token. */
     casePartyAction: (input: CasePartyActionInput): Promise<unknown> =>
       call(MOD_ACTION.casePartyAction, casePartyActionInput.parse(input), {

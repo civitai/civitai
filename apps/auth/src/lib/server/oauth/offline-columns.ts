@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import type { ColumnType, Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { db } from '$lib/server/db/db';
 
@@ -23,7 +23,9 @@ export type ChainOrigin = Extract<MintOrigin, 'auth_code' | 'device_code'>;
 type OfflineDB = Omit<DB, 'ApiKey' | 'OauthConsent'> & {
   ApiKey: DB['ApiKey'] & { mintOrigin: MintOrigin | null; refreshFamilyId: string | null };
   OauthConsent: DB['OauthConsent'] & {
-    offlineGrantedAt: Date | null;
+    // Written only as `toUtcTimestamp` text: the runner and main-app reads take it as UTC.
+    offlineGrantedAt: ColumnType<Date | null, string | null, string | null>;
+    updatedAt: ColumnType<Date, string | undefined, string>;
     offlineBuzzLimit: number | null;
     offlineBuzzPeriod: string | null;
   };

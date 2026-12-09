@@ -695,6 +695,13 @@ export type DeclaredStorageCollection = {
   marks: readonly string[];
   indexes: ReadonlyMap<string, AppStorageIndexType>;
   showAuthor: boolean;
+  /**
+   * A top-level document field the host sets on every write: `'red'` when the writer's token was
+   * minted on civitai.red or is a hub OAuth bearer, or when the client sent `'red'`; else `'com'`
+   * (a signed block token without a domain included). A client can move it to `'red'` but never
+   * off it.
+   */
+  stampOrigin?: string;
   ttlSeconds?: number;
   maxEntries?: number;
   dailyWritesPerAuthor?: number;
@@ -877,6 +884,41 @@ const MIGRATION_OP_KEYS: Record<AppStorageMigrationOpName, ReadonlySet<string>> 
   acknowledge: new Set(['op', 'path', 'keyword']),
 };
 const IMPORT_KEYS = new Set(['from', 'collections', 'access']);
+const STAMP_ORIGIN_FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** The value a `stampOrigin` field holds after a write (see `DeclaredStorageCollection`). */
+export function stampedOrigin(
+  writerOrigin: 'com' | 'red' | undefined,
+  sent: unknown
+): 'com' | 'red' {
+  return writerOrigin === 'red' || sent === 'red' ? 'red' : 'com';
+}
+
+/** `data` with its `stampOrigin` field set to `stampedOrigin`; `data` itself when there is none. */
+export function stampOriginField<T extends Record<string, unknown>>(
+  field: string | undefined,
+  writerOrigin: 'com' | 'red' | undefined,
+  data: T
+): T {
+  return field === undefined
+    ? data
+    : { ...data, [field]: stampedOrigin(writerOrigin, data[field]) };
+}
+
+/**
+ * `next`, a migration's rewrite of `before`, with the `stampOrigin` field as `before` held it,
+ * absent when it was absent. A migration has no writer, so it never sets, moves or clears a stamp.
+ */
+export function keepOriginStamp(
+  field: string | undefined,
+  before: Record<string, unknown>,
+  next: Record<string, unknown>
+): Record<string, unknown> {
+  if (field === undefined) return next;
+  const { [field]: _rewritten, ...rest } = next;
+  return Object.hasOwn(before, field) ? { ...rest, [field]: before[field] } : rest;
+}
+
 const COLLECTION_KEYS = new Set([
   'kind',
   'visibility',
@@ -885,6 +927,7 @@ const COLLECTION_KEYS = new Set([
   'marks',
   'indexes',
   'showAuthor',
+  'stampOrigin',
   'ttlSeconds',
   'maxEntries',
   'dailyWritesPerAuthor',
@@ -1155,6 +1198,13 @@ function parseCollection(
     else showAuthor = raw.showAuthor;
   }
 
+  if (
+    raw.stampOrigin !== undefined &&
+    (typeof raw.stampOrigin !== 'string' || !STAMP_ORIGIN_FIELD_RE.test(raw.stampOrigin))
+  ) {
+    errors.push(`${at}.stampOrigin must be a field name (letters, digits, _; at most 64)`);
+  }
+
   if (raw.ttlSeconds !== undefined) {
     if (!isIntegerIn(raw.ttlSeconds, APP_STORAGE_TTL_MIN_SECONDS, APP_STORAGE_TTL_MAX_SECONDS)) {
       errors.push(
@@ -1350,6 +1400,21 @@ function parseCollection(
     }
   }
 
+  // A migration keeps each document's stamp (`keepOriginStamp`), so an op on the stamp field
+  // would do nothing, or leave a copy of the stamp under a rename's new name.
+  if (typeof raw.stampOrigin === 'string' && migrations) {
+    const stampPath = `/${escapeJsonPointerSegment(raw.stampOrigin)}`;
+    for (const [index, op] of migrations.entries()) {
+      const paths =
+        op.op === 'acknowledge' ? [] : op.op === 'rename' ? [op.from, op.to] : [op.path];
+      if (paths.some((p) => jsonPointerCovers(p, stampPath) || jsonPointerCovers(stampPath, p))) {
+        errors.push(
+          `${at}.migrations[${index}] touches ${stampPath}, the stampOrigin field — the host sets it on every write and a migration keeps it as stored`
+        );
+      }
+    }
+  }
+
   if (errors.length > before) return null;
   const collection: DeclaredStorageCollection = {
     kind,
@@ -1360,6 +1425,7 @@ function parseCollection(
     showAuthor,
   };
   if (write !== undefined) collection.write = write;
+  if (raw.stampOrigin !== undefined) collection.stampOrigin = raw.stampOrigin as string;
   if (raw.ttlSeconds !== undefined) collection.ttlSeconds = raw.ttlSeconds as number;
   if (raw.maxEntries !== undefined) collection.maxEntries = raw.maxEntries as number;
   if (raw.dailyWritesPerAuthor !== undefined)

@@ -5,7 +5,7 @@ import {
   imageReviewedSql,
   pendingOthersImageConditions,
 } from '~/server/common/image-visibility';
-import { resolveImageFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { resolveFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
 import { minorContentRestrictedSql } from '~/server/utils/minor-content-gate.sql';
 import { ArticleStatus, ModelModifier, ModelStatus } from '~/shared/utils/prisma/enums';
 
@@ -33,7 +33,7 @@ export async function resolveReviewQueueExclusions({
   viewerId?: number;
   isModerator: boolean;
 }): Promise<ReviewQueueExclusions> {
-  const { disableMinor, disablePoi, excludedTagIds } = await resolveImageFeedAddonExclusions({
+  const { disableMinor, disablePoi, excludedTagIds } = await resolveFeedAddonExclusions({
     browsingLevel: levels,
     viewer: { id: viewerId, isModerator },
   });

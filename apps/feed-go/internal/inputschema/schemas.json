@@ -106,6 +106,7 @@
         "code": "invalid_value",
         "values": [
           "Most Reactions",
+          "Hot",
           "Most Comments",
           "Most Collected",
           "Newest",
@@ -116,7 +117,7 @@
         "path": [
           "sort"
         ],
-        "message": "Invalid option: expected one of \"Most Reactions\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
+        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
       },
       "nsfw": {
         "code": "invalid_union",
@@ -443,6 +444,7 @@
         "code": "invalid_value",
         "values": [
           "Most Reactions",
+          "Hot",
           "Most Comments",
           "Most Collected",
           "Newest",
@@ -453,7 +455,7 @@
         "path": [
           "sort"
         ],
-        "message": "Invalid option: expected one of \"Most Reactions\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
+        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
       },
       "nsfw": {
         "code": "invalid_union",

@@ -1,5 +1,11 @@
 import { backend, browser } from '$lib/host';
-import { matureSpend, type Spend } from '$lib/mature-charge';
+import {
+  chargeSplit,
+  chargeSplits,
+  matureSpend,
+  type ChargeSplit,
+  type Spend,
+} from '$lib/mature-charge';
 import { buzzMode } from '$lib/buzz-mode.svelte';
 
 // The live header balance. Module-scope `$state`, but only ever WRITTEN in the browser (seed/refresh guard
@@ -46,5 +52,34 @@ export function nonBlueSpend(
     blue: buzzMode.blueFirst ? balances?.blue : 0,
     mode,
     mature: opts.mature ?? false,
+  });
+}
+
+/** The Blue/paid split a price is shown as, against the live Blue balance. Null = Blue first on and the balance unknown. */
+export function priceSplit(
+  price: number,
+  mode: 'yellow' | 'green',
+  opts: { mature?: boolean } = {}
+): ChargeSplit | null {
+  return chargeSplit({
+    price,
+    blue: balances?.blue,
+    mode,
+    mature: opts.mature ?? false,
+    blueFirst: buzzMode.blueFirst,
+  });
+}
+
+/** `priceSplit` for the runs of one submit, Blue used up in run order. */
+export function runSplits(
+  prices: (number | null)[],
+  mode: 'yellow' | 'green',
+  opts: { mature?: boolean } = {}
+): (ChargeSplit | null)[] {
+  return chargeSplits(prices, {
+    blue: balances?.blue,
+    mode,
+    mature: opts.mature ?? false,
+    blueFirst: buzzMode.blueFirst,
   });
 }

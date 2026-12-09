@@ -65,6 +65,7 @@ import { CivitaiLinkManageButton } from '~/components/CivitaiLink/CivitaiLinkMan
 import { useCivitaiLink } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
+import { useClampToElement } from '~/components/ContentClamp/useClampToElement';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { AnimatedCount, useLiveMetrics, useMetricSubscription } from '~/components/Metrics';
@@ -260,6 +261,12 @@ function ModelVersionDetailsContent({
     modelVersion: permissionData,
   });
   const mobile = useIsMobile({ unmeasured: initialMobile });
+  const { targetRef: descriptionRef, height: descriptionMaxHeight } =
+    useClampToElement<HTMLDivElement>({
+      referenceRef: adContainerRef,
+      enabled: !mobile,
+      minHeight: 460,
+    });
 
   // Live metrics for model version stats
   const liveMetrics = useLiveMetrics('ModelVersion', version.id, {
@@ -2057,9 +2064,11 @@ function ModelVersionDetailsContent({
             />
           )}
           {model.description ? (
-            <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions allowTables />
-            </ContentClamp>
+            <div ref={descriptionRef}>
+              <ContentClamp maxHeight={descriptionMaxHeight}>
+                <RenderHtml html={model.description} withMentions allowTables />
+              </ContentClamp>
+            </div>
           ) : null}
         </Stack>
       </VersionDetailsCol>

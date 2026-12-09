@@ -327,6 +327,16 @@ test('a song with no lyrics shows the instrumental stage', async () => {
   await expect.element(lyricsBox()).not.toBeInTheDocument();
 });
 
+test('lyrics that are only bracketed directions show the instrumental stage', async () => {
+  lyrics.lines = [
+    { t: null, text: '[Instrumental Intro]' },
+    { t: null, text: '[Acoustic guitar, bass, and percussion enter]' },
+  ];
+  await render();
+  await expect.element(page.getByText('No lyrics on this one.')).toBeInTheDocument();
+  await expect.element(lyricsBox()).not.toBeInTheDocument();
+});
+
 test('lyrics still loading show placeholder lines, not the instrumental card', async () => {
   lyrics.status = 'loading';
   await render();
@@ -468,4 +478,28 @@ describe('the More from card', () => {
     const art = link.firstElementChild!.getBoundingClientRect();
     expect(art.top - link.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
   });
+});
+
+describe('a short stage', () => {
+  // A 1080p window at 125% scale with the player bar open leaves the stage about 430px tall.
+  test.each([
+    ['1086 x 429 (1536px window, sidebar open)', 1086, 429],
+    ['1280 x 389', 1280, 389],
+    ['830 x 389', 830, 389],
+  ] as const)(
+    'at %s keeps the whole cover and title inside the stage',
+    async (_, width, height) => {
+      await renderWithProviders(
+        <div className="@container" style={{ width, height }}>
+          <SongDetailStage image={midnight} revealed />
+        </div>
+      );
+      await expect.element(heading()).toBeVisible();
+      const stage = page.getByTestId('song-detail-stage').element().getBoundingClientRect();
+      const art = cover().element().getBoundingClientRect();
+      const title = heading().element().getBoundingClientRect();
+      expect(Math.round(art.top)).toBeGreaterThanOrEqual(Math.floor(stage.top));
+      expect(Math.round(title.bottom)).toBeLessThanOrEqual(Math.round(stage.bottom));
+    }
+  );
 });

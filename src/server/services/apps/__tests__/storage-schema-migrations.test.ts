@@ -1143,6 +1143,53 @@ describe('checkStorageMigrations — keyedBy is immutable against every approved
   });
 });
 
+// docs/features/app-blocks.md, "Document store: host-stamped origin": `stampOrigin` is fixed once
+// approved, so no stored document predates the stamp.
+describe('checkStorageMigrations — stampOrigin is fixed against every approved version', () => {
+  const clips = (stampOrigin?: string) => ({
+    storage: {
+      collections: {
+        clips: { visibility: 'shared', write: 'own', ...(stampOrigin ? { stampOrigin } : {}) },
+      },
+    },
+  });
+  const only = (decl: Record<string, unknown>) => ({ storage: { collections: { other: decl } } });
+  const refusal = (was: string) =>
+    `storage.collections.clips: an approved version declared it with ${was}, and stampOrigin cannot be added, removed or changed on a collection once approved (documents stored before it would carry a client-written value in that field) — declare a new collection instead`;
+
+  it('declared with the collection, or kept unchanged, is accepted', () => {
+    expect(checkStorageMigrations(only({ visibility: 'private' }), clips('origin')).errors).toEqual(
+      []
+    );
+    expect(checkStorageMigrations(clips('origin'), clips('origin')).errors).toEqual([]);
+  });
+
+  it('🔴 declaring it on a collection an approved version already holds is refused', () => {
+    const check = checkStorageMigrations(clips(), clips('origin'));
+    expect(check.errors).toEqual([refusal('no stampOrigin')]);
+    expect(() => assertStorageMigrationsCover(check)).toThrow(StorageMigrationRefusal);
+  });
+
+  it('🔴 removing or renaming it is refused', () => {
+    expect(checkStorageMigrations(clips('origin'), clips()).errors).toEqual([
+      refusal('stampOrigin "origin"'),
+    ]);
+    expect(checkStorageMigrations(clips('origin'), clips('site')).errors).toEqual([
+      refusal('stampOrigin "origin"'),
+    ]);
+  });
+
+  it('🔴 a collection dropped and declared again is checked against older approvals', () => {
+    const check = checkStorageMigrations(
+      only({ visibility: 'private' }),
+      clips('origin'),
+      [],
+      [only({ visibility: 'private' }), clips()]
+    );
+    expect(check.errors).toEqual([refusal('no stampOrigin')]);
+  });
+});
+
 // docs/app-storage-generic-core.md, "Manifest, schema majors and the SDK" and rollout step 3:
 // marks, counters and `write: "none"` are removed. A version may keep what its previous
 // approved version declared on a collection (or less), and may declare nothing new.

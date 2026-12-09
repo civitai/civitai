@@ -188,6 +188,7 @@ const SYS_KEY_LEDGER = [
   'system:registry-adapter:registrations',
   'system:scanner-policy:run-cancel',
   'system:scanner-policy:run-counter',
+  'system:search-upload-no-source-sweep',
   'system:semantic-search-audit',
   'system:site-alerts',
   'system:site-alerts:seq',
@@ -256,7 +257,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 190 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(190);
+  it('holds 191 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(191);
   });
 });
