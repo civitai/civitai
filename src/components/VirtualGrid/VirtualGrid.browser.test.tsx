@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
+import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { VirtualGrid } from './VirtualGrid';
@@ -80,5 +82,66 @@ describe('VirtualGrid', () => {
     box.scrollTop = box.scrollHeight;
     await expect.element(page.getByText('item-9999', { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText('item-0', { exact: true })).not.toBeInTheDocument();
+  });
+});
+
+const HEADER = 600;
+
+// The page's ScrollArea: positioned, so the grid can measure its offset within it.
+function PageScroll() {
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <ScrollAreaContext.Provider value={{ ref }}>
+      <div
+        ref={ref}
+        data-testid="page"
+        style={{ height: 400, overflowY: 'auto', position: 'relative' }}
+      >
+        <div style={{ height: HEADER }}>header</div>
+        <div style={{ width: 640 }}>
+          <VirtualGrid
+            items={items}
+            render={Cell}
+            getKey={(x) => x}
+            columnWidth={140}
+            maxColumnCount={4}
+            gap={4}
+            estimateRowHeight={ITEM_HEIGHT}
+          />
+        </div>
+      </div>
+    </ScrollAreaContext.Provider>
+  );
+}
+
+describe('VirtualGrid without maxHeight (scrolls with the page)', () => {
+  const pageBox = () => document.querySelector<HTMLElement>('[data-testid="page"]')!;
+  const renderPage = async () => {
+    await renderWithProviders(<PageScroll />);
+    await expect.element(page.getByText('item-0', { exact: true })).toBeInTheDocument();
+    await expect.poll(() => rect(3).top).toBe(rect(0).top);
+  };
+
+  test('starts below the content above it and mounts only the rows near the viewport', async () => {
+    await renderPage();
+    expect(rect(0).top - pageBox().getBoundingClientRect().top).toBe(HEADER);
+    expect(cells().length).toBeLessThan(200);
+  });
+
+  test('scrolling the page to the end mounts the last item and drops the first', async () => {
+    await renderPage();
+    const box = pageBox();
+    box.scrollTop = box.scrollHeight;
+    await expect.element(page.getByText('item-9999', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText('item-0', { exact: true })).not.toBeInTheDocument();
+  });
+
+  test('a row scrolled into view sits where the page scrolled to, not offset by the header', async () => {
+    await renderPage();
+    const box = pageBox();
+    box.scrollTop = HEADER + 50 * (ITEM_HEIGHT + 4);
+    await expect.element(page.getByText('item-200', { exact: true })).toBeInTheDocument();
+    const cell = [...cells()].find((c) => c.textContent === 'item-200')!;
+    expect(cell.getBoundingClientRect().top - box.getBoundingClientRect().top).toBeCloseTo(0, -1);
   });
 });

@@ -8,6 +8,7 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import { VirtualGrid } from '~/components/VirtualGrid/VirtualGrid';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
 import { useInView } from '~/hooks/useInView';
@@ -65,11 +66,18 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
         )
       ) : (
         <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
-          <div className="grid grid-cols-2 gap-3 @sm:grid-cols-3 @md:grid-cols-4">
-            {data.map((t) => (
-              <ShippedTreeCard key={t.id} id={t.id} url={t.url} href={t.href} number={t.number} />
-            ))}
-          </div>
+          {/* Six rows of overscan: rows mount well before they reach the screen. At two, each row
+              mounted as it scrolled in and the scroll dropped about 10x more frames. */}
+          <VirtualGrid
+            items={data}
+            render={ShippedTreeCell}
+            getKey={(t) => t.id}
+            columnWidth={150}
+            maxColumnCount={4}
+            gap={12}
+            estimateRowHeight={(width) => Math.round(width * 1.5) + 44}
+            overscan={6}
+          />
           {hasNextPage && (
             <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetchingNextPage}>
               <div className="flex justify-center py-4">
@@ -89,6 +97,12 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
  */
 const ORNAMENT_ARTWORK_WIDTH = 80;
 
+type ShippedTree = ReturnType<typeof useTreeFarmShipped>['data'][number];
+
+function ShippedTreeCell({ data: t }: { data: ShippedTree }) {
+  return <ShippedTreeCard id={t.id} url={t.url} href={t.href} number={t.number} />;
+}
+
 // Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
 // object would defeat memo). Their sticker overlays still redraw when the placement batch changes.
 const ShippedTreeCard = memo(function ShippedTreeCard({
@@ -102,11 +116,14 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
   href: string;
   number: number | null;
 }) {
-  // Ornaments only within about a screen of view: every loaded tree keeps its 20 ornaments
-  // otherwise, about 3,000 images after a minute of scrolling.
+  // The virtualizer mounts a row inside the scroll frame (a flushSync render); the 20 ornaments
+  // arrive later, from the observer's callback, so that frame only pays for the tree image.
   const { ref, inView } = useInView();
   return (
-    <div ref={ref} className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
+    <div
+      ref={ref}
+      className={clsx(styles.surface, 'flex min-w-0 flex-1 flex-col gap-2 rounded-xl p-2')}
+    >
       <div className="relative overflow-hidden rounded-lg">
         <NextLink href={href} className="block">
           <EdgeMedia
