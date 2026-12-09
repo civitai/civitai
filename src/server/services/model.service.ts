@@ -210,7 +210,10 @@ import {
   getCosmeticsForEntity,
   getEventDecorationsForEntity,
 } from '~/server/services/cosmetic.service';
-import type { ImagesForModelVersions } from '~/server/services/image.service';
+import {
+  enqueueImageIngestion,
+  type ImagesForModelVersions,
+} from '~/server/services/image.service';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 import {
   getImagesForModelVersion,
@@ -299,6 +302,7 @@ import {
   getUserMetricPrivacyDefaultsMap,
 } from '~/server/services/creator-program.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -453,6 +457,25 @@ import {
 import { pgDbRead } from '~/server/db/pgDb';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { SYSTEM_NSFW_LOCK_META_KEY } from '@civitai/shared/rating-review';
+
+/**
+ * Links a model description save's images (`linkModelDescriptionImages`) and ingests the new ones.
+ * Never throws: the save stands.
+ */
+async function linkAndIngestModelDescriptionImages(
+  args: Parameters<typeof linkModelDescriptionImages>[0]
+) {
+  const images = await linkModelDescriptionImages(args);
+  try {
+    enqueueImageIngestion({
+      images,
+      name: 'model-description-image-ingest',
+      userId: args.editorId,
+    });
+  } catch (error) {
+    handleLogError(error as Error, 'model-description-image-ingest', { modelId: args.modelId });
+  }
+}
 
 export const getModel = async <TSelect extends Prisma.ModelSelect>({
   id,
@@ -4907,7 +4930,7 @@ export const upsertModel = async (
       isModerator,
     }).catch(() => null);
 
-    await linkModelDescriptionImages({
+    await linkAndIngestModelDescriptionImages({
       modelId: result.id,
       ownerId,
       editorId: userId,
@@ -5506,7 +5529,7 @@ export const upsertModel = async (
       }),
     };
     if (Object.keys(descriptionWritten).length)
-      await linkModelDescriptionImages({
+      await linkAndIngestModelDescriptionImages({
         modelId: result.id,
         ownerId: beforeUpdate.userId,
         editorId: userId,
@@ -5595,7 +5618,7 @@ export async function applyModelContentChange({
     if (affected) {
       await queueComFaceRecheck(id);
       await queueComFaceRestore(id);
-      await linkModelDescriptionImages({
+      await linkAndIngestModelDescriptionImages({
         modelId: id,
         ownerId: stored.userId,
         editorId: stored.userId,
@@ -5994,6 +6017,7 @@ import {
 // Re-exported for the callers that predate the extraction. The version-scoped entry point is
 // deliberately NOT re-exported here — reaching it through this module is what would put the
 // model-version → model import edge back.
+
 export { getModelEarlyAccessRefundRequirement } from '~/server/services/model-early-access-refund.service';
 export type { ModelEarlyAccessRefundRequirement } from '~/server/services/model-early-access-refund.service';
 
@@ -9059,7 +9083,7 @@ export const privateModelFromTraining = async ({
     await applyHeldVerdictAfterOwnerSave(model, result, { isModerator: user.isModerator });
 
     if (textBefore && data.description != null && data.description !== textBefore.description)
-      await linkModelDescriptionImages({
+      await linkAndIngestModelDescriptionImages({
         modelId: id,
         ownerId: textBefore.userId,
         editorId: user.id,

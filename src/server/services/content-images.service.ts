@@ -40,6 +40,7 @@ type Tx = Prisma.TransactionClient;
 export async function contentUrlsWithoutRows(content: string) {
   const urls = [...new Set(getContentMedia(content).map((media) => media.url))];
   if (!urls.length) return [];
+  // primary: it decides which of a save's urls are still unlinked, so rows created moments ago count.
   const existing = await dbWrite.image.findMany({
     where: { url: { in: urls } },
     select: { url: true },

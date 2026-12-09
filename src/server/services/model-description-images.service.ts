@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ImageConnectionType } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { connectionImageExists } from '~/server/selectors/image.selector';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
@@ -11,7 +12,6 @@ import {
   orphanedConnectionImageIds,
 } from '~/server/services/content-images.service';
 import { keysInText, recordedKeys } from '~/server/services/image-url-ownership';
-import { enqueueImageIngestion } from '~/server/services/image.service';
 import {
   getReportListedHiddenImageIds,
   reportListedImageSql,
@@ -84,6 +84,7 @@ export async function prepareModelDescriptionSave({
       where: {
         entityId: modelId,
         entityType: { in: restoring.map((field) => MODEL_DESCRIPTION_CONNECTION[field]) },
+        ...connectionImageExists,
       },
       select: { entityType: true, image: { select: connectedImageSelect } },
     });
@@ -165,8 +166,8 @@ export async function linkModelDescriptionInTx(
  * After a model description write: links each written field's images. A url this save added with
  * no row gets a Pending row owned by the model's owner when its key was issued to the owner or the
  * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up); any other url with no row stays unlinked,
- * and hidden from readers, until the backfill or a later save links it. A failure is logged, never
- * thrown: the save stands.
+ * and hidden from readers, until the backfill or a later save links it. Returns the Pending rows to
+ * ingest. A failure is logged, never thrown: the save stands.
  */
 export async function linkModelDescriptionImages({
   modelId,
@@ -192,9 +193,15 @@ export async function linkModelDescriptionImages({
       const added = [...new Set(getContentMedia(text).map((medium) => medium.url))].filter(
         (url) => !storedUrls.has(url)
       );
-      const rows = added.length
-        ? await dbWrite.image.findMany({ where: { url: { in: added } }, select: { url: true } })
-        : [];
+      const rows: { url: string }[] = [];
+      if (added.length)
+        rows.push(
+          // primary: a row a save moments ago created must count, so its key is not looked up again.
+          ...(await dbWrite.image.findMany({
+            where: { url: { in: added } },
+            select: { url: true },
+          }))
+        );
       const rowed = new Set(rows.map((row) => row.url));
       const { recorded } = await recordedKeys(
         added.filter((url) => !rowed.has(url)).slice(0, MODEL_ADDED_KEY_LOOKUPS),
@@ -211,13 +218,10 @@ export async function linkModelDescriptionImages({
       );
       toIngest.push(...linked.created, ...linked.pendingExisting);
     }
-    enqueueImageIngestion({
-      images: toIngest,
-      name: 'model-description-image-ingest',
-      userId: editorId,
-    });
+    return toIngest;
   } catch (error) {
     handleLogError(error as Error, 'model-description-image-linking', { modelId });
+    return [];
   }
 }
 
