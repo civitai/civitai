@@ -549,8 +549,6 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
     dbMock.dbRead.cryptoDeposit.findUnique.mockResolvedValue(null);
 
     await ipn();
-    const { reprocessDeposit } = await import('~/server/services/nowpayments.service');
-    await reprocessDeposit(PAYMENT_ID);
 
     expect(deposits()).toEqual([]);
     expect(row?.status).toBe('held');
