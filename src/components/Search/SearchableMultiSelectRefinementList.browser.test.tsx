@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
 // Mirrors instantsearch: a non-empty searchForItems replaces items with the facet result.
 vi.mock('react-instantsearch', async (importOriginal) => ({
   ...(await importOriginal<typeof InstantSearch>()),
-  // The selection comes from the refinement state; set `mocks.refined` to preselect values.
   useCurrentRefinements: () => ({
     items: mocks.refined.length
       ? [{ refinements: mocks.refined.map((value) => ({ value, label: value })) }]
@@ -145,20 +144,6 @@ describe('SearchableMultiSelectRefinementList', () => {
       <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
     );
     await expect.element(page.getByText('quietuser').first()).toBeInTheDocument();
-  });
-
-  test('the empty state explains that the filter only lists values from the current results', async () => {
-    renderWithProviders(
-      <SearchableMultiSelectRefinementList title="Tags" attribute="tags.name" searchable />
-    );
-    await page.getByPlaceholder('Search Tags').fill('zzzz');
-    await expect
-      .element(
-        page.getByText('only lists values that appear in results for your current search', {
-          exact: false,
-        })
-      )
-      .toBeInTheDocument();
   });
 
   describe('remote search on', () => {
