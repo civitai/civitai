@@ -13,8 +13,7 @@ import { useTreeFarmShipped } from './tree-farm.data';
 import { TREE_FARM_ART } from './tree-farm.types';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 
-// Memoized so a page-level re-render (a line push, a poll) stops here instead of redrawing every
-// card and its ornaments.
+// Memo on a prop-less component is deliberate: it stops page re-renders (line push, poll) here.
 export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
@@ -84,12 +83,13 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
 });
 
 /**
- * An ornament draws at about 9% of the card (~25 CSS px), so the CDN's smallest width, 96, covers it
- * on a 3x display. Asked as 80 so a crop of up to 1.2x still snaps to 96 rather than 320.
+ * 96, the CDN's smallest width, covers a default-size ornament (9% of the card) at 3x; one resized
+ * toward the 15% maximum is covered at 2x. Asked as 80 so a crop of up to 1.2x still snaps to 96, not 320.
  */
 const ORNAMENT_ARTWORK_WIDTH = 80;
 
-// Memoized on primitives so the section's own updates (a new page, a pushed tree) redraw only new cards.
+// Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
+// object would defeat memo). Their sticker overlays still redraw when the placement batch changes.
 const ShippedTreeCard = memo(function ShippedTreeCard({
   id,
   url,

@@ -3,7 +3,7 @@ import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
 import { TreeFarmOrnamentShelf } from './TreeFarmOrnamentShelf';
 import { TREE_FARM_EVENT, TREE_FARM_TIER_COLOR } from './tree-farm.types';
 
-// Memoized: a page-level re-render (a line push, a poll) would otherwise redraw every shop tile.
+// Memo on a prop-less component is deliberate: it stops page re-renders (line push, poll) here.
 export const TreeFarmShopSection = memo(function TreeFarmShopSection() {
   return (
     <EventShop

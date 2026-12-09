@@ -229,9 +229,8 @@ export function CardStickerOverlay({
    *
    * Rounded up to whole hundreds so a card that resizes by a pixel does not mint
    * a new CDN URL per frame, and capped: a very wide crop should not fetch a
-   * sticker larger than the detail view ever asks for. Below the ladder's second
-   * step it snaps to the ladder instead, or a small request (Tree Farm's
-   * ornaments) would round to 100 and be served at 320.
+   * sticker larger than the detail view ever asks for. Under 320 it snaps to the
+   * ladder instead: rounding to 100 would be served at 320.
    */
   const requestWidth = (() => {
     if (!box || box.width <= 0) return artworkWidth;

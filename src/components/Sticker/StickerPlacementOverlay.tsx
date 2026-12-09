@@ -591,7 +591,7 @@ export function StickerPlacementOverlay({
               // A fixed request width rather than a measured one: a sticker has
               // a natural size and the element scales it down in layout.
               options={{ width: artworkWidth, anim: art.animated, optimized: true }}
-              // A feed surface can hold a thousand of these.
+              // Card surfaces sit in feeds with many stickers; defer offscreen ones.
               loading={surface === 'card' ? 'lazy' : undefined}
               decoding={surface === 'card' ? 'async' : undefined}
               style={{
