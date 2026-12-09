@@ -3524,6 +3524,9 @@ const REDIS_KEYS_UNPREFIXED = {
     },
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
+    // Integer (INCRBY), no TTL: bumped by every bustFeaturedModelsCache after the entry above is
+    // refilled. Each pod drops its in-process copy of the featured list when this moves.
+    FEATURED_MODELS_STAMP: 'caches:featured-models-stamp',
     OFFICIAL_MODELS: 'packed:caches:official-models',
     // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
     // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/
