@@ -185,5 +185,7 @@ describe('account.usage-limit-reads', () => {
     await expect(caller().getUsageLimits()).resolves.toEqual({ limits: [] });
     expect((await call()).status).toBe(200);
     expect(getUsageLimits).toHaveBeenCalledTimes(2);
+    // Off means off: neither caller reads the bucket.
+    expect(hGet).not.toHaveBeenCalled();
   });
 });

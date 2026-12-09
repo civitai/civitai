@@ -22,14 +22,22 @@ describe('rate-limit fail-closed ledger', () => {
     keyByFile.set(path.basename(m[2]), m[1]);
   }
 
+  // A type argument (`rateLimit<T>(`) must not hide a file.
+  const RATE_LIMIT_CALL = /\brateLimit\s*(<[^>(]*>)?\s*\(/;
+
   function rateLimitedRouterFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) return e.name === '__tests__' ? [] : rateLimitedRouterFiles(full);
       if (!e.name.endsWith('.ts')) return [];
-      return /\brateLimit\(/.test(readFileSync(full, 'utf8')) ? [full] : [];
+      return RATE_LIMIT_CALL.test(readFileSync(full, 'utf8')) ? [full] : [];
     });
   }
+
+  it('finds a router whose only call has a type argument (positive control)', () => {
+    expect(RATE_LIMIT_CALL.test('rateLimit<Input>([{ limit: 1, period: 60 }])')).toBe(true);
+    expect(RATE_LIMIT_CALL.test('x.use(rateLimit(usageLimits("a.b")))')).toBe(true);
+  });
 
   it('can see the routers it classifies (positive control)', () => {
     expect(keyByFile.get('buzz.router')).toBe('buzz');

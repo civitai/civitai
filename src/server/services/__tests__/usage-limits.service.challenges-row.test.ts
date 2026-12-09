@@ -2,15 +2,19 @@ import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 
-// Flipt opens user challenges and crucibles to everyone, so a non-moderator can create both.
+// Flipt opens user challenges and crucibles to everyone (unless a case turns one off), so a
+// non-moderator can create both.
+const flags = vi.hoisted(() => ({ on: new Set(['user-challenges', 'crucible']) }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
   getFliptClientSync: () => ({}),
-  isFliptSync: (key: string) => (key === 'user-challenges' || key === 'crucible' ? true : null),
+  isFliptSync: (key: string) =>
+    key === 'user-challenges' || key === 'crucible' ? flags.on.has(key) : null,
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import { getUsageLimits } from '~/server/services/usage-limits.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type { SessionUser } from '~/types/session';
@@ -28,6 +32,11 @@ const member = {
   isModerator: false,
   createdAt: new Date(2020, 0, 1),
 } as unknown as SessionUser;
+
+// Feature flags are memoized per user for a short while, so a case that changes a flag asks as a
+// user nothing has asked as yet.
+let nextId = 990000100;
+const freshMember = () => ({ ...member, id: nextId++ } as SessionUser);
 
 const subscription = (tier: string) => ({
   userId: member.id,
@@ -49,6 +58,8 @@ async function challengesRow(user: SessionUser) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  flags.on = new Set(['user-challenges', 'crucible']);
+  resetUsageLimitConfigCache();
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null as never);
   dbMock.dbWrite.customerSubscription.findMany.mockResolvedValue([] as never);
 });
@@ -84,5 +95,31 @@ describe('challenges.active row', () => {
       used: 1,
       remaining: 0,
     });
+  });
+
+  it.each([
+    ['only challenges are open: crucibles are not counted', ['user-challenges'], 2],
+    ['only crucibles are open: challenges are not counted', ['crucible'], 3],
+  ])('%s', async (_label, open, used) => {
+    flags.on = new Set(open);
+    dbMock.dbRead.challenge.count.mockResolvedValue(2 as never);
+    dbMock.dbRead.crucible.count.mockResolvedValue(3 as never);
+    // The other type is held at the higher count; only the open one may show.
+    if (open[0] === 'user-challenges') dbMock.dbRead.crucible.count.mockResolvedValue(9 as never);
+    else dbMock.dbRead.challenge.count.mockResolvedValue(9 as never);
+
+    expect(await challengesRow(freshMember())).toMatchObject({ used });
+  });
+
+  it('has no row for someone who can create neither', async () => {
+    flags.on = new Set();
+    expect(await challengesRow(freshMember())).toBeUndefined();
+  });
+
+  it('has no row while the usage-limits row disables the limit', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'challenges.active': { disabled: true } } },
+    } as never);
+    expect(await challengesRow(member)).toBeUndefined();
   });
 });
