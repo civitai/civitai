@@ -637,8 +637,8 @@ export async function applyScanOnlyOutcome(outcome: ScanOutcome): Promise<void> 
   if (!pickle && !virusDanger)
     return void log('warning', { kept: file.pickleScanResult, result: verdict?.result ?? null });
 
-  // A Pending result leaves rawScanResult as stored, so the file stays selected. A file whose virus
-  // verdict is still Pending is not marked scanned: scannedAt would count it as scanned for generation.
+  // A file whose virus verdict is still Pending is not marked scanned: scannedAt would count it as
+  // scanned for generation.
   const virusPending = file.virusScanResult === ScanResultCode.Pending && !virusDanger;
   const data: Prisma.ModelFileUpdateManyMutationInput = virusPending
     ? {}
@@ -947,11 +947,8 @@ function clamSignatureResult(text: string | null | undefined): ScanResultCode | 
 }
 
 /**
- * The virus verdict for a scan that neither cleared the file nor found malware (status Encrypted or
- * LimitsExceeded, or FOUND lines that are all encrypted or limit alerts), or null for any other
- * scan. A dataset becomes Pending; any other file keeps the verdict it has ('keep'), and one with
- * none yet is not marked scanned. Infected, any other signature, or a legacy exit 1 is never
- * unverified.
+ * The virus verdict for a scan that neither cleared the file nor found malware, or null for any
+ * other scan: Pending for a dataset, 'keep' (the verdict it has) for any other file.
  */
 export function unverifiedVirusVerdict(
   output: ClamScanOutput,

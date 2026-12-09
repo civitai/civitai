@@ -474,6 +474,25 @@ describe('model-file-scan.service', () => {
       expect(updateCall.data.scannedAt).toBeUndefined();
     });
 
+    it.each([
+      [ScanResultCode.Pending, false],
+      [ScanResultCode.Success, true],
+    ])(
+      'with no virus result and a pickle result, a file whose virus verdict is %s is marked scanned: %s',
+      async (virusScanResult, stamped) => {
+        setupFileFound({ ...baseFile, virusScanResult } as typeof baseFile);
+
+        await applyScanOutcome({
+          fileId: 1,
+          pickleScan: { result: ScanResultCode.Success, message: null },
+        });
+
+        const updateCall = mockDbWrite.modelFile.update.mock.calls[0][0];
+        expect(updateCall.data.pickleScanResult).toBe(ScanResultCode.Success);
+        expect(updateCall.data.scannedAt instanceof Date).toBe(stamped);
+      }
+    );
+
     it('fills the tensor summary of a file pricing reads once its scan has run', async () => {
       // Purged bytes, so the fill stores its marker without reading from storage.
       setupFileFound({
@@ -1476,7 +1495,6 @@ describe('model-file-scan.service', () => {
           modelVersionId: 100,
           modelVersion: { modelId: 200, baseModel: 'SDXL 1.0', model: { type: 'LORA' } },
         });
-        // The row as written: what the update set, else what the file already held.
         type Written = { pickleScanResult?: ScanResultCode; virusScanResult?: ScanResultCode };
         mockDbWrite.modelFile.update.mockImplementation((async ({ data }: { data: Written }) => ({
           pickleScanResult: data.pickleScanResult ?? ScanResultCode.Success,

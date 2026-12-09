@@ -26,7 +26,6 @@ export async function modelFileIdsDueForScan(
     // A file whose last virus scan came back unverified keeps its Pending verdict, and resubmitting
     // it gives the same answer, so it waits for a rescan instead. Status case is not trusted. A clean
     // step whose FOUND lines are all unverified is not matched: the full scan settles it at Error.
-    // Both fail closed.
     .where(
       sql<boolean>`NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(

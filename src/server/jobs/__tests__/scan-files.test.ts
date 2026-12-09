@@ -608,6 +608,14 @@ describe('scanFilesFallbackJob batch selection', () => {
     expect(submitted).toEqual([3, 5, 2, 4, 1]);
   });
 
+  it('submits one batch per run when more files are due', async () => {
+    const batchSize = 200;
+    const rows = Array.from({ length: batchSize + 1 }, (_, i) => ({ id: i + 1 }));
+    const submitted = await submittedFrom(...rows);
+
+    expect(submitted).toEqual(rows.slice(0, batchSize).map((r) => r.id));
+  });
+
   it('does not submit a file whose verdict landed after it was selected', async () => {
     // The webhook settles file 2 between the selection query and the read that shapes the batch.
     beforeRun = async () => {

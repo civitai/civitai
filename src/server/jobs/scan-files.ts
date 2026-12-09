@@ -107,7 +107,7 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
   const runStartedAt = Date.now();
   const scanCutOff = dayjs().subtract(1, 'day').toDate();
 
-  // primary: overlapping runs must see each other's upfront scanRequestedAt stamps.
+  // Read on the primary: overlapping runs must see each other's upfront scanRequestedAt stamps.
   const ids = await modelFileIdsDueForScan(kyselyWrite, {
     requestedBefore: scanCutOff,
     limit: SCAN_FALLBACK_BATCH_SIZE,
