@@ -9,9 +9,8 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
  * Model and ModelVersion tables. The filter is a stand-in too: any text containing "flagged" is a hit.
  */
 
-const { classifyRows, runTitleBackfill, titleBackfillSchema, writeStamps } = await import(
-  '~/server/api-routes/admin/temp/model-title-check-backfill'
-);
+const { assertListCanClear, classifyRows, runTitleBackfill, titleBackfillSchema, writeStamps } =
+  await import('~/server/api-routes/admin/temp/model-title-check-backfill');
 
 const hits = (text: string) => text.includes('flagged');
 const input = (over: Record<string, unknown> = {}) =>
@@ -56,8 +55,12 @@ const addVersion = (id: number, modelId: number, name: string) =>
     name,
   ]);
 const metaOf = async (table: 'Model' | 'ModelVersion', id: number) =>
-  (await db.query<{ meta: Record<string, { name?: string } & Record<string, unknown>> }>(`SELECT meta FROM "${table}" WHERE id = $1`, [id]))
-    .rows[0].meta;
+  (
+    await db.query<{ meta: Record<string, { name?: string } & Record<string, unknown>> }>(
+      `SELECT meta FROM "${table}" WHERE id = $1`,
+      [id]
+    )
+  ).rows[0].meta;
 
 describe('classifyRows', () => {
   it('sorts clean, hit, held, already stamped and blank', () => {
@@ -157,4 +160,16 @@ describe('runTitleBackfill versions', () => {
     expect(await metaOf('ModelVersion', 11)).not.toHaveProperty('comNameChecked');
     expect(await metaOf('ModelVersion', 12)).not.toHaveProperty('comNameChecked');
   });
+});
+
+describe('which profanity list may clear a title', () => {
+  it.each(['managed', 'shipped'])('accepts the %s list', (source) => {
+    expect(() => assertListCanClear(source)).not.toThrow();
+  });
+  it.each(['fallback', 'stale'])(
+    'aborts on the %s list, so nothing is stamped against it',
+    (source) => {
+      expect(() => assertListCanClear(source)).toThrow(/not the managed list/);
+    }
+  );
 });

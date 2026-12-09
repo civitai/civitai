@@ -174,9 +174,19 @@ export async function runTitleBackfill(input: TitleBackfillInput, deps: { hits?:
   };
 }
 
+/**
+ * A stamp is never re-read, so only the moderators' managed list (or the shipped one while the
+ * managed-list flag is off) may clear a title: a fallback or stale copy aborts the run.
+ */
+export function assertListCanClear(source: string) {
+  if (source !== 'managed' && source !== 'shipped')
+    throw new Error(`profanity list source is ${source}, not the managed list; nothing stamped`);
+}
+
 /** The save-time checks' own reading of a text: a match of any kind holds it. */
 async function titleCheck(): Promise<TextCheck> {
-  const { filter } = await getServerProfanityFilter();
+  const { filter, source } = await getServerProfanityFilter();
+  assertListCanClear(source);
   return (text) => {
     const evaluation = filter.evaluateContent(text);
     return evaluation.shouldMarkNSFW || evaluation.metrics.matchCount > 0;
