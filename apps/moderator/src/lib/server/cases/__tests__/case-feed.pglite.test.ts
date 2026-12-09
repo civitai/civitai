@@ -54,9 +54,11 @@ async function insertCase(i: number, updatedAt: string, extra: Record<string, un
 
 const serve = (input: Partial<FeedInput>) =>
   serveCaseFeed({ limit: 100, ...input }, { db, rateLimit: () => undefined, log: () => undefined });
+const refs = async (input: Partial<FeedInput>) =>
+  (await (await serve(input)).json()).items.map((r: { public_ref: string }) => r.public_ref);
 
 describe('the case feed', () => {
-  it("returns the view's columns without ids, plus decision and target urls, and nothing else", async () => {
+  it("returns the view's columns without ids, plus decision, and nothing else", async () => {
     const id = await insertCase(1, '2026-11-20T10:00:00Z', {
       decision: 'removed',
       decided_at: '2026-11-20T09:00:00Z',
@@ -106,7 +108,6 @@ describe('the case feed', () => {
         entity_id: 7,
         state: 'Pending',
         acted_at: null,
-        url: 'https://civitai.com/images/7',
       },
     ]);
 
@@ -146,12 +147,35 @@ describe('the case feed', () => {
     expect((await page(msCursor)).items[0].public_ref).toBe(ref(1));
   });
 
+  it("shows an imported case's free text and target links to no one", async () => {
+    const CANARY = 'canary-7f3a';
+    const id = await insertCase(1, '2026-11-20T10:00:00Z', {
+      source: 'import',
+      import_batch_id: 'batch-1',
+      process_key: `${CANARY}-process`,
+      state: `Awaiting proof from ${CANARY}`,
+    });
+    await pg.query(
+      `INSERT INTO case_target (case_id, url, entity_type, entity_id) VALUES
+         ($1, $2, '${CANARY}-type', 9), ($1, 'https://civitai.com/images/8', 'image', 8)`,
+      [id, `https://portfolio.example/${CANARY}`]
+    );
+    const feed = await (await serve({})).json();
+    const one = await (await serve({ ref: ref(1) })).json();
+    expect(feed.items[0]).toMatchObject({ process_key: 'import', state: 'Imported' });
+    expect(one.targets).toMatchObject([
+      { entity_type: null, entity_id: null },
+      { entity_type: 'Image', entity_id: 8 },
+    ]);
+    expect(await refs({ state: `Awaiting proof from ${CANARY}` })).toEqual([]);
+    for (const body of [JSON.stringify(feed), JSON.stringify(one)])
+      expect(body).not.toContain(CANARY);
+  });
+
   it('filters to undecided cases and to a state', async () => {
     await insertCase(1, '2026-11-20T10:00:00Z', { decided_at: '2026-11-20T09:00:00Z' });
     await insertCase(2, '2026-11-20T10:00:01Z');
     await insertCase(3, '2026-11-20T10:00:02Z', { state: 'withdrawn' });
-    const refs = async (input: Partial<FeedInput>) =>
-      (await (await serve(input)).json()).items.map((r: { public_ref: string }) => r.public_ref);
     expect(await refs({ undecided: true })).toEqual([ref(2), ref(3)]);
     expect(await refs({ state: 'withdrawn' })).toEqual([ref(3)]);
   });

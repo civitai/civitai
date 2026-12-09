@@ -8,7 +8,12 @@ import {
   STALE_SENDING_MS,
   type CasesDb,
 } from './cases.db';
-import { CASE_TARGET_STATES, TARGET_ENTITY_TYPES, targetEntityType } from './cases-tables';
+import {
+  CASE_TARGET_STATES,
+  showsStoredText,
+  TARGET_ENTITY_TYPES,
+  targetEntityType,
+} from './cases-tables';
 import { newPublicRef } from './public-ref';
 import { hashAddress } from './send-notice';
 
@@ -295,7 +300,7 @@ export type BatchCount = {
 /**
  * Sent, failed, pending and sending per notice id, against the batch's stated expected counts. A notice
  * id with no expected count, or with rows but no expectation, is never done. Without `pii` the ids show as
- * `Notice 1`, `Notice 2`, ...: an import file's notice ids are free text and can carry names.
+ * `Notice 1`, `Notice 2`, ... (`showsStoredText`).
  */
 export async function batchCounts(
   batchId: string,
@@ -334,7 +339,7 @@ export async function batchCounts(
       dropped: of('dropped'),
     };
     return {
-      noticeId: pii ? noticeId : `Notice ${i + 1}`,
+      noticeId: showsStoredText('import', pii) ? noticeId : `Notice ${i + 1}`,
       expected: exp,
       ...c,
       done: !!exp && c.sent === exp - c.dropped && c.failed + c.pending + c.sending === 0,

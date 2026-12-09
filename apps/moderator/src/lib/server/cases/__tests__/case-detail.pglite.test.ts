@@ -9,6 +9,7 @@ import { permissionKey } from '$lib/permissions';
 import { executableSchemaSql, pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 import type { CasesDb } from '../cases.db';
 import { casesPglite } from './cases-pglite.harness';
+import { serveCaseFeed } from '../case-feed';
 
 // The read a moderator's key reaches: grants resolved for real from User/UserRole and the page-grant
 // rows, the PII lockdown checked for real, the case tables in pglite. Only the page-grant LOAD (its rows
@@ -263,6 +264,35 @@ describe('case detail', () => {
         { url: null, entityType: 'Image', entityId: 8 },
       ],
     });
+  });
+
+  it('answers a reader without cases.pii the same through the feed as on the page', async () => {
+    await pg.query(
+      `INSERT INTO case_target (case_id, url) VALUES ($1, 'https://portfolio.example/w')`,
+      [await caseId(formRef)]
+    );
+    await pg.query(`INSERT INTO case_event (case_id, type, data) VALUES ($1, 'state', $2)`, [
+      await caseId(importRef),
+      JSON.stringify({ from: `Awaiting proof from ${CANARY_NAME}` }),
+    ]);
+    for (const ref of [formRef, importRef]) {
+      const page = await serveCaseDetail({ ref, userId: CASES_MOD });
+      if (!page.ok) throw new Error(page.message);
+      const feed = await (
+        await serveCaseFeed({ ref, limit: 1 }, { rateLimit: () => undefined, log: () => undefined })
+      ).json();
+      expect(feed.process_key).toBe(page.detail.process);
+      expect(feed.state).toBe(page.detail.state.id ?? page.detail.state.label);
+      expect(
+        feed.targets.map((t: { entity_type: string | null; entity_id: number | null }) => [
+          t.entity_type,
+          t.entity_id,
+        ])
+      ).toEqual(page.detail.targets.map((t) => [t.entityType, t.entityId]));
+      for (const body of [JSON.stringify(page), JSON.stringify(feed)]) {
+        expect(body).not.toMatch(/canary|portfolio\.example/i);
+      }
+    }
   });
 
   it('shows an imported case as stored to a cases.pii holder', async () => {

@@ -33,6 +33,20 @@ export type TargetEntityType = (typeof TARGET_ENTITY_TYPES)[number];
 export const targetEntityType = (raw: string | null | undefined): TargetEntityType | null =>
   TARGET_ENTITY_TYPES.find((t) => t.toLowerCase() === raw?.toLowerCase()) ?? null;
 
+/**
+ * Whether a reader sees a case's state, process key and notice ids as stored. An imported case's are
+ * whatever its import file said, not a definition's ids, so they can carry names: a reader without
+ * `cases.pii` gets `IMPORTED_TEXT` and no notice ids instead. Every read of those fields goes through this.
+ */
+export const showsStoredText = (source: string, pii: boolean) => pii || source !== 'import';
+export const IMPORTED_TEXT = { process: 'import', state: 'Imported' } as const;
+
+/** A target's item as a reader may see it: without `cases.pii`, only a known entity type, else none. */
+export function shownEntity(type: string | null, id: number | null, pii: boolean) {
+  const entityType = pii ? type : targetEntityType(type);
+  return { entityType, entityId: entityType === null ? null : id };
+}
+
 type Json = ColumnType<unknown, string, string>;
 type JsonWithDefault = ColumnType<unknown, string | undefined, string>;
 
