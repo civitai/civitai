@@ -71,6 +71,8 @@ export type ScanOutcome = {
   /** When true, the upstream workflow/scan failed and the file should be retried. */
   failed?: boolean;
   virusScan?: { result: ScanResultCode; message: string | null };
+  /** The virus scan came back unverified for a model file, so no virusScan is written. */
+  virusUnverified?: boolean;
   pickleScan?: {
     result: ScanResultCode;
     message: string | null;
@@ -289,7 +291,11 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
   const ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
-  if (ranScan) data.scannedAt = new Date();
+  // An unverified virus scan does not make a file with no verdict yet count as scanned, so it stays
+  // out of coverage.
+  const unverifiedFirstScan =
+    outcome.virusUnverified && file.virusScanResult === ScanResultCode.Pending;
+  if (ranScan && !unverifiedFirstScan) data.scannedAt = new Date();
 
   if (outcome.virusScan) {
     data.virusScanResult = outcome.virusScan.result;
@@ -930,8 +936,9 @@ function clamSignatureResult(text: string | null | undefined): ScanResultCode | 
 /**
  * The virus verdict for a scan that neither cleared the file nor found malware (status Encrypted or
  * LimitsExceeded, or FOUND lines that are all encrypted or limit alerts), or null for any other
- * scan. A dataset waits as Pending for a scan that reads it; any other file keeps the verdict it
- * has ('keep'). Infected, any other signature, or a legacy exit 1 is never unverified.
+ * scan. A dataset becomes Pending; any other file keeps the verdict it has ('keep'), and one with
+ * none yet is not marked scanned. Infected, any other signature, or a legacy exit 1 is never
+ * unverified.
  */
 export function unverifiedVirusVerdict(
   output: ClamScanOutput,
@@ -939,10 +946,10 @@ export function unverifiedVirusVerdict(
 ): 'keep' | typeof ScanResultCode.Pending | null {
   if (output.infected === true) return null;
   const status = output.status?.toLowerCase();
-  const signatures = status || output.exitCode === 1 ? [] : clamSignatures(output.output);
-  const unverified = status
-    ? UNVERIFIED_CLAM_STATUSES.has(status)
-    : signatures.length > 0 && signatures.every(isUnverifiedSignature);
+  if (!status && output.exitCode === 1) return null;
+  const signatures = clamSignatures(output.output);
+  if (!signatures.every(isUnverifiedSignature)) return null;
+  const unverified = status ? UNVERIFIED_CLAM_STATUSES.has(status) : signatures.length > 0;
   if (!unverified) return null;
   return trainingData ? ScanResultCode.Pending : 'keep';
 }
@@ -957,7 +964,10 @@ function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (status) {
     if (status === 'clean') return ScanResultCode.Success;
     if (status.includes('infect') || status.includes('danger')) return ScanResultCode.Danger;
-    if (UNVERIFIED_CLAM_STATUSES.has(status)) return ScanResultCode.Error;
+    if (UNVERIFIED_CLAM_STATUSES.has(status))
+      return clamSignatureResult(output.output) === ScanResultCode.Danger
+        ? ScanResultCode.Danger
+        : ScanResultCode.Error;
     if (status.includes('error') || status.includes('fail')) return ScanResultCode.Error;
     return ScanResultCode.Pending;
   }
@@ -1135,9 +1145,10 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   const unverified =
     clamScan?.output &&
     unverifiedVirusVerdict(clamScan.output, { trainingData: !!trainingDataUrl });
-  // 'keep' writes no virus result, so the file's verdict, coverage and scannedAt stay as they are.
-  if (clamScan?.output && finished(clamScan) && unverified !== 'keep') {
-    const derived = unverified || deriveClamScanResult(clamScan.output);
+  if (unverified === 'keep' && finished(clamScan)) outcome.virusUnverified = true;
+  else if (clamScan?.output && finished(clamScan)) {
+    const derived =
+      unverified === ScanResultCode.Pending ? unverified : deriveClamScanResult(clamScan.output);
     // A zip's scan that read no files has not cleared it.
     const readNothing =
       !!trainingDataUrl &&

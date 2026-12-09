@@ -1430,13 +1430,17 @@ describe('model-file-scan.service', () => {
     });
 
     describe('an unverified virus scan of a model file', () => {
-      const scanned = (clam: Record<string, unknown>, pickle = true) => {
+      const scanned = (
+        clam: Record<string, unknown>,
+        pickle = true,
+        stored: ScanResultCode = ScanResultCode.Success
+      ) => {
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
           id: 1,
           name: 'a.safetensors',
           type: 'Model',
           pickleScanResult: ScanResultCode.Success,
-          virusScanResult: ScanResultCode.Success,
+          virusScanResult: stored,
           modelVersionId: 100,
           modelVersion: { modelId: 200, baseModel: 'SDXL 1.0', model: { type: 'LORA' } },
         });
@@ -1503,13 +1507,37 @@ describe('model-file-scan.service', () => {
         expect(written()).not.toHaveProperty('scannedAt');
       });
 
+      it('leaves a file with no verdict yet unscanned, so it stays out of coverage', async () => {
+        await scanned({ status: 'limitsExceeded', exitCode: 0 }, true, ScanResultCode.Pending);
+
+        expect(written()).not.toHaveProperty('virusScanResult');
+        expect(written()).not.toHaveProperty('scannedAt');
+        expect(written().pickleScanResult).toBe(ScanResultCode.Success);
+      });
+
+      it('marks a file with a verdict scanned by its pickle result', async () => {
+        await scanned({ status: 'limitsExceeded', exitCode: 0 });
+
+        expect(written().scannedAt).toBeInstanceOf(Date);
+      });
+
       it.each([
         ['infected', { status: 'limitsExceeded', infected: true, exitCode: 1 }],
+        [
+          'a status limitsExceeded names a real signature',
+          {
+            status: 'limitsExceeded',
+            infected: false,
+            exitCode: 0,
+            output:
+              '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
+          },
+        ],
         [
           'a real signature beside a limit alert',
           {
             status: null,
-            exitCode: 1,
+            exitCode: 2,
             output:
               '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
           },
