@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockIsFliptOnForTesters } = vi.hoisted(() => ({ mockIsFliptOnForTesters: vi.fn() }));
 
@@ -180,6 +180,52 @@ describe('gate rule reads', () => {
 
     expect(callsFor(sysRedis.get, REDIS_SYS_KEYS.GENERATION.GATE_RULES_MIGRATED)).toBe(0);
     expect(callsFor(sysRedis.hGetAll, REDIS_SYS_KEYS.GENERATION.GATE_RULES)).toBe(5);
+  });
+
+  it('an empty rules hash costs the hash and the marker, nothing more', async () => {
+    await getGateRuleState();
+    const { sysRedis } = redisMock;
+    sysRedis.get.mockClear();
+    sysRedis.hGetAll.mockClear();
+    sysRedis.hGetAll.mockResolvedValue({});
+
+    expect(ruleIds(await getGateRuleState())).toEqual([]);
+    expect(callsFor(sysRedis.hGetAll, REDIS_SYS_KEYS.GENERATION.GATE_RULES)).toBe(1);
+    expect(callsFor(sysRedis.get, REDIS_SYS_KEYS.GENERATION.GATE_RULES_MIGRATED)).toBe(1);
+  });
+
+  describe('after the marker was read set', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // Another process lost the marker and half-copied the legacy list: this process still holds
+    // "marker seen", and the hash is non-empty, so only the recheck takes it back to the copy.
+    it('re-reads the marker after a minute and finishes a copy another process left half-done', async () => {
+      const t0 = Date.UTC(2031, 0, 1);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(t0);
+      await getGateRuleState();
+
+      const { sysRedis } = redisMock;
+      const half = new Map([[rules[0].id, JSON.stringify(rules[0])]]);
+      sysRedis.get.mockResolvedValue(null);
+      sysRedis.hGetAll.mockImplementation(async () => Object.fromEntries(half));
+      sysRedis.hGet.mockImplementation(async (_key: string, field: string) =>
+        field === 'generation:gate-rules' ? JSON.stringify([rules[0], rules[2]]) : null
+      );
+      sysRedis.hSetNX.mockImplementation(async (_key: string, field: string, value: string) => {
+        if (half.has(field)) return 0;
+        half.set(field, value);
+        return 1;
+      });
+      sysRedis.set.mockResolvedValue('OK');
+
+      vi.setSystemTime(t0 + 59_000);
+      expect(ruleIds(await getGateRuleState())).toEqual(['rule-mod-hidden']);
+      vi.setSystemTime(t0 + 61_000);
+      expect(ruleIds(await getGateRuleState())).toEqual(['rule-everyone', 'rule-mod-hidden']);
+    });
   });
 
   it('a store that lost its rules and its marker still migrates the legacy list', async () => {

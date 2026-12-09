@@ -279,6 +279,7 @@ import {
   bustFetchThroughCache,
   createCachedObject,
   fetchThroughCache,
+  setFetchThroughCache,
 } from '~/server/utils/cache-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { createTtlMemo } from '~/server/utils/ttl-memoize';
@@ -8346,9 +8347,17 @@ export async function migrateResourceToCollection({
  * paths: the mini endpoint (`/api/v1/model-versions/mini/[id]`) reads it for every resource the
  * orchestrator resolves, and generation reads it per submit. Each pod keeps the decoded list for
  * FEATURED_MODELS_MEMO_MS rather than pulling and unpacking the shared Redis entry on every read.
- * Staleness bound: a pod may serve a list up to FEATURED_MODELS_MEMO_MS older than the shared
- * entry, which itself refreshes every CacheTTL.sm; `bustFeaturedModelsCache` drops only the calling
- * pod's copy. Only a resolved read is kept (createTtlMemo), so a failure is retried on the next call.
+ *
+ * 🔴 A bust must reach EVERY pod at once, not after the memo window. The busting jobs rebuild
+ * downstream caches straight after the bust (the featured home block, an hour in Redis; the
+ * orchestrator's re-fetch of mini, whose `isFeatured` decides the additional-resource fee), and any
+ * pod can serve that rebuild. So each read first GETs FEATURED_MODELS_STAMP (a small integer) and
+ * drops this pod's copy when it moved; `bustFeaturedModelsCache` refills the shared entry from the
+ * origin BEFORE bumping the stamp, so a pod that sees the new stamp reads the new list, never the
+ * old entry a peer's refresh lock would hand back. Without a bust, a pod serves a copy at most
+ * FEATURED_MODELS_MEMO_MS old, on top of the shared entry's own CacheTTL.sm and refresh. A failed
+ * stamp read keeps the copy (bounded by the same window). Only a resolved read is kept
+ * (createTtlMemo), so a failure is retried on the next call.
  */
 const FEATURED_MODELS_MEMO_MS = CacheTTL.xs * 1000;
 const featuredModelsMemo = createTtlMemo(
@@ -8358,10 +8367,29 @@ const featuredModelsMemo = createTtlMemo(
   // One array is handed to every caller on the pod for the whole window.
   { freeze: true }
 );
+// The stamp this pod's copy belongs to. A load already running when the copy is dropped cannot
+// write it back (createTtlMemo's clear generation), so a copy is never older than its stamp.
+let featuredModelsMemoStamp: string | null = null;
+
+async function readFeaturedModelsStamp(): Promise<string | null | undefined> {
+  try {
+    const stamp = await clusterCacheGuard.call('featured-models stamp get (cache cluster)', () =>
+      redis.get(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP)
+    );
+    return stamp == null ? null : String(stamp);
+  } catch {
+    return undefined;
+  }
+}
 
 export type GetFeaturedModels = AsyncReturnType<typeof getFeaturedModels>;
 export async function getFeaturedModels() {
   try {
+    const stamp = await readFeaturedModelsStamp();
+    if (stamp !== undefined && stamp !== featuredModelsMemoStamp) {
+      featuredModelsMemo.clear();
+      featuredModelsMemoStamp = stamp;
+    }
     return await featuredModelsMemo();
   } catch (e) {
     const error = e as Error;
@@ -8442,8 +8470,22 @@ async function loadFeaturedModels() {
 }
 
 export async function bustFeaturedModelsCache() {
+  const key = REDIS_KEYS.CACHES.FEATURED_MODELS;
+  // Mark the entry stale first: if the refill below fails, readers refresh it themselves, as before.
+  await bustFetchThroughCache(key);
+  try {
+    await setFetchThroughCache(key, await loadFeaturedModels());
+  } catch (e) {
+    const error = e as Error;
+    logToAxiom({
+      name: 'featured-models',
+      type: 'error',
+      message: `bust refill: ${error.message}`,
+    });
+  }
+  // Only after the refill: a pod that sees the new stamp must read the new entry (see the memo).
+  await redis.incrBy(REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP, 1);
   featuredModelsMemo.clear();
-  await bustFetchThroughCache(REDIS_KEYS.CACHES.FEATURED_MODELS);
 }
 
 // Mod-only read of a model's moderation state — surfaces why a model is

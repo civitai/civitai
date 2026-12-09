@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -13,6 +13,8 @@ import { bustFeaturedModelsCache, getFeaturedModels } from '~/server/services/mo
  */
 
 const KEY = REDIS_KEYS.CACHES.FEATURED_MODELS;
+const STAMP = REDIS_KEYS.CACHES.FEATURED_MODELS_STAMP;
+const LOCK = `${REDIS_KEYS.CACHE_LOCKS}:${KEY}`;
 const MEMO_MS = 60_000;
 
 const featured = (modelId: number) => [
@@ -27,6 +29,24 @@ const reads = () =>
   ).length;
 const plant = (modelId: number) =>
   store.plant(KEY, { data: featured(modelId), cachedAt: Date.now() }, 360);
+/** The featured rows the database answers with, shaped as `featured(modelId)` once loaded. */
+const dbHas = (modelId: number) =>
+  dbMock.dbRead.featuredModelVersion.findMany.mockResolvedValue([
+    {
+      position: 1,
+      modelVersion: {
+        id: modelId * 10,
+        modelId,
+        baseModel: 'SDXL 1.0',
+        model: { type: 'LORA' },
+      },
+    },
+  ]);
+/** What another pod's `bustFeaturedModelsCache` leaves in Redis: a refilled entry, a new stamp. */
+const peerBust = async (modelId: number) => {
+  plant(modelId);
+  await redisMock.redis.incrBy(STAMP, 1);
+};
 
 beforeEach(async () => {
   // Each test starts a fresh memo window, well past the previous test's.
@@ -37,6 +57,10 @@ beforeEach(async () => {
   // Drops this pod's copy left by the previous test.
   await bustFeaturedModelsCache();
   redisMock.redis.packed.get.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('getFeaturedModels per-pod memo', () => {
@@ -67,13 +91,41 @@ describe('getFeaturedModels per-pod memo', () => {
     plant(11);
     expect(await getFeaturedModels()).toEqual(featured(11));
 
+    dbHas(33);
     await bustFeaturedModelsCache();
-    plant(33);
     expect(await getFeaturedModels()).toEqual(featured(33));
+  });
+
+  // The busting jobs rebuild the featured home block (an hour in Redis) and have the orchestrator
+  // re-fetch mini straight after the bust, and any pod may serve those. So a bust on another pod
+  // must reach this pod's copy at once, not when its minute is up.
+  it("a bust on another pod drops this pod's copy on the next read", async () => {
+    plant(11);
+    expect(await getFeaturedModels()).toEqual(featured(11));
+
+    await peerBust(55);
+    vi.setSystemTime(now + 1_000);
+    expect(await getFeaturedModels()).toEqual(featured(55));
+    // And the new copy is kept: the stamp did not move again.
+    expect(await getFeaturedModels()).toEqual(featured(55));
+    expect(reads()).toBe(2);
+  });
+
+  it("the bust refills the shared entry, so a peer's refresh lock cannot hand back the old list", async () => {
+    plant(11);
+    expect(await getFeaturedModels()).toEqual(featured(11));
+    // Another pod holds the refresh lock: a reader of an entry marked stale would get the old data.
+    store.plant(LOCK, '1', 10);
+
+    dbHas(66);
+    await bustFeaturedModelsCache();
+    expect(store.peek(KEY)).toEqual({ data: featured(66), cachedAt: now });
+    expect(await getFeaturedModels()).toEqual(featured(66));
   });
 
   it('a failed read answers [] and is not kept: the next call reads again', async () => {
     // No shared entry, and the origin read fails: the caller gets the existing fail-open [].
+    store.delete(KEY);
     dbMock.dbRead.featuredModelVersion.findMany.mockRejectedValueOnce(new Error('db down'));
     expect(await getFeaturedModels()).toEqual([]);
 
