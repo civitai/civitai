@@ -257,14 +257,17 @@ let session: typeof SessionModule;
 let FlagsProvider: (props: {
   flags: Partial<FeatureAccess>;
   children: React.ReactNode;
-}) => React.ReactNode;
+}) => React.ReactElement;
+function NoFlagsProvider({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
   const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsProvider');
   try {
-    FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? (({ children }) => children);
+    FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? NoFlagsProvider;
   } catch {
-    FlagsProvider = ({ children }) => children;
+    FlagsProvider = NoFlagsProvider;
   }
 });
 
