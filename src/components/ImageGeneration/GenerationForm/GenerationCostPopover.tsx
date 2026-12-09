@@ -325,6 +325,7 @@ export function GenerationCostPopoverDetail({
                     variant="subtle"
                     size="xs"
                     radius="xl"
+                    aria-label="Licensing fee details"
                     onClick={(e: React.MouseEvent) => {
                       e.preventDefault();
                       e.stopPropagation();
