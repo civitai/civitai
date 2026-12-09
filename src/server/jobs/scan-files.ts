@@ -129,7 +129,7 @@ export const scanFilesFallbackJob = createJob('scan-files-fallback', '*/5 * * * 
       },
     },
   });
-  // Submit in the selection's order.
+  // findMany with `id IN` loses the selection's order.
   const rank = new Map(ids.map((id, i) => [id, i]));
   files.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
 

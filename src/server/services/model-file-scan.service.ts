@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { UNVERIFIED_CLAM_STATUSES as UNVERIFIED_CLAM_STATUS_LIST } from '@civitai/db-queries/model-file-scan';
 import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
@@ -921,7 +922,7 @@ export function normalizeScanHashes(
 }
 
 /** Clam statuses for a file the scanner could not fully read: never clean, and not malware. */
-const UNVERIFIED_CLAM_STATUSES = new Set(['encrypted', 'limitsexceeded']);
+const UNVERIFIED_CLAM_STATUSES = new Set(UNVERIFIED_CLAM_STATUS_LIST);
 
 const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
 const isUnverifiedSignature = (sig: string) =>

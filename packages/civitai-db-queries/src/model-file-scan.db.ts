@@ -3,7 +3,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { ScanResultCode } from '@civitai/db-schema/enums';
 
 /** Orchestrator `modelClamScan` statuses, lowercased, for a file the virus scan could not fully read. */
-const UNVERIFIED_CLAM_STATUSES = ['limitsexceeded', 'encrypted'];
+export const UNVERIFIED_CLAM_STATUSES = ['limitsexceeded', 'encrypted'];
 
 /**
  * Pending model files the scan fallback should submit: never requested, or requested before

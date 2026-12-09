@@ -506,7 +506,6 @@ describe('scanFilesFallbackJob batch selection', () => {
           r.virusScanResult ?? 'Pending',
           r.exists ?? null,
           r.scanRequestedAt ?? null,
-          // undefined is SQL NULL; anything else is stored as the JSON it serialises to
           r.rawScanResult === undefined ? null : JSON.stringify(r.rawScanResult),
         ]
       );
@@ -581,11 +580,12 @@ describe('scanFilesFallbackJob batch selection', () => {
   it('orders unattempted files first, then the longest-waiting, then by id', async () => {
     const daysAgo = (days: number) => new Date(FIXED_NOW.getTime() - days * DAY_MS);
     const submitted = await submittedFrom(
-      { id: 1, scanRequestedAt: daysAgo(2) },
-      { id: 2, scanRequestedAt: daysAgo(3) },
-      { id: 3 },
+      // Ties are inserted in descending id order, so only the id tiebreaker gives ascending.
+      { id: 5 },
       { id: 4, scanRequestedAt: daysAgo(3) },
-      { id: 5 }
+      { id: 3 },
+      { id: 2, scanRequestedAt: daysAgo(3) },
+      { id: 1, scanRequestedAt: daysAgo(2) }
     );
 
     expect(submitted).toEqual([3, 5, 2, 4, 1]);
