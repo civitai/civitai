@@ -178,9 +178,9 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       entityId: t.entity_id,
       state: t.state,
       actedAt: iso(t.acted_at),
-      strikeId: t.strike_id,
       keptUntil: iso(t.kept_until),
-      ...(pii ? { uploaderUserId: t.uploader_user_id } : {}),
+      // A strike names the uploader as surely as their id does.
+      ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
     })),
     notices: noticeRows.rows.map((n) => ({
       id: Number(n.id),

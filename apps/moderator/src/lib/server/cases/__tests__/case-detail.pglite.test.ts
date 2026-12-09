@@ -201,6 +201,8 @@ describe('case detail', () => {
       relationship: { label: 'Your relationship to the work', value: 'I own it' },
     });
     expect(answer.detail.targets).toMatchObject([{ url: null, entityType: 'Image', entityId: 7 }]);
+    expect(answer.detail.targets[0]).not.toHaveProperty('uploaderUserId');
+    expect(answer.detail.targets[0]).not.toHaveProperty('strikeId');
   });
 
   it('shows contact to a cases.pii holder and records exactly one read, as them', async () => {

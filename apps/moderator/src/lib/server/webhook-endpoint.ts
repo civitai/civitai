@@ -106,7 +106,7 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, string | null> = {
   MOD_INBOUND_TOKEN: null,
   MOD_CASES_TOKEN: null,
   KNIGHTS_TAG_REVIEW_TOKEN: '/api/mod/image-tag-moderate',
-  // Bearer only; a request on this path carrying `?token=` as well is refused.
+  // These two are in BEARER_ONLY: a request carrying `?token=` as well is refused.
   MOD_CASES_READ_TOKEN: '/api/cases/feed',
   MOD_CASE_DETAIL_TOKEN: '/api/cases/detail',
 };
