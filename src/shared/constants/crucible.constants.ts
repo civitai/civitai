@@ -150,6 +150,22 @@ export const getMaxCrucibleStartAt = (from: Date = new Date()) =>
 export const crucibleRankingsAreFinal = (status: CrucibleStatus) =>
   status === CrucibleStatus.Completed || status === CrucibleStatus.Cancelled;
 
+/**
+ * Whether a viewer may see who entered an entry. Until rankings are final, judging is blind to everyone,
+ * the crucible's owner included, but the entrant and moderators.
+ */
+export const seesEntrant = ({
+  status,
+  entrantId,
+  viewerId,
+  isModerator,
+}: {
+  status: CrucibleStatus;
+  entrantId: number;
+  viewerId?: number;
+  isModerator: boolean;
+}) => crucibleRankingsAreFinal(status) || isModerator || entrantId === viewerId;
+
 export { hasCrucibleStarted } from '@civitai/shared/crucible';
 
 /** Finalized, or past its end time even before the job finalizes it. */

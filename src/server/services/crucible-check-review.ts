@@ -18,7 +18,7 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import type { CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
+import { seesEntrant, type CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import {
@@ -250,7 +250,8 @@ export type FlaggedEntry = {
   crucibleName: string;
   endAt: Date | null;
   entryId: number;
-  entrantId: number;
+  /** Null while judging is blind to this viewer (`seesEntrant`). */
+  entrantId: number | null;
   entrantUsername: string | null;
   check: CrucibleReviewCheck;
   verdict: string;
@@ -271,6 +272,7 @@ type FlaggedRow = {
   crucibleId: number;
   crucibleName: string;
   crucibleNsfwLevel: number;
+  crucibleStatus: CrucibleStatus;
   endAt: Date | null;
   entrantId: number;
   username: string | null;
@@ -344,7 +346,7 @@ export async function getFlaggedEntries({
 
   const rows = await dbRead.$queryRaw<FlaggedRow[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", c.name AS "crucibleName",
-      c."nsfwLevel" AS "crucibleNsfwLevel", c."endAt", ce."userId" AS "entrantId", u.username,
+      c."nsfwLevel" AS "crucibleNsfwLevel", c.status AS "crucibleStatus", c."endAt", ce."userId" AS "entrantId", u.username,
       i.id AS "imageId", i.url, i."nsfwLevel", ce."referenceDetail" AS detail
     FROM "CrucibleEntry" ce
     JOIN "Crucible" c ON c.id = ce."crucibleId"
@@ -392,13 +394,19 @@ export async function getFlaggedEntries({
 
   const items: FlaggedEntry[] = [];
   for (const row of page) {
+    const entrantShown = seesEntrant({
+      status: row.crucibleStatus,
+      entrantId: row.entrantId,
+      viewerId: userId,
+      isModerator,
+    });
     const base = {
       crucibleId: row.crucibleId,
       crucibleName: row.crucibleName,
       endAt: row.endAt,
       entryId: row.entryId,
-      entrantId: row.entrantId,
-      entrantUsername: row.username,
+      entrantId: entrantShown ? row.entrantId : null,
+      entrantUsername: entrantShown ? row.username : null,
       image: shown({ id: row.imageId, nsfwLevel: row.nsfwLevel, url: row.url }),
     };
     const { flag, themeFlag } = row.detail;

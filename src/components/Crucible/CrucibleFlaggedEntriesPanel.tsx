@@ -17,13 +17,15 @@ function QueueImage({
   label,
 }: {
   image: FlaggedEntry['image'];
-  userId: number;
+  userId: number | null;
   label: string;
 }) {
   return (
     <div className="relative size-28 shrink-0 overflow-hidden rounded bg-[#373a40]">
       {image.url ? (
-        <ImageGuard2 image={{ id: image.id, nsfwLevel: image.nsfwLevel, userId }}>
+        <ImageGuard2
+          image={{ id: image.id, nsfwLevel: image.nsfwLevel, userId: userId ?? undefined }}
+        >
           {(safe) =>
             safe ? (
               <EdgeMedia2
@@ -95,9 +97,11 @@ export function CrucibleFlaggedEntriesPanel({
                   <Badge size="sm" color="orange">
                     {item.verdict}
                   </Badge>
-                  <Text size="xs" c="dimmed">
-                    by {item.entrantUsername ?? `user ${item.entrantId}`}
-                  </Text>
+                  {item.entrantId !== null && (
+                    <Text size="xs" c="dimmed">
+                      by {item.entrantUsername ?? `user ${item.entrantId}`}
+                    </Text>
+                  )}
                 </Group>
                 {item.judges?.map((judge, i) => (
                   <Text key={i} size="sm">

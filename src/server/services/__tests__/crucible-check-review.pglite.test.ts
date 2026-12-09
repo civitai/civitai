@@ -29,6 +29,9 @@ const { writeVerdict } = await import('~/server/services/crucible-starting-image
 const { startingImagePassedSql } = await import('~/server/services/crucible-entry-accepted');
 const { writeModeratorBlock } = await import('~/server/services/image.service');
 const { withdrawCrucibleEntry } = await import('~/server/services/crucible.service');
+const { getFlaggedCrucibleEntriesHandler } = await import(
+  '~/server/controllers/crucible.controller'
+);
 const { calledHybridNodes } = await import('~/__tests__/mocks/hybrid');
 
 const PG = 1;
@@ -211,6 +214,15 @@ describe('getFlaggedEntries', () => {
     expect(shown.image).toEqual({ id: 102, nsfwLevel: R, url: 'r-entry', hidden: false });
   });
 
+  it('hides who entered from the owner while judging is blind, and shows a moderator', async () => {
+    const owners = (await list(OWNER, { crucibleId: 7 })).items.find((i) => i.entryId === 11);
+    expect(owners).toMatchObject({ entrantId: null, entrantUsername: null });
+    const mods = (await list(MODERATOR, { crucibleId: 7, isModerator: true })).items.find(
+      (i) => i.entryId === 11
+    );
+    expect(mods).toMatchObject({ entrantId: 42, entrantUsername: 'a' });
+  });
+
   it('lists nothing for a crucible whose queue is off', async () => {
     isFlipt.mockImplementation(async (_flag: string, entityId: string) => entityId !== '7');
     expect((await list(OWNER)).items).toEqual([]);
@@ -291,13 +303,19 @@ describe('reviewFlaggedEntry', () => {
     expect(await passed(16)).toBe(true);
   });
 
-  it('an owner at the removal cap removes a flagged entry without using a slot, logged for moderators', async () => {
+  it('an owner at the removal cap removes a flagged entry without using a slot, logged for moderators even with the queue off', async () => {
     await review(12, 'remove');
     const [crucible] = await h.prisma.$queryRaw<{ ownerRemovalCount: number }[]>`
       SELECT "ownerRemovalCount" FROM "Crucible" WHERE id = 7`;
     expect(crucible.ownerRemovalCount).toBe(10);
     expect(await detailOf(12)).toBeUndefined();
-    expect(await getReviewQueueRemovals(7)).toEqual([
+    // Moderators still read the log once the queue is turned off.
+    isFlipt.mockResolvedValue(false);
+    const { removals } = await getFlaggedCrucibleEntriesHandler({
+      input: { crucibleId: 7, limit: 50 },
+      ctx: { user: { id: MODERATOR, isModerator: true }, features: {} },
+    } as never);
+    expect(removals).toEqual([
       expect.objectContaining({
         entryId: 12,
         entrantId: 43,

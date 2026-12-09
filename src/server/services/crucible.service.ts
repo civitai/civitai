@@ -98,6 +98,7 @@ import {
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
   canChooseStartingImageMode,
   crucibleRankingsAreFinal,
+  seesEntrant,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
@@ -2203,7 +2204,13 @@ export const getCrucibleEntries = async ({
   const items: CrucibleDetailEntry[] = rows.map((entry) => {
     if (rankingsFinal || entry.userId === userId) return entry;
     const blind = { ...entry, score: null, position: null };
-    return seesEntrants ? blind : { ...blind, userId: null, user: null };
+    const shown = seesEntrant({
+      status: crucible.status,
+      entrantId: entry.userId,
+      viewerId: userId,
+      isModerator: seesEntrants,
+    });
+    return shown ? blind : { ...blind, userId: null, user: null };
   });
 
   // A podium winner can place far below the first page, so it comes with that page.
