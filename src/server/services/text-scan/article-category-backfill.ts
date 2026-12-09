@@ -53,7 +53,8 @@ export async function selectUncategorizedArticles({
 /** One category call per public article; each submitted one is billed. */
 export async function submitArticleCategoryCalls(
   ids: number[],
-  concurrency: number
+  concurrency: number,
+  { keepOnNoAnswer = false }: { keepOnNoAnswer?: boolean } = {}
 ): Promise<ArticleCategoryResult[]> {
   const profile = getTextScanProfile('Article');
   const hook = profile?.category;
@@ -77,6 +78,7 @@ export async function submitArticleCategoryCalls(
             model: config.model,
             maxInputChars: config.maxInputChars,
             scanCallbackUrl,
+            keepOnNoAnswer,
           });
           return { entityId, status };
         } catch (e) {
@@ -120,7 +122,13 @@ async function runCategoryCalls(
     concurrency,
     dryRun,
     logged,
-  }: { concurrency: number; dryRun: boolean; logged: Record<string, unknown> }
+    keepOnNoAnswer = false,
+  }: {
+    concurrency: number;
+    dryRun: boolean;
+    logged: Record<string, unknown>;
+    keepOnNoAnswer?: boolean;
+  }
 ) {
   const nextAfterId = ids.length ? ids[ids.length - 1] : null;
   const summary = (results: ArticleCategoryResult[]) => ({
@@ -135,7 +143,7 @@ async function runCategoryCalls(
   if (dryRun || !ids.length)
     return summary(ids.map((entityId) => ({ entityId, status: 'dry-run' as const })));
 
-  const result = summary(await submitArticleCategoryCalls(ids, concurrency));
+  const result = summary(await submitArticleCategoryCalls(ids, concurrency, { keepOnNoAnswer }));
   // `failed` is an existing Axiom field; the other statuses are not, so they go under payload.
   const { failed, ...otherStatuses } = result.byStatus;
   logToAxiom({
@@ -184,5 +192,7 @@ export async function runShortMediaStoryRescan({
     concurrency,
     dryRun,
     logged: { selection: 'short-media-story', afterId, maxChars },
+    // These already count as stories; an orchestrator outage must not take them off the board.
+    keepOnNoAnswer: true,
   });
 }

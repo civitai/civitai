@@ -76,6 +76,8 @@ type TextCategoryWorkflowMetadata = {
   entityId?: number;
   textHash?: string;
   categories?: string[];
+  /** A re-ask of a category already written: a failed call or an unusable answer keeps it. */
+  keepOnNoAnswer?: boolean;
 };
 
 /** The subject as the category call reads it: its `categoryFields` when the profile gives them. */
@@ -98,6 +100,7 @@ export async function submitTextCategoryScan({
   model,
   maxInputChars,
   scanCallbackUrl,
+  keepOnNoAnswer = false,
 }: {
   entityType: TextScanEntityType;
   entityId: number;
@@ -106,6 +109,7 @@ export async function submitTextCategoryScan({
   model: string;
   maxInputChars: number;
   scanCallbackUrl: string;
+  keepOnNoAnswer?: boolean;
 }): Promise<TextCategorySubmitOutcome> {
   const names = (await getPickableCategories(hook)).map((c) => c.name);
   if (!names.length) {
@@ -122,6 +126,7 @@ export async function submitTextCategoryScan({
     entityId,
     textHash: textScanTextHash(input),
     categories: names,
+    ...(keepOnNoAnswer && { keepOnNoAnswer: true }),
   };
   // The generated ChatCompletionMessage type declares only `role`; content is untyped upstream.
   const stepInput: Record<string, unknown> = {
@@ -198,9 +203,15 @@ export async function handleTextCategoryCallback(event: { workflowId: string; st
     if (metadata.textHash && textScanTextHash(categorySubject(subject)) !== metadata.textHash)
       return log('info', 'text changed since submit', ctx);
     // From here the answer is about the current text, so no answer clears the old text's category.
-    const clear = async (message: string, extra: Record<string, unknown> = {}) => {
-      await write(entityId, null);
-      await log('info', `${message}; category cleared`, { ...ctx, ...extra });
+    // `noAnswer`: there is no new answer, which on a re-ask leaves the written category alone.
+    const clear = async (
+      message: string,
+      extra: Record<string, unknown> = {},
+      noAnswer = false
+    ) => {
+      const keep = noAnswer && metadata.keepOnNoAnswer;
+      if (!keep) await write(entityId, null);
+      await log('info', `${message}; category ${keep ? 'kept' : 'cleared'}`, { ...ctx, ...extra });
     };
     const step = (data.steps ?? []).find((s) => s?.$type === 'chatCompletion');
     const output = (step as ChatCompletionStepLike | undefined)?.output;
@@ -208,17 +219,21 @@ export async function handleTextCategoryCallback(event: { workflowId: string; st
     const finishReason = choice?.finishReason ?? choice?.finish_reason ?? null;
     // What the orchestrator says about the step, never the text sent or the answer's prose.
     if (event.status !== 'succeeded')
-      return clear(`workflow ${event.status}`, {
-        payload: {
-          workflowStatus: data.status,
-          stepStatus: step?.status,
-          retries: step?.retries,
-          startedAt: step?.startedAt,
-          completedAt: step?.completedAt,
-          warnings: step?.warnings,
-          finishReason,
+      return clear(
+        `workflow ${event.status}`,
+        {
+          payload: {
+            workflowStatus: data.status,
+            stepStatus: step?.status,
+            retries: step?.retries,
+            startedAt: step?.startedAt,
+            completedAt: step?.completedAt,
+            warnings: step?.warnings,
+            finishReason,
+          },
         },
-      });
+        true
+      );
     if (subject.notPublic) return clear('subject not public');
 
     const name = parseTextCategoryStep(step as ChatCompletionStepLike | undefined, categories);
@@ -226,20 +241,24 @@ export async function handleTextCategoryCallback(event: { workflowId: string; st
       const answer = (output?.parsed ?? tryParseJson(choice?.message?.content ?? '')) as
         | { category?: unknown }
         | undefined;
-      return clear('unusable output', {
-        payload: {
-          finishReason,
-          contentLength: choice?.message?.content?.length ?? 0,
-          parsed: output?.parsed != null,
-          // An off-list name is short; anything longer may be prose, so only its length is logged.
-          answer:
-            typeof answer?.category !== 'string'
-              ? typeof answer
-              : answer.category.length <= 40
-              ? answer.category
-              : `${answer.category.length} chars`,
+      return clear(
+        'unusable output',
+        {
+          payload: {
+            finishReason,
+            contentLength: choice?.message?.content?.length ?? 0,
+            parsed: output?.parsed != null,
+            // An off-list name is short; anything longer may be prose, so only its length is logged.
+            answer:
+              typeof answer?.category !== 'string'
+                ? typeof answer
+                : answer.category.length <= 40
+                ? answer.category
+                : `${answer.category.length} chars`,
+          },
         },
-      });
+        true
+      );
     }
 
     const tag = (await getPickableCategories(profile.category)).find((t) => t.name === name);

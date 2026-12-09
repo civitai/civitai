@@ -320,6 +320,25 @@ describe('handleTextCategoryCallback', () => {
     expect(writeArgs()).toEqual([[null, 5]]);
   });
 
+  it.each([
+    ['a failed workflow', 'failed', '{"category":"story"}'],
+    ['unusable output', 'succeeded', 'not json'],
+  ])('keeps the category for %s when the call was a re-ask', async (_, status, content) => {
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow(content, {
+        metadata: {
+          entityType: 'Article',
+          entityId: 5,
+          textHash,
+          categories: ['guide', 'story'],
+          keepOnNoAnswer: true,
+        },
+      })
+    );
+    await callback(status);
+    expect(writeArgs()).toEqual([]);
+  });
+
   const categoryLog = (message: string) =>
     vi
       .mocked(loggingMock.logToAxiom)
