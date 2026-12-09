@@ -47,8 +47,13 @@ async function liveRead<T>(read: () => Promise<T>) {
   }
 }
 
-// Two `isFlagProtected` calls: one call with two flags passes when either is on.
+// Two `isFlagProtected` calls: one call with two flags passes when either is on. The list works
+// signed out (the feature page's frame, fp-comments); the count stays signed in.
 const liveReadProcedure = publicProcedure
+  .meta({ blockApiKeys: true })
+  .use(isFlagProtected('featurePages'))
+  .use(isFlagProtected('featurePagesLiveRead'));
+const liveCountProcedure = protectedProcedure
   .meta({ blockApiKeys: true })
   .use(isFlagProtected('featurePages'))
   .use(isFlagProtected('featurePagesLiveRead'));
@@ -97,8 +102,7 @@ export const featurePagesRouter = router({
     .use(rateLimit(usageLimits('reports.feature-requests'), undefined, { onlyCountSuccess: true }))
     .mutation(({ ctx, input }) => reportFeaturePageComment(ctx, input)),
 
-  // Read live from the data platform's connector, signed in or out: the feature page's frame asks
-  // for the list (fp-comments). Nothing renders the count yet.
+  // Read live from the data platform's connector. Nothing renders the count yet.
   comments: router({
     list: liveReadProcedure
       .input(featurePageLiveCommentsSchema)
@@ -106,7 +110,7 @@ export const featurePagesRouter = router({
       .query(({ input, ctx }) =>
         liveRead(() => listLiveComments({ ...input, viewerId: ctx.user?.id }))
       ),
-    count: liveReadProcedure
+    count: liveCountProcedure
       .input(featurePageLiveCountSchema)
       .use(rateLimit(usageLimits('feedback.feature-comment-reads')))
       .query(({ input }) => liveRead(() => countLiveComments(input))),

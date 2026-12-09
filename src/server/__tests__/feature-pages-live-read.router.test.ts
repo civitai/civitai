@@ -49,15 +49,13 @@ describe('featurePages.comments', () => {
     });
   });
 
-  it('reaches the read signed out (the relay unset answers SERVICE_UNAVAILABLE, not UNAUTHORIZED)', async () => {
+  it('reaches the list signed out (the relay unset answers SERVICE_UNAVAILABLE); the count stays UNAUTHORIZED', async () => {
     envMock.set({ FEATURE_PAGES_CONN_URL: undefined, FEATURE_PAGES_CONN_KEYS: undefined });
     const out = caller({ featurePages: true, featurePagesLiveRead: true }, null);
-    await expect(out.comments.count({ subject })).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
     await expect(out.comments.list({ subject })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
+    await expect(out.comments.count({ subject })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it.each([

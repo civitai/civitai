@@ -140,13 +140,22 @@ const cacheFlight = createSingleFlight();
  */
 function cachedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
   const cacheKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ}:${key}` as const;
-  return cacheFlight(cacheKey, () =>
-    fetchThroughCache(cacheKey, read, {
-      ttl: CACHE_TTL_S,
-      lockTTL: CACHE_LOCK_TTL_S,
-      cacheName: REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ,
-    })
-  );
+  return cacheFlight(cacheKey, async () => {
+    try {
+      return await fetchThroughCache(cacheKey, read, {
+        ttl: CACHE_TTL_S,
+        lockTTL: CACHE_LOCK_TTL_S,
+        // A page of 50 signed comments can be most of MAX_BYTES.
+        compress: true,
+        cacheName: REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ,
+      });
+    } catch (error) {
+      // fetchThroughCache's own refusal: another pod held the refresh lock through every retry.
+      if (error instanceof Error && error.message === 'Failed to fetch data through cache')
+        throw new FpLiveReadError('upstream', 'busy');
+      throw error;
+    }
+  });
 }
 
 /**

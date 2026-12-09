@@ -3,6 +3,7 @@ import {
   COMMENT_READ_DEADLINE_MS,
   createFeaturePageHost,
   MAX_COMMENT_READS,
+  MAX_QUEUED_COMMENT_READS,
 } from '../featurePageHostLogic';
 import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 
@@ -387,6 +388,18 @@ describe('fp-comments', () => {
     }
     expect(deps.comments).toHaveBeenCalledTimes(6);
     expect(results(frame).map((r) => r.requestId)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5']);
+  });
+
+  it(`answers try_again at once past ${MAX_QUEUED_COMMENT_READS} queued reads, and queues up to it`, async () => {
+    const { frame, deps, send, flush } = setup({
+      comments: () => new Promise<never>(() => undefined),
+    });
+    for (let i = 0; i < MAX_COMMENT_READS + MAX_QUEUED_COMMENT_READS; i++) send(read(`c${i}`));
+    await flush();
+    expect(deps.comments).toHaveBeenCalledTimes(MAX_COMMENT_READS);
+    expect(results(frame)).toEqual([]);
+    send(read('over'));
+    expect(results(frame)).toEqual([{ requestId: 'over', ok: false, error: 'try_again' }]);
   });
 
   it.each([

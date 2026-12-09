@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { extractTrpcErrorCode } from '~/components/AppBlocks/blockImageScanLogic';
 import type { NavigateRequest } from '~/components/AppBlocks/pageBlockHostLogic';
 import { resolveNavigateRequest } from '~/components/AppBlocks/pageBlockHostLogic';
@@ -20,7 +21,7 @@ export const MAX_FRAME_HEIGHT = 100_000;
 export const MAX_COMMENT_READS = 4;
 /** A read not answered by now is answered try_again, inside the frame's own 15 s timeout. */
 export const COMMENT_READ_DEADLINE_MS = 12_000;
-const MAX_QUEUED_COMMENT_READS = 64;
+export const MAX_QUEUED_COMMENT_READS = 64;
 
 /** The answer each frame request gets. */
 const RESULT_OF: Record<string, string> = {
@@ -129,14 +130,14 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
     );
   };
 
-  let readsRunning = 0;
-  const readQueue: Array<() => void> = [];
-  const startReads = () => {
-    while (readsRunning < MAX_COMMENT_READS && readQueue.length) readQueue.shift()!();
-  };
+  const readLimit = pLimit(MAX_COMMENT_READS);
   // A read only ever fails as refused or try_again: it works signed out, so never sign_in.
   const readComments = (requestId: string, payload: Record<string, unknown>) => {
-    if (readQueue.length >= MAX_QUEUED_COMMENT_READS) {
+    // p-limit starts a read a microtask after it is added, so count running and queued together.
+    if (
+      readLimit.activeCount + readLimit.pendingCount >=
+      MAX_COMMENT_READS + MAX_QUEUED_COMMENT_READS
+    ) {
       post(Msg.CommentsResult, { requestId, ok: false, error: 'try_again' });
       return;
     }
@@ -147,29 +148,24 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
       clearTimeout(deadline);
       post(Msg.CommentsResult, { requestId, ...body });
     };
+    // Answers at the deadline; a read already running keeps its slot until it settles.
     const deadline = setTimeout(
       () => reply({ ok: false, error: 'try_again' }),
       COMMENT_READ_DEADLINE_MS
     );
-    readQueue.push(() => {
+    void readLimit(async () => {
       if (answered) return;
-      readsRunning += 1;
-      deps
-        .comments({ subject: payload.subject, after: payload.after, limit: payload.limit })
-        .then(
-          ({ entities, next }) => reply({ ok: true, entities, ...(next ? { next } : {}) }),
-          (error: unknown) =>
-            reply({
-              ok: false,
-              error: frameErrorFor(error) === 'try_again' ? 'try_again' : 'refused',
-            })
-        )
-        .finally(() => {
-          readsRunning -= 1;
-          startReads();
+      try {
+        const { entities, next } = await deps.comments({
+          subject: payload.subject,
+          after: payload.after,
+          limit: payload.limit,
         });
+        reply({ ok: true, entities, ...(next ? { next } : {}) });
+      } catch (error) {
+        reply({ ok: false, error: frameErrorFor(error) === 'try_again' ? 'try_again' : 'refused' });
+      }
     });
-    startReads();
   };
 
   const onMessage = (event: Pick<MessageEvent, 'origin' | 'source' | 'data'>) => {

@@ -98,16 +98,28 @@ describe('listLiveComments', () => {
       signedComment(key, b, { subject: FEATURE, text }),
       signedComment(key, a, { subject: FEATURE }, { after: 'cursor-a' }),
     ];
+    const sent = structuredClone(answer);
     const page = await list();
-    expect(page.entities).toStrictEqual(answer);
+    expect(page.entities).toStrictEqual(sent);
     expect(page.next).toBe('cursor-a');
+    // The same page again, from the cache: still exactly what the relay sent.
+    expect((await list()).entities).toStrictEqual(sent);
+    expect(relay.seen).toHaveLength(1);
 
     await list('cursor-a');
+    expect(relay.seen).toHaveLength(2);
     expect(JSON.parse(relay.seen[1].get('view_args')!)).toEqual({
       subject: FEATURE,
       limit: 20,
       after: 'cursor-a',
     });
+  });
+
+  it('caches a page per limit: another limit for the subject asks the relay again', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await list();
+    await live.listLiveComments({ subject: FEATURE, limit: 5, viewerId: VIEWER }, excludedUserIds);
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 5]);
   });
 
   it('drops a comment civitai has hidden since, and keeps it while visible', async () => {
