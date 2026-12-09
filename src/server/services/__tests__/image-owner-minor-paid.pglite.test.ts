@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import type * as Caches from '~/server/redis/caches';
 import { TRPCError } from '@trpc/server';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -59,6 +59,8 @@ const fakeLedger: MinorReviewFeeLedger = {
     ledger.refunded.push(prefix);
     return { refunded: true };
   },
+  holdsUnrefundedCharge: async (prefix) =>
+    ledger.charged.includes(prefix) && !ledger.refunded.includes(prefix),
 };
 
 const IMAGE = 1;
@@ -104,6 +106,8 @@ const {
 const { setUsageLimitConfigForTests, resetUsageLimitConfigCache } = await import(
   '~/server/services/usage-limit-config.service'
 );
+
+afterEach(() => resetUsageLimitConfigCache());
 
 beforeEach(async () => {
   await seed();
@@ -222,6 +226,30 @@ describe('the paid daily cap', () => {
     expect(await state()).toEqual({ canRequest: true });
   });
 
+  it('the free budget is a setting too: an override moves where the price starts', async () => {
+    await spendFree();
+    expect(await state()).toEqual({ canRequest: true, price: 100 });
+    const def = getUsageLimitDef('images.minor-review-requests');
+    setUsageLimitConfigForTests(new Map([[def.id, { ...def, base: FREE + 1 }]]));
+    expect(await state()).toEqual({ canRequest: true });
+    expect(await code(paid())).toBe('BAD_REQUEST');
+    expect(ledger.charged).toEqual([]);
+    await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      requested: true,
+    });
+  });
+
+  it('a free budget switched off in config is no cap: no price, a free request', async () => {
+    await spendFree();
+    const def = getUsageLimitDef('images.minor-review-requests');
+    setUsageLimitConfigForTests(new Map([[def.id, { ...def, disabled: true }]]));
+    expect(await state()).toEqual({ canRequest: true });
+    await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      requested: true,
+    });
+    expect(ledger.charged).toEqual([]);
+  });
+
   it('is a setting: an override moves it', async () => {
     await spendFree();
     await ownerRows(2, { paid: true, base: 2000 });
@@ -252,7 +280,8 @@ describe('a paid review request', () => {
     expect(await requestRows()).toHaveLength(1);
   });
 
-  it('a retry answered by the first record reruns none of its side effects', async () => {
+  // The first request may have failed after its record committed, before it propagated the flag.
+  it('a retry answered by the first record propagates the flag again', async () => {
     const { imageMetadataCache } = await import('~/server/redis/caches');
     const refresh = vi.mocked(imageMetadataCache.refresh);
     await spendFree();
@@ -260,7 +289,18 @@ describe('a paid review request', () => {
     expect(refresh).toHaveBeenCalledWith([IMAGE]);
     refresh.mockClear();
     await paid();
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledWith([IMAGE]);
+  });
+
+  it('a same-key retry refunds a charge left unrecorded once the image is no longer requestable', async () => {
+    await spendFree();
+    const prefix = minorReviewFeePrefix(OWNER, IMAGE, KEY);
+    // An earlier attempt under the key was charged, and neither recorded nor refunded.
+    ledger.charged.push(prefix);
+    await holder.db.exec(`UPDATE "Image" SET "needsReview" = 'appeal' WHERE id = ${IMAGE}`);
+    expect(await code(paid())).toBe('BAD_REQUEST');
+    expect(ledger.refunded).toEqual([prefix]);
+    expect(await requestRows()).toEqual([]);
   });
 
   it('is refused while a free request is still available, with no charge', async () => {
