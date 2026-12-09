@@ -22,6 +22,7 @@
   import type { RatingDisputeRow } from '$lib/server/rating-dispute-queue';
   import type { Outcome } from '$lib/triage/queue';
   import { urlWith } from '$lib/url';
+  import ArticleRatingInputs from './ArticleRatingInputs.svelte';
   import RatingDecisionForm from './RatingDecisionForm.svelte';
   import ScannedTextCard from './ScannedTextCard.svelte';
 
@@ -165,6 +166,11 @@
     <div class="space-y-5">
       {#if row.entity && row.entityType === 'Model'}
         <ComFaceCard face={row.entity.comFace ?? null} />
+      {/if}
+      {#if row.ratingInputs}
+        {#key row.id}
+          <ArticleRatingInputs inputs={row.ratingInputs} reviewId={row.id} {actionHref} />
+        {/key}
       {/if}
       <section aria-label="Images" class="space-y-2">
         <div class="flex flex-wrap items-baseline gap-x-3">
