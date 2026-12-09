@@ -51,9 +51,8 @@ migrations to hand-apply.**
   (`MAX_TOTAL_DECOMPRESSED_BYTES` = 200 MiB) cap is exceeded — resident memory is bounded to
   ~one per-file cap regardless of compression ratio. Same helper guards the review-push and
   approve-fetch loops.
-- **submit-version is CSRF-safe:** the raw `ModEndpoint` route (which bypasses tRPC's
-  same-origin check; prod cookie is `sameSite:'none'`) now calls the shared
-  `isAllowedOriginRequest` and 403s cross-origin POSTs in prod.
+- **submit-version is CSRF-safe:** it calls the shared `isAllowedOriginRequest` and 403s
+  cross-origin POSTs in prod.
 - **Buzz cap is a per-USER-per-day aggregate** (not per-`(user, app_block)`), enforced by an
   atomic INCRBY reservation at the gate with a DECRBY refund on over-cap / pre-resolve throw.
   Closes both the N-blocks × cap multiplication and the old read→record TOCTOU/under-count;

@@ -118,8 +118,7 @@ the role list is only a Flipt-down fallback. The flag description itself documen
   origin **and** source-window pinning, CORS never `*`, strong lexical SSRF gate, webhook
   HMAC with `timingSafeEqual`, parameterized KV isolation, OAuth account-takeover vectors
   closed.
-- No real money moves (disbursement stubbed); attribution server-validated against the
-  authenticated buyer; idempotency via unique constraints; share conservation enforced by
+- No real money moves (disbursement stubbed); idempotency via unique constraints; share conservation enforced by
   DB CHECK; self-purchase voided; revenue dashboard scoped to owner.
 - Hot path cheap when dark: per-model-page SSR prefetch hits an in-process cached Flipt
   eval and early-returns `[]` before any DB/Redis I/O.
@@ -173,8 +172,8 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
   catch clears on a Job-creation failure (a 2nd-pass audit HIGH). TTL is only the backstop
   for the can't-clear cases (apply `timeout` where the Job may still run; watcher-crash /
   pod-restart). 15 handler-level tests cover the gate, replay, fail-open, trigger-throw-clear,
-  and clear-on-failure/timeout/success. Durable cross-window replay protection still needs a
-  caller-supplied signed timestamp/nonce from the Tekton finally task — **infra follow-up**.
+  and clear-on-failure/timeout/success. Durable cross-window replay protection has since been added
+  (signed timestamp, checked within a fixed window).
   **Follow-up:** sibling `workflow-completed.ts` still uses the non-atomic `incrBy`+`expire`
   dedup this PR replaced — same wedge risk; align it for convention consistency.
 - **INFO — H2 gate divergence confirmed** (fails safe; mod canary can't exercise the flow
