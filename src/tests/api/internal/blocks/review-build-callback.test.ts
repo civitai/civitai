@@ -130,7 +130,6 @@ vi.mock('~/server/services/blocks/publish-request.service', () => ({
 import handler, {
   expectedReviewImageRef,
   verifySignature,
-  checkCallbackTimestamp,
   watchReviewApplyJob,
   watchDirectPublishedReview,
 } from '~/pages/api/internal/blocks/review-build-callback';
@@ -142,6 +141,8 @@ const PUBREQ = 'pubreq_0123456789ABCDEFGHJKMNPQRS';
 function sign(body: string) {
   return createHmac('sha256', SECRET).update(body).digest('hex');
 }
+
+const nowTs = () => Math.floor(Date.now() / 1000);
 
 function makeReqRes(body: string, sig?: string) {
   const stream = Readable.from([Buffer.from(body)]) as unknown as NextApiRequest;
@@ -196,15 +197,6 @@ describe('expectedReviewImageRef (pure)', () => {
   });
 });
 
-describe('checkCallbackTimestamp (pure)', () => {
-  it('allows an absent ts', () => {
-    expect(checkCallbackTimestamp(undefined).ok).toBe(true);
-  });
-  it('rejects a stale ts', () => {
-    expect(checkCallbackTimestamp(1).ok).toBe(false);
-  });
-});
-
 describe('verifySignature (pure)', () => {
   it('rejects a missing header', () => {
     expect(verifySignature(Buffer.from('x'), undefined)).toBe(false);
@@ -226,14 +218,17 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
   });
   afterEach(() => vi.clearAllMocks());
 
-  const goodBody = () =>
+  // JSON.stringify drops an `undefined` field, so `goodBody({ ts: undefined })` signs a body with no ts.
+  const goodBody = (over: Record<string, unknown> = {}) =>
     JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
       imageRef: expectedReviewImageRef(SLUG, SHA),
       status: 'Succeeded',
+      ...over,
     });
 
   it('401 on a bad signature', async () => {
@@ -248,6 +243,40 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
     const { req, res } = makeReqRes(goodBody());
     await handler(req, res);
     expect(res.statusCode).toBe(503);
+  });
+
+  describe('signed ts (replay freshness)', () => {
+    it('401s a signed body with no ts, before any state is read or written', async () => {
+      const body = goodBody({ ts: undefined });
+      expect(body).not.toContain('"ts"');
+      const { req, res } = makeReqRes(body);
+      await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(mockFindUnique).not.toHaveBeenCalled();
+      expect(mockSetNx).not.toHaveBeenCalled();
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+    });
+
+    it('401s a signed body with a null ts', async () => {
+      const { req, res } = makeReqRes(goodBody({ ts: null }));
+      await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+    });
+
+    it('401s a stale ts (a replayed callback)', async () => {
+      const { req, res } = makeReqRes(goodBody({ ts: nowTs() - 3600 }));
+      await handler(req, res);
+      expect(res.statusCode).toBe(401);
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+    });
+
+    it('accepts a ts inside the window', async () => {
+      const { req, res } = makeReqRes(goodBody({ ts: nowTs() - 60 }));
+      await handler(req, res);
+      expect(res.statusCode).toBe(200);
+      expect(mockTriggerApplyReview).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('400 when mode is not review', async () => {
@@ -267,6 +296,7 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
   it('400 when imageRef does not match the review slug/sha', async () => {
     const body = JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
@@ -309,6 +339,7 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
   it('on build failure → an automatic retry is scheduled, no apply', async () => {
     const body = JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
@@ -428,6 +459,7 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
       const { req, res } = makeReqRes(
         JSON.stringify({
           mode: 'review',
+          ts: nowTs(),
           slug: SLUG,
           sha: SHA,
           publishRequestId: PUBREQ,
@@ -732,6 +764,7 @@ describe('review-build-callback — structured signals', () => {
   const failBody = (over: Record<string, unknown> = {}) =>
     JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
@@ -847,6 +880,7 @@ describe('review-build-callback — the build gate', () => {
   const failBody = (over: Record<string, unknown> = {}) =>
     JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
@@ -948,6 +982,7 @@ describe('review-build-callback — the build gate', () => {
     const { req, res } = makeReqRes(
       JSON.stringify({
         mode: 'review',
+        ts: nowTs(),
         slug: SLUG,
         sha: SHA,
         publishRequestId: PUBREQ,
@@ -988,6 +1023,7 @@ describe('review-build-callback with directPublish: true', () => {
   const directBody = (fields: Record<string, unknown> = {}) =>
     JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,
@@ -1384,6 +1420,7 @@ describe('POST review-build-callback — build-only environment', () => {
   const body = () =>
     JSON.stringify({
       mode: 'review',
+      ts: nowTs(),
       slug: SLUG,
       sha: SHA,
       publishRequestId: PUBREQ,

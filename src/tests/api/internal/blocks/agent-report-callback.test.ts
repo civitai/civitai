@@ -19,7 +19,6 @@ const {
   mockVerify,
   mockUpdateMany,
   mockFindFirst,
-  mockTs,
   mockImpersonation,
   mockRequestFindUnique,
   mockReportFindFirst,
@@ -56,14 +55,6 @@ const {
     publishRequestId: 'x',
   })),
   mockUpdateMany: vi.fn(async (_args: { where: unknown; data: any }) => ({ count: 1 })),
-  // Faithful ±300s stand-in for the reused checkCallbackTimestamp.
-  mockTs: vi.fn((ts: unknown) => {
-    if (ts === undefined || ts === null) return { ok: true };
-    if (typeof ts !== 'number' || !Number.isFinite(ts)) return { ok: false, reason: 'bad' };
-    return Math.abs(Math.floor(Date.now() / 1000) - ts) > 300
-      ? { ok: false, reason: 'skew' }
-      : { ok: true };
-  }),
 }));
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
@@ -72,9 +63,6 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
 }));
 vi.mock('~/server/services/blocks/review-session', () => ({
   verifyAgentCallbackToken: mockVerify,
-}));
-vi.mock('~/pages/api/internal/blocks/review-build-callback', () => ({
-  checkCallbackTimestamp: mockTs,
 }));
 vi.mock('~/server/services/blocks/app-impersonation-check.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImpersonationCheckService>()),
