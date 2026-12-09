@@ -162,8 +162,7 @@ function logCredentialAttribution(
 // Boot has no session, so no scan can resume here. Releasing this host's dead leases lets runs resume on
 // the next Test sets page load instead of after the lease goes stale.
 export const init: ServerInit = async () => {
-  // The server listens only after init settles, so the first signed-in request finds the session store
-  // already connected.
+  // The server listens only after init settles, so the first request finds the session store connected.
   if (!building) await isRevoked.warm();
   // Every send this app makes is a send row in the main app's emailEvents, through its internal route.
   registerEmailSendRecorder();

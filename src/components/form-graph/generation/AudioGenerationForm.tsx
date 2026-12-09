@@ -272,6 +272,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
             onChange={onChange}
             min={meta?.min ?? 40}
             max={meta?.max ?? 200}
+            step={meta?.step ?? 1}
           />
         )}
       />

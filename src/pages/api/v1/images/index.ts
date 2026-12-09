@@ -1,3 +1,4 @@
+import { withHotSortGate } from '~/server/utils/image-hot-sort';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -253,7 +254,16 @@ async function handleImagesRequest(req: NextApiRequest, res: NextApiResponse) {
     // browsingLevel UNCHANGED (mapped above from ?nsfw=/?browsingLevel=); the
     // block endpoint passes a server-clamped value. No other lever differs.
     const { items: found, nextCursor } = await runImageSearch(
-      { limit, skip, cursor, type, withMeta, flatMeta, withTags, data },
+      {
+        limit,
+        skip,
+        cursor,
+        type,
+        withMeta,
+        flatMeta,
+        withTags,
+        data: withHotSortGate(data, getFeatureFlags({ user: session?.user, req })),
+      },
       { browsingLevel: _browsingLevel, user: session?.user, req }
     );
     // Each image is held by its own post's model: a model or version search selects by resource, so

@@ -45,7 +45,7 @@ We check content at the point it comes in, and we keep checking after.
 
 We label AI-generated content on every site and in every country. Content Credentials (the C2PA standard) record how a file was made, and an invisible watermark on what our generator makes stays with the file when the visible details are removed. A few kinds of result are exceptions; the check page lists them.
 
-## Is this AI? Check an image
+## Is this AI? Check a file for AI labels
 
 [Check a file](/safety/is-this-ai) for Content Credentials and our watermark.
 

@@ -44,6 +44,7 @@ import {
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { kyselyWrite } from '~/server/db/kyselyDb';
+import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
@@ -1270,9 +1271,8 @@ export function upsertCollectionItemsQuery(
     UNION ALL
     SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
     UNION ALL
-    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated; that
-    -- second half needs two connections to reach, so no unit test covers it. It matches written
-    -- rows on collectionId alone, which holds only while a save writes one item per collection.
+    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated. Matches
+    -- written rows on collectionId alone, which holds only while a save writes one item per collection.
     SELECT v."collectionId", NULL::int, 'present' FROM v
     WHERE EXISTS (
       SELECT 1 FROM "CollectionItem" ci
@@ -1828,8 +1828,8 @@ export const saveItemInCollections = async ({
 };
 
 // Charged after the write, so an entry the write left out is never charged. An entry this save's
-// statement inserted is removed by its row id when the charge refuses or throws; a row another
-// save inserted, or one already there, stays.
+// statement inserted is removed by its row id when the charge refuses or throws, unless a
+// concurrent save has paid for it; a row another save inserted, or one already there, stays.
 async function chargeSavedContestEntries({
   collectionIds,
   insertedItemIds,
@@ -1837,7 +1837,6 @@ async function chargeSavedContestEntries({
   userId,
 }: {
   collectionIds: number[];
-  /** By collection id, the entry this save's upsert inserted. */
   insertedItemIds: Map<number, number>;
   imageId: number;
   userId: number;
@@ -1845,13 +1844,26 @@ async function chargeSavedContestEntries({
   const unpaidCollectionIds: number[] = [];
   let error: unknown;
   for (const collectionId of collectionIds) {
+    let challengeId: number | null = null;
     try {
+      const feeChallenge = await findFeeChallenge(collectionId);
+      challengeId = feeChallenge?.id ?? null;
       const result = await chargeContestEntryFeesForCollection({
         collectionId,
         userId,
         imageIds: [imageId],
+        feeChallenge,
       });
       if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
+      else if (
+        !insertedItemIds.has(collectionId) &&
+        !(await contestEntryExists(collectionId, imageId))
+      ) {
+        // Found here by the write, then removed by a concurrent save's rollback before this one
+        // recorded its payment. The fee is on the ledger, so a retry re-adds it without a charge.
+        error ??= throwConflictError('Your entry was not saved. Please submit it again.');
+        unpaidCollectionIds.push(collectionId);
+      }
     } catch (e) {
       // Buzz may still commit the legs. The entry goes, and a retry re-inserts it and sends only
       // the legs the ledger lacks; a kept entry would never be charged again (the retry skips it).
@@ -1860,6 +1872,7 @@ async function chargeSavedContestEntries({
         name: 'contest-entry-fee-unverified',
         message: e instanceof Error ? e.message : String(e),
         payload: {
+          challengeId,
           collectionId,
           imageId,
           userId,
@@ -1873,24 +1886,32 @@ async function chargeSavedContestEntries({
   }
   const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
   if (rollbackCollectionIds.length > 0) {
-    await dbWrite.collectionItem
-      .deleteMany({
-        where: { id: { in: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number) } },
-      })
-      .catch((rollbackError) => {
-        for (const collectionId of rollbackCollectionIds)
-          void logToAxiom({
-            type: 'error',
-            name: 'contest-entry-fee-rollback-failed',
-            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-            collectionId,
-            userId,
-            imageIds: [imageId],
-            payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
-          });
-      });
+    await deleteUnpaidContestEntries(kyselyWrite, {
+      ids: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number),
+    }).catch((rollbackError) => {
+      for (const collectionId of rollbackCollectionIds)
+        void logToAxiom({
+          type: 'error',
+          name: 'contest-entry-fee-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          collectionId,
+          userId,
+          imageIds: [imageId],
+          payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
+        });
+    });
   }
   return { unpaidCollectionIds, error };
+}
+
+async function contestEntryExists(collectionId: number, imageId: number) {
+  const row = await kyselyWrite
+    .selectFrom('CollectionItem')
+    .select('id')
+    .where('collectionId', '=', collectionId)
+    .where('imageId', '=', imageId)
+    .executeTakeFirst();
+  return row != null;
 }
 
 function withStoredModeratorMetadata(
@@ -3845,6 +3866,14 @@ const feeChallengeWhere = (collectionId: number) => ({
   status: ChallengeStatus.Active,
 });
 
+// The active source=User challenge for the collection. No entryFee > 0 filter: free-entry
+// challenges are counted too (chargeEntryFees returns every image as paid).
+const findFeeChallenge = (collectionId: number) =>
+  challengeGateDb.challenge.findFirst({
+    where: feeChallengeWhere(collectionId),
+    select: { id: true, entryFee: true, buzzType: true },
+  });
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -3858,26 +3887,23 @@ const chargeContestEntryFeesForCollection = async ({
   collectionId,
   userId,
   imageIds,
+  feeChallenge: knownFeeChallenge,
 }: {
   collectionId: number;
   userId: number;
   imageIds: number[];
+  /** Already looked up by the caller (null: none). */
+  feeChallenge?: Awaited<ReturnType<typeof findFeeChallenge>>;
 }) => {
   if (imageIds.length === 0) return undefined;
-  // Look up the active source=User challenge for this collection WITHOUT the old `entryFee > 0`
-  // filter, so free-entry User challenges are counted too (chargeEntryFees no-ops on entryFee<=0,
-  // returning every image as paid — so behavior is unchanged for the caller, which still commits
-  // when unpaidImageIds is empty). System/Mod (daily) + community-contest collections have no
-  // source=User row → null → undefined (unchanged, no metric).
-  const feeChallenge = await challengeGateDb.challenge.findFirst({
-    where: feeChallengeWhere(collectionId),
-    select: { id: true, entryFee: true, buzzType: true },
-  });
+  const feeChallenge =
+    knownFeeChallenge !== undefined ? knownFeeChallenge : await findFeeChallenge(collectionId);
   if (!feeChallenge) return undefined;
   const { chargeEntryFees } = await import('~/server/games/daily-challenge/challenge-funding');
   const buzzType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
   const result = await chargeEntryFees({
     challengeId: feeChallenge.id,
+    collectionId,
     userId,
     imageIds,
     entryFee: feeChallenge.entryFee,
@@ -4304,7 +4330,8 @@ export const validateContestCollectionEntry = async ({
 
   // Entry fee: for user-created challenges, charge the participant once per submitted image
   // (idempotent per challenge+image). Runs only after all other validation has passed. Callers
-  // that defer (bulkSaveItems) charge after their write instead, to avoid a paid-but-missing entry.
+  // that defer (saveItemInCollections, bulkSaveItems) charge after their write instead, to avoid a
+  // paid-but-missing entry.
   if (!deferEntryFeeCharge) {
     const chargeResult = await chargeContestEntryFeesForCollection({
       collectionId,
@@ -4642,24 +4669,24 @@ export const bulkSaveItems = async ({
   if (collection.mode === CollectionMode.Contest) {
     const chargeImageIds = savedImageIds;
     const rollbackItems = async (imageIds: number[], originalError: unknown) => {
-      await dbWrite.collectionItem
-        .deleteMany({
-          where: { collectionId, addedById: userId, imageId: { in: imageIds } },
-        })
-        .catch((rollbackError) => {
-          // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
-          // the original error so the user sees the real failure.
-          logToAxiom({
-            type: 'error',
-            name: 'contest-entry-fee-rollback-failed',
-            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-            stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
-            originalError: originalError instanceof Error ? originalError.message : undefined,
-            collectionId,
-            userId,
-            imageIds,
-          });
+      await deleteUnpaidContestEntries(kyselyWrite, {
+        collectionId,
+        addedById: userId,
+        imageIds,
+      }).catch((rollbackError) => {
+        // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
+        // the original error so the user sees the real failure.
+        logToAxiom({
+          type: 'error',
+          name: 'contest-entry-fee-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
+          originalError: originalError instanceof Error ? originalError.message : undefined,
+          collectionId,
+          userId,
+          imageIds,
         });
+      });
       await bustContestCollectionItemsCache(imageIds);
     };
 

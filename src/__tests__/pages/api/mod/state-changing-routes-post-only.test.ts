@@ -27,22 +27,34 @@ const routes = {
   'update-index': () => import('~/server/api-routes/mod/update-index'),
   'unblock-images': () => import('~/server/api-routes/mod/unblock-images'),
   'reconcile-nowpayments': () => import('~/server/api-routes/mod/reconcile-nowpayments'),
+  'unequip-event-cosmetics': () => import('~/server/api-routes/mod/unequip-event-cosmetics'),
+  'reprocess-scan': () => import('~/server/api-routes/mod/reprocess-scan'),
+  'queue-model-metric-update': () => import('~/server/api-routes/mod/queue-model-metric-update'),
+  'compute-tags': () => import('~/server/api-routes/mod/compute-tags'),
+  'resource-training-v2': () => import('~/server/api-routes/mod/resource-training-v2'),
+  'search/models-update': () => import('~/server/api-routes/mod/search/models-update'),
+  'search/articles-update': () => import('~/server/api-routes/mod/search/articles-update'),
 };
+type Route = keyof typeof routes;
 
 const TARGET = 5;
 const PAYMENT_ID = 4711;
 
 // Each route gets the input it acts on, so a handler that still ran on GET would act.
-const queryFor = (route: keyof typeof routes): Record<string, string> =>
-  route === 'reconcile-nowpayments'
-    ? { paymentIds: String(PAYMENT_ID) }
-    : { userId: String(TARGET) };
+const queries: Partial<Record<Route, Record<string, string>>> = {
+  'reconcile-nowpayments': { paymentIds: String(PAYMENT_ID) },
+  'unequip-event-cosmetics': { eventName: 'no-such-event' },
+  'reprocess-scan': { modelFileIds: String(TARGET) },
+  'queue-model-metric-update': { modelIds: 'not-a-number' },
+  'compute-tags': { imageIds: String(TARGET), wait: 'true' },
+  'resource-training-v2': {},
+  'search/models-update': { update: 'user' },
+  'search/articles-update': { update: 'user' },
+};
+const queryFor = (route: Route): Record<string, string> =>
+  queries[route] ?? { userId: String(TARGET) };
 
-const call = async (
-  route: keyof typeof routes,
-  method: string,
-  query: Record<string, string> = {}
-) => {
+const call = async (route: Route, method: string, query: Record<string, string> = {}) => {
   const { default: handler } = await routes[route]();
   const req = Object.assign(new EventEmitter(), {
     method,
@@ -63,7 +75,11 @@ const call = async (
       res.statusCode = code;
       return res;
     },
-    json: () => res,
+    body: undefined as unknown,
+    json(body: unknown) {
+      res.body = body;
+      return res;
+    },
     send: () => res,
     end: () => res,
   });
@@ -84,7 +100,7 @@ beforeEach(() => {
 });
 
 describe('state-changing moderator routes', () => {
-  it.each(Object.keys(routes) as (keyof typeof routes)[])(
+  it.each(Object.keys(routes) as Route[])(
     '%s refuses GET from a moderator session',
     async (route) => {
       const res = await call(route, 'GET', queryFor(route));
@@ -104,6 +120,48 @@ describe('state-changing moderator routes', () => {
       where: { userId: TARGET },
       data: { storageKb: 1024 },
     });
+  });
+
+  // What each route does first with `queryFor`'s input, so a POST that reached it is visible.
+  const dispatched: [Route, number, (res: { body: unknown }) => void][] = [
+    [
+      'unequip-event-cosmetics',
+      400,
+      (res) => expect(res.body).toEqual({ error: 'Invalid event name' }),
+    ],
+    [
+      'reprocess-scan',
+      200,
+      () =>
+        expect(dbMock.dbWrite.modelFile.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { OR: [{ id: { in: [TARGET] } }] } })
+        ),
+    ],
+    [
+      'queue-model-metric-update',
+      400,
+      (res) => expect(res.body).toMatchObject({ error: 'Invalid input' }),
+    ],
+    ['compute-tags', 200, (res) => expect(res.body).toEqual({ images: 1 })],
+    ['resource-training-v2', 400, (res) => expect(res.body).toMatchObject({ ok: false })],
+    ['search/models-update', 200, () => expect(dbMock.dbWrite.model.findMany).toHaveBeenCalled()],
+    [
+      'search/articles-update',
+      200,
+      () => expect(dbMock.dbWrite.article.findMany).toHaveBeenCalled(),
+    ],
+  ];
+
+  it.each(dispatched)('%s does nothing on GET and runs on POST', async (route, status, ran) => {
+    const refused = await call(route, 'GET', queryFor(route));
+    expect(refused.body).toEqual({ error: 'Method not allowed' });
+    expect(dbMock.dbWrite.modelFile.findMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.model.findMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.article.findMany).not.toHaveBeenCalled();
+
+    const res = await call(route, 'POST', queryFor(route));
+    expect(res.statusCode).toBe(status);
+    ran(res);
   });
 
   it('reconcile-nowpayments looks the payment up on POST', async () => {

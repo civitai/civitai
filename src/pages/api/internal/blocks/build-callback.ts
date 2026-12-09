@@ -19,6 +19,7 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { buildFailureDeployDetail } from '~/server/services/blocks/build-failure-reason';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
 import { markRequestDeployState } from '~/server/services/blocks/publish-request.service';
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
@@ -71,10 +72,9 @@ type CallbackBody = {
   // "Succeeded" / "Failed" / "Cancelled" / ..., or "None" when the run failed
   // before its final publish step (the reported status is that step's).
   status?: string;
-  // F5 — integer unix-epoch-SECONDS timestamp the SIGNER (the datapacket-talos
-  // app-blocks-callback Tekton task) stamps INSIDE the body BEFORE the HMAC, so
-  // it is covered by the signature. Validated for skew below. ABSENT/non-finite
-  // is ALLOWED (enforce-if-present rollout tolerance).
+  // F5 — integer unix-epoch-SECONDS timestamp the signer stamps INSIDE the body
+  // before the HMAC, so it is covered by the signature. Required; see
+  // `checkCallbackTimestamp`.
   ts?: unknown;
   // OPTIONAL sanitized excerpt of WHY the build failed, emitted by the build
   // pipeline ONLY on a non-success outcome and only when a non-empty excerpt
@@ -91,50 +91,6 @@ type CallbackBody = {
   // Not typed here: `parseBuildSignals` reads them off the parsed body, validates each
   // one on its own, and drops (and logs) an invalid one without rejecting the callback.
 };
-
-// F5 — allowed clock skew between the callback signer and this receiver, in
-// seconds. The live talos callback task (app-blocks-pipeline.yaml) ALREADY
-// signs `ts`; this check activates that signal. A replayed callback carries its
-// original (now-stale) `ts` inside the signed body, so it fails this window.
-// 300s mirrors the trigger leg (app-blocks-trigger.py TS_SKEW_SECONDS=300).
-const TS_TOLERANCE_SECONDS = 300;
-
-/**
- * Replay-freshness decision for the (already HMAC-verified) callback `ts` (F5).
- *
- * Reconciliation with the #2510 redis dedup: #2510 dedups the apply path on
- * (appBlockId, sha) but (a) FAILS OPEN on a Redis error and (b) only covers a
- * single 10-minute window — it is replay-de-dup, NOT cross-window freshness, and
- * the #2510 comment itself flags "durable cross-window replay protection still
- * needs a caller-supplied signed timestamp/nonce" as a follow-up. This is that
- * follow-up: an HMAC-BOUND freshness check that does NOT fail open and bounds
- * the replay window to ±300s regardless of Redis health. The two are
- * complementary, not redundant.
- *
- *   - absent / null → allow (rollout tolerance — the signer leg is independent;
- *     the live talos task already emits ts, so this is effectively always on in
- *     prod, but enforce-if-present avoids a deploy-ordering outage).
- *   - present + a finite number within ±TS_TOLERANCE_SECONDS of now → allow.
- *   - present + non-finite / out-of-tolerance → reject.
- *
- * Pure + exported so the skew window is unit-tested without driving the handler.
- */
-export function checkCallbackTimestamp(
-  ts: unknown,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): { ok: true } | { ok: false; reason: string } {
-  if (ts === undefined || ts === null) return { ok: true }; // enforce-if-present
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) {
-    return { ok: false, reason: 'ts present but not a finite number' };
-  }
-  if (Math.abs(nowSec - ts) > TS_TOLERANCE_SECONDS) {
-    return {
-      ok: false,
-      reason: `ts skew ${Math.abs(nowSec - ts)}s exceeds ${TS_TOLERANCE_SECONDS}s`,
-    };
-  }
-  return { ok: true };
-}
 
 function safeEqualHex(a: string, b: string): boolean {
   const A = Buffer.from(a, 'hex');
@@ -187,10 +143,9 @@ export function expectedImageRef(slug: string, sha: string): string {
   return liveAppImageRef(slug, sha);
 }
 
-// Replay guard (audit LOW). The payload's signed `ts` (see
-// `checkCallbackTimestamp`) rejects a replay older than ±TS_TOLERANCE_SECONDS, but
-// it is enforce-if-present and there is no nonce, so inside that window — or from
-// a sender that omits `ts` — a captured signature-valid request could still be
+// Replay guard (audit LOW). The payload's required signed `ts` (see
+// `checkCallbackTimestamp`) rejects a replay outside its fixed window, but there is
+// no nonce, so inside that window a captured signature-valid request could still be
 // replayed to re-trigger the apply Job. Dedup the apply path on (appBlockId, sha) with the redis client's
 // purpose-built atomic primitive `setNxKeepTtlWithEx` — a single Lua
 // `SET NX` (+`EXPIRE`) that returns a typed `boolean` (true = newly set).
@@ -210,8 +165,7 @@ export function expectedImageRef(slug: string, sha: string): string {
 // clears on a Job-creation failure. The TTL is only the backstop for the
 // can't-clear cases (apply 'timeout' where the Job may still run, or a
 // watcher-crash / pod-restart). Cross-window replay protection is the signed-`ts`
-// freshness check above, which, unlike this dedup, does not depend on Redis (but
-// allows a callback with no `ts`).
+// freshness check, which, unlike this dedup, does not depend on Redis.
 const APPLY_DEDUP_TTL_SECONDS = 10 * 60; // > worst-case first attempt (~60s trigger + 8m apply)
 
 // How long the watcher waits for the apply Job. ONE attempt's slowest normal path is the smoke
@@ -308,12 +262,9 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
-  // F5 — replay-freshness on the (now HMAC-verified) `ts`. The signer stamps
-  // `ts` inside the signed body, so a replayed callback carries its original
-  // stale value and is rejected here. An absent `ts` is allowed for rollout
-  // tolerance (enforce-if-present). This is HMAC-bound defence-in-depth on top
-  // of the #2510 redis dedup, which fails OPEN and is only single-window — see
-  // checkCallbackTimestamp's doc comment for the reconciliation.
+  // F5 — replay freshness on the (now HMAC-verified) `ts`; a body without one is
+  // rejected. Unlike the redis apply dedup below, this does not fail open when
+  // Redis is down and is not limited to one dedup window.
   const tsCheck = checkCallbackTimestamp(body.ts);
   if (!tsCheck.ok) {
     // eslint-disable-next-line no-console

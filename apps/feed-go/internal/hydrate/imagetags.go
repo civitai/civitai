@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -71,28 +72,40 @@ var imageTagColumns = []string{"tagId", "tagName", "tagType", "score", "upVotes"
 
 // lookupImageTags is imageTagsCache's lookupFn: per image with at least one ImageTag row,
 // `{imageId, tags}` with the rows in query order; an image with none is absent (a notFound marker).
+// One page's lookup can read many thousands of rows, so each row goes straight into its record, its
+// values taken by column position: no map per row (rowsToMaps), which held every row as a 13-key
+// map until the last one was read and dominated the live heap of a big lookup. A column the rows do
+// not carry reads as NULL, and of two columns of one name the last wins, as the map did.
 func (s *Sources) lookupImageTags(ctx context.Context, ids []int) (map[int]jspack.Obj, error) {
 	rows, err := s.Replica.Query(ctx, sqlImageTags, ids)
 	if err != nil {
 		return nil, err
 	}
-	maps, err := rowsToMaps(rows)
-	if err != nil {
-		return nil, err
+	defer rows.Close()
+	idCol, cols := imageTagColumnIndexes(rows.FieldDescriptions())
+	at := func(vals []any, i int) any {
+		if i < 0 || i >= len(vals) {
+			return nil
+		}
+		return vals[i]
 	}
 	order := []int{}
 	perImage := map[int][]any{}
-	for _, m := range maps {
-		iid, ok := Int(m["imageId"])
+	for rows.Next() {
+		vals, err := rows.Values()
+		if err != nil {
+			return nil, err
+		}
+		iid, ok := Int(at(vals, idCol))
 		if !ok {
-			return nil, fmt.Errorf("image tags: row %v", m)
+			return nil, fmt.Errorf("image tags: row imageId %v", at(vals, idCol))
 		}
 		if _, seen := perImage[iid]; !seen {
 			order = append(order, iid)
 		}
 		rec := make(jspack.Obj, 0, len(imageTagColumns))
-		for _, k := range imageTagColumns {
-			v, err := imageTagValue(m[k])
+		for i, k := range imageTagColumns {
+			v, err := imageTagValue(at(vals, cols[i]))
 			if err != nil {
 				return nil, fmt.Errorf("image tags: %s: %w", k, err)
 			}
@@ -100,11 +113,35 @@ func (s *Sources) lookupImageTags(ctx context.Context, ids []int) (map[int]jspac
 		}
 		perImage[iid] = append(perImage[iid], rec)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	out := make(map[int]jspack.Obj, len(order))
 	for _, id := range order {
 		out[id] = jspack.O("imageId", id, "tags", perImage[id])
 	}
 	return out, nil
+}
+
+// imageTagColumnIndexes are the positions of imageId and of each imageTagColumns key among fields
+// (-1 for one the rows do not carry; the last of two of one name).
+func imageTagColumnIndexes(fields []pgconn.FieldDescription) (int, []int) {
+	idCol := -1
+	cols := make([]int, len(imageTagColumns))
+	for i := range cols {
+		cols[i] = -1
+	}
+	for j, f := range fields {
+		if f.Name == "imageId" {
+			idCol = j
+		}
+		for i, k := range imageTagColumns {
+			if f.Name == k {
+				cols[i] = j
+			}
+		}
+	}
+	return idCol, cols
 }
 
 // imageTagValue is one ImageTag column as the JS value the Node row holds (numbers as float64 or an

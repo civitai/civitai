@@ -292,7 +292,7 @@ export async function reserveRunnerGrantMiss(
   const redis = getRedis() as unknown as EvalCapableClient | null;
   if (!redis) return 'unavailable';
   try {
-    // The shared limiter's script, which replies {count, ttl}; this caller fails closed.
+    // The shared limiter's script; it replies {count, ttl}.
     const reply = await raceTimeout(
       redis.eval(CONSUME_SCRIPT, {
         keys: [runnerMissKey(clientId)],

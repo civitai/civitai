@@ -19,10 +19,11 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { seesEntrant, type CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
+import type { CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 import {
+  canSeeCrucibleEntryDetails,
   crucibleOwnerRemovalReasons,
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
@@ -251,7 +252,7 @@ export type FlaggedEntry = {
   crucibleName: string;
   endAt: Date | null;
   entryId: number;
-  /** Null while judging is blind to this viewer (`seesEntrant`). */
+  /** Null while judging is blind to this viewer (`canSeeCrucibleEntryDetails`). */
   entrantId: number | null;
   entrantUsername: string | null;
   check: CrucibleReviewCheck;
@@ -291,11 +292,11 @@ const isOpen = (flag?: { review?: FlagReview }) =>
   !!flag && (!flag.review || flag.review.state === 'removing');
 
 /**
- * Check-flagged entries still to be decided, one row per flag, in running crucibles whose queue is on:
+ * Check-flagged entries still to be decided, one item per flag, in running crucibles whose queue is on:
  * the caller's own crucibles, one crucible (its owner or a moderator), or every crucible (moderators).
  * An entry image is listed only while anyone may see it (as the entries grid); one outside the
  * viewer's browsing level comes back `hidden` with no URL, and the same goes for the starting image
- * it matched. Paged by entry, so a page holds up to two rows per entry.
+ * it matched. Paged by entry, so a page holds up to two items per entry.
  */
 export async function getFlaggedEntries({
   crucibleId,
@@ -395,11 +396,10 @@ export async function getFlaggedEntries({
 
   const items: FlaggedEntry[] = [];
   for (const row of page) {
-    const entrantShown = seesEntrant({
+    const entrantShown = canSeeCrucibleEntryDetails({
       status: row.crucibleStatus,
-      entrantId: row.entrantId,
-      viewerId: userId,
       isModerator,
+      isOwnEntry: row.entrantId === userId,
     });
     const base = {
       crucibleId: row.crucibleId,
@@ -481,7 +481,13 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  const norm = (value: string) => value.toLowerCase().replace(/\s+/g, ' ');
+  // Must fold exactly as echoesSecret does, or a disguised echo slips past one of the two checks.
+  const norm = (value: string) =>
+    value
+      .normalize('NFKC')
+      .replace(/\p{Cf}/gu, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
   const haystack = norm(text);
   for (const prompt of prompts.map(norm))
     for (let i = 0; i + ECHO_WINDOW <= prompt.length; i += ECHO_WINDOW / 2)

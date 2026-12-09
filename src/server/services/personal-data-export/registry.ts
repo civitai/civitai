@@ -204,6 +204,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   BidRecurring: { subject: ['userId'] },
   NewOrderPlayer: { subject: ['userId'] },
   ChallengeEntryStanding: { subject: ['userId'] },
+  ChallengeEntryFee: { subject: ['userId'] },
   ChallengeJudge: { subject: ['userId'] },
   ChallengeEngagement: { subject: ['userId'] },
   ChallengeWinner: { subject: ['userId'] },
@@ -258,6 +259,8 @@ export const EXCLUDED: Record<string, string> = {
     'status history of withdrawal requests, keyed by the staff member who changed it; the requests themselves are exported',
   ModelPermissionSnapshot: 'internal audit snapshot',
   ModActivity: 'staff audit log; the user id there is the moderator',
+  LandingSpotlight:
+    'staff curation of the landing heroes; names the user only as the moderator (or their agent) who added the row',
   FeaturePageCommentMirror:
     'push bookkeeping for Feature Pages comments (ids and states only); the comments themselves are exported as CommentV3',
   FeaturePageAuthorErasure:
