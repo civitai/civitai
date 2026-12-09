@@ -1450,7 +1450,7 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
       data === null ? null : JSON.stringify(data),
     ]);
   /** One top-up charge: the buyer's yellow debit and the creator's payout, 5 uses for 100. */
-  const topUp = (buyer: number, n: number, { quantityRecorded = true } = {}) => {
+  const topUp = (buyer: number, n: number, { quantityRecorded = true, seller = CREATOR } = {}) => {
     const P = `${TOPUP}-${buyer}-${COSMETIC}-${uuid(n)}`;
     rows.set(P, [
       {
@@ -1462,7 +1462,7 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
       },
       {
         transactionId: `${P}-payout`,
-        externalTransactionId: `${P}:sell:${CREATOR}:yellow`,
+        externalTransactionId: `${P}:sell:${seller}:yellow`,
         accountType: 'yellow',
         accountId: 0,
         amount: 70,
@@ -1474,7 +1474,7 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
       amount: 100,
       details: quantityRecorded ? { quantity: 5 } : {},
     });
-    byExternalId.set(`${P}:sell:${CREATOR}:yellow`, { date, amount: 70, details: {} });
+    byExternalId.set(`${P}:sell:${seller}:yellow`, { date, amount: 70, details: {} });
     return P;
   };
   // 3 of 5 uses unspent: 60 back to the buyer, 42 of the 70 payout back from the creator.
@@ -1913,6 +1913,36 @@ describe('takedownCosmeticShopItem and sticker top-ups', () => {
     expect(mocks.createNotification).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'cosmetic-shop-item-refunded', userId: 101 })
     );
+  });
+
+  it("refunds a pack member's top-up without clawing back that sticker's creator when they are not the pack owner", async () => {
+    // Pack 42 is owned by CREATOR (addedById 11); its member sticker was made by someone else.
+    const MEMBER_CREATOR = 22;
+    mocks.shopItemFindUnique.mockResolvedValue({
+      ...shopItemRow,
+      cosmeticId: null,
+      cosmetic: null,
+    });
+    mocks.packMemberFindMany.mockImplementation(
+      async ({ where }: { where: { shopItemId?: number } }) =>
+        where.shopItemId === 42
+          ? [{ cosmeticId: COSMETIC, cosmetic: { createdById: MEMBER_CREATOR } }]
+          : []
+    );
+    rows.set('pack-1', [sale('pack-1', 101)[0]]);
+    mocks.purchaseFindMany.mockResolvedValue([
+      { userId: 101, buzzTransactionId: 'pack-1', unitAmount: 1000, meta: null },
+    ]);
+    topUp(101, 1, { seller: MEMBER_CREATOR });
+    await hold(101, 'pack-1', 0);
+    await hold(101, TOPUP, 3);
+
+    const result = await takedownCosmeticShopItem({ id: 42, reason: 'IP', moderatorId: MOD });
+
+    // The platform pays the 60: nothing comes back from the member sticker's creator.
+    expect(sent()).toEqual([{ from: 0, to: 101, amount: 60 }]);
+    expect(await holding(101)).toBeUndefined();
+    expect(result.failures).toEqual([]);
   });
 
   it('stops a pack takedown whose top-up freeze fails before refunding anyone, so a retry finishes it', async () => {
