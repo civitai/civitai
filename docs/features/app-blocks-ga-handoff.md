@@ -106,19 +106,7 @@ migrations to hand-apply.**
 ## Lower-priority / tracked follow-ups
 
 **New (from the #2528–2530 adversarial audits):**
-- **Wildcard-set zip-bomb (separate feature).** `src/server/services/wildcard-set-provisioning.service.ts:260`
-  uses `entry.async('uint8array')` on user-uploaded ZIPs; it's only mitigated by an
-  announced-uncompressed-size pre-sum cap, which trusts the attacker-controlled ZIP central
-  directory (a lying entry can still OOM). Apply the same streaming-cap pattern as #2528. Lower
-  risk than App Blocks was, but real.
-- **Other cookie-auth POST routes still bypass the CSRF check.** #2529 was deliberately
-  route-scoped. Other state-changing `ModEndpoint`/`AuthedEndpoint` POST/PUT routes that bypass
-  `createContext`'s same-origin check include (HTTP method verified): `mod/set-image-nsfw-level`,
-  `mod/csam-upload`, `mod/scanner-policies/export-dataset`,
-  `mod/new-order/rate-limit-config` (PUT), `admin/manage-sanity-checks`. One-place fix: add
-  `if (isProd && !isAllowedOriginRequest(req)) return 403` to `ModEndpoint`/`AuthedEndpoint` in
-  `endpoint-helpers.ts` with a bearer/API-key exemption mirroring `createContext`. (GET-with-
-  side-effects routes like `auth/impersonate` are a separate, non-Origin-allowlist concern.)
+- Open security follow-ups from this audit are tracked privately.
 - **Buzz-cap LOWs (non-blocking):** the over-cap error's "already spent" value can momentarily
   overstate under concurrency (display only); `decrBy` lacks the templated-key typing `incrBy`
   has (cosmetic).
@@ -136,8 +124,9 @@ migrations to hand-apply.**
 - HPA `FailedGetResourceMetric`: node pressure on a search-pool node (over the 110-pod cap) and
   Tekton completed-pod bloat on a build node; the `pipelinerun-pruner` was recently un-broken —
   confirm it's draining the backlog.
-- `build-callback` durable cross-window replay protection needs a Tekton-side signed
-  timestamp/nonce (the in-handler guard is a short-window backstop).
+- ~~`build-callback` durable cross-window replay protection needs a Tekton-side signed
+  timestamp/nonce~~ — **done**: the callback signs a `ts` inside the HMAC'd body and
+  `build-callback.ts` rejects one outside ±300s (`checkCallbackTimestamp`).
 
 ---
 

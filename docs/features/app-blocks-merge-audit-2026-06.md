@@ -105,12 +105,12 @@ the role list is only a Flipt-down fallback. The flag description itself documen
   `storage.set` is capped at 64KB).
 - Dead deps: `@civitai/app-sdk`, `@civitai/blocks-react` declared but never imported
   (comment references only) — no bundle impact; confirm intentional.
-- Smaller: `git-push` `sha` lacks hex-shape validation; `workflow-completed` returns 200
-  on a Redis error (drops a completion; scaffold); Paddle attribution path unvalidated
-  (dead today); provider fee defaults to 0 (publisher marginally overpaid); webhooks lack
-  replay/timestamp protection (idempotency-mitigated); `internalAppOwnerUserIds` empty +
-  rate-card percentages are placeholders — **do not wire the payout job until sign-off**;
-  `getBlockTokenVerificationKeys()` (all-keys verifier) dead but still exported.
+- Smaller: `workflow-completed` returns 200 on a Redis error (drops a completion;
+  scaffold); provider fee defaults to 0 (publisher marginally overpaid);
+  `internalAppOwnerUserIds` empty + rate-card percentages are placeholders — **do not wire
+  the payout job until sign-off**; `getBlockTokenVerificationKeys()` (all-keys verifier)
+  dead but still exported.
+- Open security follow-ups from this audit are tracked privately.
 
 ### Confirmed safe
 - Security substrate hardened: same-origin exact-match token mint, RS256 JWT with
@@ -199,11 +199,9 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
      the already-`applyDomainFeature`-capped `input.browsingLevel` — two gates to keep in
      sync. Consider passing the capped input through, keeping the `userId`-null force as
      defense-in-depth.
-2. **MEDIUM — `submit-version` CSRF (confirmed).** Prod session cookie is `sameSite:'none'`
-   (`next-auth-options.ts`) and `ModEndpoint` does no Origin/CSRF check; Next.js parses
-   `application/x-www-form-urlencoded`, so a cross-site form POST with a tricked mod's cookie
-   can submit a bundle. Pre-existing, app-wide `ModEndpoint` posture (not unique to this
-   route); dark-gated today. Fix: explicit same-origin/Origin check (ideally on `ModEndpoint`).
+2. **MEDIUM — `submit-version` CSRF — ✅ FIXED (PR #2529).** The route now applies the
+   shared same-origin allowlist (`isAllowedOriginRequest`) and rejects cross-origin POSTs in
+   prod.
 3. **MEDIUM — Bundle ZIP zip-bomb.** `publish-request.service.ts` fully decompresses each
    entry before size-checking; 2000 × 10 MiB ⇒ ~20 GiB from a 50 MiB upload → pod OOM.
    (Zip-slip is NOT exploitable — jszip normalizes `..`, files go to Forgejo content API.)
