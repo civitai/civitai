@@ -120,13 +120,13 @@ let lastGlobalCapAlertAt = 0;
 async function reportGlobalCap(retryAfterSeconds: number) {
   try {
     if (Date.now() - lastGlobalCapAlertAt < GLOBAL_CAP_ALERT_THROTTLE_MS) return;
+    lastGlobalCapAlertAt = Date.now();
     const first = await checkFixedWindow(
       `${STUDIO_DATASET_RATING_GLOBAL_LIMIT.key}:exhausted`,
       1,
       Math.max(1, retryAfterSeconds)
     );
     if (!first.allowed) return;
-    lastGlobalCapAlertAt = Date.now();
     logToAxiom({
       name: 'training-studio-dataset-rating-global-cap',
       type: 'error',

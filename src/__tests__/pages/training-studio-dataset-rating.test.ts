@@ -159,6 +159,8 @@ describe('POST /api/training-studio/dataset-rating', () => {
         : { allowed: counts.get(key)! <= max, retryAfterSeconds: 3600 };
     });
     expect((await call(body([item(1)]))).statusCode).toBe(429);
+    // Past the per-process throttle, so only the shared Redis dedupe can hold the second alert back.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
     expect((await call(body([item(2)]))).statusCode).toBe(429);
     expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
     expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
