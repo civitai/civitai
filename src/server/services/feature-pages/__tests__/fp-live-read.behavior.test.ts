@@ -218,6 +218,30 @@ describe('listLiveComments', () => {
     expect(relay.seen).toHaveLength(1);
   });
 
+  it("refuses the answer when the viewer's exclusion lookup fails, and serves it signed out", async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    const failing = async () => {
+      throw new Error('exclusions down');
+    };
+    await expect(
+      live.listLiveComments({ subject: FEATURE, limit: 20, viewerId: VIEWER }, failing)
+    ).rejects.toMatchObject({ code: 'refused', reason: 'moderation_lookup' });
+    await expect(
+      live.listLiveComments({ subject: FEATURE, limit: 20 }, failing)
+    ).resolves.toMatchObject({ entities: [expect.anything()] });
+  });
+
+  it('asks the relay for a subject once its topic exists and the cached answer expires', async () => {
+    const later = 'urn:data.civitai.com:feature-pages/features/later';
+    const read = () => live.listLiveComments({ subject: later, limit: 20 }, excludedUserIds);
+    await read();
+    expect(relay.seen).toHaveLength(0);
+    await q(`INSERT INTO "FeaturePageTopic" (urn, kind) VALUES ($1, 'feature')`, [later]);
+    expirePage();
+    await read();
+    expect(relay.seen).toHaveLength(1);
+  });
+
   it('caps a signed-out read at 20 comments, and leaves a signed-in one as asked', async () => {
     answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
     await live.listLiveComments({ subject: FEATURE, limit: 50 }, excludedUserIds);
