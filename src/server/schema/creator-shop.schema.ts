@@ -823,6 +823,8 @@ export type RefundShopPurchasesInput = z.infer<typeof refundShopPurchasesSchema>
 export const refundShopPurchasesSchema = z.object({
   buzzTransactionIds: z.array(z.string().min(1)).min(1).max(50),
   clawback: z.boolean(),
+  /** Also refund each buyer's unspent sticker top-up uses, on the same terms. */
+  includeTopUps: z.boolean().default(false),
   reason: z.string().min(1).max(1000),
   dryRun: z.boolean().default(true),
 });
