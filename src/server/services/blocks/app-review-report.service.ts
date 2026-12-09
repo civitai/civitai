@@ -1,6 +1,7 @@
 import semver from 'semver';
 import type { AppReviewAgentReport } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
 import {
   agentReviewLaneFor,
   type ConnectCivitaiChecksView,
@@ -68,19 +69,15 @@ export const AGENT_REPORT_LIST_LIMIT = 50;
  */
 export async function listAgentReports(publishRequestId: string): Promise<AgentReportListItem[]> {
   if (!publishRequestId) return [];
-  const rows = await dbRead.appReviewAgentReport.findMany({
-    where: { publishRequestId },
-    orderBy: { startedAt: 'desc' },
-    take: AGENT_REPORT_LIST_LIMIT,
-    select: {
-      id: true,
-      model: true,
-      status: true,
-      startedAt: true,
-      completedAt: true,
-      costUsd: true,
-    },
-  });
+  const rows = await dbRead.$queryRaw<
+    (Omit<AgentReportListItem, 'costUsd'> & { costUsd: unknown })[]
+  >`
+    SELECT r.id, r.model, r.status, r.started_at AS "startedAt", r.completed_at AS "completedAt",
+           r.cost_usd AS "costUsd", ${agentReportSectionsOkSql} AS "sectionsOk"
+    FROM app_review_agent_reports r
+    WHERE r.publish_request_id = ${publishRequestId}
+    ORDER BY r.started_at DESC
+    LIMIT ${AGENT_REPORT_LIST_LIMIT}`;
   return rows.map((r) => ({ ...r, costUsd: r.costUsd == null ? null : Number(r.costUsd) }));
 }
 
@@ -91,6 +88,7 @@ export type AgentReportListItem = {
   startedAt: Date;
   completedAt: Date | null;
   costUsd: number | null;
+  sectionsOk: boolean;
 };
 
 /** A report row, plus (connect lane only) what Civitai checked itself. */

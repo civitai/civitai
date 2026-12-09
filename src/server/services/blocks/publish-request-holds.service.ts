@@ -9,6 +9,7 @@ import {
   reviewBootCheckSummary,
 } from '~/shared/utils/review-boot-check';
 import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
+import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
 import {
   HOLD_LABEL_MAX,
   HOLD_REASON_MAX,
@@ -436,12 +437,13 @@ export async function checkAgentReviewBeforeApprove(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   input: { publishRequestId: string; overrideReason?: string | null }
 ): Promise<{ overrideReason: string | null }> {
-  const [newest] = await db.$queryRaw<{ status: string }[]>`
-    SELECT status FROM app_review_agent_reports
-    WHERE publish_request_id = ${input.publishRequestId}
-    ORDER BY started_at DESC, id DESC
+  const [newest] = await db.$queryRaw<{ status: string; sectionsOk: boolean | null }[]>`
+    SELECT r.status, ${agentReportSectionsOkSql} AS "sectionsOk"
+    FROM app_review_agent_reports r
+    WHERE r.publish_request_id = ${input.publishRequestId}
+    ORDER BY r.started_at DESC, r.id DESC
     LIMIT 1`;
-  const gate = agentReviewApproveGate(newest?.status);
+  const gate = agentReviewApproveGate(newest);
   if (gate === 'clear') return { overrideReason: null };
   if (gate === 'running') throw new PublishRequestHeldError(AGENT_REVIEW_RUNNING_REFUSAL, []);
   if (!agentReviewOverrideReasonValid(input.overrideReason))

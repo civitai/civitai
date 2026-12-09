@@ -4019,18 +4019,21 @@ describe('approveRequest', () => {
       'The newest agentic review of this version did not complete. Re-run it, or approve anyway with a reason.';
     const REASON = 'reviewed the bundle by hand; the agent run hit a provider outage';
     /** The primary's answers: the newest agent report, and whether the override column exists. */
+    type Newest = string | { status: string; sectionsOk: boolean } | null;
     const primaryRead =
-      (newest: string | null, columnPresent = true) =>
+      (newest: Newest, columnPresent = true) =>
       async (strings: unknown) => {
         const sql = Array.isArray(strings) ? strings.join('?') : '';
         if (sql.includes('FROM app_review_agent_reports'))
-          return newest == null ? [] : [{ status: newest }];
+          return newest == null
+            ? []
+            : [typeof newest === 'string' ? { status: newest, sectionsOk: true } : newest];
         if (sql.includes('information_schema.columns')) return [{ present: columnPresent }];
         if (sql.includes('FROM app_block_publish_requests'))
           return [{ status: 'pending', deployState: null, deployDetail: null }];
         return [];
       };
-    const gateFixture = async (newest: string | null, columnPresent = true) => {
+    const gateFixture = async (newest: Newest, columnPresent = true) => {
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
         pendingRequest({ deployState: null })
       );
@@ -4040,10 +4043,11 @@ describe('approveRequest', () => {
       mockDbWrite.$queryRaw.mockImplementation(primaryRead(newest, columnPresent) as never);
     };
 
-    it.each([
+    it.each<[string, Newest]>([
       ['a failed review', 'failed'],
       ['a review stopped at its cost cap', 'cost-capped'],
       ['no review at all', null],
+      ['a complete review whose analysis errored', { status: 'complete', sectionsOk: false }],
     ])('🔴 %s with no reason: refused before anything is committed', async (_l, newest) => {
       const { approveRequest } = await import('../publish-request.service');
       await gateFixture(newest);

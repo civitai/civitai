@@ -49,7 +49,7 @@ const mocks = vi.hoisted(() => ({
   versionPreviewError: false,
   versionPreviewQuery: vi.fn(),
   flags: null as Record<string, boolean> | null,
-  agentRuns: undefined as { status: string }[] | undefined,
+  agentRuns: undefined as { status: string; sectionsOk?: boolean }[] | undefined,
 }));
 
 const notified = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -208,9 +208,19 @@ describe('ReviewActionBar — agentic review gate', () => {
       .not.toBeInTheDocument();
   });
 
+  test('🔴 a complete review whose analysis errored: Approve disabled until a reason', async () => {
+    laneOn();
+    mocks.agentRuns = [{ status: 'complete', sectionsOk: false }];
+    render();
+    await expect
+      .element(page.getByText('An analysis in the agentic review did not complete.'))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+  });
+
   test('a complete review: Approve enabled, no notice, no override sent', async () => {
     laneOn();
-    mocks.agentRuns = [{ status: 'complete' }];
+    mocks.agentRuns = [{ status: 'complete', sectionsOk: true }];
     render();
     const approve = page.getByRole('button', { name: 'Approve + build' });
     await expect.element(approve).toBeEnabled();

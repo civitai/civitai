@@ -52,7 +52,7 @@ export function useAgentReviewApproveGate(
   const gate: GateState = !laneOn
     ? 'off'
     : runsQuery.isSuccess
-    ? agentReviewApproveGate(newest?.status)
+    ? agentReviewApproveGate(newest)
     : runsQuery.isError
     ? 'override'
     : 'loading';
@@ -63,6 +63,7 @@ export function useAgentReviewApproveGate(
   return {
     gate,
     newestStatus: newest?.status ?? null,
+    newestSectionsOk: newest?.sectionsOk ?? null,
     blocked,
     overrideReason,
     setOverrideReason,
@@ -71,8 +72,10 @@ export function useAgentReviewApproveGate(
   };
 }
 
-function overrideMessage(newestStatus: string | null): string {
+function overrideMessage(newestStatus: string | null, sectionsOk: boolean | null): string {
   if (newestStatus == null) return 'No agentic review has run for this version.';
+  if (newestStatus === 'complete' && sectionsOk !== true)
+    return 'An analysis in the agentic review did not complete.';
   if (newestStatus === 'failed') return 'The agentic review failed.';
   if (newestStatus === 'cost-capped')
     return 'The agentic review stopped at its cost cap before it finished.';
@@ -120,7 +123,7 @@ function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: Not
     <Alert color="red" variant="light" data-testid="apps-review-approve-agent-gate">
       <Stack gap="xs">
         <Group justify="space-between" wrap="nowrap" gap="xs">
-          <Text size="sm">{overrideMessage(state.newestStatus)}</Text>
+          <Text size="sm">{overrideMessage(state.newestStatus, state.newestSectionsOk)}</Text>
           <Button
             size="xs"
             variant="light"

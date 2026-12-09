@@ -136,41 +136,16 @@ describe('getAgentReport', () => {
 
 describe('listAgentReports', () => {
   it('lists every run of the request, newest first, without report content; cost as a number', async () => {
-    mockFindMany.mockResolvedValue([
-      {
-        id: 'arar_2',
-        model: 'openrouter/b/m',
-        status: 'running',
-        startedAt: new Date('2026-01-02T00:00:00Z'),
-        completedAt: null,
-        costUsd: null,
-      },
-      {
-        id: 'arar_1',
-        model: 'openrouter/a/m',
-        status: 'failed',
-        startedAt: new Date('2026-01-01T00:00:00Z'),
-        completedAt: new Date('2026-01-01T00:05:00Z'),
-        // Prisma hands a Decimal; anything with a numeric toString stands in for it.
-        costUsd: { toString: () => '0.012500' },
-      },
-    ]);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { id: 'arar_2', status: 'running', costUsd: null, sectionsOk: false },
+      // Prisma hands a Decimal; anything with a numeric toString stands in for it.
+      { id: 'arar_1', status: 'failed', costUsd: { toString: () => '0.012500' }, sectionsOk: true },
+    ] as never);
     const runs = await listAgentReports('pubreq_1');
-    expect(runs.map((r) => [r.id, r.costUsd])).toEqual([
-      ['arar_2', null],
-      ['arar_1', 0.0125],
+    expect(runs.map((r) => [r.id, r.costUsd, r.sectionsOk])).toEqual([
+      ['arar_2', null, false],
+      ['arar_1', 0.0125, true],
     ]);
-    const args = mockFindMany.mock.calls[0][0] as {
-      where: unknown;
-      orderBy: unknown;
-      select: Record<string, boolean>;
-    };
-    expect(args.where).toEqual({ publishRequestId: 'pubreq_1' });
-    expect(args.orderBy).toEqual({ startedAt: 'desc' });
-    // The picker never needs the analyses themselves.
-    expect(Object.keys(args.select).sort()).toEqual(
-      ['completedAt', 'costUsd', 'id', 'model', 'startedAt', 'status'].sort()
-    );
   });
 });
 

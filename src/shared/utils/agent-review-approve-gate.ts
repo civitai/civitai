@@ -4,18 +4,18 @@ import { HOLD_REASON_MIN } from '~/shared/constants/publish-request-holds.consta
  * Whether an on-site approve may go ahead given the request's newest agent review, read the same
  * way by the server's refusal and the review UI's disabled Approve.
  *
- * - `clear`: the newest report is complete.
+ * - `clear`: the newest report is complete and every analysis in it produced a result.
  * - `running`: a review is in flight; Approve waits for it, with no override.
- * - `override`: the newest report failed, stopped (cost cap, teardown), or none exists; Approve
- *   needs a written reason.
+ * - `override`: the newest report failed, stopped (cost cap, teardown), completed with an analysis
+ *   that errored, or none exists; Approve needs a written reason.
  */
 export type AgentReviewApproveGate = 'clear' | 'running' | 'override';
 
 export function agentReviewApproveGate(
-  newestStatus: string | null | undefined
+  newest: { status: string; sectionsOk: boolean | null } | null | undefined
 ): AgentReviewApproveGate {
-  if (newestStatus === 'complete') return 'clear';
-  if (newestStatus === 'running') return 'running';
+  if (newest?.status === 'complete' && newest.sectionsOk === true) return 'clear';
+  if (newest?.status === 'running') return 'running';
   return 'override';
 }
 
