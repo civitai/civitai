@@ -1455,6 +1455,22 @@ describe('model-file-scan.service', () => {
         ].join('\n');
       /** A full scan of the 2048-byte zip the fixtures submit (read rounds down to whole blocks). */
       const WHOLE_ZIP = summary('0.01', '0.00');
+      /** A finished extraction of the zip: its entries, uncompressed, and the ones it would not unpack. */
+      const extraction = (sizes: number[], rejected: { path: string; reason: string }[] = []) => ({
+        $type: 'archiveExtraction',
+        status: 'succeeded',
+        output: {
+          entries: sizes.map((size, i) => ({
+            path: `${i}.png`,
+            mediaType: 'image',
+            size,
+            air: `urn:air:other:other:orchestrator:blob@e${i}`,
+            blob: { nsfwLevel: 'pg' },
+          })),
+          rejected,
+        },
+      });
+      const MIB = 1024 * 1024;
       const dataset = (url = ZIP) =>
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
           id: 1,
@@ -1470,13 +1486,15 @@ describe('model-file-scan.service', () => {
           url: ZIP,
           etag: '"e1"',
           size: 2048,
-        }
+        },
+        extracted: Record<string, unknown> | null = extraction([1024])
       ) =>
         mockGetWorkflow.mockResolvedValue({
           data: {
             metadata: { fileId: 1, ...metadata },
             steps: [
               { $type: 'modelClamScan', output: { status: 'clean', output: WHOLE_ZIP, ...output } },
+              ...(extracted ? [extracted] : []),
             ],
           },
         });
@@ -1563,7 +1581,8 @@ describe('model-file-scan.service', () => {
           expect(written?.rating).toEqual({ nsfwLevel: 1 | 4, fullyRated: true });
           // The stored scan result keeps the extraction's entries as counts.
           const stored = mockDbWrite.modelFile.update.mock.calls[0][0].data.rawScanResult;
-          expect(stored.steps[1].output).toEqual({ entries: 3, rejected: 0 });
+          expect(stored.steps[1].output).toEqual({ entries: 3, rejected: 0, entryBytes: 3 });
+          expect(stored.size).toBe(2048);
           // The write names the row it read; its guards run on Postgres in the .sql.behavior test.
           expect(mockDbWrite.$executeRaw.mock.calls.at(-1)).toContain(ZIP);
         });
@@ -1583,13 +1602,13 @@ describe('model-file-scan.service', () => {
           mockDbWrite.$executeRaw.mockClear();
           extracted(
             [{ path: '01.png', mediaType: 'image', blob: { nsfwLevel: 'pg' } }],
-            [{ path: '02.png', reason: 'tooLarge' }]
+            [{ path: 'notes.json', reason: 'unsupportedType' }]
           );
           await deliver();
           expect(writtenRating()?.rating).toEqual({ nsfwLevel: 1, fullyRated: false });
         });
 
-        it('keeps the virus verdict when only the extraction step failed, and writes no rating', async () => {
+        it('keeps the zip Pending when only the extraction step failed, and writes no rating', async () => {
           mockGetWorkflow.mockResolvedValue({
             data: {
               metadata: {
@@ -1616,7 +1635,7 @@ describe('model-file-scan.service', () => {
           });
           await deliver('failed');
           expect(mockDbWrite.modelFile.update.mock.calls[0]?.[0].data.virusScanResult).toBe(
-            ScanResultCode.Success
+            ScanResultCode.Pending
           );
           expect(writtenRating()).toBeUndefined();
         });
@@ -1665,10 +1684,10 @@ describe('model-file-scan.service', () => {
         });
       });
 
-      it('writes no rating for a scan with no extraction step', async () => {
+      it('keeps the zip Pending, and writes no rating, for a scan with no extraction step', async () => {
         mockDbWrite.$executeRaw.mockReset().mockResolvedValue(1);
-        scanned({ scannedFileCount: 12 });
-        await deliver();
+        scanned({ scannedFileCount: 12 }, undefined, null);
+        expect((await verdict()).result).toBe(ScanResultCode.Pending);
         expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
       });
 
@@ -1802,11 +1821,81 @@ describe('model-file-scan.service', () => {
         });
 
         it.each([
-          ['a zip it read and inspected in full', summary('230.40', '112.91'), BIG.size],
-          ['a zip smaller than one read block', summary('0.03', '0.00'), 5823],
-        ])('is a Success for %s', async (_, output, size) => {
-          scanned({ scannedFileCount: 1, output }, { ...BIG, size });
+          [
+            'a zip it read and inspected in full',
+            summary('230.40', '112.91'),
+            BIG.size,
+            extraction([60 * MIB, 52 * MIB]),
+          ],
+          [
+            'a zip smaller than one read block',
+            summary('0.03', '0.00'),
+            5823,
+            extraction([2600, 3400]),
+          ],
+        ])('is a Success for %s', async (_, output, size, extracted) => {
+          scanned({ scannedFileCount: 1, output }, { ...BIG, size }, extracted);
           expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
+        });
+      });
+
+      describe('a clean scan that did not inspect every entry of the zip', () => {
+        const GIB_ZIP = { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 1024 * MIB };
+        const TEN_ENTRIES = Array.from({ length: 10 }, () => 100 * MIB);
+
+        it.each([
+          [
+            'stopped partway through its entries',
+            summary('400.00', '1024.00'),
+            GIB_ZIP,
+            extraction(TEN_ENTRIES),
+          ],
+          [
+            'skipped one large entry and inspected the rest',
+            summary('70.00', '60.00'),
+            { ...GIB_ZIP, size: 60 * MIB },
+            extraction([150 * MIB, 10 * MIB]),
+          ],
+          [
+            'comes with an extraction that would not unpack an entry this large',
+            summary('2048.00', '1024.00'),
+            GIB_ZIP,
+            extraction(TEN_ENTRIES, [{ path: 'clip.mp4', reason: 'tooLarge' }]),
+          ],
+          ['comes with no extraction', summary('2048.00', '1024.00'), GIB_ZIP, null],
+        ])('stays Pending when the scan %s', async (_, output, metadata, extracted) => {
+          scanned({ scannedFileCount: 11, output }, metadata, extracted);
+          expect((await verdict()).result).toBe(ScanResultCode.Pending);
+          // Logged, so a summary the check can't read shows before the self-heal gives up.
+          expect(mockLogToAxiom).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'training-data-scan-unproven', fileId: 1 }),
+            'webhooks'
+          );
+        });
+
+        it.each([
+          ['over the entry cap', 'limitExceeded'],
+          ['of a type it does not unpack', 'unsupportedType'],
+        ])('is a Success when the extraction left out an entry %s', async (_, reason) => {
+          scanned(
+            { scannedFileCount: 11, output: summary('2048.00', '1024.00') },
+            GIB_ZIP,
+            extraction(TEN_ENTRIES, [{ path: 'notes.json', reason }])
+          );
+          expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
+        });
+
+        it('still records malware found in a zip it did not fully inspect', async () => {
+          scanned(
+            {
+              status: 'infected',
+              infected: true,
+              output: 'blob.bin: Eicar FOUND\nData read: 1.00 MB',
+            },
+            GIB_ZIP,
+            extraction(TEN_ENTRIES, [{ path: 'clip.mp4', reason: 'tooLarge' }])
+          );
+          expect((await verdict()).result).toBe(ScanResultCode.Danger);
         });
 
         it('still records malware found in the part it read', async () => {
@@ -1816,7 +1905,7 @@ describe('model-file-scan.service', () => {
               infected: true,
               output: 'blob.bin: Eicar FOUND\nData read: 1.00 MB',
             },
-            BIG
+            GIB_ZIP
           );
           expect((await verdict()).result).toBe(ScanResultCode.Danger);
         });

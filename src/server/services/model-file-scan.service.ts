@@ -49,8 +49,11 @@ import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scann
 import { Tracker } from '~/server/clickhouse/client';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';
 import {
+  type ArchiveExtractionOutput,
   clamFilesScanned,
   clamReadWholeBlob,
+  clamScannedEveryEntry,
+  extractedEntryBytes,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
 import {
@@ -1086,6 +1089,10 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     | ModelParseMetadataStep
     | undefined;
 
+  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
+    | { status?: string; output?: Parameters<typeof extractionRating>[0] & ArchiveExtractionOutput }
+    | undefined;
+
   const outcome: ScanOutcome = {
     fileId,
     modelVersionId,
@@ -1095,18 +1102,19 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     rawScanResult: {
       source: 'orchestrator',
       workflowId: event.workflowId,
-      steps: steps.map((step) => {
-        const output = (step as { output?: { entries?: unknown[]; rejected?: unknown[] } }).output;
-        return (step as { $type: string }).$type === 'archiveExtraction' && output
+      ...(trainingDataUrl && { size: data.metadata?.size }),
+      steps: steps.map((step) =>
+        step === extraction && extraction.output
           ? {
               ...step,
               output: {
-                entries: output.entries?.length ?? 0,
-                rejected: output.rejected?.length ?? 0,
+                entries: extraction.output.entries?.length ?? 0,
+                rejected: extraction.output.rejected?.length ?? 0,
+                entryBytes: extractedEntryBytes(extraction.output) ?? null,
               },
             }
-          : step;
-      }),
+          : step
+      ),
     },
   };
 
@@ -1117,13 +1125,29 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       !!trainingDataUrl &&
       derived === ScanResultCode.Success &&
       clamFilesScanned(clamScan.output) === 0;
-    // A clean zip scan that read only part of it stays Pending.
-    const readPart =
+    const unproven =
       !!trainingDataUrl &&
       derived === ScanResultCode.Success &&
       !readNothing &&
-      !clamReadWholeBlob(clamScan.output.output, data.metadata?.size);
-    const result = readNothing ? ScanResultCode.Error : readPart ? ScanResultCode.Pending : derived;
+      !(
+        clamReadWholeBlob(clamScan.output.output, data.metadata?.size) &&
+        clamScannedEveryEntry(
+          clamScan.output.output,
+          finished(extraction) ? extraction?.output : undefined
+        )
+      );
+    const result = readNothing ? ScanResultCode.Error : unproven ? ScanResultCode.Pending : derived;
+    // Logged so a change in the scanner's summary format shows at once, not at the self-heal's give-up.
+    if (unproven)
+      logToAxiom(
+        {
+          type: 'warning',
+          name: 'training-data-scan-unproven',
+          fileId,
+          workflowId: event.workflowId,
+        },
+        'webhooks'
+      );
     outcome.virusScan = {
       result,
       message: readNothing
@@ -1177,9 +1201,6 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     }
   }
 
-  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
-    | { status?: string; output?: Parameters<typeof extractionRating>[0] }
-    | undefined;
   if (
     trainingDataUrl &&
     outcome.virusScan?.result === ScanResultCode.Success &&
