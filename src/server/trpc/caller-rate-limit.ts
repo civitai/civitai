@@ -78,6 +78,7 @@ export const IMAGE_DETAIL_PROCEDURES: ReadonlySet<string> = new Set([
   'image.getGenerationData',
   'image.getStats',
   'image.getPublicProcessData',
+  'image.getResources',
 ]);
 
 /**

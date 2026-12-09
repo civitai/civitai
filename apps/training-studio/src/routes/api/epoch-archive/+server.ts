@@ -14,7 +14,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
   const id = url.searchParams.get('id');
   if (!id) error(400, 'Missing run id.');
   const kind = url.searchParams.get('kind') ?? 'weights';
-  if (kind !== 'weights' && kind !== 'samples') error(400, 'Unknown archive kind.');
+  if (kind !== 'weights') error(400, 'Unknown archive kind.');
   const token = await requireToken(locals, 'Archive downloads are unavailable right now.');
   try {
     await assertNotWithheld(askerOf({ locals, request }), id);
