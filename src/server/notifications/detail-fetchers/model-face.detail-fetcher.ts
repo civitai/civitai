@@ -42,7 +42,11 @@ export const modelFaceDetailFetcher = createDetailFetcher({
       const modelName = served.models.get(modelId);
       if (!modelName) continue;
       const details: Record<string, unknown> = { ...n.details, modelName };
-      if (served.neutral.has(modelId)) details.modelNameHidden = true;
+      if (served.neutral.has(modelId)) {
+        // The sentences read "your <name> model", so the type stands in for the title.
+        details.modelName = served.neutralTypes?.get(modelId) ?? modelName;
+        details.modelNameHidden = true;
+      }
       const versionId = (details.versionId ?? details.modelVersionId) as number | undefined;
       for (const key of ['versionName', 'modelVersionName'] as const)
         if (typeof details[key] === 'string')

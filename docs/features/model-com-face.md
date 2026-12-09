@@ -17,8 +17,8 @@ The face follows the viewer's browsing level, not only the site:
   such a viewer sees a mature model that has no .com title, or one the listing re-check took off
   .com, under a neutral name instead. The name is `NEUTRAL_MODEL_NAME` (Go reads it from
   `modelface.json`); a model page under it shows a notice saying why (`titleHidden`), uses the bare
-  `/models/<id>` as its URL and canonical rather than a slug of the stand-in, and a new-model
-  notification names the model type without a title.
+  `/models/<id>` as its URL and canonical rather than a slug of the stand-in, and a notification
+  for it names the model type, never the title.
 - Everyone else sees the .red listing.
 - Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
   .red listing, as built meta text only: the title and a description cut to 155 characters, never

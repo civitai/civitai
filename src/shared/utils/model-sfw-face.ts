@@ -143,6 +143,8 @@ export type ServedModelNames = {
   models: ReadonlyMap<number, string>;
   versions: ReadonlyMap<number, string>;
   neutral: ReadonlySet<number>;
+  /** The display type of each model in `neutral`, where the reader supplied it. */
+  neutralTypes?: ReadonlyMap<number, string>;
 };
 
 /** The face `served` names this model by. */
