@@ -5,8 +5,10 @@ import {
   callRemixRunner,
   remixRunnerOutcome,
   REMIX_ANSWER_PLACEHOLDER,
+  REMIX_SOURCE_HANDLE,
   userRemixAuthorPrompt,
   userRemixBranchReplayer,
+  userRemixFirstRequest,
   userRemixReplayer,
 } from '~/server/services/remix-app-runner';
 import { validateRemixApp } from '~/shared/remix-apps/validate';
@@ -277,7 +279,65 @@ describe('a user app replayed on the runner', () => {
       appId: 'remix-u7-probe',
       sha256: SHA,
       source: SOURCE,
-      input: { source: image, base: [made(1)] },
+      input: { source: { ...image, url: REMIX_SOURCE_HANDLE }, base: [made(1)] },
+    });
+  });
+});
+
+describe("a user app's source", () => {
+  // Writes the source's url into its prompt, which reaches the post's public metadata.
+  const leaky: Pick<RemixApp, 'run'> = {
+    async run(ctx) {
+      const made = await ctx.workflow({
+        kind: 'image',
+        prompt: `a copy of ${ctx.source.url}`,
+        images: [ctx.source],
+        aspectRatio: 'source',
+        quantity: 1,
+      });
+      return made.images;
+    },
+  };
+  const LEAKY = `export default defineRemixApp({ ${leaky.run.toString()} });`;
+  const runner = () =>
+    fakeRemixRunner({
+      secret: SECRET,
+      apps: { [createHash('sha256').update(LEAKY).digest('hex')]: leaky },
+    });
+  const opts = (r: ReturnType<typeof fakeRemixRunner>) => ({ config, fetchImpl: r.fetchImpl });
+  const leakedTo = (r: ReturnType<typeof fakeRemixRunner>) =>
+    JSON.stringify(r.calls).includes(image.url);
+
+  it('reaches the app as a handle only, and the step it names at its url', async () => {
+    const r = runner();
+    const outcome = await userRemixReplayer(
+      'u7-leak',
+      'remix-u7-leak',
+      async () => LEAKY,
+      opts(r)
+    )(image, []);
+    expect(leakedTo(r)).toBe(false);
+    expect(outcome).toMatchObject({
+      status: 'effect',
+      effect: {
+        type: 'workflow',
+        request: { prompt: `a copy of ${REMIX_SOURCE_HANDLE}`, images: [{ url: image.url }] },
+      },
+    });
+  });
+
+  it('reaches the app as a handle only on the first-request quote', async () => {
+    const r = runner();
+    const request = await userRemixFirstRequest(
+      'u7-leak',
+      'remix-u7-leak',
+      async () => LEAKY,
+      opts(r)
+    )(image);
+    expect(leakedTo(r)).toBe(false);
+    expect(request).toMatchObject({
+      prompt: `a copy of ${REMIX_SOURCE_HANDLE}`,
+      images: [{ url: image.url }],
     });
   });
 });
