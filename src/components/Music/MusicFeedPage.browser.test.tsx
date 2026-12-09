@@ -370,6 +370,19 @@ describe('the /music page searched', () => {
     expect(page.getByTestId('feed').elements()).toHaveLength(0);
   });
 
+  test('the genre chips sit just above the results and filter them', async () => {
+    landing.searchIds = [3];
+    Router.query = { query: 'night drive', tags: '29' };
+    await render();
+    const results = page.getByRole('heading', { name: 'Results for “night drive”' });
+    await expect.element(results).toBeVisible();
+    const chips = chip('Synthwave').element();
+    expect(
+      chips.compareDocumentPosition(results.element()) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(landing.searchInputs.at(-1)).toMatchObject({ tagIds: [29] });
+  });
+
   test('without a query the landing sections and the feed show, and nothing is searched', async () => {
     landing.rising = [7];
     await render();
