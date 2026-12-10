@@ -1,14 +1,8 @@
-import type {
-  CurrencyCode,
-  ITransactionItemWithPrice,
-  ITransactionItemWithPriceId,
-  UpdateSubscriptionRequestBody,
-} from '@paddle/paddle-node-sdk';
+import type { CurrencyCode, UpdateSubscriptionRequestBody } from '@paddle/paddle-node-sdk';
 import { Environment, Paddle } from '@paddle/paddle-node-sdk';
 import { isDev } from '~/env/other';
 import { env } from '~/env/server';
 import type { TransactionMetadataSchema } from '~/server/schema/paddle.schema';
-import { numberWithCommas } from '~/utils/number-helpers';
 
 const paddle = env.PADDLE_SECRET_KEY
   ? new Paddle(env.PADDLE_SECRET_KEY, {
@@ -40,68 +34,6 @@ export const getOrCreateCustomer = async ({ email, userId }: { email: string; us
   });
 };
 
-const createOneTimeUseBuzzProduct = ({
-  buzzAmount,
-  unitAmount,
-  currency,
-  metadata,
-}: {
-  unitAmount: number;
-  buzzAmount: number;
-  currency: string;
-  metadata?: TransactionMetadataSchema;
-}): ITransactionItemWithPrice => {
-  const buzzAmountWithCommas = numberWithCommas(buzzAmount);
-  return {
-    quantity: 1,
-    price: {
-      product: {
-        name: `${buzzAmountWithCommas} Buzz`,
-        // TODO: This must be requested onto Paddle as digital-goods
-        taxCategory: 'standard',
-        imageUrl: '',
-      },
-      taxMode: 'account_setting',
-      unitPrice: {
-        amount: unitAmount.toString(),
-        currencyCode: currency as CurrencyCode,
-      },
-      name: `One-time payment for ${buzzAmountWithCommas} Buzz`,
-      description: `Purchase of ${buzzAmountWithCommas}`,
-      quantity: {
-        maximum: 1,
-        minimum: 1,
-      },
-      customData: metadata,
-    },
-  };
-};
-
-export const createBuzzTransaction = async ({
-  customerId,
-  unitAmount,
-  buzzAmount,
-  currency = 'USD',
-  metadata,
-  includedItems,
-}: {
-  customerId: string;
-  unitAmount: number;
-  buzzAmount: number;
-  currency: string;
-  metadata?: TransactionMetadataSchema;
-  includedItems?: ITransactionItemWithPriceId[];
-}) => {
-  const paddle = getPaddle();
-  return paddle.transactions.create({
-    customerId: customerId,
-    items: [
-      createOneTimeUseBuzzProduct({ unitAmount, buzzAmount, currency, metadata }),
-      ...(includedItems ?? []),
-    ],
-  });
-};
-
 export const createOneTimeProductPurchaseTransaction = async ({
   customerId,
   priceId,
@@ -118,27 +50,6 @@ export const createOneTimeProductPurchaseTransaction = async ({
         priceId,
       },
     ],
-  });
-};
-
-export const subscriptionBuzzOneTimeCharge = async ({
-  subscriptionId,
-  unitAmount,
-  buzzAmount,
-  currency = 'USD',
-  metadata,
-}: {
-  subscriptionId: string;
-  unitAmount: number;
-  buzzAmount: number;
-  currency: string;
-  metadata?: TransactionMetadataSchema;
-}) => {
-  const paddle = getPaddle();
-  return paddle.subscriptions.createOneTimeCharge(subscriptionId, {
-    items: [createOneTimeUseBuzzProduct({ buzzAmount, currency, unitAmount, metadata })],
-    effectiveFrom: 'immediately',
-    onPaymentFailure: 'prevent_change',
   });
 };
 

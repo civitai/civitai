@@ -6,73 +6,17 @@ import {
   getPaddleCustomerSubscriptions,
   getPaddleSubscription,
 } from '~/server/paddle/client';
-import { verifyCaptchaToken } from '~/server/recaptcha/client';
-import type { GetByIdStringInput } from '~/server/schema/base.schema';
-import type {
-  TransactionCreateInput,
-  TransactionWithSubscriptionCreateInput,
-  UpdateSubscriptionInputSchema,
-} from '~/server/schema/paddle.schema';
+import type { UpdateSubscriptionInputSchema } from '~/server/schema/paddle.schema';
 import type { SubscriptionProductMetadata } from '~/server/schema/subscriptions.schema';
 import {
   cancelSubscriptionPlan,
-  completePaddleBuzzPurchase,
-  createBuzzPurchaseTransaction,
   createCustomer,
-  purchaseBuzzWithSubscription,
   refreshSubscription,
   updateSubscriptionPlan,
 } from '~/server/services/paddle.service';
 import { getPlans, getUserSubscription } from '~/server/services/subscriptions.service';
-import {
-  throwAuthorizationError,
-  throwBadRequestError,
-  throwNotFoundError,
-} from '~/server/utils/errorHandling';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
-
-export const createBuzzPurchaseTransactionHandler = async ({
-  ctx,
-  input,
-}: {
-  ctx: ProtectedContext;
-  input: TransactionCreateInput;
-}) => {
-  try {
-    if (!ctx.user.email) {
-      throw throwAuthorizationError('Email is required to create a transaction');
-    }
-
-    const { recaptchaToken } = input;
-    if (!recaptchaToken) throw throwAuthorizationError('recaptchaToken required');
-
-    const validCaptcha = await verifyCaptchaToken({
-      token: recaptchaToken,
-      ip: ctx.ip,
-      meta: { source: 'paddle-buzz-purchase', userId: ctx.user.id },
-    });
-    if (!validCaptcha) throw throwAuthorizationError('Captcha Failed. Please try again.');
-
-    const user = { id: ctx.user.id, email: ctx.user.email as string };
-    return await createBuzzPurchaseTransaction({ user, ...input });
-  } catch (e) {
-    throw getTRPCErrorFromUnknown(e);
-  }
-};
-
-export const processCompleteBuzzTransactionHandler = async ({
-  ctx,
-  input,
-}: {
-  ctx: ProtectedContext;
-  input: GetByIdStringInput;
-}) => {
-  try {
-    await completePaddleBuzzPurchase({ transactionId: input.id, userId: ctx.user.id });
-  } catch (e) {
-    throw getTRPCErrorFromUnknown(e);
-  }
-};
 
 export const updateSubscriptionPlanHandler = async ({
   ctx,
@@ -207,23 +151,6 @@ export const getManagementUrlsHandler = async ({ ctx }: { ctx: ProtectedContext 
         freeSubscriptionPriceId: null,
       };
     }
-  } catch (e) {
-    throw getTRPCErrorFromUnknown(e);
-  }
-};
-
-export const purchaseBuzzWithSubscriptionHandler = async ({
-  ctx,
-  input,
-}: {
-  ctx: ProtectedContext;
-  input: TransactionWithSubscriptionCreateInput;
-}) => {
-  try {
-    return await purchaseBuzzWithSubscription({
-      userId: ctx.user.id,
-      ...input,
-    });
   } catch (e) {
     throw getTRPCErrorFromUnknown(e);
   }

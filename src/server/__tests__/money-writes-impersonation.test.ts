@@ -12,7 +12,6 @@ import { cosmeticRouter } from '~/server/routers/cosmetic.router';
 import { creatorProgramRouter } from '~/server/routers/creator-program.router';
 import { donationGoalRouter } from '~/server/routers/donation-goal.router';
 import { modelVersionRouter } from '~/server/routers/model-version.router';
-import { paddleRouter } from '~/server/routers/paddle.router';
 import { redeemableCodeRouter } from '~/server/routers/redeemableCode.router';
 import { resourceLoadRouter } from '~/server/routers/resource-load.router';
 import { stripeRouter } from '~/server/routers/stripe.router';
@@ -129,11 +128,6 @@ const sites: [string, Call, boolean][] = [
   [
     'stripe.createSubscriptionSession',
     (c) => stripeRouter.createCaller(c).createSubscriptionSession({} as never),
-    true,
-  ],
-  [
-    'paddle.createBuzzPurchaseTransaction',
-    (c) => paddleRouter.createCaller(c).createBuzzPurchaseTransaction({} as never),
     true,
   ],
   [

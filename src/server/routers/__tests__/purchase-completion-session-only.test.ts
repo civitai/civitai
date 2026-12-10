@@ -45,17 +45,6 @@ type AnyRouter = { _def: { procedures: Record<string, { _def: { meta?: any } }> 
 
 /** Each gated procedure: its router, and a call with a valid input. */
 const PROCEDURES: Record<string, [AnyRouter, (b: Bearer) => Promise<unknown>]> = {
-  'paddle.processCompleteBuzzTransaction': [
-    paddleRouter as never,
-    (b) => paddleRouter.createCaller(ctx(b)).processCompleteBuzzTransaction({ id: 'txn_1' }),
-  ],
-  'paddle.purchaseBuzzWithSubscription': [
-    paddleRouter as never,
-    (b) =>
-      paddleRouter
-        .createCaller(ctx(b))
-        .purchaseBuzzWithSubscription({ unitAmount: 1000, currency: 'USD' }),
-  ],
   'buzz.completeStripeBuzzPurchase': [
     buzzRouter as never,
     (b) =>
@@ -139,8 +128,6 @@ describe('purchase completion and redemption are session-only', () => {
         'membershipGift.accept',
         'merch.claimByKey',
         'nowPayments.reconcileMyDeposits',
-        'paddle.processCompleteBuzzTransaction',
-        'paddle.purchaseBuzzWithSubscription',
         'paypal.processBuzzOrder',
         'redeemableCode.consume',
       ].sort()
