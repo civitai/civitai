@@ -1,9 +1,7 @@
-import { readdirSync, readFileSync, statSync } from 'fs';
-import path from 'path';
 import { describe, expect, it } from 'vitest';
+import { productionSources, readSource } from './source-ratchet.harness';
 
 /** No database write sets `Image.url` on an existing row; a new writer is allowlisted here with review. */
-const REPO = path.resolve(__dirname, '../../../..');
 const SCANNED = [
   'src/server',
   'src/pages/api',
@@ -13,14 +11,10 @@ const SCANNED = [
 ];
 const ALLOWED = new Set<string>();
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
-    const full = path.join(dir, entry);
-    if (statSync(full).isDirectory())
-      return entry === '__tests__' || entry === 'node_modules' ? [] : sourceFiles(full);
-    return /\.(ts|svelte)$/.test(full) && !/\.test\.ts$/.test(full) ? [full] : [];
-  });
-}
+const scannedFiles = () =>
+  productionSources(
+    SCANNED.flatMap((dir) => ['ts', 'tsx', 'svelte'].map((ext) => `${dir}/**/*.${ext}`))
+  );
 
 const RAW_UPDATE =
   /UPDATE\s+(?:public\.)?"Image"(?:\s+(?:AS\s+)?\w+)?\s+SET\b([\s\S]{0,800}?)(?:\bWHERE\b|\bFROM\b|\bRETURNING\b|`)/gi;
@@ -84,20 +78,16 @@ describe('writes of Image.url on an existing row', () => {
   });
 
   it('scans every tree that writes "Image"', () => {
-    const files = SCANNED.flatMap((dir) => sourceFiles(path.join(REPO, dir)));
+    const files = scannedFiles();
     expect(files.length).toBeGreaterThan(1000);
-    expect(files.map((file) => path.relative(REPO, file).split(path.sep).join('/'))).toContain(
-      'src/server/services/image-scan-pipeline.ts'
-    );
+    expect(files).toContain('src/server/services/image-scan-pipeline.ts');
+    expect(files.some((file) => file.endsWith('.svelte'))).toBe(true);
   });
 
   it('has none', () => {
-    const found = SCANNED.flatMap((dir) => sourceFiles(path.join(REPO, dir)))
-      .map((file) => path.relative(REPO, file).split(path.sep).join('/'))
+    const found = scannedFiles()
       .filter((file) => !ALLOWED.has(file))
-      .flatMap((file) =>
-        mediaWrites(readFileSync(path.join(REPO, file), 'utf8')).map((write) => `${file}: ${write}`)
-      );
+      .flatMap((file) => mediaWrites(readSource(file)).map((write) => `${file}: ${write}`));
     expect(found).toEqual([]);
   });
 });
