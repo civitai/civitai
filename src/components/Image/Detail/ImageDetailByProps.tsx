@@ -421,6 +421,8 @@ export function ImageDetailCarousel({
                       // The bounty viewer has no custom player, so a video needs native controls
                       // to be paused, seeked or unmuted.
                       html5Controls={image.type === 'video'}
+                      // EdgeVideo defaults to muted; the viewer opens from a click, so sound is allowed.
+                      muted={false}
                     />
                   )}
                 </Center>
