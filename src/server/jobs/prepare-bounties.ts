@@ -29,6 +29,7 @@ import {
   getBountyEntryFileStates,
   isBountyEntryFileCheckOn,
 } from '~/server/services/bounty-entry-file-check.service';
+import { bountyEmailWindow } from '~/server/services/bounty-schedule';
 import { isTextScanPoiHidden } from '~/server/services/text-scan/flag-snapshot';
 
 const log = createLogger('prepare-bounties', 'blue');
@@ -43,7 +44,7 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
     where: {
       complete: false,
       // Ended in the last 24 hours (the job runs daily, so each bounty is picked up once)
-      expiresAt: { gt: dayjs().subtract(1, 'day').toDate(), lte: dayjs().toDate() },
+      expiresAt: bountyEmailWindow('ended', new Date()),
       userId: { not: null },
       user: {
         email: { not: null },
@@ -107,10 +108,7 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
     where: {
       complete: false,
       // Ended 24 to 48 hours ago
-      expiresAt: {
-        gt: dayjs().subtract(2, 'day').toDate(),
-        lte: dayjs().subtract(1, 'day').toDate(),
-      },
+      expiresAt: bountyEmailWindow('reminder', new Date()),
       entries: {
         some: {},
       },

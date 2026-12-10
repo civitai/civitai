@@ -70,8 +70,8 @@ export const createBountyInputSchema = z.object({
     z
       .date()
       .refine(
-        (date) => date > dayjs().add(1, 'day').toDate(),
-        'Expiration must be at least a day from now'
+        (date) => date >= dayjs.utc().add(1, 'day').startOf('day').toDate(),
+        'Expiration date must come after the start date'
       )
   ),
   // A start time the form picked a moment ago may have passed by submit; a day of slack covers it.

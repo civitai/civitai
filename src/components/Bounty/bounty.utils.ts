@@ -296,7 +296,7 @@ export const getMinMaxDates = () => {
   return {
     minStartDate: today.toDate(),
     maxStartDate: today.clone().add(1, 'month').toDate(),
-    minExpiresDate: dayjs().add(1, 'day').toDate(),
+    minExpiresDate: dayjs.utc().add(1, 'day').startOf('day').toDate(),
     maxExpiresDate: today.clone().add(1, 'day').add(1, 'month').endOf('day').toDate(),
   };
 };
