@@ -163,6 +163,7 @@ const s3Send = vi.spyOn(S3Client.prototype, 'send');
 
 const {
   syncCdnAccess,
+  uploadKeyRestricted,
   reconcileCdnAccess,
   retryTakedownPersists,
   sendTakedownPersistOrRetry,
@@ -655,6 +656,29 @@ describe('client upload keys a row was copied from', () => {
       expect(callsFor(u(2))).toEqual(['retract']);
     });
 
+    it("one copy's unblock leaves the other copy's own block in force", async () => {
+      await copied(1);
+      await copied(2);
+      await scannerBlock(1);
+      await scannerBlock(2);
+      await syncCdnAccess();
+      await acceptImage(1);
+      await syncCdnAccess();
+      expect([callsFor(u(1)), callsFor(u(2)), callsFor(K)]).toEqual([['deny'], ['deny'], ['deny']]);
+    });
+
+    it("a takedown keeps its own url's retraction when the other copy has another owner", async () => {
+      await copied(1);
+      await copied(2, OWNER + 1);
+      await moderatorBlock(1);
+      await syncCdnAccess();
+      expect([callsFor(u(1)), callsFor(u(2)), callsFor(K)]).toEqual([
+        ['retract'],
+        ['deny'],
+        ['deny'],
+      ]);
+    });
+
     it('a moderator delete of one denies the other copy', async () => {
       await copied(1);
       await copied(2);
@@ -671,6 +695,84 @@ describe('client upload keys a row was copied from', () => {
       await sql`UPDATE "ImageCdnAccess" SET "lastAssertedAt" = now() - interval '25 days'`;
       await reconcileCdnAccess();
       expect(await stateOf(u(2))).toBe('Denied');
+    });
+  });
+
+  // Saved before copies existed (or with the copy flag off): the key itself is the row's url.
+  describe('a row whose url is the key, and a later copy of that key', () => {
+    it("a block of the key's row reaches the copy, and its unblock lifts it", async () => {
+      await image(3, { url: K });
+      await copied(2);
+      await scannerBlock(3);
+      await syncCdnAccess();
+      expect([callsFor(K), callsFor(u(2))]).toEqual([['deny'], ['deny']]);
+      await acceptImage(3);
+      await syncCdnAccess();
+      expect([callsFor(K), callsFor(u(2))]).toEqual([
+        ['deny', 'allow'],
+        ['deny', 'allow'],
+      ]);
+    });
+
+    it("a moderator delete of the key's row reaches the copy", async () => {
+      await image(3, { url: K });
+      await copied(2);
+      await sql`DELETE FROM "Image" WHERE id = 3`;
+      await sql`SELECT queue_cdn_access_sync(3, 'Image', ${JSON.stringify({
+        url: K,
+        userId: OWNER,
+        moderatorDelete: true,
+      })}::jsonb)`;
+      await syncCdnAccess();
+      expect(callsFor(u(2))).toEqual(['deny']);
+    });
+
+    it("a block of the copy reaches the key's row url", async () => {
+      await image(3, { url: K });
+      await copied(2);
+      await scannerBlock(2);
+      await syncCdnAccess();
+      expect(callsFor(K)).toEqual(['deny']);
+    });
+  });
+
+  describe('uploadKeyRestricted, which the copy gate asks', () => {
+    const queuedDelete = (data: object) =>
+      sql`SELECT queue_cdn_access_sync(1, 'Image', ${JSON.stringify({
+        ...data,
+        moderatorDelete: true,
+      })}::jsonb)`;
+    const cases: [string, () => Promise<unknown>][] = [
+      [
+        'a block hold',
+        () => sql`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${K}, 1)`,
+      ],
+      [
+        'a held changed source',
+        () => sql`INSERT INTO "UploadSourceHeld" (key, "uploaderId") VALUES (${K}, ${OWNER})`,
+      ],
+      ['a Blocked row copied from it', async () => (await copied(1), scannerBlock(1))],
+      ['a Blocked row stored at it', async () => (await image(1, { url: K }), scannerBlock(1))],
+      [
+        "a moderator's delete of it",
+        () => sql`INSERT INTO "ImageCdnModeratorDelete" ("imageId", url, "userId", "csamReview")
+                  VALUES (1, ${K}, ${OWNER}, false)`,
+      ],
+      ["a moderator's delete of a row stored at it, still queued", () => queuedDelete({ url: K })],
+      ["a moderator's delete of a copy, still queued", () => queuedDelete({ sourceKey: K })],
+    ];
+    it.each(cases)('%s', async (_, setup) => {
+      await setup();
+      expect(await uploadKeyRestricted(K)).toBe(true);
+    });
+
+    it('a live row on it and a queued sync that is not a delete leave it free (control)', async () => {
+      await image(1, { url: K });
+      await copied(2);
+      await sql`SELECT queue_cdn_access_sync(1, 'Image', ${JSON.stringify({
+        sourceKey: K,
+      })}::jsonb)`;
+      expect(await uploadKeyRestricted(K)).toBe(false);
     });
   });
 });

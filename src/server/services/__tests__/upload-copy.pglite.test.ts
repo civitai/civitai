@@ -50,12 +50,18 @@ const bucket = {
 };
 
 let flag: boolean | null;
+let restricted = false;
+let asked: string[] = [];
 const register = vi.fn(async () => undefined);
 const deps = (): UploadCopyDeps => ({
   db: pgliteKysely(() => pg.db),
   getStore: async () => ({ s3: bucket, probe: bucket, bucket: 'b', backend: 'b2' as never }),
   readFlag: async () => flag,
   findFlagUser: async (id) => ({ id, isModerator: false }),
+  keyRestricted: async (key) => {
+    asked.push(key);
+    return restricted;
+  },
   register,
 });
 const copy = () => copyClientUpload({ key: K, slice: 'a', userId: UPLOADER }, deps());
@@ -103,6 +109,8 @@ beforeEach(async () => {
   headFails = false;
   copies = 0;
   flag = true;
+  restricted = false;
+  asked = [];
   register.mockClear();
 });
 
@@ -139,42 +147,12 @@ describe('copyClientUpload', () => {
     expect(copies).toBe(0);
   });
 
-  describe('refuses a source key a moderation decision still covers, copying nothing', () => {
-    const cases: [string, string][] = [
-      ['a block hold', `INSERT INTO "UploadSourceBlockHold" VALUES ('${K}', 1)`],
-      ['a held changed source', `INSERT INTO "UploadSourceHeld" VALUES ('${K}')`],
-      [
-        'a Blocked row copied from it',
-        `INSERT INTO "Image" (url, "sourceKey", "userId", ingestion) VALUES ('c1', '${K}', 1, 'Blocked')`,
-      ],
-      [
-        'a Blocked row saved at it without a copy',
-        `INSERT INTO "Image" (url, "userId", ingestion) VALUES ('${K}', 1, 'Blocked')`,
-      ],
-      ["a moderator's delete of it", `INSERT INTO "ImageCdnModeratorDelete" VALUES (1, '${K}')`],
-      [
-        "a moderator's delete of a row saved without a copy, still queued",
-        `INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
-         VALUES ('CdnAccessSync', 'Image', 1, '{"url": "${K}", "moderatorDelete": true}')`,
-      ],
-      [
-        "a moderator's delete of a copy, still queued",
-        `INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
-         VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}", "moderatorDelete": true}')`,
-      ],
-    ];
-    it.each(cases)('%s', async (_, insert) => {
-      await pg.db.exec(insert);
-      await expect(copy()).rejects.toThrow(/upload a different file/);
-      expect(copies).toBe(0);
-    });
-
-    it('copies a key no decision covers (control)', async () => {
-      await pg.db.exec(`INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
-        VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}", "url": "${K}"}');
-        INSERT INTO "Image" (url, "userId", ingestion) VALUES ('${K}', 1, 'Scanned')`);
-      await expect(copy()).resolves.toMatchObject({ reused: false });
-    });
+  // Which decisions restrict a key is `uploadKeyRestricted`'s, tested in cdn-access.behavior.
+  it('refuses a source key whose serving is restricted, copying nothing', async () => {
+    restricted = true;
+    await expect(copy()).rejects.toThrow(/upload a different file/);
+    expect(copies).toBe(0);
+    expect(asked).toEqual([K]);
   });
 
   describe('fails the save, never falling back to the upload key', () => {

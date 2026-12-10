@@ -363,6 +363,21 @@ describe('sweepUploadSources', () => {
     expect(await entry(1)).toBeUndefined();
   });
 
+  it("keeps a blocked copy's kept entry due, so the next run after its holder lets go deletes it", async () => {
+    const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
+    await prisma.$executeRaw`INSERT INTO "Feedback" (context) VALUES (${JSON.stringify({
+      screenshotId: key,
+    })}::jsonb)`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+
+    await prisma.$executeRaw`DELETE FROM "Feedback"`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
+    expect(await entry(1)).toBeUndefined();
+  });
+
   // A block hold and a takedown govern serving only; the key goes by the holders rule like any other.
   it('deletes a key under a block hold that no store reads, and drops its entry', async () => {
     const key = await queued({ imageId: 1 });

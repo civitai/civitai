@@ -296,13 +296,20 @@ export async function sweepUploadSources(
         entries.filter((e) => done.includes(outcomes.get(e.entityId)!)).map((e) => e.entityId)
       );
       // An entry another store still names is next due a day from now, so it neither ages into
-      // the overdue alert nor is re-read ahead of newer entries every run.
+      // the overdue alert nor is re-read ahead of newer entries every run. One whose row is
+      // blocked stays due at once, as the block made it.
       const kept = entries.filter((e) => outcomes.get(e.entityId) === 'content_held');
-      if (kept.length)
+      if (kept.length) {
+        const now = deps.now();
         await deps.db.$executeRaw`
-          UPDATE "JobQueue" SET "createdAt" = ${new Date(deps.now())}
+          UPDATE "JobQueue" q SET "createdAt" = CASE
+            WHEN EXISTS (SELECT 1 FROM "UploadSourceBlockHold" h WHERE h."imageId" = q."entityId")
+              THEN ${new Date(now - UPLOAD_SOURCE_DELETE_AFTER_HOURS * 3600 * 1000)}
+            ELSE ${new Date(now)}
+          END
           WHERE ${QUEUE} AND "entityId" = ANY(${kept.map((e) => e.entityId)}::integer[])
         `;
+      }
     }
 
     for (const outcome of outcomes.values()) {

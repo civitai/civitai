@@ -11,6 +11,7 @@ import { dbRead } from '~/server/db/client';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
+import { uploadKeyRestricted } from '~/server/services/cdn-access.service';
 import { recordMintedUploadKey } from '~/server/services/image-upload-action.service';
 import { registerMediaLocation } from '~/server/services/storage-resolver';
 import type { Tracker } from '~/server/clickhouse/client';
@@ -80,6 +81,8 @@ export type UploadCopyDeps = {
   ) => Promise<boolean | null>;
   /** The uploader's targeting properties, for a flag evaluated for someone other than the session user. */
   findFlagUser: (userId: number) => Promise<FliptTargetUser>;
+  /** `uploadKeyRestricted`: whether serving `key` is restricted, so it must not be copied. */
+  keyRestricted: (key: string) => Promise<boolean>;
   /** Registers the copy where a client upload is registered. Never throws. */
   register: (
     key: string,
@@ -96,6 +99,7 @@ const defaultDeps: UploadCopyDeps = {
   get db() {
     return kyselyWrite;
   },
+  keyRestricted: (key) => uploadKeyRestricted(key),
   getStore: async () => {
     const [{ s3, bucket, backend }, { s3: probe }] = await Promise.all([
       getImageUploadBackend(),
@@ -232,7 +236,7 @@ export async function copyClientUpload(
   }
 
   // A takedown or block is recorded against the copy's url and the source key, not a new copy's url.
-  if (await sourceKeyRestricted(deps.db, key)) {
+  if (await deps.keyRestricted(key)) {
     count('verify_failed');
     throw throwBadRequestError(UPLOAD_UNAVAILABLE);
   }
@@ -338,30 +342,6 @@ export async function copyClientUpload(
 
 /** Queues a copy for the sweep under its own negative id, since no row holds it yet. */
 export const UPLOAD_UNAVAILABLE = "This upload can't be saved. Please upload a different file.";
-
-/**
- * Whether a moderation decision still covers `key`: a hold on it, a Blocked row stored at it or
- * copied from it, or a moderator's delete of it or of a row copied from it (queued or already
- * applied). A row saved without a copy stores `key` as its url, so both columns are checked.
- */
-async function sourceKeyRestricted(db: Kysely<DB>, key: string) {
-  const { rows } = await sql<{ restricted: boolean }>`
-    SELECT (
-      EXISTS (SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key})
-      OR EXISTS (SELECT 1 FROM "UploadSourceHeld" WHERE key = ${key})
-      OR EXISTS (SELECT 1 FROM "Image" WHERE "sourceKey" = ${key} AND ingestion = 'Blocked')
-      OR EXISTS (SELECT 1 FROM "Image" WHERE url = ${key} AND ingestion = 'Blocked')
-      OR EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" WHERE url = ${key})
-      OR EXISTS (
-        SELECT 1 FROM "JobQueue"
-        WHERE type = 'CdnAccessSync' AND "entityType" = 'Image'
-          AND (data->>'sourceKey' = ${key} OR data->>'url' = ${key})
-          AND (data->>'moderatorDelete')::boolean
-      )
-    ) AS restricted
-  `.execute(db);
-  return !!rows[0]?.restricted;
-}
 
 async function queueOrphanCopy(db: Kysely<DB>, key: string) {
   const { rows } = await sql<{ entityId: number }>`
