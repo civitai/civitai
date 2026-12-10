@@ -518,7 +518,7 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if len(metrics) > 0 {
 		stats0, _ = metrics[0].(superjson.Object)
 	}
-	var downloadCount any = orZero(getVal(stats0, "downloadCount"))
+	downloadCount := orZero(getVal(stats0, "downloadCount"))
 	if downloadsHidden {
 		downloadCount = nil
 	}
@@ -624,11 +624,7 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 
 	noStore := sfwName != nil || nsfw
 	if !noStore {
-		varies, err := d.showcaseVariesByRegion(ctx, getVal(version, "nsfwLevel"), images)
-		if err != nil {
-			return nil, err
-		}
-		noStore = varies
+		noStore = d.showcaseVariesByRegion(ctx, getVal(version, "nsfwLevel"), images)
 	}
 	return &VersionAnswer{Body: body, NoStore: noStore, TrainingDataOmitted: listing.omitted()}, nil
 }
@@ -892,26 +888,26 @@ func (d *Deps) ownerMembership(ctx context.Context, owner int, m missServe) (boo
 // showcaseVariesByRegion is the handler's: a caller served only SFW levels could get another body
 // when the version or a showcase image is above SFW, or the showcase filter at SFW and at every level
 // keeps different images (over the images as read, before the curation, level and hold).
-func (d *Deps) showcaseVariesByRegion(ctx context.Context, versionLevel any, images []superjson.Object) (bool, error) {
+func (d *Deps) showcaseVariesByRegion(ctx context.Context, versionLevel any, images []superjson.Object) bool {
 	// isAboveSfwLevel: any bit outside PG|PG-13, Blocked included.
 	above := func(v any) bool {
 		n, _ := intOf(v)
 		return n&^browsing.SFWLevels != 0
 	}
 	if above(versionLevel) {
-		return true, nil
+		return true
 	}
 	for _, img := range images {
 		if above(getVal(img, "nsfwLevel")) {
-			return true, nil
+			return true
 		}
 	}
 	atSfw := d.showcaseFilter(ctx, RawInput{BrowsingLevel: browsing.SFWLevels})
 	atAll := d.showcaseFilter(ctx, RawInput{BrowsingLevel: browsing.AllLevels})
 	for _, img := range images {
 		if atSfw(img) != atAll(img) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
