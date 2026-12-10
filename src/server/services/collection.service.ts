@@ -285,7 +285,7 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
 
   // `id` is the unique tiebreaker: `createdAt` alone leaves rows that share a timestamp in no
   // defined order, so a page boundary between two of them could repeat or skip one.
-  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }, { id: 'desc' }];
+  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }];
   if (sort === CollectionSort.MostContributors)
     orderBy.unshift({ contributors: { _count: 'desc' } });
 
