@@ -97,6 +97,8 @@ import {
   chargeForShopPurchase,
   chargeRetryOptions,
   claimShopPurchase,
+  claimUnderItemHolderLock,
+  countDailyBlueClaims,
   markClaimPaid,
   purchaseStateUnknown,
   refundCallOptions,
@@ -1185,9 +1187,22 @@ export const getShopSectionsWithItems = async ({
         ...section,
         items: section.items.filter((item) => !isEventShopItemData(item.shopItem.cosmetic?.data)),
       }));
-  const [sold, strangerCover] = await Promise.all([
+  const offersDailyBlue = (
+    shopItem: (typeof visibleSections)[number]['items'][number]['shopItem']
+  ) =>
+    sellsDailyBlueOrnament(
+      shopItem.meta,
+      shopItem.cosmetic && { data: shopItem.cosmetic.data, house: !shopItem.cosmetic.creator }
+    );
+  const anyDailyBlue = visibleSections.some((s) =>
+    s.items.some((i) => offersDailyBlue(i.shopItem))
+  );
+  const [sold, strangerCover, dailyBlueUsed] = await Promise.all([
     getSoldCounts(visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))),
     strangerCoverPicker(visibleSections.map((s) => s.image)),
+    anyDailyBlue && userId
+      ? countDailyBlueClaims(dbRead, { userId, kind: 'blueItem' }).then((n) => n > 0)
+      : false,
   ]);
 
   return (
@@ -1206,6 +1221,8 @@ export const getShopSectionsWithItems = async ({
               item.shopItem.meta as CosmeticShopItemMeta | null,
               sold.get(item.shopItem.id) ?? 0
             ),
+            /** Sold under the daily Blue allowance too (`payWith: 'blue'`): whether today's is used. */
+            dailyBlue: offersDailyBlue(item.shopItem) ? { usedToday: dailyBlueUsed } : null,
           },
         })),
         image: section.image
@@ -1262,6 +1279,22 @@ export const toggleWishlistShopItem = async ({
 
   return { shopItemId, wishlisted: true };
 };
+
+/**
+ * Whether a listing sells under the daily Blue allowance: a house event ornament sold singly whose
+ * listing opts in (`meta.dailyBlue`).
+ */
+function sellsDailyBlueOrnament(meta: unknown, cosmetic: { data: unknown; house: boolean } | null) {
+  return (
+    !!(meta as CosmeticShopItemMeta | null)?.dailyBlue &&
+    !!cosmetic?.house &&
+    isEventShopItemData(cosmetic.data) &&
+    isOrnamentData(cosmetic.data)
+  );
+}
+
+export const DAILY_BLUE_ITEM_USED_MESSAGE =
+  "You've already bought today's Blue Buzz ornament. Come back tomorrow.";
 
 export const purchaseCosmeticShopItem = async ({
   userId,
@@ -1348,7 +1381,20 @@ export const purchaseCosmeticShopItem = async ({
       creatorMysteryPacksEnabled,
       countryCode,
     });
-  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
+  // All in Blue, once a UTC day: only an ornament listing that opts in. A pack has no cosmetic, so
+  // it never does.
+  const dailyBlue = payWith === 'blue';
+  if (
+    dailyBlue &&
+    !sellsDailyBlueOrnament(
+      shopItem.meta,
+      shopItem.cosmetic && {
+        data: shopItem.cosmetic.data,
+        house: shopItem.cosmetic.createdById == null,
+      }
+    )
+  )
+    throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's
@@ -1364,7 +1410,7 @@ export const purchaseCosmeticShopItem = async ({
   // The claim is read before the checks below: a retry of a purchase that was
   // charged resumes its claim rather than being refused by today's state.
   const start = await beginShopPurchase({
-    kind: isPack ? 'pack' : 'item',
+    kind: dailyBlue ? 'blueItem' : isPack ? 'pack' : 'item',
     userId,
     shopItemId,
     idempotencyKey,
@@ -1443,13 +1489,14 @@ export const purchaseCosmeticShopItem = async ({
         await assertEventShopItemPurchasable({
           userId,
           data: shopItem.cosmetic.data,
-          payWith,
+          // The event refuses Blue; the daily allowance, checked above, is the one exception.
+          payWith: dailyBlue ? 'default' : payWith,
           isModerator,
           resumingClaim: chargedBefore,
         });
 
       // Blue payment is a per-item creator opt-in (meta.acceptsBlueBuzz).
-      if (payWith !== 'default' && !shopItemMeta.acceptsBlueBuzz) {
+      if (payWith !== 'default' && !dailyBlue && !shopItemMeta.acceptsBlueBuzz) {
         throw throwBadRequestError('This item does not accept Blue Buzz');
       }
     }
@@ -1573,8 +1620,11 @@ export const purchaseCosmeticShopItem = async ({
 
   const meta = shopItemMeta;
   // 'blue-first' drains blue before completing with the domain color.
-  const fromAccountTypes: BuzzSpendType[] =
-    payWith === 'blue-first' ? ['blue', buzzType] : [buzzType];
+  const fromAccountTypes: BuzzSpendType[] = dailyBlue
+    ? ['blue']
+    : payWith === 'blue-first'
+    ? ['blue', buzzType]
+    : [buzzType];
 
   // The resale listing this purchase is coming through, if any. Verified
   // server-side (a row, not a claim) and loaded once here rather than again in
@@ -1605,7 +1655,21 @@ export const purchaseCosmeticShopItem = async ({
   // key it already used and is answered from the claim rather than charged as a
   // new purchase — the ownership check used to be what made that impossible for
   // every type, and it no longer covers stickers.
-  const claim = existingClaim
+  const claim = dailyBlue
+    ? await claimUnderItemHolderLock(start, {
+        userId,
+        context: claimContext(existingClaim?.amount ?? shopItem.unitAmount),
+        expectedAmount: expectedUnitAmount,
+        checks: async (tx) => {
+          const usedToday = await countDailyBlueClaims(tx, {
+            userId,
+            kind: 'blueItem',
+            exceptTransactionId: transactionId,
+          });
+          if (usedToday > 0) throw throwBadRequestError(DAILY_BLUE_ITEM_USED_MESSAGE);
+        },
+      })
+    : existingClaim
     ? await resumeShopPurchase(
         claimContext(existingClaim.amount),
         existingClaim,
@@ -1640,8 +1704,10 @@ export const purchaseCosmeticShopItem = async ({
 
   try {
     const data = await dbWrite.$transaction(async (tx) => {
-      await markClaimPaid(tx, transactionId);
+      // The holder lock before the claim row, the order claimUnderItemHolderLock takes them in: the
+      // reverse can deadlock a same-key retry of a daily Blue purchase against this grant.
       await lockItemHolder(tx, userId);
+      await markClaimPaid(tx, transactionId);
 
       // The ownership check above ran before the charge and outside this lock, so a mystery box
       // open may have granted the cosmetic since. Throwing here refunds the charge.

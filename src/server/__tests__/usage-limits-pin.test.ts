@@ -277,6 +277,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'account.email-changes': '86400:2',
   'account.hidden-model-search': '60:30',
   'account.onboarding-profile': '3600:10',
+  'account.plan-change-previews': '600:20',
   'account.transaction-exports': '3600:60',
   'account.verification-emails': '3600:3',
   'api.v1.creator-engagement': '60:30',

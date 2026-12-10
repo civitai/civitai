@@ -10,18 +10,19 @@ import type { TreeFarmTree } from './tree-farm.types';
 import { useTreeFarmLineIsLive } from './tree-farm-live';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import { defaultSpot } from './tree-farm.utils';
+import { scaleForContent } from '~/shared/utils/sticker-placement';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
-export function startHang(tree: TreeFarmTree, cosmeticId: number) {
-  const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+export function startHang(tree: TreeFarmTree, cosmeticId: number, contentScale?: number) {
+  const { open, beginOnce, closeTray } = useStickerPlacementDraftStore.getState();
   const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(
+  beginOnce(
     cosmeticId,
     defaultSpot(tree.ornaments),
-    ornamentScale.max,
+    scaleForContent(ornamentScale.max, contentScale),
     undefined,
-    ornamentScale.default
+    scaleForContent(ornamentScale.default, contentScale)
   );
   // `open` raises the sticker tray; the ornaments under the tree are the picker.
   closeTray();

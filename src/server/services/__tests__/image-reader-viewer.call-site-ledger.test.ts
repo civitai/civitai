@@ -433,10 +433,10 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'imageForViewer',
   },
-  'src/server/services/image.service.ts#getImage': {
+  'src/server/services/image.service.ts#getImageStatement': {
     decision: 'viewer-applied',
     sites: 2,
-    evidence: 'getImageHandler: imageForViewer',
+    evidence: "getImage's statement; getImageHandler: imageForViewer",
   },
   'src/server/services/image.service.ts#getImagesByEntity': {
     decision: 'viewer-applied',
@@ -492,6 +492,16 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     decision: 'gate-only',
     sites: 2,
     evidence: 'comCoverState',
+  },
+  'src/server/services/model-description-images.service.ts#connectedImageSelect': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'withheldOnSave: which stored media a save puts back',
+  },
+  'src/server/services/model-description-images.service.ts#servedModelDescriptions': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'servedBody: which media the served text keeps; only the text is returned',
   },
   'src/server/services/model3d.service.ts#getModel3DByPostId': {
     decision: 'projected',

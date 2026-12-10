@@ -54,7 +54,7 @@ import {
   resolveNavigateRequest,
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
-  describePublishSelection,
+  describePublishConfirm,
   rememberOutputKinds,
   type PublishOutputKinds,
   resolveResourcePickerMultiple,
@@ -3090,12 +3090,9 @@ export function PageBlockHost({
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        const noun = describePublishSelection(items, publishOutputKindsRef.current);
         openConfirm({
           title: 'Publish to the shared grid?',
-          message: `Publish ${noun} to ${
-            appName ? `“${appName}”` : 'this app'
-          }’s shared grid? They are scanned, then become visible to other viewers of this app.`,
+          message: describePublishConfirm(items, publishOutputKindsRef.current, appName),
           labels: { confirm: 'Publish', cancel: 'Cancel' },
           confirmProps: { color: 'blue' },
           onConfirm: async () => {

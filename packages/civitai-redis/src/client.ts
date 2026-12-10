@@ -2599,9 +2599,6 @@ export const REDIS_SYS_KEYS = {
      */
     STEP_QUOTE: 'system:blocks:step-quote',
   },
-  DOWNLOAD: {
-    LIMITS: 'download:limits',
-  },
   GENERATION: {
     LIMITS: 'generation:limits',
     COUNT: 'generation:count',
@@ -2761,7 +2758,6 @@ export const REDIS_SYS_KEYS = {
   },
   LIMITS: {
     EMAIL_VERIFICATIONS: 'limits:email-verifications',
-    CHAT_MESSAGES: 'limits:chat-messages',
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
@@ -3042,6 +3038,9 @@ export const REDIS_SYS_KEYS = {
   MESSAGE_AS_CIVITAI: {
     IDEMPOTENCY: 'message-as-civitai:idempotency',
   },
+  BLOCK_PUBLISH_OUTPUT: {
+    IDEMPOTENCY: 'block-publish-output:idempotency',
+  },
   CRUCIBLE: {
     ELO: 'crucible:elo',
     VOTED_PAIRS: 'crucible:voted',
@@ -3142,6 +3141,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // (capped). Present ⇒ the token was already used, so the submit is refused as a replay.
     // See `src/server/services/blocks/github-actions-oidc.service.ts`.
     ACTIONS_OIDC_JTI: 'blocks:actions-oidc-jti',
+    // The GitHub repository a refused personal-key submit from GitHub Actions came from, offered to
+    // the app's owner to link: `${ACTIONS_REPOSITORY_PROPOSAL}:${appBlockId}`, JSON, 7-day TTL.
+    // Only a proposal: the link itself is the owner's confirmation, stored on `app_blocks`.
+    // See `src/server/services/blocks/actions-repository-link.service.ts`.
+    ACTIONS_REPOSITORY_PROPOSAL: 'blocks:actions-repository-proposal',
     // One-use marker for a recipe-runner block token at submit: `${RUNNER_SUBMIT_JTI}:${jti}`, SET NX
     // with a TTL just past the token's expiry (verifier clock tolerance). The attempt ledger bounds a
     // replay if it is evicted.
@@ -3550,6 +3554,8 @@ const REDIS_KEYS_UNPREFIXED = {
     IMAGE_META: 'packed:caches:image-meta',
     IMAGE_METADATA: 'packed:caches:image-metadata',
     ANNOUNCEMENTS: 'packed:caches:announcement',
+    // Per user and live targeted-announcement set: the ids of those the user is targeted by.
+    ANNOUNCEMENT_MEMBERSHIP: 'packed:caches:announcement-membership',
     THUMBNAILS: 'packed:caches:thumbnails',
     IMAGE_METRICS: 'packed:caches:image-metrics',
     ARTICLE_STATS: 'packed:caches:article-stats',
@@ -3678,6 +3684,9 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_CREATOR: 'packed:caches:user-creator',
     // userId -> the event hat their avatar shows during the event (src/server/events/showcase-hat.ts).
     SHOWCASE_HAT: 'packed:caches:showcase-hat',
+    // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
+    // (src/server/events/tree-farm/tree-card.ts).
+    TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.

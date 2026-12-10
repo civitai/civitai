@@ -59,7 +59,8 @@ export const minorKeptSql = (alias: string) => `(
 )`;
 
 /** SQL: the image aliased `imageAlias` is flagged minor, and a ModActivity row `held` on it matching
- *  `heldBy` has no release (`minorReleasedSql`) at or after it. */
+ *  `heldBy` has no release (`minorReleasedSql`) after it; a tie keeps the hold, failing closed as
+ *  `standingMinorClearSql` does. */
 const minorHeldSql = (imageAlias: string, heldBy: string) => `(
   ${imageAlias}.minor AND EXISTS (
     SELECT 1 FROM "ModActivity" held
@@ -69,7 +70,7 @@ const minorHeldSql = (imageAlias: string, heldBy: string) => `(
         SELECT 1 FROM "ModActivity" ruled
         WHERE ruled."entityType" = 'image' AND ruled."entityId" = held."entityId"
           AND ${minorReleasedSql('ruled')}
-          AND ruled."createdAt" >= held."createdAt"
+          AND ruled."createdAt" > held."createdAt"
       )
   )
 )`;
@@ -138,8 +139,8 @@ export const minorClearedSql = (alias: string) =>
   `(${minorReleasedSql(alias)} OR ${minorQueueAcceptUnflaggedSql(alias)})`;
 
 /** SQL: the image whose id is `imageIdExpr` has a moderator's not-a-minor ruling that no kept ruling
- *  (`minorKeptSql`) and no owner's own flag came after. One lookup on ModActivity's (entityType,
- *  entityId, createdAt) index. */
+ *  (`minorKeptSql`) and no owner's own flag came at or after; a tie ends the clear, failing closed.
+ *  One lookup on ModActivity's (entityType, entityId, createdAt) index. */
 export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
   SELECT 1 FROM "ModActivity" r
   WHERE r."entityType" = 'image' AND r."entityId" = ${imageIdExpr}
@@ -147,7 +148,7 @@ export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
     AND NOT EXISTS (
       SELECT 1 FROM "ModActivity" k
       WHERE k."entityType" = 'image' AND k."entityId" = r."entityId"
-        AND k."createdAt" > r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
+        AND k."createdAt" >= r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
     )
 )`;
 

@@ -40,6 +40,7 @@
     "./training-step-default": "./src/training-step-default.ts",
     "./training-flow-draft": "./src/training-flow-draft.ts",
     "./job-queue": "./src/job-queue.ts",
+    "./request-signing": "./src/request-signing.ts",
     "./account-deletion-grace": "./src/account-deletion-grace.ts",
     "./search-index-queue": "./src/search-index-queue.ts",
     "./rated-entity-sql": "./src/rated-entity-sql.ts",

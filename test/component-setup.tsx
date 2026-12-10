@@ -19,7 +19,7 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type * as SessionModule from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import type { AuthedUser } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
+import type * as FeatureFlagsModule from '~/providers/FeatureFlagsContext';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 // Raw text, NOT a stylesheet import — see the block below for why that distinction
 // is the whole point.
@@ -249,26 +249,15 @@ function Providers({ children }: { children: React.ReactNode }) {
 // Loaded after the test file has registered its `vi.mock`s: a setup file's static imports
 // evaluate first, and those mocks would then miss every module this graph pulls in.
 let session: typeof SessionModule;
-// A test that mocks `~/providers/FeatureFlagsProvider` with a factory usually leaves this
-// provider out (reading a missing export off a factory mock can throw). Its mocked
-// `useFeatureFlags` never reads the context, so render without one there. (Not
-// `vi.importActual`: in browser mode that is a second module instance, whose context the
-// component's `useFeatureFlags` never sees.)
-let FlagsProvider: (props: {
-  flags: Partial<FeatureAccess>;
-  children: React.ReactNode;
-}) => React.ReactElement;
-function NoFlagsProvider({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
-}
+// Import from FeatureFlagsContext, not FeatureFlagsProvider: that module's trpc/transport
+// imports fail at load for any test whose `vi.mock` factory omits a named export. Same module
+// instance as the re-exported `useFeatureFlags`, so unmocked hooks read this context. (Not
+// `vi.importActual`: in browser mode that is a second instance whose context the component
+// never sees.)
+let FlagsProvider: typeof FeatureFlagsModule.FixedFeatureFlagsProvider;
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
-  const featureFlags: typeof FeatureFlagsModule = await import('~/providers/FeatureFlagsProvider');
-  try {
-    FlagsProvider = featureFlags.FixedFeatureFlagsProvider ?? NoFlagsProvider;
-  } catch {
-    FlagsProvider = NoFlagsProvider;
-  }
+  FlagsProvider = (await import('~/providers/FeatureFlagsContext')).FixedFeatureFlagsProvider;
 });
 
 /**

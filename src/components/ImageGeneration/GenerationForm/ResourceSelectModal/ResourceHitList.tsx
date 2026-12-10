@@ -22,6 +22,7 @@ import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumn
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import type { TransformedModel } from '~/shared/search/models-transform';
 import { trpc } from '~/utils/trpc';
+import { HiddenModelsNotice } from './HiddenModelsNotice';
 import { ResourceSelectCard } from './ResourceSelectCard';
 import {
   selectableVersions,
@@ -118,7 +119,8 @@ export function ResourceHitList({ query }: { query: string }) {
   const {
     items: models,
     loadingPreferences,
-    hiddenCount,
+    hiddenByBrowsingLevel,
+    hiddenByPreferences,
   } = useApplyHiddenPreferences({
     type: 'models',
     data: items,
@@ -323,8 +325,11 @@ export function ResourceHitList({ query }: { query: string }) {
       <div className="my-20 p-3 py-5">
         <Center>
           <Stack gap="md" align="center" maw={800}>
-            {hiddenCount > 0 && (
-              <Text c="dimmed">{hiddenCount} models have been hidden due to your settings.</Text>
+            {hiddenByBrowsingLevel + hiddenByPreferences > 0 && (
+              <HiddenModelsNotice
+                hiddenByBrowsingLevel={hiddenByBrowsingLevel}
+                hiddenByPreferences={hiddenByPreferences}
+              />
             )}
             <ThemeIcon size={128} radius={100} style={{ opacity: 0.5 }}>
               <IconCloudOff size={80} />
@@ -353,8 +358,11 @@ export function ResourceHitList({ query }: { query: string }) {
 
   return (
     <div className="flex flex-col gap-3 p-3">
-      {hiddenCount > 0 && (
-        <Text c="dimmed">{hiddenCount} models have been hidden due to your settings.</Text>
+      {hiddenByBrowsingLevel + hiddenByPreferences > 0 && (
+        <HiddenModelsNotice
+          hiddenByBrowsingLevel={hiddenByBrowsingLevel}
+          hiddenByPreferences={hiddenByPreferences}
+        />
       )}
 
       {topItems.length > 0 && (

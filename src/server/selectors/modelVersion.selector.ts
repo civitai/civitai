@@ -40,6 +40,8 @@ export const getModelVersionDetailsSelect = Prisma.validator<Prisma.ModelVersion
 export const getModelVersionApiSelect = Prisma.validator<Prisma.ModelVersionSelect>()({
   ...getModelVersionDetailsSelect,
   availability: true,
+  // The weights lock; not part of the response.
+  flags: true,
   model: {
     select: {
       name: true,

@@ -71,9 +71,10 @@
         "username": "artist_two",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPqqHVzZXJuYW1lqmFydGlzdF90d2+raXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywA=="
+      "packed": "3gAGomlkzQPqqHVzZXJuYW1lqmFydGlzdF90d2+raXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywKhzaG93TnNmd8M="
     },
     "metrics:Image:8042": {
       "hash": {

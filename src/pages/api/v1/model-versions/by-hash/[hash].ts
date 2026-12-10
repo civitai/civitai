@@ -11,6 +11,7 @@ import { apiBrowsingLevel } from '~/server/utils/browsing-level';
 import { canonicalHashFileArgs } from '~/server/utils/canonical-hash-file';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
 
 const schema = z.object({
@@ -41,7 +42,9 @@ export default PublicEndpoint(
     if (modelVersion && !Flags.hasFlag(sfwBrowsingLevelsFlag, modelVersion.nsfwLevel))
       res.setHeader('Cache-Control', 'private, no-store');
     const servable =
-      modelVersion && Flags.intersects(modelVersion.nsfwLevel, apiBrowsingLevel(req))
+      modelVersion &&
+      Flags.intersects(modelVersion.nsfwLevel, apiBrowsingLevel(req)) &&
+      !isWeightsLocked(modelVersion.flags)
         ? modelVersion
         : null;
 

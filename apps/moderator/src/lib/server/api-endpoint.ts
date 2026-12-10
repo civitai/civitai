@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { requireAccess } from './access';
-import { SEND_A_TOKEN } from './webhook-endpoint';
+import { SEND_A_TOKEN, tokenMay } from './webhook-endpoint';
 import type { EndpointDoc } from './api-guard';
 
 // ENDPOINT DEFINITIONS — one declaration per HTTP method, replacing a hand-written `_doc` beside a
@@ -107,12 +107,12 @@ function build<S extends z.ZodType, E extends RequestEvent>(
   return Object.assign(handle, { spec });
 }
 
-/** Service-authenticated: any accepted service token, verified in hooks.server.ts. No user. */
+/** A service token whose scope covers this request; no user. */
 export function defineWebhookEndpoint<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>
 ) {
   return build(def, { kind: 'webhook' }, (event) => {
-    if (event.locals.tokenClient !== 'webhook') error(401, SEND_A_TOKEN);
+    if (event.locals.tokenClient !== 'webhook' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 
@@ -121,8 +121,7 @@ export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEv
   def: Definition<S, E>
 ) {
   return build(def, { kind: 'cases-read' }, (event) => {
-    if (event.locals.tokenClient !== 'cases-read' || event.request.method !== 'GET')
-      error(401, SEND_A_TOKEN);
+    if (event.locals.tokenClient !== 'cases-read' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 
@@ -131,8 +130,7 @@ export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestE
   def: Definition<S, E>
 ) {
   return build(def, { kind: 'case-detail' }, (event) => {
-    if (event.locals.tokenClient !== 'case-detail' || event.request.method !== 'POST')
-      error(401, SEND_A_TOKEN);
+    if (event.locals.tokenClient !== 'case-detail' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 

@@ -58,6 +58,12 @@ type Config struct {
 	// (server.ServeParity, DESIGN.md §7.2). Outside
 	// [0, 1] or junk reads as 0.
 	ServeParityRate float64
+	// ServeParityRates is FEED_GO_SERVE_PARITY_ENDPOINT_RATES (default empty): per-endpoint overrides of
+	// ServeParityRate, `<feed_endpoint>=<rate>` pairs separated by commas (ParseParityRates). An endpoint
+	// named here is replayed at its own rate (0 turns its replays off); every other one at
+	// ServeParityRate. A malformed pair refuses startup; an endpoint label the sampler does not replay
+	// is refused by the server's wiring (cmd/feed-go).
+	ServeParityRates map[string]float64
 	// EvalCapture is FEED_GO_EVAL_CAPTURE (default off): the eval capture taps (server.EvalCapture,
 	// DESIGN.md §19.6) write sampled requests to the eval store. On, the store's three variables are
 	// required (Load refuses to start without them): FEED_GO_EVAL_CLICKHOUSE_URL (an http(s) URL whose
@@ -788,6 +794,24 @@ type Config struct {
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
 	// and APIKeyWriteDatabaseURL, or Load fails. Never wired in eval mode.
 	BearerLastUsedWrite bool
+	// RecordAPIKeyClientSignal is FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL (default off): record the app's
+	// API-key client signals (src/server/auth/api-key-client-signals.ts) for the public requests whose
+	// personal API key this service reads, on the cache cluster with the app's keys
+	// (auth.Resolver.ClientSignals; DESIGN.md §4.2.1). Each signal also needs the app's own threshold
+	// variable, read only with the switch on. Needs FEED_GO_BEARER_AUTH, or Load fails. Never wired in
+	// eval mode or with a frozen clock.
+	RecordAPIKeyClientSignal bool
+	// APIKeyClientAccountsThreshold is API_KEY_CLIENT_ACCOUNTS_THRESHOLD and
+	// APIKeyRejectedClientThreshold API_KEY_REJECTED_CLIENT_THRESHOLD (the app's variables, read as its
+	// server schema reads them: blank is unset, 0 here; otherwise an integer of at least 2, or Load
+	// fails), read only with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsThreshold int
+	APIKeyRejectedClientThreshold int
+	// APIKeyClientAccountsWindow is API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS (the app's variable): the
+	// multi-account signal's window, read as the app's server schema reads it (unset or empty: 0, the
+	// one-hour window; otherwise a whole number of minutes from 60 to 3600, or Load fails), read only
+	// with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsWindow time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
@@ -1198,6 +1222,18 @@ func Load() (*Config, error) {
 	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
 		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
+	if c.RecordAPIKeyClientSignal = boolEnv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", false); c.RecordAPIKeyClientSignal {
+		var err error
+		if c.APIKeyClientAccountsThreshold, err = signalThreshold("API_KEY_CLIENT_ACCOUNTS_THRESHOLD"); err != nil {
+			return nil, err
+		}
+		if c.APIKeyRejectedClientThreshold, err = signalThreshold("API_KEY_REJECTED_CLIENT_THRESHOLD"); err != nil {
+			return nil, err
+		}
+		if c.APIKeyClientAccountsWindow, err = signalWindow("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS"); err != nil {
+			return nil, err
+		}
+	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
@@ -1236,6 +1272,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.CacheWriteBack = writeBack
+	parityRates, err := ParseParityRates(os.Getenv("FEED_GO_SERVE_PARITY_ENDPOINT_RATES"))
+	if err != nil {
+		return nil, err
+	}
+	c.ServeParityRates = parityRates
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
 	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
@@ -1327,6 +1368,9 @@ func Load() (*Config, error) {
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
+	}
+	if c.RecordAPIKeyClientSignal && !c.BearerAuth {
+		return nil, errors.New("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
@@ -1628,11 +1672,67 @@ func envSwitchOn(v string) bool {
 // value it had as a constant, so leaving the variable unset changes nothing.
 const DefaultPrimaryMaxConns = 4
 
+// signalThreshold is the app's optionalSignalThreshold (src/env/server-schema.ts) for k: blank (after
+// trimming) is unset, 0; otherwise an integer of at least 2, or an error naming k.
+func signalThreshold(k string) (int, error) {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 2 {
+		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
+	}
+	return n, nil
+}
+
+// signalWindow is the app's API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS schema (src/env/server-schema.ts)
+// for k: unset or empty is 0 (the one-hour window); otherwise a whole number of minutes from 60 to
+// 3600 seconds (surrounding spaces allowed, as Number() reads them), or an error naming k.
+func signalWindow(k string) (time.Duration, error) {
+	raw := os.Getenv(k)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 60 || n > 3600 || n%60 != 0 {
+		return 0, fmt.Errorf("%s must be a whole number of minutes from 60 to 3600 seconds, got %q", k, raw)
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {
 		return n
 	}
 	return def
+}
+
+// ParseParityRates reads FEED_GO_SERVE_PARITY_ENDPOINT_RATES: comma-separated `<endpoint>=<rate>` pairs,
+// each rate a number in [0, 1], each endpoint at most once; blank entries are skipped. nil for an empty
+// value. Anything else is an error (startup refuses it rather than replay at a rate nobody chose).
+func ParseParityRates(v string) (map[string]float64, error) {
+	var out map[string]float64
+	for _, pair := range strings.Split(v, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, raw, ok := strings.Cut(pair, "=")
+		name, raw = strings.TrimSpace(name), strings.TrimSpace(raw)
+		rate, err := strconv.ParseFloat(raw, 64)
+		if !ok || name == "" || err != nil || !(rate >= 0 && rate <= 1) {
+			return nil, fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES: %q is not <endpoint>=<rate in [0, 1]>", pair)
+		}
+		if out == nil {
+			out = map[string]float64{}
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES: %q is named twice", name)
+		}
+		out[name] = rate
+	}
+	return out, nil
 }
 
 // rateEnv is a sample rate in [0, 1]; unset, junk, NaN or out of range reads as 0 (off).

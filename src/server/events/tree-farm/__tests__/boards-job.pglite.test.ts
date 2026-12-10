@@ -816,8 +816,8 @@ describe('the roster', () => {
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
   });
 
-  // civitai/civitai#11950: with no valid pick, show the first ornament; "off", which the picker's
-  // None tile stores, shows none.
+  // civitai/civitai#11950: with no valid pick, show the first ornament. The boards ignore "off"
+  // (the picker's None tile).
   describe('showcase', () => {
     const pick = (userId: number, cosmeticId: number | typeof SHOWCASE_OFF) =>
       h.pg.query(
@@ -840,41 +840,57 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, O4]);
     });
 
-    it('shows nothing for a player who switched the showcase off', async () => {
+    it('shows the first ornament of a player who switched the showcase off', async () => {
       await pick(2, SHOWCASE_OFF);
-      expect(await showcase([1, 2])).toEqual([O1, undefined]);
+      expect(await showcase([1, 2])).toEqual([O1, O4]);
     });
 
-    // The roster's user lookup fails on this schema (42P01, no "Image" table) and can drop the shared
-    // harness connection under the concurrent showcase read, which degrades the roster to no showcase.
-    // Retry on any other failed read: how the dropped connection surfaces varies by runner.
-    const rosterOnLiveConnection = async () => {
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        let dropped = false;
-        dbMock.dbRead.$queryRaw.mockImplementation((async (...args: never[]) => {
-          try {
-            return await (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
-          } catch (e) {
-            if (!String(e).includes('42P01')) [dropped, lastError] = [true, e];
-            throw e;
-          }
-        }) as never);
-        const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
-        if (!dropped) return page;
-        await h.recover();
-      }
-      throw new Error(`the roster read failed 5 times in a row; last: ${String(lastError)}`);
+    // This schema has no "Image" table: answer the roster's profile-picture read empty, since a
+    // failed query can drop the shared harness connection under the showcase reads running beside it.
+    const roster = () => {
+      dbMock.dbRead.$queryRaw.mockImplementation(((...args: never[]) => {
+        const text = String((args[0] as { sql?: string })?.sql ?? args[0]);
+        if (/JOIN\s+"Image"/.test(text)) return Promise.resolve([]);
+        return (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
+      }) as never);
+      return getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
     };
 
-    it('carries the default and the off switch onto the roster rows', async () => {
+    it('carries the default onto the roster rows, off switch or not', async () => {
       await pick(2, SHOWCASE_OFF);
-      const page = await rosterOnLiveConnection();
+      const page = await roster();
       expect(page.items.map((i) => [i.userId, i.showcase?.cosmeticId ?? null])).toEqual([
-        [2, null],
+        [2, O4],
         [1, O1],
         [3, null],
       ]);
+    });
+
+    // Player 3 owns no ornament; what they hung stands in, unless every shelf hides it.
+    const hang = (cosmeticId: number) =>
+      h.pg.query(
+        `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 3`,
+        [cosmeticId]
+      );
+
+    it('shows the ornament hung most by a player who owns none', async () => {
+      await hang(O2);
+      expect(await showcase([3])).toEqual([O2]);
+    });
+
+    it('shows no hung ornament that the shop withholds', async () => {
+      await hang(O2);
+      dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+        {
+          cosmeticId: O2,
+          addedById: 7,
+          status: 'Rejected',
+          meta: { displayApproved: false },
+          rejectionReason: 'withheld',
+          cosmetic: { createdById: 7 },
+        },
+      ] as never);
+      expect(await showcase([3])).toEqual([undefined]);
     });
 
     it('skips a first ornament withheld from the shop for the next one', async () => {

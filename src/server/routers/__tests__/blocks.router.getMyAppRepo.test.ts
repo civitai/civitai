@@ -263,3 +263,28 @@ describe('blocks.getMyAppRepo: App Developer Terms gate the push credential', ()
     );
   });
 });
+
+// A push credential files versions, so a personal API key (Full included) never gets one: only a
+// session (or the `civitai login` token) may ask.
+describe('blocks.getMyAppRepo: a personal API key gets no push credential', () => {
+  it('refuses a Full personal key with the `civitai login` message, nothing provisioned', async () => {
+    findUnique.mockResolvedValue({
+      blockId: 'my-app',
+      status: 'approved',
+      app: { userId: ownerUser.id },
+    });
+    const caller = blocksRouter.createCaller({
+      ...fakeCtx(ownerUser),
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: TokenScope.Full,
+    } as never);
+    await expect(caller.getMyAppRepo({ appBlockId: 'ab_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('Personal API keys'),
+    });
+    expect(mockEnsureForgejoIdentity).not.toHaveBeenCalled();
+    expect(mockAddCollaborator).not.toHaveBeenCalled();
+  });
+});

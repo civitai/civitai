@@ -143,8 +143,8 @@ func TestServeParityRemixVisibilitySeeded(t *testing.T) {
 			t.Errorf("compare{remix-gallery-visibility,%s,serve-parity} seeded, but a visibility replay cannot count it", r)
 		}
 	}
-	// No other route counts node_not_found: their 404s stay upstream_status.
-	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
+	// No other replayed route counts node_not_found: their 404s stay upstream_status.
+	for _, e := range []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images} {
 		if _, ok := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": "node_not_found"}); ok {
 			t.Errorf("feed_go_serve_parity_total{%s,node_not_found} seeded", e)
 		}

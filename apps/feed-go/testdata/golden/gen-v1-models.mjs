@@ -1112,6 +1112,132 @@ for (const [name, query] of [
   tagModel(w);
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
 }
+// 17b. The price range (FEED_GO_V1_MODELS_SERVE_PRICE, civitai#11385) and the Download Available filter
+// (FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE, civitai#11689), as modelsEndpointSchema reads them off
+// req.query: `priceMin` / `priceMax` are numericString (Number(): "" is 0), `downloadable` booleanString.
+// getModelsRaw: `if (priceMin || priceMax != null)` (a minimum of 0 is none; an empty `priceMax` is a
+// maximum of 0), `if (downloadable)`; both hold their version to Public under hidePrivateModels, which
+// `user` turns off. The statement is what these pin: the world's rows answer it whatever it says.
+for (const [name, query, world] of [
+  ['list-filter-price-range', 'priceMin=100&priceMax=500&limit=5', tagModel],
+  ['list-filter-price-empty', 'priceMin=&priceMax=&limit=5', tagModel],
+  ['list-filter-price-user', 'user=Artist%20Two&priceMax=1000&limit=5', userModel],
+  ['list-filter-downloadable', 'downloadable=true&limit=5', tagModel],
+  ['list-filter-downloadable-user', 'user=Artist%20Two&downloadable=yes&limit=5', userModel],
+  ['list-filter-downloadable-false-price-zero', 'downloadable=false&priceMin=0&limit=5', tagModel],
+]) {
+  const w = baseWorld();
+  world(w);
+  w.usernames['Artist Two'] = 1002;
+  fx(name, list(query), w);
+}
+// A price spelling Number() reads but this port does not (an exponent), and one above
+// MAX_PRICE_FILTER (the schema's 400): each handed back.
+for (const [name, query, reason] of [
+  ['fallback-list-price-exponent', 'priceMin=1e2&limit=5', 'v1-models-priceMin'],
+  ['fallback-list-price-over-max', 'priceMax=10000001&limit=5', 'v1-models-priceMax'],
+]) {
+  const w = baseWorld();
+  tagModel(w);
+  fx(name, list(query), w, { expect: { fallback: reason } });
+}
+
+// 18. Description images, the reader filter on (`model-description-media-raw` off). The
+// `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).
+// Kept: a linked, scanned PG image of the owner. Removed: a linked Pending image, one linked only to
+// the .com face (`ModelSfw`), another user's linked image, an unlinked one, an off-site `img`, a
+// report-listed one (`visible` false), and each state isServableBodyImage refuses (held for review,
+// blocked, a violation, minor and mature, rated Blocked). A site link to an unlinked image keeps its
+// text, not its href, on any site host (wasabi, the S3 bucket). An `img` inside an `iframe` (which a
+// save keeps), self-closed or not, is filtered too. Model 5992 (PG with a mature description image) is served at the
+// request's level: its PG image stays, its R one leaves. With nsfw=true, a minor model (5993) withholds its
+// R image and serves its PG one; the same R image on a non-minor model (5994) is served.
+{
+  const w = baseWorld();
+  const cdn = (n, rest = 'original=true') =>
+    `https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/${uuid(n)}/${rest}/${n}.jpeg`;
+  const description = [
+    '<p>Golden description</p>',
+    `<p><img src="${cdn(9901)}" alt="kept" /></p>`,
+    `<p><img src="${cdn(9902, 'width=450')}" /></p>`,
+    `<p><img src="${cdn(9903)}" /></p>`,
+    `<p><img src="${cdn(9904)}" /></p>`,
+    `<p><img src="${cdn(9905)}" /></p>`,
+    `<p><img src="${cdn(9906)}" /></p>`,
+    '<p><img src="https://elsewhere.example.test/picture.png" /></p>',
+    `<p><a target="_blank" rel="ugc" href="${cdn(
+      9907
+    )}">full size</a> and <a target="_blank" rel="ugc" href="https://elsewhere.example.test/page">elsewhere</a></p>`,
+    ...[9908, 9909, 9910, 9911, 9912].map((n) => `<p><img src="${cdn(n)}" /></p>`),
+    `<iframe><img src="${cdn(9902)}" /></iframe>`,
+    `<iframe/><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
+    `<iframe /><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
+    `<p><a href="https://s3.us-east-1.wasabisys.com/bucket-a/${uuid(9914)}/x.jpeg">wasabi</a>`,
+    ` <a href="https://civitai-prod.s3.amazonaws.com/${uuid(9915)}/x.jpeg">s3</a></p>`,
+  ].join('');
+  addModel(w, modelRow(5991, { description, cursorId: '1|1|5991' }), [version(6991)], {
+    files: { 6991: [file(7991, 6991)] },
+  });
+  const mature = `<p><img src="${cdn(9921)}" /></p><p><img src="${cdn(9922)}" /></p>`;
+  addModel(
+    w,
+    modelRow(5992, { description: mature, nsfwLevel: 5, cursorId: '1|1|5992' }),
+    [version(6992)],
+    { files: { 6992: [file(7992, 6992)] } }
+  );
+  // Models 5993 and 5994: the statement answers 5993's rows with a minor model (`modelMinor`), whose
+  // flag counts as its images' own.
+  for (const id of [5993, 5994])
+    addModel(
+      w,
+      modelRow(id, {
+        description: `<p><img src="${cdn(id * 10 - 50000 + 1)}" /></p><p><img src="${cdn(
+          id * 10 - 50000 + 2
+        )}" /></p>`,
+        nsfwLevel: 5,
+        cursorId: `1|1|${id}`,
+      }),
+      [version(id + 1000)],
+      { files: { [id + 1000]: [file(id + 2000, id + 1000)] } }
+    );
+  const row = (id, o = {}) => ({
+    entityId: 5991,
+    entityType: 'Model',
+    id,
+    url: uuid(id),
+    userId: 1001,
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    needsReview: null,
+    blockedFor: null,
+    tosViolation: false,
+    modelRestricted: false,
+    minor: false,
+    visible: true,
+    ...o,
+  });
+  w.descriptionImages = [
+    row(9901),
+    row(9902, { ingestion: 'Pending', nsfwLevel: 0 }),
+    row(9903, { entityType: 'ModelSfw' }),
+    row(9904, { userId: 1002 }),
+    row(9906, { visible: false }),
+    row(9908, { needsReview: 'minor' }),
+    row(9909, { blockedFor: 'moderated' }),
+    row(9910, { tosViolation: true }),
+    row(9911, { nsfwLevel: 4, minor: true }),
+    row(9912, { nsfwLevel: 32 }),
+    row(9921, { entityId: 5992 }),
+    row(9922, { entityId: 5992, nsfwLevel: 4 }),
+    row(9931, { entityId: 5993, modelMinor: true }),
+    row(9932, { entityId: 5993, nsfwLevel: 4, modelMinor: true }),
+    row(9941, { entityId: 5994, modelMinor: false }),
+    row(9942, { entityId: 5994, nsfwLevel: 4, modelMinor: false }),
+  ];
+  fx('list-description-images', list('limit=5'), w);
+  // A mature reader (nsfw=true): 5993's R image is withheld, its PG one and 5994's R one are served.
+  fx('list-description-images-nsfw', list('limit=5&nsfw=true'), w);
+}
 
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {

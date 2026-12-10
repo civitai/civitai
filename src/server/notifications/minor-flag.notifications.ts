@@ -1,7 +1,7 @@
 import { isEmpty } from 'lodash-es';
 import { NotificationCategory } from '~/server/common/enums';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
-import { modelSlugPath } from '~/utils/string-helpers';
+import { slugit } from '~/utils/string-helpers';
 
 export const minorFlagNotifications = createNotificationProcessor({
   'model-flagged-minor': {
@@ -11,7 +11,7 @@ export const minorFlagNotifications = createNotificationProcessor({
       details && !isEmpty(details)
         ? {
             message: `Your model ${details.modelName} has been marked as depicting a minor. If you believe this is a mistake, you can request a review on the model page.`,
-            url: modelSlugPath(details),
+            url: `/models/${details.modelId}/${slugit(details.modelName)}`,
           }
         : undefined,
     // confirmMinorHashAutoFlag rewrites `source` to 'manual' and stashes the origin in

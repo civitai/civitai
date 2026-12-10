@@ -1296,19 +1296,6 @@ function fixedAudit({
   };
 }
 
-async function readScanAgeVerdictFlag(imageId: number) {
-  try {
-    return await isFlipt(FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT, String(imageId));
-  } catch (e) {
-    logToAxiom({
-      type: 'error',
-      name: 'scan-age-verdict-flag-unreadable',
-      message: (e as Error).message,
-    });
-    return false;
-  }
-}
-
 async function hasStandingMinorClear(imageId: number) {
   // primary: a replica can lag a ruling made moments before a rescan, and that ruling must hold.
   const [row] = await dbWrite.$queryRaw<{ stands: boolean }[]>`
@@ -1382,7 +1369,7 @@ async function auditScanResults(args: {
         minorTags.length > 0 && !minorRestrictedScan ? await readScanMinorReviewTags() : null,
     }),
   };
-  const ageVerdictOn = await readScanAgeVerdictFlag(args.imageId);
+  const ageVerdictOn = await isFlipt(FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT, String(args.imageId));
   const explicitIds = new Set(explicitMinorTagIds);
   const explicitTags = tags.filter((tag) => explicitIds.has(tag.id));
   const explicit: MinorExplicitHit | undefined = explicitTags.length
@@ -1488,7 +1475,7 @@ async function auditScanResults(args: {
   };
 }
 
-async function getAssociatedEntities(imageId: number) {
+export async function getAssociatedEntities(imageId: number) {
   const [result] = await dbWrite.$queryRaw<
     { poi: boolean; minor: boolean; hasResource: boolean }[]
   >`
@@ -1522,6 +1509,15 @@ async function getAssociatedEntities(imageId: number) {
       JOIN "ImageConnection" ic ON ic."imageId" = i.id
       JOIN "BountyEntry" be ON ic."entityType" = 'BountyEntry' AND be.id = ic."entityId"
       JOIN "Bounty" b ON b.id = be."bountyId"
+      WHERE ic."imageId" = ${imageId}
+      UNION
+      -- Check based on the model whose description holds the image
+      SELECT
+        SUM(IIF(m.poi, 1, 0)) > 0 "poi",
+        SUM(IIF(m.minor, 1, 0)) > 0 "minor",
+        false "hasResource"
+      FROM "ImageConnection" ic
+      JOIN "Model" m ON ic."entityType" IN ('Model', 'ModelSfw') AND m.id = ic."entityId"
       WHERE ic."imageId" = ${imageId}
     )
     SELECT bool_or(poi) "poi", bool_or(minor) "minor", bool_or("hasResource") "hasResource" FROM to_check;

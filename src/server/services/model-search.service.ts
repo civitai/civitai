@@ -24,6 +24,7 @@ import { ModelFileVisibility, ModelModifier, ModelType } from '~/shared/utils/pr
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import type { ModelHashType } from '~/shared/utils/prisma/enums';
 import { Flags } from '~/shared/utils/flags';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { inArray } from '~/shared/utils/meili-filter';
 import { apiModelFaceSite, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { servedModelFileName } from '~/utils/model-file-naming';
@@ -404,7 +405,9 @@ export async function runModelSearch(
         if (!primaryFile) return null;
         if (primaryFileOnly === true) castedFiles = [primaryFile];
 
-        const includeDownloadUrl = model.mode !== ModelModifier.Archived;
+        // Parity with feed-go v1models shapeVersion and /api/v1/model-versions/{id}.
+        const includeDownloadUrl =
+          model.mode !== ModelModifier.Archived && !isWeightsLocked(version.flags);
         const includeImages = !isModelWithheld(model);
 
         return {

@@ -839,6 +839,13 @@ describe('Training Data scan requeues', () => {
   });
   const HOLLOW = stored('0.00', '112.91');
   const WHOLE = stored('230.40', '112.91');
+  const wholeWith = (line: string) => {
+    const [step] = WHOLE.steps;
+    return {
+      ...WHOLE,
+      steps: [{ ...step, output: { ...step.output, output: `${line}\n${step.output.output}` } }],
+    };
+  };
 
   /** The window a rescan covers, and a verdict written inside and outside it. */
   const WINDOW = { from: new Date('2026-12-01T00:00Z'), to: new Date('2026-12-08T00:00Z') };
@@ -974,6 +981,21 @@ describe('Training Data scan requeues', () => {
       expect((await row(2)).virusScanResult).toBe('Success');
       expect(submittedIds()).toEqual([1]);
       expect(result).toMatchObject({ read: 2, due: 1, submitted: 1 });
+    });
+
+    it.each([
+      '/tmp/x.zip: Win.Test.EICAR_HDB-1 FOUND',
+      '/tmp/x.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND',
+    ])('puts back a Success whose stored scan read the whole zip but names %s', async (line) => {
+      await insert(1, 'Success', { raw: wholeWith(line) });
+      await insert(2, 'Success', { raw: WHOLE });
+      pageRead([await read(1), await read(2)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect((await row(1)).virusScanResult).toBe('Pending');
+      expect((await row(2)).virusScanResult).toBe('Success');
+      expect(submittedIds()).toEqual([1]);
     });
 
     it('takes a Success written inside the window, and none outside it', async () => {

@@ -185,6 +185,7 @@ import {
 } from '~/server/services/image.service';
 import {
   refreshHasReceivedReviews,
+  refreshHasReceivedReviewsForModels,
   refreshOwnedStickerCache,
   userContentOverviewCache,
   userModelCountCache,
@@ -3960,6 +3961,12 @@ export async function toggleReview({
         },
       });
       await bustRatingTotalsCache({ modelId, modelVersionId }).catch(() => undefined);
+      // Can be the owner's first review received.
+      try {
+        await refreshHasReceivedReviewsForModels([modelId]);
+      } catch {
+        // best-effort
+      }
     }
   }
 

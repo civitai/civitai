@@ -32,29 +32,23 @@ describe('model face on notifications', () => {
         (model) => where.id.in.includes(model.id) && (model.nsfw || model.sfwName !== null)
       );
     });
-    // Model 9's listed versions, newest first.
-    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
-      { id: 92, modelId: 9 },
-      { id: 91, modelId: 9 },
-    ] as never);
   });
 
   it.each([
-    ['new-model-version', { modelVersionId: 92, versionName: 'Red v2' }, 'V2'],
-    ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }, 'LoRA: V1'],
+    ['new-model-version', { modelVersionId: 92, versionName: 'Red v2' }],
+    ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }],
     [
       'model-version-unpublished',
       { modelVersionId: 91, modelVersionName: 'Red v1', reason: 'other' },
-      'LoRA - V1',
     ],
   ])(
-    'civitai.com names a mature model not listed there, and its version, neutrally in %s',
-    async (type, details, shown) => {
+    'civitai.com keeps the own names of a mature model not listed there in %s',
+    async (type, details) => {
       const n = notification(type, { modelId: 9, modelName: 'Red title', ...details });
       await populateNotificationDetails([n], COM);
 
-      expect(getNotificationMessage(n)?.message).toContain(shown);
-      expect(getNotificationMessage(n)?.message).not.toContain('Red');
+      expect(n.details).toMatchObject({ modelName: 'Red title', ...details });
+      expect(getNotificationMessage(n)?.message).toContain('Red');
     }
   );
 
@@ -109,10 +103,10 @@ describe('model face on notifications', () => {
   });
 
   // Email, push and the digest are read off-site, so they get .com's answer, owners included.
-  it('off-site, a mature model with a .com title it is not listed by is named neutrally', async () => {
+  it('off-site, a mature model with a .com title it is not listed by keeps its own title', async () => {
     const n = notification('featured-model', { modelId: 10, modelName: 'Red title' });
     await populateNotificationDetails([n], offSiteReader({ browsingLevel: 31, showNsfw: true }));
-    expect(n.details.modelName).toBe('LoRA');
+    expect(n.details.modelName).toBe('Red title');
   });
 
   it('skips a modelId that is not a number instead of failing the page', async () => {
@@ -120,18 +114,6 @@ describe('model face on notifications', () => {
     await populateNotificationDetails([n], COM);
 
     expect(n.details.modelName).toBe('Red title');
-  });
-
-  it('a new model from someone you follow names no title once the name is the stand-in, only the type', async () => {
-    const n = notification('new-model-from-following', {
-      modelId: 9,
-      modelName: 'Red title',
-      username: 'maker',
-      modelType: 'LORA',
-    });
-    await populateNotificationDetails([n], COM);
-
-    expect(getNotificationMessage(n)?.message).toBe('maker released a new LoRA');
   });
 
   it('control: a new model that is not masked still names its title', async () => {
@@ -146,48 +128,9 @@ describe('model face on notifications', () => {
     expect(getNotificationMessage(n)?.message).toBe('maker released a new LoRA: Red title');
   });
 
-  it.each([
-    'old-draft',
-    'model-hash-fix',
-    'model-version-showcase-featured',
-    'model-gallery-post-pinned',
-    'model-version-unpublished',
-    'model-unpublished',
-    'model-republish-declined',
-    'model-text-scan-flagged',
-    'model-flagged-minor',
-  ])('links a masked model by its bare id, not a slug of the stand-in, in %s', async (type) => {
-    const masked = notification(type, {
-      modelId: 9,
-      modelName: 'Red title',
-      versionId: 91,
-      modelVersionId: 91,
-      versionName: 'v1',
-      modelVersionName: 'v1',
-      label: 'x',
-      reason: 'other',
-    });
-    await populateNotificationDetails(
-      [masked],
-      offSiteReader({ browsingLevel: 31, showNsfw: true })
-    );
-    const url = getNotificationMessage(masked)?.url ?? '';
-    expect(url).toMatch(/^\/models\/9(\?|$)/);
-    expect(url).not.toContain('mature');
-  });
-
   it('control: a model that keeps its name keeps its slug', async () => {
     const own = notification('model-flagged-minor', { modelId: 7, modelName: 'Red title' });
     await populateNotificationDetails([own], RED_MATURE);
     expect(getNotificationMessage(own)?.url).toBe('/models/7/red-title');
-  });
-
-  it('a masked model reads as its type mid-sentence, never the stand-in title', async () => {
-    const n = notification('featured-model', { modelId: 9, modelName: 'Red title' });
-    await populateNotificationDetails([n], COM);
-
-    expect(getNotificationMessage(n)?.message).toBe(
-      'Congrats! Your LoRA model has been featured on the homepage'
-    );
   });
 });

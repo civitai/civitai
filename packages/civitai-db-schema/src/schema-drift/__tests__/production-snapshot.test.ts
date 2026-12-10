@@ -313,6 +313,9 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `ModelFile.deletedAt`: `20280106120000_model_file_deleted_at`
     //   `app_block_publish_requests.agent_review_override_reason`:
     //     `20280114120000_publish_request_agent_review_override`
+    //   the five `app_blocks.actions_repository*` columns:
+    //     `20280115120000_app_block_actions_repository_link` — no-type, raw SQL in
+    //     `actions-repository-link.service.ts`, which reads them as "no link" while unapplied.
     const inFlightColumns = new Set([
       'ModActivity.details',
       'CollectionItem.showcasedAt',
@@ -426,6 +429,11 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'app_block_publish_requests.actions_run_workflow_ref',
       'app_block_publish_requests.actions_run_repository_visibility',
       'app_block_publish_requests.actions_run_id',
+      'app_blocks.actions_repository_id',
+      'app_blocks.actions_repository_owner_id',
+      'app_blocks.actions_repository',
+      'app_blocks.actions_repository_linked_by_user_id',
+      'app_blocks.actions_repository_linked_at',
       'ModelVersion.licensingFeeMarkup',
       // OAuth offline grant, migration 20271119140000_oauth_offline_grant (manual apply).
       'ApiKey.mintOrigin',

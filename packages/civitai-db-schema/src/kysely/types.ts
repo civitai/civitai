@@ -5933,6 +5933,15 @@ export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
 };
+export type RetractedEdgePurgeRetry = {
+  id: Generated<number>;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: Generated<number>;
+  nextAttemptAt: Generated<Timestamp>;
+  createdAt: Generated<Timestamp>;
+};
 export type ReviewVector = {
   imageId: number;
   userId: number;
@@ -7824,6 +7833,7 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  RetractedEdgePurgeRetry: RetractedEdgePurgeRetry;
   ReviewVector: ReviewVector;
   ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
   ReviewVectorDay: ReviewVectorDay;

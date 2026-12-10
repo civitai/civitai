@@ -11,3 +11,12 @@
 
 # The music section's Pencil design file: encrypted, so high-entropy throughout.
 7fdf3aa4487b2f6226da151052e69776d1309336:designs/civitai-audio.pen:generic-api-key:90312
+
+# feed-go identifiers (`s.computeV1ModelVersions…`), which vault-service-token reads as an `s.` token:
+# `s.` followed by 24 letters and digits is the rule's legacy token shape (civitai#12193).
+8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions.go:vault-service-token:65
+8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions.go:vault-service-token:66
+8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions_test.go:vault-service-token:38
+
+# A hand-written UUID fixture used as a fake client upload key in a generation-input test (civitai#12242).
+57f4d286e54172fe80790bf48e789f9c140d9ac0:src/server/services/orchestrator/__tests__/orchestration-new.generation-input-gate.test.ts:generic-api-key:159

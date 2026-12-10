@@ -98,3 +98,53 @@ describe('messageDismissId', () => {
     );
   });
 });
+
+describe('generatorMessageSchema link', () => {
+  const base = { id: 'm1', kind: 'info', message: 'Heads up.', dismissible: true };
+  const parseLink = (url: string) => generatorMessageSchema.safeParse({ ...base, link: { url } });
+
+  it('parses a message stored before `link` existed', () => {
+    // The shape older builds wrote to Redis: no `link` key at all.
+    const parsed = generatorMessageSchema.parse(base);
+    expect(parsed.link).toBeUndefined();
+  });
+
+  it.each([
+    '/pricing',
+    '/models/123?modelVersionId=4#notes',
+    'https://civitai.com/articles/1',
+    'https://civitai.red/pricing',
+    'https://education.civitai.com/guide',
+  ])('accepts %s', (url) => {
+    expect(parseLink(url).success).toBe(true);
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    '//evil.com',
+    '/\\evil.com',
+    '/.//evil.com',
+    'http://civitai.com/pricing',
+    'https://evil.com',
+    'https://civitai.com.evil.com',
+    'https://evilcivitai.com',
+    'https://civitai.com@evil.com',
+    'https://user:pw@civitai.com',
+    'pricing',
+    '',
+  ])('rejects %s', (url) => {
+    expect(parseLink(url).success).toBe(false);
+  });
+
+  it('leaves the label optional and trims it', () => {
+    expect(generatorMessageSchema.parse({ ...base, link: { url: '/pricing' } }).link).toEqual({
+      url: '/pricing',
+    });
+    const parsed = generatorMessageSchema.parse({
+      ...base,
+      link: { url: '/pricing', label: '  See pricing  ' },
+    });
+    expect(parsed.link?.label).toBe('See pricing');
+  });
+});

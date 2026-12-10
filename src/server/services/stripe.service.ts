@@ -9,12 +9,15 @@ import {
   handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
+  throwConflictError,
   throwNotFoundError,
   withRetries,
 } from '~/server/utils/errorHandling';
 import { getServerStripe } from '~/server/utils/get-server-stripe';
 import { isSandboxCopy } from '~/server/utils/stripe-key-mode';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { createLogger } from '~/utils/logging';
@@ -45,6 +48,10 @@ import {
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { invalidateSubscriptionCaches } from '~/server/utils/subscription.utils';
 import { userUpdateCounter } from '~/server/prom/client';
+import {
+  PLAN_CHANGE_IN_PROGRESS_MESSAGE,
+  PLAN_CHANGE_REFRESH_MESSAGE,
+} from '~/shared/constants/plan-change.constants';
 
 const baseUrl = getBaseUrl('green'); // Stripe lives in civitai green
 const log = createLogger('stripe', 'blue');
@@ -58,6 +65,10 @@ export const MODERATION_CANCEL_MARK = 'civitai_moderation_cancel';
 // A gift subscription's own `cancel_at` (the end of all its gifted months), saved when a moderation
 // cancel cuts it to the current period so a reinstate can put it back.
 const MODERATION_PREV_CANCEL_AT = 'civitai_moderation_prev_cancel_at';
+
+// The plan-change and preview paths' Stripe reads and setup writes; the SDK default is 80 s. Not
+// the charging subscriptions.update, which must not give up on a change Stripe may still apply.
+const PLAN_CHANGE_STRIPE_OPTIONS: Stripe.RequestOptions = { timeout: 10_000 };
 
 export const createCustomer = async ({ id, email }: Schema.CreateCustomerInput) => {
   const stripe = await getServerStripe();
@@ -212,14 +223,17 @@ async function resolvePriceForCustomerCurrency({
   // read off the Stripe Price we just retrieved, which also keeps the lookup inside Stripe's
   // catalog — the Product/Price tables hold rows for other payment providers under the same
   // tier names, and one of those price ids handed to Stripe would be a different failure.
-  const { data: siblings } = await stripe.prices.list({
-    product: productId,
-    currency: customerCurrency,
-    active: true,
-    type: 'recurring',
-    recurring: { interval },
-    limit: 100,
-  });
+  const { data: siblings } = await stripe.prices.list(
+    {
+      product: productId,
+      currency: customerCurrency,
+      active: true,
+      type: 'recurring',
+      recurring: { interval },
+      limit: 100,
+    },
+    PLAN_CHANGE_STRIPE_OPTIONS
+  );
 
   // `interval_count` is not a list filter, so it is applied here. Without it a monthly
   // membership could be substituted by a price billed every 3 months at the same interval.
@@ -249,41 +263,58 @@ async function resolvePriceForCustomerCurrency({
   );
 }
 
-export const createSubscribeSession = async ({
-  priceId,
-  refCode,
-  blockAttribution,
+export const PLAN_CHANGE_MESSAGES = {
+  interval:
+    "Switching between monthly and yearly billing isn't available here yet. Your plan is unchanged and you have not been charged. Please contact support to change your billing period.",
+  paused: 'Your membership is paused. Update your payment method to resume it, then change plans.',
+  cancelling:
+    'Your membership is set to end at the close of this billing period. Resume it from your membership page first, then change plans. You have not been charged.',
+  pendingUnpaid:
+    'An earlier plan change is still waiting for payment. Please check your payment method, then try again.',
+  refresh: PLAN_CHANGE_REFRESH_MESSAGE,
+  inProgress: PLAN_CHANGE_IN_PROGRESS_MESSAGE,
+  outcomeUnknown:
+    'We could not confirm whether your plan change went through. Please check your membership page in a few minutes before trying again.',
+} as const;
+
+type PlanChangeRefusal =
+  | 'interval'
+  | 'paused'
+  | 'cancelling'
+  | 'pending'
+  | 'missing'
+  | 'mismatch'
+  | 'in-progress';
+
+function logPlanChangeRefusal(
+  reason: PlanChangeRefusal,
+  path: 'preview' | 'update',
+  userId: number
+) {
+  logToAxiom({ type: 'info', name: 'membership-plan-change-refused', reason, path, userId });
+}
+
+/** Reads only: the customer, the price to charge, and the membership it would replace. */
+async function resolvePlanChange({
+  stripe,
   customerId,
-  user,
-}: Schema.CreateSubscribeSessionInput & {
-  customerId?: string;
-  user: Schema.CreateCustomerInput;
-}) => {
-  const stripe = await getServerStripe();
-  if (!stripe) throw throwBadRequestError('Stripe is not available');
-
-  // FIN-1: re-derive the membership attribution server-side ONCE, up front,
-  // against the authenticated buyer. Stamped onto whichever Stripe path the
-  // purchase takes below (upgrade subscriptions.update OR new-sub Checkout).
-  const blockAttributionMetadata = await deriveSubscriptionAttributionMetadata({
-    blockAttribution,
-    sessionUserId: user.id,
-  });
-
-  if (!customerId) {
-    customerId = await createCustomer(user);
-  }
-
+  priceId,
+}: {
+  stripe: Stripe;
+  customerId: string;
+  priceId: string;
+}) {
   const products = await dbRead.product.findMany({});
   const membershipProducts = products.filter(({ metadata }) => {
     return !!(metadata as any)?.[env.TIER_METADATA_KEY];
   });
 
   // Check to see if this user has a subscription with Stripe
-  const { data: subscriptions } = await stripe.subscriptions.list({
-    customer: customerId,
-  });
-  const customer = await stripe.customers.retrieve(customerId);
+  const { data: subscriptions } = await stripe.subscriptions.list(
+    { customer: customerId },
+    PLAN_CHANGE_STRIPE_OPTIONS
+  );
+  const customer = await stripe.customers.retrieve(customerId, PLAN_CHANGE_STRIPE_OPTIONS);
 
   if (!customer || customer.deleted) {
     throw throwBadRequestError(`Could not find customer with id: ${customerId}`);
@@ -293,7 +324,11 @@ export const createSubscribeSession = async ({
   // this expand the multi-currency branch of resolvePriceForCustomerCurrency is dead and a
   // Price that Stripe would happily charge in the customer's currency gets substituted (or
   // rejected) anyway. Expanding costs no extra round trip, only a larger response body.
-  const requestedPrice = await stripe.prices.retrieve(priceId, { expand: ['currency_options'] });
+  const requestedPrice = await stripe.prices.retrieve(
+    priceId,
+    { expand: ['currency_options'] },
+    PLAN_CHANGE_STRIPE_OPTIONS
+  );
 
   if (
     !requestedPrice ||
@@ -320,171 +355,592 @@ export const createSubscribeSession = async ({
   const newTier = ((priceProduct?.metadata ?? {}) as SubscriptionProductMetadata).tier;
 
   const isUpgrade =
-    activeSubscription &&
+    !!activeSubscription &&
     constants.memberships.tierOrder.indexOf(oldTier) <
       constants.memberships.tierOrder.indexOf(newTier);
 
-  if (activeSubscription) {
-    if (!subscriptionItem) {
-      throw throwBadRequestError(
-        `Your subscription does not have a main plan. Please contact administration`
-      );
-    }
+  if (activeSubscription && !subscriptionItem) {
+    throw throwBadRequestError(
+      `Your subscription does not have a main plan. Please contact administration`
+    );
+  }
 
-    const isActivePrice = subscriptionItem.price.id === price.id;
-    if (!isActivePrice) {
-      // Confirm user has a default credit card:
-      if (!customer.default_source) {
-        // Attempt to get and set outselves:
-        const paymentMethods = await stripe.paymentMethods.list({
-          customer: customerId,
-          type: 'card',
-        });
+  return {
+    customer,
+    price,
+    activeSubscription,
+    subscriptionItem,
+    activeProduct,
+    newTier,
+    isUpgrade,
+  };
+}
 
-        if (paymentMethods.data.length === 0) {
-          return {
-            sessionId: null,
-            url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
-          };
-        } else {
-          // Set the first card as the default:
-          await stripe.customers.update(customerId, {
-            invoice_settings: {
-              default_payment_method: paymentMethods.data[0].id,
-            },
-          });
-        }
-      }
+/**
+ * The Stripe update for an in-place plan change, and the invoice preview of exactly that update.
+ * One function so the amount a member confirms cannot drift from what the update charges.
+ *
+ * Discounts, measured in Stripe test mode: an update sending `discounts: []` keeps the
+ * subscription's and the customer's coupons on the invoice, so the preview sends no discount
+ * param (it inherits them). An update sending `coupon: ''` (the armed gift month released) drops
+ * the subscription coupon, so the preview sends `coupon: ''` too.
+ */
+export function buildPlanChange({
+  customerId,
+  subscriptionId,
+  itemId,
+  priceId,
+  fromInterval,
+  toInterval,
+  isUpgrade,
+  releasesGiftMonth,
+}: {
+  customerId: string;
+  subscriptionId: string;
+  itemId: string;
+  priceId: string;
+  fromInterval?: string;
+  toInterval?: string;
+  isUpgrade: boolean;
+  releasesGiftMonth: boolean;
+}) {
+  const anchor = isUpgrade ? ('now' as const) : ('unchanged' as const);
+  // Stripe rejects an interval change that keeps the billing cycle. A move from yearly to monthly
+  // is refused even as an upgrade: with no proration it drops the paid year with no credit.
+  const intervalChanges = fromInterval !== toInterval;
+  if (
+    (intervalChanges && anchor === 'unchanged') ||
+    (fromInterval === 'year' && toInterval === 'month')
+  )
+    return { refusal: 'interval' as const };
 
-      const isFounder =
-        (activeProduct?.metadata as SubscriptionProductMetadata)?.tier ===
-        constants.memberships.founderDiscount.tier;
+  const items = [{ id: itemId, price: priceId }];
+  const updateParams: Stripe.SubscriptionUpdateParams & { discounts?: [] } = {
+    items,
+    billing_cycle_anchor: anchor,
+    proration_behavior: 'none',
+    // 'pending_if_incomplete' holds the price change until the invoice is paid, so an unpaid
+    // upgrade keeps the plan the member already paid for.
+    payment_behavior: isUpgrade ? 'pending_if_incomplete' : undefined,
+    expand: ['latest_invoice'],
+    ...(releasesGiftMonth ? { coupon: '' } : { discounts: [] }),
+  };
+  const previewParams: Stripe.InvoiceRetrieveUpcomingParams = {
+    customer: customerId,
+    subscription: subscriptionId,
+    subscription_items: items,
+    subscription_billing_cycle_anchor: anchor,
+    subscription_proration_behavior: 'none',
+    ...(releasesGiftMonth ? { coupon: '' } : {}),
+    expand: ['total_discount_amounts.discount'],
+  };
+  return { refusal: null, anchor, updateParams, previewParams };
+}
 
-      const discounts = [];
+export type PlanChangePreview = {
+  currency: string;
+  /** Minor units. What the member is charged when they confirm; 0 when nothing is invoiced now. */
+  chargedToday: number;
+  /** The new plan's price, discounts on today's invoice, and account credit used on it. */
+  planAmount: number;
+  discountAmount: number;
+  appliedBalance: number;
+  renewal: { amount: number; date: number; interval: string | null };
+};
 
-      if (
-        isUpgrade &&
-        isFounder &&
-        new Date() < constants.memberships.founderDiscount.maxDiscountDate
-      ) {
-        // Create a custom discount for founders to get $5 off
-        const coupon = await stripe.coupons.create({
-          duration: 'once',
-          percent_off: constants.memberships.founderDiscount.discountPercent,
-          max_redemptions: 1,
-          metadata: {
-            customerId,
-          },
-        });
+/** Does a discount on today's invoice still apply at the renewal on `renewalDate` (unix seconds)? */
+function discountContinues(discount: Stripe.Discount, renewalDate: number) {
+  const { duration } = discount.coupon;
+  if (duration === 'forever') return true;
+  if (duration === 'repeating') return !!discount.end && discount.end > renewalDate;
+  return false;
+}
 
-        discounts.push({
-          coupon: coupon.id,
-        });
-      }
+async function previewPlanChange({
+  stripe,
+  plan,
+  priceId,
+  interval,
+}: {
+  stripe: Stripe;
+  plan: { anchor: 'now' | 'unchanged'; previewParams: Stripe.InvoiceRetrieveUpcomingParams };
+  priceId: string;
+  interval: string | null;
+}): Promise<PlanChangePreview> {
+  const upcoming = await stripe.invoices.retrieveUpcoming(
+    plan.previewParams,
+    PLAN_CHANGE_STRIPE_OPTIONS
+  );
+  const planLine = upcoming.lines.data.find((line) => line.price?.id === priceId);
+  const planAmount = planLine?.amount ?? upcoming.subtotal;
+  const discountAmounts = upcoming.total_discount_amounts ?? [];
+  const discountAmount = discountAmounts.reduce((sum, d) => sum + d.amount, 0);
 
-      const items = [
-        {
-          id: subscriptionItem.id,
-          price: price.id,
-        },
-      ];
+  if (plan.anchor === 'unchanged') {
+    // Nothing is invoiced now: the preview is the next renewal, already on the new price.
+    return {
+      currency: upcoming.currency,
+      chargedToday: 0,
+      planAmount,
+      discountAmount,
+      appliedBalance: 0,
+      renewal: {
+        amount: upcoming.amount_due,
+        date: upcoming.next_payment_attempt ?? upcoming.period_end,
+        interval,
+      },
+    };
+  }
 
-      const subscriptionId = subscriptionItem.subscription as string;
+  const renewalDate = planLine?.period.end ?? upcoming.period_end;
+  const continuingDiscount = discountAmounts.reduce(
+    (sum, d) =>
+      typeof d.discount === 'object' &&
+      !('deleted' in d.discount) &&
+      discountContinues(d.discount, renewalDate)
+        ? sum + d.amount
+        : sum,
+    0
+  );
+  return {
+    currency: upcoming.currency,
+    chargedToday: upcoming.amount_due,
+    planAmount,
+    discountAmount,
+    appliedBalance: Math.max(0, upcoming.total - upcoming.amount_due),
+    // Account credit is applied to today's invoice only, so it is not projected.
+    renewal: { amount: Math.max(0, planAmount - continuingDiscount), date: renewalDate, interval },
+  };
+}
 
-      // Stripe does not allow setting proration_behavior on a paused subscription.
-      // Use the dedicated resume endpoint to reactivate it before applying the plan change.
-      if (activeSubscription.status === 'paused') {
-        await stripe.subscriptions.resume(subscriptionId, {
-          billing_cycle_anchor: 'unchanged',
-          proration_behavior: 'none',
-        });
-      }
+/**
+ * After the charging update threw: did Stripe apply it anyway? Applied means the item now has the
+ * new price, or the update is held as `pending_update` on its invoice. Unknown when the read fails.
+ */
+async function readPlanChangeOutcome({
+  stripe,
+  subscriptionId,
+  priceId,
+}: {
+  stripe: Stripe;
+  subscriptionId: string;
+  priceId: string;
+}): Promise<
+  | { kind: 'applied'; subscription: Stripe.Subscription }
+  | { kind: 'not-applied' }
+  | { kind: 'unknown' }
+> {
+  try {
+    const subscription = await stripe.subscriptions.retrieve(
+      subscriptionId,
+      { expand: ['latest_invoice'] },
+      { ...PLAN_CHANGE_STRIPE_OPTIONS, maxNetworkRetries: 2 }
+    );
+    const applied =
+      subscription.items.data.some((item) => item.price.id === priceId) ||
+      !!subscription.pending_update?.subscription_items?.some((item) => item.price?.id === priceId);
+    return applied ? { kind: 'applied', subscription } : { kind: 'not-applied' };
+  } catch (error) {
+    handleLogError(error as Error);
+    return { kind: 'unknown' };
+  }
+}
 
-      // Upgrades don't go through Stripe Checkout, so the custom_fields
-      // ref_code path on createCheckout doesn't apply. Capture an explicitly
-      // entered refCode (or the cookie carried into the upgrade modal) by
-      // patching it onto the subscription metadata in the same update call.
-      // The next invoice.paid (billing_reason: subscription_update) will
-      // surface it via subscription_details.metadata and route through
-      // recordMembershipPaymentReward.
-      const cleanRefCode = refCode?.trim().toUpperCase();
-      const sanitizedRefCode = cleanRefCode && cleanRefCode.length > 0 ? cleanRefCode : undefined;
+type PendingPlanChange = { kind: 'pending'; invoiceUrl: string | null };
 
-      // Upgrades skip Checkout, so the new-sub metadata stamp below doesn't
-      // apply — patch BOTH ref_code AND the FIN-1 block attribution onto the
-      // subscription metadata here, in the same update call (mirrors the
-      // ref_code pattern). The next invoice.paid (billing_reason:
-      // subscription_update / _cycle) reads it back via
-      // subscription_details.metadata → recordSubscriptionAttribution.
-      const upgradeMetadata: Record<string, string> = {
-        ...(sanitizedRefCode ? { ref_code: sanitizedRefCode } : {}),
-        ...(blockAttributionMetadata ?? {}),
-      };
+/** A held upgrade (declined or 3DS card) waiting on its invoice: pay that before another change. */
+async function findPendingPlanChange(
+  stripe: Stripe,
+  subscription: Stripe.Subscription
+): Promise<PendingPlanChange | null> {
+  if (!subscription.pending_update) return null;
+  const invoiceId =
+    typeof subscription.latest_invoice === 'string'
+      ? subscription.latest_invoice
+      : subscription.latest_invoice?.id;
+  const invoice = invoiceId
+    ? await stripe.invoices.retrieve(invoiceId, PLAN_CHANGE_STRIPE_OPTIONS)
+    : null;
+  return { kind: 'pending', invoiceUrl: invoice?.hosted_invoice_url ?? null };
+}
 
-      const { releaseArmedGiftMonth, restoreArmedGiftMonth } = await import(
-        '~/server/services/membership-gift.service'
-      );
-      const releasedGiftMonth = await releaseArmedGiftMonth({ userId: user.id });
+/**
+ * Plan the in-place change from the current Stripe state: refuse what cannot be changed here, and
+ * otherwise return the update and its preview. Writes nothing.
+ */
+async function planInPlaceChange({
+  stripe,
+  customerId,
+  userId,
+  resolved,
+  path,
+}: {
+  stripe: Stripe;
+  customerId: string;
+  userId: number;
+  resolved: Awaited<ReturnType<typeof resolvePlanChange>> & {
+    activeSubscription: Stripe.Subscription;
+    subscriptionItem: Stripe.SubscriptionItem;
+  };
+  path: 'preview' | 'update';
+}) {
+  const { activeSubscription, subscriptionItem, price, isUpgrade } = resolved;
 
-      // 'default_incomplete' applies the new price at once and leaves the subscription past_due,
-      // which ends the plan the member already paid for. 'pending_if_incomplete' holds the price
-      // change until the invoice is paid. A paused subscription was just resumed without payment,
-      // so holding its change would leave it active unpaid; it keeps the old behaviour.
-      const holdUntilPaid = isUpgrade && activeSubscription.status !== 'paused';
+  const pending = await findPendingPlanChange(stripe, activeSubscription);
+  if (pending) {
+    logPlanChangeRefusal('pending', path, userId);
+    return pending;
+  }
 
-      let updated: Stripe.Subscription;
-      try {
-        updated = await stripe.subscriptions.update(subscriptionId, {
-          items,
-          billing_cycle_anchor: isUpgrade ? 'now' : 'unchanged',
-          proration_behavior: 'none',
-          payment_behavior: holdUntilPaid
-            ? 'pending_if_incomplete'
-            : isUpgrade
-            ? 'default_incomplete'
-            : undefined,
-          expand: holdUntilPaid ? ['latest_invoice'] : undefined,
-          ...(releasedGiftMonth
-            ? { coupon: '' }
-            : {
-                // @ts-ignore This is valid as per stripe's documentation
-                discounts,
-              }),
-          ...(Object.keys(upgradeMetadata).length > 0 ? { metadata: upgradeMetadata } : {}),
-        });
-      } catch (error) {
-        if (releasedGiftMonth) await restoreArmedGiftMonth(releasedGiftMonth);
-        throw error;
-      }
+  // Stripe cannot preview a change to a paused subscription, so it cannot be confirmed.
+  if (activeSubscription.status === 'paused') {
+    logPlanChangeRefusal('paused', path, userId);
+    throw throwBadRequestError(PLAN_CHANGE_MESSAGES.paused);
+  }
 
-      if (sanitizedRefCode) {
-        const { bindReferralCodeForUser } = await import('~/server/services/referral.service');
-        await bindReferralCodeForUser(user.id, sanitizedRefCode).catch(handleLogError);
-      }
+  // A downgrade keeps the cycle, so its preview is the next renewal, and a membership ending this
+  // period has none: Stripe answers invoice_upcoming_none (measured in test mode). Upgrades preview.
+  const { cancel_at, current_period_end } = activeSubscription;
+  const endsThisPeriod =
+    activeSubscription.cancel_at_period_end ||
+    (cancel_at != null && cancel_at <= current_period_end);
+  if (!isUpgrade && endsThisPeriod) {
+    logPlanChangeRefusal('cancelling', path, userId);
+    throw throwBadRequestError(PLAN_CHANGE_MESSAGES.cancelling);
+  }
 
-      // The released gifted month is NOT restored here: Stripe removes the coupon immediately
-      // even while the price change is held, and the subscription.updated webhook re-arms it.
-      if (updated.pending_update) {
-        const invoice = updated.latest_invoice;
-        const hostedInvoiceUrl = typeof invoice === 'object' ? invoice?.hosted_invoice_url : null;
-        if (hostedInvoiceUrl) return { sessionId: null, url: hostedInvoiceUrl };
-        throw throwBadRequestError(
-          `Your payment for the upgrade did not go through, so your current membership is unchanged. Please check your payment method and try again.`
-        );
-      }
+  const { findArmedGiftMonth } = await import('~/server/services/membership-gift.service');
+  const armedGift = await findArmedGiftMonth({ userId });
 
-      await refreshSession(user.id, { caller: 'subscription' });
+  const plan = buildPlanChange({
+    customerId,
+    subscriptionId: activeSubscription.id,
+    itemId: subscriptionItem.id,
+    priceId: price.id,
+    fromInterval: subscriptionItem.price.recurring?.interval,
+    toInterval: price.recurring?.interval,
+    isUpgrade,
+    releasesGiftMonth: !!armedGift,
+  });
+  if (plan.refusal) {
+    logPlanChangeRefusal(plan.refusal, path, userId);
+    throw throwBadRequestError(PLAN_CHANGE_MESSAGES[plan.refusal]);
+  }
+
+  let preview: PlanChangePreview;
+  try {
+    preview = await previewPlanChange({
+      stripe,
+      plan,
+      priceId: price.id,
+      interval: price.recurring?.interval ?? null,
+    });
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'membership-plan-change-preview-error',
+      path,
+      userId,
+      error: safeError(error),
+    });
+    throw error;
+  }
+
+  return { kind: 'change' as const, plan, preview, releasesGiftMonth: !!armedGift };
+}
+
+export type SubscriptionChangePreview =
+  | PendingPlanChange
+  | { kind: 'current' }
+  | ({ kind: 'change'; isUpgrade: boolean } & PlanChangePreview);
+
+/** What changing the member's plan to `priceId` would charge, without changing anything. */
+export const previewSubscriptionChange = async ({
+  priceId,
+  customerId,
+  userId,
+}: Schema.PreviewSubscriptionChangeInput & {
+  customerId?: string | null;
+  userId: number;
+}): Promise<SubscriptionChangePreview> => {
+  const stripe = await getServerStripe();
+  if (!stripe) throw throwBadRequestError('Stripe is not available');
+  if (!customerId) throw throwBadRequestError('You do not have a membership to change.');
+
+  const resolved = await resolvePlanChange({ stripe, customerId, priceId });
+  const { activeSubscription, subscriptionItem } = resolved;
+  if (!activeSubscription || !subscriptionItem)
+    throw throwBadRequestError('You do not have a membership to change.');
+  if (subscriptionItem.price.id === resolved.price.id) return { kind: 'current' };
+
+  const planned = await planInPlaceChange({
+    stripe,
+    customerId,
+    userId,
+    resolved: { ...resolved, activeSubscription, subscriptionItem },
+    path: 'preview',
+  });
+  if (planned.kind === 'pending') return planned;
+  return { kind: 'change', isUpgrade: resolved.isUpgrade, ...planned.preview };
+};
+
+/**
+ * Change an existing membership's price in place, only once the member has confirmed the amount
+ * due today and it still equals what Stripe previews. Runs under the per-member plan-change lock.
+ */
+async function changePlanInPlace({
+  stripe,
+  customerId,
+  priceId,
+  refCode,
+  blockAttributionMetadata,
+  confirmedAmountDue,
+  confirmedCurrency,
+  user,
+}: {
+  stripe: Stripe;
+  customerId: string;
+  priceId: string;
+  refCode?: string;
+  blockAttributionMetadata?: Record<string, string> | null;
+  confirmedAmountDue?: number;
+  confirmedCurrency?: string;
+  user: Schema.CreateCustomerInput;
+}) {
+  const resolved = await resolvePlanChange({ stripe, customerId, priceId });
+  const { activeSubscription, subscriptionItem, price, customer, newTier, isUpgrade } = resolved;
+  if (!activeSubscription || !subscriptionItem)
+    throw throwConflictError(PLAN_CHANGE_MESSAGES.refresh);
+  if (subscriptionItem.price.id === price.id) {
+    const { url } = await createManageSubscriptionSession({ customerId });
+    await refreshSession(user.id, { caller: 'subscription' });
+    return { sessionId: null, url };
+  }
+
+  const planned = await planInPlaceChange({
+    stripe,
+    customerId,
+    userId: user.id,
+    resolved: { ...resolved, activeSubscription, subscriptionItem },
+    path: 'update',
+  });
+  if (planned.kind === 'pending') {
+    if (planned.invoiceUrl) return { sessionId: null, url: planned.invoiceUrl };
+    throw throwBadRequestError(PLAN_CHANGE_MESSAGES.pendingUnpaid);
+  }
+  const { plan, preview } = planned;
+
+  // Required for every in-place change, including a downgrade that charges nothing today: an old
+  // tab or another entry point that never showed the amount is refused, never charged, unless the
+  // confirm-bypass flag is on, which lets it through.
+  const confirmFailure =
+    confirmedAmountDue === undefined || !confirmedCurrency
+      ? ('missing' as const)
+      : confirmedAmountDue !== preview.chargedToday ||
+        confirmedCurrency.toLowerCase() !== preview.currency.toLowerCase()
+      ? ('mismatch' as const)
+      : null;
+  if (confirmFailure) {
+    const bypassed = await isFlipt(FLIPT_FEATURE_FLAGS.MEMBERSHIP_PLAN_CHANGE_CONFIRM_BYPASS);
+    logToAxiom({
+      type: 'info',
+      name: 'membership-plan-change-refused',
+      reason: confirmFailure,
+      path: 'update',
+      userId: user.id,
+      payload: { bypassed, confirmedAmountDue, previewAmountDue: preview.chargedToday },
+    });
+    if (!bypassed) throw throwConflictError(PLAN_CHANGE_MESSAGES.refresh);
+  }
+
+  if (!customer.default_source) {
+    const paymentMethods = await stripe.paymentMethods.list(
+      { customer: customerId, type: 'card' },
+      PLAN_CHANGE_STRIPE_OPTIONS
+    );
+    if (paymentMethods.data.length === 0) {
       return {
         sessionId: null,
-        url: isUpgrade
-          ? `/payment/success?cid=${customerId.slice(-8)}`
-          : `/user/membership?downgraded=true&tier=${newTier}`,
+        url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
       };
-    } else {
+    }
+    await stripe.customers.update(
+      customerId,
+      { invoice_settings: { default_payment_method: paymentMethods.data[0].id } },
+      PLAN_CHANGE_STRIPE_OPTIONS
+    );
+  }
+
+  // An in-place change skips Checkout and its metadata stamp, so ref_code and the FIN-1 block
+  // attribution go onto the subscription in this same update.
+  const cleanRefCode = refCode?.trim().toUpperCase();
+  const sanitizedRefCode = cleanRefCode && cleanRefCode.length > 0 ? cleanRefCode : undefined;
+  const upgradeMetadata: Record<string, string> = {
+    ...(sanitizedRefCode ? { ref_code: sanitizedRefCode } : {}),
+    ...(blockAttributionMetadata ?? {}),
+  };
+
+  const { releaseArmedGiftMonth, restoreArmedGiftMonth } = await import(
+    '~/server/services/membership-gift.service'
+  );
+  // Released only when the confirmed preview priced the change without it (`coupon: ''`).
+  const releasedGiftMonth = planned.releasesGiftMonth
+    ? await releaseArmedGiftMonth({ userId: user.id })
+    : null;
+
+  const previousInvoice = activeSubscription.latest_invoice;
+  const previousInvoiceId =
+    typeof previousInvoice === 'string' ? previousInvoice : previousInvoice?.id;
+
+  let updated: Stripe.Subscription;
+  try {
+    // Retries reuse the SDK's idempotency key, so they cannot charge twice.
+    updated = await stripe.subscriptions.update(
+      activeSubscription.id,
+      {
+        ...plan.updateParams,
+        ...(Object.keys(upgradeMetadata).length > 0 ? { metadata: upgradeMetadata } : {}),
+      },
+      { maxNetworkRetries: 2 }
+    );
+  } catch (error) {
+    // The error alone does not say whether Stripe applied the change, so read it back.
+    const outcome = await readPlanChangeOutcome({
+      stripe,
+      subscriptionId: activeSubscription.id,
+      priceId: price.id,
+    });
+    if (outcome.kind === 'not-applied') {
+      if (releasedGiftMonth) await restoreArmedGiftMonth(releasedGiftMonth);
+      throw error;
+    }
+    if (outcome.kind === 'unknown') {
+      logToAxiom({
+        type: 'error',
+        name: 'membership-plan-change-outcome-unknown',
+        userId: user.id,
+        payload: {
+          subscriptionId: activeSubscription.id,
+          priceId: price.id,
+          releasedGiftMonth: !!releasedGiftMonth,
+          error: (error as Error)?.message,
+        },
+      });
+      throw throwConflictError(PLAN_CHANGE_MESSAGES.outcomeUnknown, error);
+    }
+    updated = outcome.subscription;
+  }
+
+  // Compared with the invoice the update itself created; a same-interval downgrade creates none,
+  // and its latest_invoice is still the earlier one.
+  const invoice = typeof updated.latest_invoice === 'object' ? updated.latest_invoice : null;
+  const charged =
+    invoice && invoice.id !== previousInvoiceId && invoice.billing_reason === 'subscription_update'
+      ? invoice.amount_due
+      : 0;
+  const expected = confirmedAmountDue ?? preview.chargedToday;
+  if (charged !== expected) {
+    logToAxiom({
+      type: 'error',
+      name: 'membership-plan-change-charge-mismatch',
+      userId: user.id,
+      payload: {
+        subscriptionId: updated.id,
+        invoiceId: invoice?.id,
+        charged,
+        confirmedAmountDue,
+        previewAmountDue: preview.chargedToday,
+        currency: preview.currency,
+      },
+    });
+  }
+
+  if (sanitizedRefCode) {
+    const { bindReferralCodeForUser } = await import('~/server/services/referral.service');
+    await bindReferralCodeForUser(user.id, sanitizedRefCode).catch(handleLogError);
+  }
+
+  // The released gifted month is NOT restored here: Stripe removes the coupon immediately
+  // even while the price change is held, and the subscription.updated webhook re-arms it.
+  if (updated.pending_update) {
+    const hostedInvoiceUrl = invoice?.hosted_invoice_url;
+    if (hostedInvoiceUrl) return { sessionId: null, url: hostedInvoiceUrl };
+    throw throwBadRequestError(
+      `Your payment for the upgrade did not go through, so your current membership is unchanged. Please check your payment method and try again.`
+    );
+  }
+
+  await refreshSession(user.id, { caller: 'subscription' });
+  return {
+    sessionId: null,
+    url: isUpgrade
+      ? `/payment/success?cid=${customerId.slice(-8)}`
+      : `/user/membership?downgraded=true&tier=${newTier}`,
+  };
+}
+export const createSubscribeSession = async ({
+  priceId,
+  refCode,
+  blockAttribution,
+  confirmedAmountDue,
+  confirmedCurrency,
+  customerId,
+  user,
+}: Schema.CreateSubscribeSessionInput & {
+  customerId?: string;
+  user: Schema.CreateCustomerInput;
+}) => {
+  const stripe = await getServerStripe();
+  if (!stripe) throw throwBadRequestError('Stripe is not available');
+
+  // FIN-1: re-derive the membership attribution server-side ONCE, up front,
+  // against the authenticated buyer. Stamped onto whichever Stripe path the
+  // purchase takes below (upgrade subscriptions.update OR new-sub Checkout).
+  const blockAttributionMetadata = await deriveSubscriptionAttributionMetadata({
+    blockAttribution,
+    sessionUserId: user.id,
+  });
+
+  if (!customerId) {
+    customerId = await createCustomer(user);
+  }
+  const stripeCustomerId = customerId;
+
+  const { activeSubscription, subscriptionItem, price } = await resolvePlanChange({
+    stripe,
+    customerId,
+    priceId,
+  });
+
+  if (activeSubscription && subscriptionItem) {
+    if (subscriptionItem.price.id === price.id) {
       const { url } = await createManageSubscriptionSession({ customerId });
       await refreshSession(user.id, { caller: 'subscription' });
       return { sessionId: null, url };
     }
+
+    // One plan change per member at a time, re-read inside the lock: a second request that waited
+    // for the first sees the plan it produced. autoRenew because the default TTL can be shorter
+    // than the change takes.
+    const result = await withDistributedLock(
+      { key: `membership-plan-change:${user.id}`, autoRenew: true },
+      () =>
+        changePlanInPlace({
+          stripe,
+          customerId: stripeCustomerId,
+          priceId,
+          refCode,
+          blockAttributionMetadata,
+          confirmedAmountDue,
+          confirmedCurrency,
+          user,
+        })
+    );
+    if (result === null) {
+      logPlanChangeRefusal('in-progress', 'update', user.id);
+      throw throwConflictError(PLAN_CHANGE_MESSAGES.inProgress);
+    }
+    return result;
   }
 
   // array of items we are charging the customer. `price.id`, NOT the requested `priceId` —

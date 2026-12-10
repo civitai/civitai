@@ -1,3 +1,4 @@
+import { getLockedVersionIds } from '~/server/services/weights-lock.service';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -210,7 +211,10 @@ import {
   getCosmeticsForEntity,
   getEventDecorationsForEntity,
 } from '~/server/services/cosmetic.service';
-import type { ImagesForModelVersions } from '~/server/services/image.service';
+import {
+  enqueueImageIngestion,
+  type ImagesForModelVersions,
+} from '~/server/services/image.service';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 import {
   getImagesForModelVersion,
@@ -299,6 +303,7 @@ import {
   getUserMetricPrivacyDefaultsMap,
 } from '~/server/services/creator-program.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -401,7 +406,6 @@ import {
   servedFaceOf,
   servedModelFace,
   servedModelText,
-  servedVersionName,
   showsSfwFace,
   type ModelFaceSite,
 } from '~/shared/utils/model-sfw-face';
@@ -412,6 +416,14 @@ import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
+import {
+  linkModelDescriptionImages,
+  linkModelDescriptionInTx,
+  prepareModelDescriptionSave,
+  servedModelDescriptions,
+  type ModelDescriptionField,
+} from '~/server/services/model-description-images.service';
+import type { ReportListedViewer } from '~/server/services/report-listed-visibility';
 import { assertCoverImagesValid, getCoverImages } from '~/server/services/model-cover.service';
 import {
   showcaseSiteForBrowsingLevel,
@@ -447,6 +459,26 @@ import {
 import { pgDbRead } from '~/server/db/pgDb';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { SYSTEM_NSFW_LOCK_META_KEY } from '@civitai/shared/rating-review';
+
+/** Also recomputes the model's level when the link may have changed it. Never throws: the save stands. */
+async function linkAndIngestModelDescriptionImages(
+  args: Parameters<typeof linkModelDescriptionImages>[0]
+) {
+  const { toIngest: images, levelMayChange } = await linkModelDescriptionImages(args);
+  try {
+    enqueueImageIngestion({
+      images,
+      name: 'model-description-image-ingest',
+      userId: args.editorId,
+    });
+  } catch (error) {
+    handleLogError(error as Error, 'model-description-image-ingest', { modelId: args.modelId });
+  }
+  if (levelMayChange)
+    await updateModelNsfwLevels([args.modelId]).catch((error) =>
+      handleLogError(error as Error, 'model-description-image-level', { modelId: args.modelId })
+    );
+}
 
 export const getModel = async <TSelect extends Prisma.ModelSelect>({
   id,
@@ -795,15 +827,15 @@ export const getModelsRaw = async ({
     } catch (err) {
       // Widened from `instanceof MeiliCallTimeoutError` to isTransientMeiliError
       // (same fix as /api/v1/models' resolveModelSearchIds + #2972's user
-      // search). getModelsRaw is the search path behind model.getAll (the tRPC
-      // getModelsInfiniteHandler); its timeout-wrapper only caught civitai's own
+      // search). getModelsRaw is the search path behind the models feed read
+      // (getModelsFeed); its timeout-wrapper only caught civitai's own
       // MeiliCallTimeoutError. A Meilisearch brownout ALSO throws the SDK's own
       // transient types (MeiliSearchCommunicationError 408/429/5xx,
       // MeiliSearchApiError gateway 502/503/504, network ECONNRESET, …), which
-      // fell through `throw err` → getModelsInfiniteHandler's throwDbError
+      // fell through `throw err` → getModelsFeed's throwDbError
       // wrapped them as TRPCError INTERNAL_SERVER_ERROR → a 500 (invisible in
       // Axiom). Converting them to SERVICE_UNAVAILABLE here surfaces a transient
-      // brownout as a retryable 503 through getModelsInfiniteHandler's
+      // brownout as a retryable 503 through getModelsFeed's
       // `if (error instanceof TRPCError) throw error` (which re-throws it
       // unchanged). Non-transient errors (malformed filter / auth / real app
       // bug) are NOT matched and still surface as their real status.
@@ -1647,119 +1679,136 @@ export const getModelsRaw = async ({
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
-  const served = await servedNamesForModels(
+  const served = servedNamesForModels(
     models.map((model) => ({ ...model, nsfwLevel: model.modelNsfwLevel })),
     site ?? (domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace)),
     showSfwFace
   );
-  return {
-    items: withSpan('model:getAll:transform', () =>
-      models
-        .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
-          const face = servedFaceOf(served, rawModel.id);
-          const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
-          const model = {
-            ...rawModel,
-            name: text.name,
-            ...('description' in rawModel ? { description: text.description } : {}),
-            hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
-          };
-          const data = modelData[model.id.toString()];
-          if (!data) return null;
+  const descriptionFields = new Map<number, ModelDescriptionField>();
+  const items = withSpan('model:getAll:transform', () =>
+    models
+      .map(({ rank, cursorId, meta, sfwName, sfwDescription, modelNsfwLevel, ...rawModel }) => {
+        const face = servedFaceOf(served, rawModel.id);
+        const text = servedModelText({ ...rawModel, sfwName, sfwDescription }, face);
+        if (face === 'face' && sfwName != null)
+          descriptionFields.set(rawModel.id, 'sfwDescription');
+        const model = {
+          ...rawModel,
+          name: text.name,
+          ...('description' in rawModel ? { description: text.description } : {}),
+          hasSfwFace: hasCompleteSfwFace({ ...rawModel, sfwName, nsfwLevel: modelNsfwLevel }),
+        };
+        const data = modelData[model.id.toString()];
+        if (!data) return null;
 
-          // Every public model read (browse feed, associated resources, /api/v1/models) starts here.
-          const publicVersions = data.versions.map((version) => ({
-            ...version,
-            flags: toPublicApiVersionFlags(version.flags),
-          }));
-          // Neither the .com face nor the neutral name has a per-version description, and the
-          // neutral name hides version names and trigger words too.
-          let modelVersions =
-            face === 'own'
-              ? publicVersions
-              : publicVersions.map((version) => ({
-                  ...version,
-                  description: '',
-                  ...(face === 'neutral' && {
-                    name: servedVersionName(served, model.id, version.id, version.name),
-                    trainedWords: [],
-                  }),
-                }));
+        // Every public model read (browse feed, associated resources, /api/v1/models) starts here.
+        const publicVersions = data.versions.map((version) => ({
+          ...version,
+          flags: toPublicApiVersionFlags(version.flags),
+        }));
+        // The .com face has no per-version description.
+        let modelVersions =
+          face === 'own'
+            ? publicVersions
+            : publicVersions.map((version) => ({ ...version, description: '' }));
 
-          // Visibility filters first, so the badge's base-model list reflects only
-          // versions the viewer can actually see (no Private/license-restricted leaks).
-          modelVersions = modelVersions.filter((mv) =>
-            isCardVisibleVersion(mv, {
-              anyStatus: !!sessionUser?.isModerator && !!status?.length,
-              publicOnly: !!(hidePrivateModels || publicVersionsOnly),
-            })
+        // Visibility filters first, so the badge's base-model list reflects only
+        // versions the viewer can actually see (no Private/license-restricted leaks).
+        modelVersions = modelVersions.filter((mv) =>
+          isCardVisibleVersion(mv, {
+            anyStatus: !!sessionUser?.isModerator && !!status?.length,
+            publicOnly: !!(hidePrivateModels || publicVersionsOnly),
+          })
+        );
+
+        if (hidePaid) {
+          const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
+          modelVersions = modelVersions.filter((mv) => !gatedVersionIds.includes(mv.id));
+        }
+
+        // Distinct base models across the visible versions — surfaced to the card
+        // badge for multi-base support and matched-first ordering. Computed before
+        // the selection filters below so it covers all of the model's visible bases,
+        // not just the one matched by an active base-model filter.
+        const allBaseModels = [...new Set(modelVersions.map((mv) => mv.baseModel))];
+
+        // Selection filters — narrow to the versions matching the active query.
+        if (baseModels) {
+          modelVersions = modelVersions.filter((mv) => baseModels.includes(mv.baseModel));
+        }
+
+        if (!!modelVersionIds?.length) {
+          modelVersions = modelVersions.filter((mv) => modelVersionIds.includes(mv.id));
+        }
+
+        // eject if no versions
+        if (modelVersions.length === 0) return null;
+
+        // If not getting full details, only return the latest version
+        if (!includeDetails) modelVersions = modelVersions.slice(0, 1);
+
+        if (!!input.excludedTagIds && input.excludedTagIds.length) {
+          // Support for excluded tags
+          const hasExcludedTag = data.tags.some((tag) =>
+            (input.excludedTagIds ?? []).includes(tag.tagId)
           );
+          if (hasExcludedTag) return null;
+        }
 
-          if (hidePaid) {
-            const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
-            modelVersions = modelVersions.filter((mv) => !gatedVersionIds.includes(mv.id));
-          }
-
-          // Distinct base models across the visible versions — surfaced to the card
-          // badge for multi-base support and matched-first ordering. Computed before
-          // the selection filters below so it covers all of the model's visible bases,
-          // not just the one matched by an active base-model filter.
-          const allBaseModels = [...new Set(modelVersions.map((mv) => mv.baseModel))];
-
-          // Selection filters — narrow to the versions matching the active query.
-          if (baseModels) {
-            modelVersions = modelVersions.filter((mv) => baseModels.includes(mv.baseModel));
-          }
-
-          if (!!modelVersionIds?.length) {
-            modelVersions = modelVersions.filter((mv) => modelVersionIds.includes(mv.id));
-          }
-
-          // eject if no versions
-          if (modelVersions.length === 0) return null;
-
-          // If not getting full details, only return the latest version
-          if (!includeDetails) modelVersions = modelVersions.slice(0, 1);
-
-          if (!!input.excludedTagIds && input.excludedTagIds.length) {
-            // Support for excluded tags
-            const hasExcludedTag = data.tags.some((tag) =>
-              (input.excludedTagIds ?? []).includes(tag.tagId)
-            );
-            if (hasExcludedTag) return null;
-          }
-
-          return {
-            ...model,
-            rank: {
-              [`downloadCount${input.period}`]: rank.downloadCount,
-              [`thumbsUpCount${input.period}`]: rank.thumbsUpCount,
-              [`thumbsDownCount${input.period}`]: rank.thumbsDownCount,
-              [`commentCount${input.period}`]: rank.commentCount,
-              [`collectedCount${input.period}`]: rank.collectedCount,
-              [`tippedAmountCount${input.period}`]: rank.tippedAmountCount,
-            },
-            modelVersions,
-            baseModels: allBaseModels,
-            hashes: data.hashes,
-            tagsOnModels: data.tags,
-            user: {
-              id: model.userId,
-              username: userBasicData[model.userId]?.username ?? null,
-              deletedAt: userBasicData[model.userId]?.deletedAt ?? null,
-              image: userBasicData[model.userId]?.image ?? null,
-              profilePicture:
-                (profilePictures?.[model.userId] as (typeof profilePictures)[number] | undefined) ??
-                null,
-              cosmetics: userCosmetics[model.userId] ?? [],
-            },
-            cosmetic: cosmetics[model.id] ?? null,
-            eventDecoration: eventDecorations?.[model.id] ?? null,
-            metricPrivacy: pickMetaMetricPrivacy(meta),
-          };
-        })
-        .filter(isDefined)
-    ),
+        return {
+          ...model,
+          rank: {
+            [`downloadCount${input.period}`]: rank.downloadCount,
+            [`thumbsUpCount${input.period}`]: rank.thumbsUpCount,
+            [`thumbsDownCount${input.period}`]: rank.thumbsDownCount,
+            [`commentCount${input.period}`]: rank.commentCount,
+            [`collectedCount${input.period}`]: rank.collectedCount,
+            [`tippedAmountCount${input.period}`]: rank.tippedAmountCount,
+          },
+          modelVersions,
+          baseModels: allBaseModels,
+          hashes: data.hashes,
+          tagsOnModels: data.tags,
+          user: {
+            id: model.userId,
+            username: userBasicData[model.userId]?.username ?? null,
+            deletedAt: userBasicData[model.userId]?.deletedAt ?? null,
+            image: userBasicData[model.userId]?.image ?? null,
+            profilePicture:
+              (profilePictures?.[model.userId] as (typeof profilePictures)[number] | undefined) ??
+              null,
+            cosmetics: userCosmetics[model.userId] ?? [],
+          },
+          cosmetic: cosmetics[model.id] ?? null,
+          eventDecoration: eventDecorations?.[model.id] ?? null,
+          metricPrivacy: pickMetaMetricPrivacy(meta),
+        };
+      })
+      .filter(isDefined)
+  );
+  // Each page's descriptions in one pass, after the map: the filter may query.
+  const described = items.filter(
+    (item): item is typeof item & { description: string | null } => 'description' in item
+  );
+  if (described.length) {
+    const descriptions = await servedModelDescriptions(
+      described.map((item) => ({
+        id: item.id,
+        ownerId: item.user.id,
+        field: descriptionFields.get(item.id) ?? 'description',
+        text: item.description,
+      })),
+      {
+        userId: sessionUser?.id,
+        isModerator: sessionUser?.isModerator,
+        reportListed: { userId: sessionUser?.id, seesReportListed: false },
+        browsingLevel: faceBrowsingLevel ?? browsingLevel ?? publicBrowsingLevelsFlag,
+      }
+    );
+    described.forEach((item, index) => (item.description = descriptions[index]));
+  }
+  return {
+    items,
     nextCursor,
     isPrivate,
   };
@@ -1859,6 +1908,7 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
         {
           modelVersions: {
             some: {
+              id: { notIn: await getLockedVersionIds() },
               files: query
                 ? {
                     some: {
@@ -4504,6 +4554,7 @@ export const upsertModel = async (
     /** Server-owned meta keys (SERVER_OWNED_META_KEYS). Never from a request — `input.meta` is
      *  stripped of them. */
     serverMeta?: Pick<ModelMeta, (typeof SERVER_OWNED_META_KEYS)[number]>;
+    reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   }
 ) => {
   await throwOnBlockedUserContent(
@@ -4532,6 +4583,7 @@ export const upsertModel = async (
     gallerySettings,
     tracker,
     serverMeta,
+    reportListedViewer,
     ...data
   } = input;
   const modActor = moderatorActor({ id: userId, isModerator, impersonatedBy });
@@ -4677,6 +4729,23 @@ export const upsertModel = async (
     // since, so the string about to be written is one it never checked.
     await throwOnBlockedUserContent(data.description, { isModerator, surface: 'model' });
   }
+
+  // Media the saver was not shown goes back in, and the images each field adds are checked.
+  const storedDescriptions = {
+    description: beforeUpdate?.description,
+    sfwDescription: beforeUpdate?.sfwDescription,
+  };
+  const descriptions = await prepareModelDescriptionSave({
+    modelId: beforeUpdate ? id : undefined,
+    ownerId,
+    userId,
+    isModerator,
+    reportListedViewer,
+    sent: { description: data.description, sfwDescription: data.sfwDescription },
+    stored: storedDescriptions,
+  });
+  if (data.description != null) data.description = descriptions.description;
+  if (data.sfwDescription != null) data.sfwDescription = descriptions.sfwDescription;
 
   let profanityAutoNsfw = false;
   // The transaction decides again, against the locked row.
@@ -4860,6 +4929,13 @@ export const upsertModel = async (
       description: data.description,
       isModerator,
     }).catch(() => null);
+
+    await linkAndIngestModelDescriptionImages({
+      modelId: result.id,
+      ownerId,
+      editorId: userId,
+      written: { description: data.description, sfwDescription: data.sfwDescription },
+    });
 
     return { ...result, meta: modelMeta && filterModelMetaForClient(modelMeta, false) };
   } else {
@@ -5062,6 +5138,7 @@ export const upsertModel = async (
             id: true,
             name: true,
             description: true,
+            sfwDescription: true,
             nsfwLevel: true,
             poi: true,
             minor: true,
@@ -5445,6 +5522,20 @@ export const upsertModel = async (
     // Skipped when neither field moved. contentHash dedup would drop the moderation submit
     // anyway, but only after a round trip and an EntityModeration upsert on every unrelated
     // model edit. `result` carries the post-update values, not `beforeUpdate`'s.
+    const descriptionWritten = {
+      ...(result.description !== beforeUpdate.description && { description: result.description }),
+      ...(result.sfwDescription !== beforeUpdate.sfwDescription && {
+        sfwDescription: result.sfwDescription,
+      }),
+    };
+    if (Object.keys(descriptionWritten).length)
+      await linkAndIngestModelDescriptionImages({
+        modelId: result.id,
+        ownerId: beforeUpdate.userId,
+        editorId: userId,
+        written: descriptionWritten,
+        stored: storedDescriptions,
+      });
     if (result.name !== beforeUpdate.name || result.description !== beforeUpdate.description) {
       await applyModelContentChange({
         id: result.id,
@@ -5500,7 +5591,14 @@ export async function applyModelContentChange({
   if (!resolved) {
     const stored = await dbWrite.model.findUnique({
       where: { id },
-      select: { name: true, nsfw: true, lockedProperties: true, meta: true },
+      select: {
+        name: true,
+        nsfw: true,
+        lockedProperties: true,
+        meta: true,
+        userId: true,
+        description: true,
+      },
     });
     if (!stored) throw throwNotFoundError(`No model with id ${id}`);
     resolved = { name: stored.name };
@@ -5520,6 +5618,13 @@ export async function applyModelContentChange({
     if (affected) {
       await queueComFaceRecheck(id);
       await queueComFaceRestore(id);
+      await linkAndIngestModelDescriptionImages({
+        modelId: id,
+        ownerId: stored.userId,
+        editorId: stored.userId,
+        written: { description },
+        stored: { description: stored.description },
+      });
     }
 
     // A caller passing `context` has already written the body AND already run this gate on it.
@@ -5912,6 +6017,7 @@ import {
 // Re-exported for the callers that predate the extraction. The version-scoped entry point is
 // deliberately NOT re-exported here — reaching it through this module is what would put the
 // model-version → model import edge back.
+
 export { getModelEarlyAccessRefundRequirement } from '~/server/services/model-early-access-refund.service';
 export type { ModelEarlyAccessRefundRequirement } from '~/server/services/model-early-access-refund.service';
 
@@ -8242,6 +8348,20 @@ export async function migrateResourceToCollection({
 
         modelIds.push(newModel.id);
         if (version.id === coverVersionId) faceModelId = newModel.id;
+        // The copied text's images are the owner's, so they connect: no new rows.
+        const copiedText = {
+          description: modelData.description,
+          sfwDescription: version.id === coverVersionId ? modelData.sfwDescription : null,
+        };
+        for (const field of ['description', 'sfwDescription'] as const)
+          if (copiedText[field])
+            await linkModelDescriptionInTx(tx, {
+              modelId: newModel.id,
+              ownerId: modelData.userId,
+              field,
+              text: copiedText[field]!,
+              creatable: () => false,
+            });
 
         const versionReviewIds = resourceReviews
           .filter((r) => r.modelVersionId === version.id)
@@ -8282,6 +8402,14 @@ export async function migrateResourceToCollection({
           ...(faceMoves ? noFace : {}),
         },
       });
+      if (faceMoves && model.sfwDescription)
+        await linkModelDescriptionInTx(tx, {
+          modelId: model.id,
+          ownerId: model.userId,
+          field: 'sfwDescription',
+          text: '',
+          creatable: () => false,
+        });
 
       // A model left without the face is rated here if the text scan let it stand on that face.
       const { applyComFaceHeldVerdict } = await import(
@@ -8681,6 +8809,7 @@ export const privateModelFromTraining = async ({
   user: SessionUser; // @luis: Against this personally, but the way createPostImage is implemented requires this.
   impersonatedBy?: number | null;
   tracker?: Tracker;
+  reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
 }) => {
   // The .com face and covers are set from the model editor, where they are checked; a model
   // created from training starts without them.
@@ -8698,6 +8827,7 @@ export const privateModelFromTraining = async ({
     sfwCoverImageId: _sfwCoverImageId,
     impersonatedBy,
     tracker,
+    reportListedViewer,
     ...data
   } = input;
   const modActor = moderatorActor({ id: user.id, isModerator: user.isModerator, impersonatedBy });
@@ -8715,6 +8845,7 @@ export const privateModelFromTraining = async ({
       minor: true,
       poi: true,
       nsfw: true,
+      description: true,
     },
   });
 
@@ -8722,6 +8853,19 @@ export const privateModelFromTraining = async ({
 
   const isOwner = model.userId === user.id || user.isModerator;
   if (!isOwner) return null;
+
+  if (data.description != null)
+    data.description = (
+      await prepareModelDescriptionSave({
+        modelId: id,
+        ownerId: model.userId,
+        userId: user.id,
+        isModerator: user.isModerator,
+        reportListedViewer,
+        sent: { description: data.description },
+        stored: { description: model.description },
+      })
+    ).description;
 
   if (data.name !== undefined && isModelNameTooLong(data.name, model.name))
     throw throwBadRequestError(MODEL_NAME_TOO_LONG_MESSAGE);
@@ -8962,6 +9106,15 @@ export const privateModelFromTraining = async ({
         })
       );
     await applyHeldVerdictAfterOwnerSave(model, result, { isModerator: user.isModerator });
+
+    if (textBefore && data.description != null && data.description !== textBefore.description)
+      await linkAndIngestModelDescriptionImages({
+        modelId: id,
+        ownerId: textBefore.userId,
+        editorId: user.id,
+        written: { description: data.description },
+        stored: { description: textBefore.description },
+      });
 
     if (tracker && textBefore)
       tracker
@@ -9636,9 +9789,11 @@ export async function transferModelOwnership({
 }
 
 // ── Personalised Hot lead ────────────────────────────────────────────────────────────────────
-// Page 1 of a signed-in viewer's default Hot feed leads with up to PERSONAL_LEAD_K models they have a
-// stake in that have something new. The controller feeds these ids through the official-pin path, so
-// every feed filter still applies to them.
+// Up to PERSONAL_LEAD_K models a signed-in viewer has a stake in that have something new. Page 1 of
+// the default Hot feed (model.getAll) leads with them; that procedure's Node implementation is
+// deleted and the Go feed service computes its lead (apps/feed-go DESIGN.md §15.2.3; page 1 behind
+// its FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 switch). The Node caller of getPersonalLeadModelIds is
+// the models landing For-You shelf (model-landing.service.ts, behind `modelsLanding`).
 
 const PERSONAL_LEAD_K = 6;
 const PERSONAL_LEAD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -9791,11 +9946,13 @@ let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
 /**
  * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
- * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
- * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
- * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
- * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
- * is `write_failed`. The background refresh ignores the outcome.
+ * for an hour) under its 60 s refresh lock: every model with a version new in the last 14 days,
+ * hottest first, at most 5000. Two callers write it the same way: the background refresh a stale
+ * Node read starts (`getPersonalLeadCandidates`, from the landing For-You shelf), and the
+ * `model-feed-cache-writers` job, which keeps it fresh for the Go feed service (which only reads it,
+ * and hands a page back on an entry older than 5 minutes) without a Node read. A lock held elsewhere
+ * is `lock_held` and writes nothing; a lock command that failed is `lock_failed` and writes nothing; a
+ * write the cluster refused is `write_failed`. The background refresh ignores the outcome.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
   'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'

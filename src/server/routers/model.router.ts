@@ -20,7 +20,6 @@ import {
   getModelHandler,
   getModelOwnerHandler,
   getModelReportDetailsHandler,
-  getModelsInfiniteHandler,
   getModelsLandingHandler,
   getForYouShelfHandler,
   getRecentShelfHandler,
@@ -46,6 +45,8 @@ import {
   updateGallerySettingsHandler,
   upsertModelHandler,
 } from '~/server/controllers/model.controller';
+import type { ModelsInfiniteOutput } from '~/server/controllers/model.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { dbRead } from '~/server/db/client';
 import {
   cacheIt,
@@ -141,6 +142,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -154,7 +156,6 @@ import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readModelPoiAndOwnerViaKysely } from '~/server/services/hot-reads-6.reads';
-import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /** 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. */
@@ -220,11 +221,12 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
  * `model.router.edge-cache-chain.test.ts` pins both properties; removing the spread
  * or reordering the two `.use()` calls fails it.
  *
- * The response really is caller-dependent:
- * `getModelsWithImagesAndModelVersions` branches on `user.isModerator` when
- * filtering by status and on `model.user.id === user?.id` for owner-only fields,
- * and the controller reads the per-user feature flags `getAllModelImagesSlim` and
- * `modelMetricPrivacyReadtime`. None of that is expressible in an edge cache key.
+ * The response really is caller-dependent: the Go feed service computes it (Node's
+ * implementation is deleted; the procedure forwards there) as Node's
+ * `getModelsWithImagesAndModelVersions` did, branching on the moderator role when
+ * filtering by status and on the owner for owner-only fields, and leading a flagged
+ * viewer's Hot feed with their personal lead. None of that is expressible in an edge
+ * cache key.
  *
  * Anonymous callers are unaffected — they have no `ctx.user`, their response is the
  * same for all of them, and they are the bulk of this procedure's cache hits.
@@ -290,13 +292,9 @@ const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getMod
       }),
     };
   },
-  withoutLockedEpochUrls: (data) => ({
+  lockedFiles: (data, viewer) => ({
     ...data,
-    modelVersions: data.modelVersions.map((version) =>
-      isWeightsLocked(version.flags)
-        ? { ...version, files: withoutEpochUrls(version.files) }
-        : version
-    ),
+    modelVersions: data.modelVersions.map((version) => lockedVersion(version, viewer)),
   }),
 });
 
@@ -349,7 +347,22 @@ export const modelRouter = router({
     .input(getAllModelsInputSchema)
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
-    .query(getModelsInfiniteHandler),
+    // The Go feed service computes the models feed; Node's implementation is deleted. A caller that
+    // still reaches this app (a batched call, a page's in-process SSR call, an API host) is forwarded to
+    // the Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
+    // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
+    // forwarded as the caller sent it: the Go service parses it with this schema's rules itself. The
+    // call may run under the Go service's Node-timeout parity budget (91 s, FEED_GO_FORWARD_TRPC_ROUTES).
+    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    .query(
+      ({ ctx }) =>
+        callFeedGoForwardTrpc({
+          procedure: 'model.getAll',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        }) as Promise<ModelsInfiniteOutput>
+    ),
   getLanding: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(modelsLandingShelfSchema)

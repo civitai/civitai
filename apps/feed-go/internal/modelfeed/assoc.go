@@ -306,11 +306,7 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 		return nil, true, err
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
-	now := clock.Now()
-	if d.Now != nil {
-		now = d.Now()
-	}
-	face := faceOptions{red: red, now: now}
+	face := faceOptions{red: red}
 	// `ids` is set, so hidePrivateModels is off: Private versions are listed.
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {

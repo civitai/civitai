@@ -528,6 +528,61 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
   });
 });
 
+// Decision (civitai/civitai#12225, scan-age-verdict rollout): a scan only ever sets "minor"; only a moderator clears it.
+// Each write below is `"minor" = "minor" OR <scan>`. If one becomes a plain assignment, a clean
+// rescan quietly unmarks a minor.
+describe('a clean scan never clears a stored minor flag', () => {
+  const seedMinor = (ingestion: string, nsfwLevel: number, blockedFor: string | null = null) =>
+    holder.db.query(
+      `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "blockedFor", minor) VALUES ($1, $2, $3, $4, $5, $6, true)`,
+      [IMAGE, URL, OWNER, ingestion, nsfwLevel, blockedFor]
+    );
+
+  it('on the verdict write', async () => {
+    await seedMinor('Scanned', 16);
+
+    const outcome = await scan(IMAGE_SCANNING_LOG, {
+      ingestion: 'Scanned',
+      nsfwLevel: 16,
+      needsReview: null,
+    });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(await row()).toMatchObject({
+      nsfwLevel: 1,
+      scanJobs: { workflowId: 'wf' },
+      minor: true,
+    });
+  });
+
+  it('on the tightening write of a refused verdict', async () => {
+    await seedMinor('Scanned', 2);
+    await holder.db.exec(shared('a row on its url blocked as CSAM'));
+
+    const outcome = await scan(IMAGE_SCANNING_LOG, {
+      ingestion: 'Scanned',
+      nsfwLevel: 2,
+      needsReview: null,
+    });
+
+    expect(outcome.refused).toBe('url-sibling');
+    expect(await row()).toMatchObject({ scanJobs: null, minor: true });
+  });
+
+  it('on the flag write of a row kept from the scan', async () => {
+    await seedMinor('Blocked', 32, 'moderated');
+
+    const outcome = await scan(IMAGE_SCANNING_LOG, {
+      ingestion: 'Blocked',
+      nsfwLevel: 32,
+      needsReview: null,
+    });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(await row()).toMatchObject({ ingestion: 'Blocked', scanJobs: null, minor: true });
+  });
+});
+
 const dbCalls = () =>
   dbMock.dbWrite.$queryRaw.mock.calls.length +
   dbMock.dbWrite.$executeRaw.mock.calls.length +

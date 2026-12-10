@@ -169,7 +169,6 @@ import {
   getModelsRaw,
   getModelsWithImagesAndModelVersions,
   getModelVersionsMicro,
-  getPersonalLeadModelIds,
   getPrivateModelCount,
   getTrainingModelsByUserId,
   getVaeFiles,
@@ -193,8 +192,6 @@ import {
 } from '~/server/services/model.service';
 import { associatedResourcesReadersOf } from '~/server/utils/article-region';
 import { keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
-import { getOfficialModelIds } from '~/server/services/resource-select.service';
-import { isPersonalHotLeadViewer } from '~/server/services/personal-hot-lead.service';
 import {
   closeAppealsDeletedByOwner,
   closeAppealsOnDeletedModel,
@@ -228,24 +225,23 @@ import {
   downloadNameShowsSfwFace,
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
-  resolveRequestBrowsingLevels,
   modelFaceReader,
 } from '~/server/utils/browsing-level';
 import {
   apiModelFaceSite,
   hasCompleteSfwFace,
   resolveModelFace,
-  neutralVersionText,
   servedModelFace,
   servedModelText,
-  servedVersionName,
   type ServedModelFace,
-  withServedLinkedComponentNames,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { servedModelFileName } from '~/utils/model-file-naming';
-import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
+import { servedModelDescriptions } from '~/server/services/model-description-images.service';
+import { reportListedViewerOf } from '~/server/utils/report-listed-viewer';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -351,7 +347,7 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const { site, showSfwFace } = modelFaceReader(ctx);
+    const { site, showSfwFace, browsingLevel } = modelFaceReader(ctx);
     const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
@@ -580,7 +576,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        // Only the stored .red pair shows version notes; a .com face must not carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
@@ -610,11 +606,11 @@ export const getModelHandler = async ({
           ? version.flags
           : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
-        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
+        // A weights-locked version's files and hashes: model.getById's `lockedFiles`.
         // A file's custom download name is the owner's text, like the stored model name.
-        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
-          withSfwFace ? { ...file, overrideName: null } : file
-        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
+        files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
+          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
+        >,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -656,9 +652,9 @@ export const getModelHandler = async ({
       };
     });
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    // The editor keeps what the owner linked.
     const linkedNames =
-      editorRead || servedFace === 'neutral'
+      editorRead
         ? null
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
@@ -668,7 +664,7 @@ export const getModelHandler = async ({
     const servedVersions = linkedNames
       ? mappedVersions.map((v) => ({
           ...v,
-          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+          linkedComponents: withServedModelNames(v.linkedComponents, linkedNames),
         }))
       : mappedVersions;
 
@@ -696,19 +692,42 @@ export const getModelHandler = async ({
       isOwner ? getComCoverState({ ...model, userId: model.user.id }) : Promise.resolve(null),
     ]);
 
+    const servedText = servedModelText(model, servedFace);
+    const [description, sfwDescription] = await servedModelDescriptions(
+      [
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: servedFace === 'face' && model.sfwName != null ? 'sfwDescription' : 'description',
+          text: servedText.description,
+        },
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: 'sfwDescription',
+          text: isOwner ? model.sfwDescription : null,
+        },
+      ],
+      {
+        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        reportListed: { userId: ctx.user?.id, ...reportListedViewerOf(ctx) },
+        browsingLevel,
+      },
+      { edit: editorRead }
+    );
+
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...servedModelText(model, servedFace),
+      ...servedText,
+      description,
       servedFace,
-      titleHidden: servedFace === 'neutral',
-      // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
-      titleHiddenCanReveal: site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
-      sfwDescription: isOwner ? model.sfwDescription : null,
+      sfwDescription,
       // The listing re-check took the model off .com; the editor tells the owner. Only the kind of
       // removal: the check's own reason (`detail`) stays with moderators.
       comFaceRemoved: isOwner
@@ -764,10 +783,7 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions:
-        servedFace === 'neutral'
-          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : servedVersions,
+      modelVersions: servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -775,23 +791,15 @@ export const getModelHandler = async ({
   }
 };
 
-export type GetModelsInfiniteReturnType = AsyncReturnType<typeof getModelsInfiniteHandler>['items'];
+/**
+ * model.getAll's answer, as Node's implementation returned it. The implementation is deleted: the
+ * procedure forwards to the Go feed service (model.router.ts, feed-go-forwarder.ts), which answers in
+ * this shape. `getModelsFeed` keeps the one Node caller of the same read (the embed availability
+ * check), so its return type is the procedure's.
+ */
+export type ModelsInfiniteOutput = Awaited<ReturnType<typeof getModelsFeed>>;
 
-export const getModelsInfiniteHandler = async ({
-  input,
-  ctx,
-}: {
-  input: GetAllModelsOutput;
-  ctx: Context;
-}) => {
-  // The input schema leaves `browsingLevel` optional with no default, so a signed-in
-  // caller who omits it where the domain caps nothing would otherwise reach the query
-  // with no level and get no rows.
-  resolveRequestBrowsingLevels(input, ctx);
-  return getModelsFeed(input, ctx);
-};
-
-/** The options model.getAll reads its rows with, beside its input; the models search uses them too. */
+/** The options model.getAll read its rows with, beside its input; the models search and the embed use them. */
 export async function modelFeedQueryOptions(ctx: Context) {
   // Serialize-freeze lever: the browse feed is the #1 producer of oversized tRPC
   // responses. When the DARK `getAllModelImagesSlim` flag is on, cap each model's
@@ -810,43 +818,19 @@ export async function modelFeedQueryOptions(ctx: Context) {
     // Flag-gated (#3266 A/B): pass the once-per-request `modelMetricPrivacyReadtime`
     // value so the feed-hydration path skips the metric-privacy resolution when OFF.
     metricPrivacyEnabled: !!ctx.features.modelMetricPrivacyReadtime,
-    // model.getAll never edge-caches a signed-in response (skipEdgeCache).
     eventDecorationViewer: eventViewerOf(ctx),
     coverage: await coverageAudience(ctx.user ?? undefined),
   };
 }
 
 /**
- * The personal Hot lead applies to the default browse only: Hot, a session viewer (scoped API tokens
- * get plain Hot), and none of the inputs that turn the feed into a search, a profile, a collection or
- * a list. The flag is evaluated per viewer with their context, before any cache is read.
+ * The models feed's read loop, at whatever levels `input` already carries: up to three
+ * `getModelsWithImagesAndModelVersions` pages until `limit` items. Its one caller is the embed
+ * availability check (civitai-embed.controller.ts), signed out and by id. model.getAll's own leads
+ * (the official-checkpoint pin of Hot with a base-model filter, and the personal Hot lead) went with
+ * its Node implementation: the Go feed service computes them (apps/feed-go DESIGN.md §15.2.2,
+ * §15.2.3). Neither applied to the embed's request (no base-model filter, no viewer).
  */
-async function getPersonalLeadIdsForFeed(input: GetAllModelsOutput, ctx: Context) {
-  const user = ctx.user;
-  const browsingLevel = input.browsingLevel;
-  if (input.sort !== ModelSort.Hot || !user || !browsingLevel || !isSessionOrFullUserKey(ctx))
-    return [];
-  if (
-    input.query ||
-    input.username ||
-    input.user ||
-    input.collectionId ||
-    input.followed ||
-    input.favorites ||
-    input.hidden ||
-    input.ids?.length ||
-    input.archived
-  )
-    return [];
-  if (!(await isPersonalHotLeadViewer(user))) return [];
-  return getPersonalLeadModelIds({
-    userId: user.id,
-    browsingLevel,
-    firstPage: !input.cursor,
-  });
-}
-
-/** model.getAll's query, at whatever levels `input` already carries. */
 export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
   try {
     let loopCount = 0;
@@ -854,44 +838,11 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     let nextCursor: string | bigint | undefined;
     const queryOptions = await modelFeedQueryOptions(ctx);
 
-    // Hot with a base-model filter leads with the official checkpoints for that base, and a viewer in
-    // the personal-hot-lead flag gets their own lead ahead of those. Both are excluded from the main
-    // stream on every page so the cursor never re-emits them (the lead only while its cached entry
-    // lives), and fetched on the first page through the same query so every other filter still applies.
-    const [officialIds, leadIds] = await Promise.all([
-      input.sort === ModelSort.Hot && input.baseModels?.length && !input.query
-        ? getOfficialModelIds().then((models) =>
-            (models ?? []).filter((m) => m.type === ModelType.Checkpoint).map((m) => m.id)
-          )
-        : [],
-      getPersonalLeadIdsForFeed(input, ctx),
-    ]);
-    const pinnedIds = [...new Set([...leadIds, ...officialIds])];
-    const fetchPinned = (onlyModelIds: number[]) =>
-      onlyModelIds.length && !input.cursor
-        ? getModelsWithImagesAndModelVersions({
-            ...queryOptions,
-            input: { ...input, limit: onlyModelIds.length },
-            onlyModelIds,
-          })
-        : undefined;
-    const [lead, pinned] = await Promise.all([
-      fetchPinned(leadIds),
-      fetchPinned(officialIds.filter((id) => !leadIds.includes(id))),
-    ]);
-    // A lead is per viewer: never let a shared cache hold this page.
-    if (leadIds.length || lead?.isPrivate || pinned?.isPrivate) isPrivate = true;
-    // The query returns Hot order; the lead keeps its own (stake arm first).
-    const leadItems = (lead?.items ?? []).sort(
-      (a, b) => leadIds.indexOf(a.id) - leadIds.indexOf(b.id)
-    );
-
     const results: Awaited<ReturnType<typeof getModelsWithImagesAndModelVersions>>['items'] = [];
     while (results.length < (input.limit ?? 100) && loopCount < 3) {
       const result = await getModelsWithImagesAndModelVersions({
         ...queryOptions,
         input,
-        excludeModelIds: pinnedIds,
       });
       if (result.isPrivate) isPrivate = true;
       results.push(...result.items);
@@ -903,7 +854,7 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     }
 
     if (isPrivate) ctx.cache.canCache = false;
-    return { items: [...leadItems, ...(pinned?.items ?? []), ...results], nextCursor };
+    return { items: results, nextCursor };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -986,7 +937,7 @@ export const getModelsPagedSimpleHandler = async ({
     },
   });
 
-  // Same signal getModelsInfiniteHandler acts on: getModels reports when the row
+  // Same signal getModelsFeed acts on: getModels reports when the row
   // set it returned depends on who asked, which no cache key can express.
   if (results.isPrivate && ctx.cache) ctx.cache.canCache = false;
 
@@ -1094,6 +1045,7 @@ export const upsertModelHandler = async ({
       userId,
       isModerator: ctx.user.isModerator,
       impersonatedBy: ctx.impersonatedBy,
+      reportListedViewer: reportListedViewerOf(ctx),
       gallerySettings: {
         ...gallerySettings,
         level:
@@ -1641,12 +1593,6 @@ export const getDownloadCommandHandler = async ({
       showSfwFace
     );
     const modelName = served.models.get(model.id) ?? model.name;
-    const modelVersionName = servedVersionName(
-      served,
-      model.id,
-      modelVersion.id,
-      modelVersion.name
-    );
     const nameFile = (f: (typeof files)[number]) =>
       servedModelFileName(
         { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
@@ -1667,7 +1613,7 @@ export const getDownloadCommandHandler = async ({
         hash: file.hashes[0].hash,
         name: fileName,
         modelName,
-        modelVersionName,
+        modelVersionName: modelVersion.name,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1686,7 +1632,7 @@ export const getDownloadCommandHandler = async ({
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
           modelName,
-          modelVersionName,
+          modelVersionName: modelVersion.name,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',
@@ -2629,9 +2575,22 @@ export async function getModelTemplateFieldsHandler({
     const { modelVersions, ...restModel } = model;
     const [version] = modelVersions;
 
+    // The copy starts a new model: media withheld from its owner here stays out of it.
+    const [description] = omit.has('description')
+      ? [null]
+      : await servedModelDescriptions(
+          [{ id: input.id, ownerId: userId, field: 'description', text: restModel.description }],
+          {
+            userId,
+            reportListed: { userId, ...reportListedViewerOf(ctx) },
+            browsingLevel: getRequestBrowsingLevel(ctx),
+          },
+          { ignoreRawFlag: true }
+        );
+
     return {
       ...restModel,
-      description: omit.has('description') ? null : restModel.description,
+      description,
       status: ModelStatus.Draft,
       uploadType: ModelUploadType.Created,
       tagsOnModels: omit.has('tags')
@@ -2999,6 +2958,7 @@ export const privateModelFromTrainingHandler = async ({
       user: ctx.user,
       impersonatedBy: ctx.impersonatedBy,
       tracker: ctx.track,
+      reportListedViewer: reportListedViewerOf(ctx),
     });
     if (!model) throw throwNotFoundError(`No model with id ${input.id}`);
 

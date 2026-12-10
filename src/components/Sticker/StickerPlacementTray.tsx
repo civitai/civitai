@@ -191,7 +191,9 @@ export function StickerPlacementTray({
   const treeDefaultScale = useTreeFarmImagesStore((s) => s.ornamentScale.default);
   const { grab, dragging, shelfRef } = useStickerDragOut(
     maxScale,
-    isTree ? treeDefaultScale : undefined
+    isTree ? treeDefaultScale : undefined,
+    isTree,
+    (cosmeticId) => owned.find((s) => s.id === cosmeticId)?.contentScale
   );
 
   /**

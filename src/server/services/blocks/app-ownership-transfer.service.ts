@@ -7,6 +7,10 @@ import {
 } from '~/server/services/blocks/app-collaborator.service';
 import { notifyAppCollaborator } from '~/server/services/blocks/app-collaborator-notify';
 import { grantAppRepoWrite, revokeAppRepoWrite } from '~/server/services/blocks/app-repo-access';
+import {
+  clearActionsRepositoryLinkInTransaction,
+  clearActionsRepositoryProposals,
+} from '~/server/services/blocks/actions-repository-link.service';
 import { newAppOwnershipTransferId } from '~/server/utils/app-block-ids';
 import {
   CONNECT_CLIENT_TRANSFER_REFUSAL,
@@ -510,6 +514,11 @@ export async function acceptTransfer(opts: {
           'Ownership of this app has changed; this transfer can no longer be accepted'
         );
       }
+      // (2b) The GitHub repository the previous owner linked for submits from GitHub Actions
+      // stops counting: the new owner links their own.
+      if (transfer.appListing.appBlockId) {
+        await clearActionsRepositoryLinkInTransaction(tx, transfer.appListing.appBlockId);
+      }
     }
 
     // (3) The listing's owner column. See the asymmetry note in the header: guarded
@@ -577,6 +586,9 @@ export async function acceptTransfer(opts: {
   if (listingKindSupports(result.kind, 'submitVersion') && result.blockSlug) {
     await revokeAppRepoWrite({ slug: result.blockSlug, userId: result.fromUserId });
     await grantAppRepoWrite({ slug: result.blockSlug, userId: result.toUserId });
+  }
+  if (result.kind === 'onsite' && result.appBlockId) {
+    await clearActionsRepositoryProposals(result.appBlockId);
   }
 
   try {

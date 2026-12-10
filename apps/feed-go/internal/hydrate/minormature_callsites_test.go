@@ -37,6 +37,8 @@ type minorRuleSite struct {
 var minorRuleSites = map[string]minorRuleSite{
 	"internal/feed/query.go": {4, 0, 1,
 		"getAllImagesUncaptured: every image page, completion, pinned/sponsored post, feed-service hydrate and REST read is built here, with minorMatureImageVisibleSql({ userId: ownerId, isModerator }); the other two reads are `jumpTo`'s edge-id subqueries (`FROM \"Image\" j`), which pick an id bound and answer no row, as in Node (no rule there either)"},
+	"internal/v1models/modelversion.go": {2, 0, 1,
+		"getImagesForModelVersion as `/api/v1/model-versions/[id]` reads it live (no user): the rule in its WHERE (MinorMatureImageHiddenSQL), as Node's minorMatureImageVisibleSql({})"},
 	"internal/hydrate/versionimages.go": {2, 0, 1,
 		"imagesForModelVersionsCache's lookup (getImagesForModelVersion with no user): the rule with no viewer"},
 	"internal/hydrate/models.go": {0, 1, 1,
@@ -71,6 +73,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
 	"internal/stickerplacements/stickerplacements.go": {1, 0, 0,
 		"keptOffPlacementIds' image read (placement.getStickerPlacementsAndCounts): the nsfwLevel of the images under a flagged sticker, by id, to decide which placements to hide; it serves no image row, and Node's findMany applies no rule"},
+	"internal/v1models/descmedia.go": {1, 0, 0,
+		"servedModelDescriptions' linked-image read (the /api/v1/models description filter): each row goes through descriptionImage.servable, which applies IsMinorMatureImage as Node's isServableBodyImage applies isMinorMatureImage"},
 	"internal/checknotifications/sql.go": {1, 0, 0,
 		"user.checkNotifications' pending review count (getPendingCollectionReviewCounts): a count over the review queue's image targets that already holds Node's minor rule as SQL text (reviewImageExclusionsSql's minorContentRestrictedSql, the reviewer's own image exempt); it serves no image row. The golden holds the text to Node's"},
 }

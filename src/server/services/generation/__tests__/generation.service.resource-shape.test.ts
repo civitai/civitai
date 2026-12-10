@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/redis.mock';
@@ -250,12 +249,12 @@ describe('getResourceData: the names the model page serves', () => {
     fetchMock.mockResolvedValue([row()]);
   });
 
-  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+  it('civitai.com names a mature model not listed there, and its version, by their own names', async () => {
     const [resource] = await getResourceData([VERSION_ID], { browsingLevel: PG, site: 'com' });
     expect(resource).toMatchObject({
-      name: 'V2',
-      trainedWords: [],
-      model: { name: NEUTRAL_MODEL_NAME },
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      model: { name: 'Red title' },
     });
   });
 
@@ -328,9 +327,9 @@ describe('getGenerationData: a linked VAE is named as the model page serves it',
     return data.resources.find((r) => r.id === VERSION_ID);
   };
 
-  it('civitai.com names a mature VAE not listed there neutrally', async () => {
+  it('civitai.com names a mature VAE not listed there by its own name', async () => {
     const vae = await read(mature);
-    expect(vae).toMatchObject({ name: 'V1', model: { name: NEUTRAL_MODEL_NAME } });
+    expect(vae).toMatchObject({ model: { name: mature.name } });
   });
 
   it('control: a VAE that is not mature keeps its stored names', async () => {

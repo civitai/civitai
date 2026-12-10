@@ -338,9 +338,9 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const phoneBaseTop = Math.round(
     (phoneWidth * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
   );
-  // A phone keeps its full top gap above a hat or frame: the room they need is added to it, not
-  // taken from it, so the art moves down by all of that room.
-  const artTop = centered ? sidebarArtTop(avatarRoomInput, phoneRedesign ? 0 : undefined) : 0;
+  const artTop = centered
+    ? sidebarArtTop(avatarRoomInput, phoneRedesign ? phoneBaseTop : undefined)
+    : 0;
   const avatarPaddingTop = phoneRedesign
     ? `${phoneBaseTop + artTop}px`
     : sidebarAvatarPaddingTop(avatarRoomInput);
@@ -360,13 +360,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
-      className={clsx(
-        phoneRedesign &&
-          sidebarBackground &&
-          (colorScheme === 'dark'
-            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)]'
-            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)]')
-      )}
     >
       <ProfileSidebarName user={avatarUser} />
       {memorial && (

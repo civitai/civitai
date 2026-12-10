@@ -101,7 +101,10 @@ func publicRoutes(s *Server) []publicRoute {
 		routes = append(routes,
 			publicRoute{V1ModelsPath, http.HandlerFunc(s.ServeV1ModelsHTTP)},
 			// The subtree: `{id}`, and any deeper path, which the compute falls back on (`v1-models-path`).
-			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)})
+			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)},
+			// `GET /api/v1/model-versions/{id}` (v1modelversions.go): the subtree, whose other pages
+			// (by-hash, mini, gifts, …) the compute hands back (`v1-model-versions-path`).
+			publicRoute{V1ModelVersionsPath + "/", http.HandlerFunc(s.ServeV1ModelVersionsHTTP)})
 	}
 	if s.V1ImagesFallback != nil || s.EvalMode {
 		// The exact path: nothing under /api/v1/images/ is this route (Node's are other pages).
@@ -114,7 +117,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, site search and GET /api/v1/models/[id]), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and
+// GET /api/v1/models/[id]), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
 // `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
@@ -147,7 +151,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
 	// the golden and port tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
-	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
+	// No shadow endpoint for model.getAll (ProcedureModelGetAll): the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowModelGetAllHandler stays: the golden and port
+	// tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	// No shadow endpoint for site search (SearchPath): the Node app's implementation is deleted, so it
 	// has no answer to post here. The golden tests drive the public route's compute (searchCompute)

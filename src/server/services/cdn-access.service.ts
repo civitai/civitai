@@ -1968,8 +1968,8 @@ export function hardDeleteStep({
 
 /**
  * Purges a retracted url's edge copies: its image host urls and the deleted blobs, which the edge
- * caches past their own headers. Best effort: the retraction is sent once, and a failed purge leaves
- * the copies to the edge TTL. The rows are gone, so the image host urls are keyed by id only.
+ * caches past their own headers. The retraction is sent once; a failed purge is queued and resent by
+ * `retryRetractedEdgePurges`. The rows are gone, so the image host urls are keyed by id only.
  */
 async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
   const hostUrls = uniq(
@@ -2091,13 +2091,13 @@ export async function retractHardDeletes({
               SET "nextAttemptAt" = now() + ${REFUSAL_REVISIT[step]}::interval
               WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
           if (step === 'retract') {
-            const { urls = [], ...counts } = retraction ?? {};
+            const urls = retraction?.urls ?? [];
             logToAxiom({
               type: 'info',
               name: 'cdn-access-retraction',
               message: 'retracted the public copies of a hard-deleted image',
               imageKey: url,
-              payload: { requestedBy: 'hard-delete', ...(retraction ? counts : {}) },
+              payload: { requestedBy: 'hard-delete', ...(retraction ?? {}) },
             });
             await warnIfLiveRowTookKey(url);
             if (!(await purgeHardDeleteEdge(url, ids, urls))) totals.purgeFailed++;

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { instrumentationRegistry } from '@civitai/telemetry/client';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -6,7 +7,10 @@ import { serverSchema } from '~/env/server-schema';
 import { CLIENT_WINDOW_SECONDS } from '~/server/auth/client-address-window';
 import { recordApiKeyClientAccount } from '~/server/auth/api-key-client-accounts';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
-import { apiKeyMultiAccountClientCounter } from '~/server/prom/api-key-client-signals.metrics';
+import {
+  apiKeyMultiAccountClientCounter,
+  apiKeyUsedByRejectedClientCounter,
+} from '~/server/prom/api-key-client-signals.metrics';
 
 /**
  * The multi-account client signal: one client address presenting personal API keys of several
@@ -266,6 +270,91 @@ describe('the threshold settings', () => {
       expect(field.parse('11')).toBe(11);
       expect(() => field.parse('1')).toThrow();
       expect(() => field.parse('2.5')).toThrow();
+    }
+  );
+});
+
+describe('a configured window (API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS)', () => {
+  // Fixture window, not a deployed value. Pairwise distinct from the one-hour default, so a mutant
+  // that ignores the setting cannot pass.
+  const WINDOW = 600;
+  // An instant on a window boundary of both lengths (a multiple of 3600 s).
+  const BOUNDARY = 1_800_000_000_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    setEnv({ API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: WINDOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    setEnv({ API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: undefined });
+  });
+
+  const recordAt = async (ms: number, account: { userId: number; apiKeyId: number }) => {
+    vi.setSystemTime(ms);
+    await recordApiKeyClientAccount(fromAddress(CLIENT), account);
+  };
+
+  it('counts the accounts of one window, with the window as TTL and in the log', async () => {
+    const reached = ACCOUNTS.slice(0, THRESHOLD);
+    // All inside [BOUNDARY, BOUNDARY + WINDOW), spread to its last second.
+    for (const [i, account] of reached.entries())
+      await recordAt(BOUNDARY + ((WINDOW - 1) * 1000 * i) / (reached.length - 1), account);
+
+    expect(hashes.size).toBe(1);
+    expect([...ttls.values()]).toEqual([WINDOW]);
+    expect((await counterValue()) - before).toBe(1);
+    expect(signalLogs()).toHaveLength(1);
+    expect((signalLogs()[0].payload as { windowSeconds: number }).windowSeconds).toBe(WINDOW);
+  });
+
+  it('does not add up accounts of consecutive windows, which one hour would', async () => {
+    // THRESHOLD accounts within one hour, split across two windows of WINDOW seconds.
+    const first = ACCOUNTS.slice(0, THRESHOLD - 1);
+    for (const account of first) await recordAt(BOUNDARY + 1000, account);
+    await recordAt(BOUNDARY + WINDOW * 1000 + 1000, ACCOUNTS[THRESHOLD - 1]);
+
+    expect(hashes.size).toBe(2);
+    expect((await counterValue()) - before).toBe(0);
+    expect(signalLogs()).toHaveLength(0);
+  });
+
+  it('keeps the one-hour window when unset', async () => {
+    setEnv({ API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: undefined });
+    const first = ACCOUNTS.slice(0, THRESHOLD - 1);
+    for (const account of first) await recordAt(BOUNDARY + 1000, account);
+    await recordAt(BOUNDARY + WINDOW * 1000 + 1000, ACCOUNTS[THRESHOLD - 1]);
+
+    expect(hashes.size).toBe(1);
+    expect([...ttls.values()]).toEqual([CLIENT_WINDOW_SECONDS]);
+    expect((await counterValue()) - before).toBe(1);
+  });
+
+  it('takes whole minutes from one minute to one hour, and reads empty as unset', () => {
+    const field = serverSchema.shape.API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS;
+    expect(field.parse(undefined)).toBeUndefined();
+    expect(field.parse('')).toBeUndefined();
+    expect(field.parse('60')).toBe(60);
+    expect(field.parse('600')).toBe(600);
+    expect(field.parse('3600')).toBe(3600);
+    for (const bad of ['0', '30', '90', '3660', '7200', '600.5', 'ten'])
+      expect(() => field.parse(bad), bad).toThrow();
+  });
+});
+
+describe('the counters', () => {
+  // /api/metrics scrapes the default registry of its own webpack graph plus the shared
+  // instrumentationRegistry. The instrumentation graph reaches this module first (at pod start), so
+  // a counter on a default registry is exported by no scrape.
+  it.each([
+    ['civitai_api_key_multi_account_client_total', apiKeyMultiAccountClientCounter],
+    ['civitai_api_key_used_by_rejected_client_total', apiKeyUsedByRejectedClientCounter],
+  ])(
+    '%s is on the shared registry every graph scrapes, from the first scrape',
+    async (name, counter) => {
+      expect(instrumentationRegistry.getSingleMetric(name)).toBe(counter);
+      const exposition = await instrumentationRegistry.metrics();
+      expect(exposition).toMatch(new RegExp(`^${name} \\d+$`, 'm'));
     }
   );
 });
