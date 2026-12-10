@@ -27,6 +27,7 @@ import type { Gesture, StartGesture } from '~/components/Sticker/draft-gesture';
 import { KNOB_OFFSET, knobBelowFor, rotate } from '~/components/Sticker/draft-gesture';
 import {
   besideChromePosition,
+  intersectBoxes,
   placeButtonPosition,
 } from '~/components/Sticker/place-button-position';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
@@ -37,7 +38,7 @@ import {
 } from '~/components/Sticker/free-offer';
 import { payoutCopy, stickerPurchaseCopy } from '~/components/Sticker/payout-copy';
 import { stickerArtworkStyle } from '~/components/Sticker/placement-appearance';
-import { DRAFT_STICKER_Z } from '~/components/Sticker/placement-layers';
+import { BESIDE_CHROME_Z, DRAFT_STICKER_Z } from '~/components/Sticker/placement-layers';
 import { useCreateStickerPlacement } from '~/components/Sticker/placement.util';
 import { purchaseCanBeRetriedFresh, useBuyStickerUses } from '~/components/Sticker/sticker.util';
 import type { ResolvedSticker } from '~/components/Sticker/sticker.util';
@@ -109,10 +110,11 @@ const HANDLE_LOOK = {
 } as const;
 
 /**
- * The nearest ancestor that clips — the carousel's viewport on the image detail
- * page, whose bottom edge is the bottom of the media box.
+ * Every ancestor that clips, nearest first. The nearest is the carousel's
+ * viewport on the image detail page, whose bottom edge is the bottom of the
+ * media box; the beside chrome intersects them all.
  *
- * Returns the element rather than its box: which ancestor clips is a property of
+ * Returns the elements rather than their boxes: which ancestor clips is a property of
  * the tree and changes only when the tree does, but where it *is* changes on
  * every scroll. Caching the node and reading its rect per measure keeps the rect
  * live while keeping this walk — a `getComputedStyle` per ancestor, each forcing
@@ -428,7 +430,7 @@ export function DraftSticker({
     hidden: true,
   });
 
-  // `measure` is what the ResizeObserver and the window listener are bound to,
+  // `measure` is what the ResizeObserver, the window listener and the beside chrome's frame loop are bound to,
   // so it has to keep its identity across a drag — otherwise re-binding them is
   // back on the pointermove path, which is the whole problem. It reads the
   // values it needs through a ref instead of closing over them.
@@ -461,17 +463,9 @@ export function DraftSticker({
           sticker: element.getBoundingClientRect(),
           cluster: { width: button.offsetWidth, height: button.offsetHeight },
           viewport: { width: window.innerWidth, height: window.innerHeight },
-          visible: clips.current.reduce(
-            (box, node) => {
-              const rect = node.getBoundingClientRect();
-              return {
-                top: Math.max(box.top, rect.top),
-                bottom: Math.min(box.bottom, rect.bottom),
-                left: Math.max(box.left, rect.left),
-                right: Math.min(box.right, rect.right),
-              };
-            },
-            { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
+          visible: intersectBoxes(
+            { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth },
+            clips.current.map((node) => node.getBoundingClientRect())
           ),
           tray: tray?.getBoundingClientRect() ?? null,
           rotation,
@@ -1072,11 +1066,7 @@ export function DraftSticker({
               ? {
                   left: beside.left,
                   top: beside.top,
-                  // Over the page's chrome, and the selected draft's bar over its neighbour's,
-                  // as the root's z-index does for the bar under the sticker.
-                  zIndex: selected
-                    ? 'calc(var(--mantine-z-index-popover) + 1)'
-                    : 'var(--mantine-z-index-popover)',
+                  zIndex: selected ? BESIDE_CHROME_Z + 1 : BESIDE_CHROME_Z,
                 }
               : flipped
               ? { marginBottom: above - lift }

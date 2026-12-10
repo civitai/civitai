@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { besideChromePosition } from '~/components/Sticker/place-button-position';
+import { besideChromePosition, intersectBoxes } from '~/components/Sticker/place-button-position';
 
 // A 60px ornament on a 390x800 phone screen, its cluster 140x120. The page scrolls under a 60px
 // header, so the visible area starts at 60.
@@ -81,5 +81,20 @@ describe('besideChromePosition', () => {
     const tray = { left: 0, right: 390, top: 700, bottom: 800 };
     expect(besideChromePosition({ ...base, tray, sticker: at(60, 720) }).hidden).toBe(true);
     expect(besideChromePosition({ ...base, sticker: at(60, 900) }).hidden).toBe(true);
+  });
+});
+
+describe('intersectBoxes', () => {
+  test('is the overlap of the screen and every clipping box', () => {
+    const screen = { left: 0, right: 390, top: 0, bottom: 800 };
+    const scroller = { left: 0, right: 390, top: 60, bottom: 900 };
+    const card = { left: 16, right: 374, top: -200, bottom: 500 };
+    expect(intersectBoxes(screen, [scroller, card])).toEqual({
+      left: 16,
+      right: 374,
+      top: 60,
+      bottom: 500,
+    });
+    expect(intersectBoxes(screen, [])).toEqual(screen);
   });
 });

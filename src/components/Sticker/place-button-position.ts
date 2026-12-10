@@ -321,6 +321,18 @@ export function placeButtonLift(box: Box, flipped: boolean, tray: Box | null, cl
   return Math.max(0, Math.ceil(box.bottom - Math.min(...limits)));
 }
 
+/** The overlap of `base` with every box in `boxes`: the part of the screen a sticker can be seen in. */
+export const intersectBoxes = (base: Box, boxes: Box[]): Box =>
+  boxes.reduce(
+    (box, next) => ({
+      top: Math.max(box.top, next.top),
+      bottom: Math.min(box.bottom, next.bottom),
+      left: Math.max(box.left, next.left),
+      right: Math.min(box.right, next.right),
+    }),
+    base
+  );
+
 /** Kept between the chrome and the edge of the screen or the tray. */
 const BESIDE_MARGIN = 8;
 

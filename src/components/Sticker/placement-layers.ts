@@ -19,3 +19,12 @@ export const PENDING_CONTROL_Z = 1000;
  * someone is actively arranging one.
  */
 export const DRAFT_STICKER_Z = 2000;
+
+/**
+ * The beside chrome (`chromeBeside`), portalled to <body> and so on the page's own scale: above
+ * the page content, below the sticky sub-nav (z-50), the header, the placement tray and every
+ * dialog. Its position keeps it clear of those; this keeps it under them when it cannot, and
+ * keeps the Buy Buzz dialog a Place press can open on top of the Place button.
+ * The selected draft's bar takes +1, over its neighbour's.
+ */
+export const BESIDE_CHROME_Z = 40;
