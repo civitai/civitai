@@ -719,7 +719,6 @@ async function changePlanInPlace({
       ? ('mismatch' as const)
       : null;
   if (confirmFailure) {
-    // Fails closed: Flipt down, the key missing or an evaluation error all read false.
     const bypassed = await isFlipt(FLIPT_FEATURE_FLAGS.MEMBERSHIP_PLAN_CHANGE_CONFIRM_BYPASS);
     logToAxiom({
       type: 'info',
@@ -750,11 +749,8 @@ async function changePlanInPlace({
     );
   }
 
-  // An in-place change (upgrade or same-interval downgrade) skips Checkout, so the new-sub metadata
-  // stamp doesn't apply: patch BOTH ref_code and the FIN-1 block attribution onto the subscription
-  // metadata in the same update call. The next
-  // invoice.paid (billing_reason: subscription_update / _cycle) reads it back via
-  // subscription_details.metadata → recordMembershipPaymentReward / recordSubscriptionAttribution.
+  // An in-place change skips Checkout and its metadata stamp, so ref_code and the FIN-1 block
+  // attribution go onto the subscription in this same update.
   const cleanRefCode = refCode?.trim().toUpperCase();
   const sanitizedRefCode = cleanRefCode && cleanRefCode.length > 0 ? cleanRefCode : undefined;
   const upgradeMetadata: Record<string, string> = {
@@ -902,7 +898,8 @@ export const createSubscribeSession = async ({
     }
 
     // One plan change per member at a time, re-read inside the lock: a second request that waited
-    // for the first sees the plan it produced. autoRenew because the default TTL is 5 s.
+    // for the first sees the plan it produced. autoRenew because the default TTL can be shorter
+    // than the change takes.
     const result = await withDistributedLock(
       { key: `membership-plan-change:${user.id}`, autoRenew: true },
       () =>
