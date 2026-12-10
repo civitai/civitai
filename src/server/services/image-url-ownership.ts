@@ -506,7 +506,19 @@ export async function recordedKeys(
   keys: string[],
   { issuedTo, now = new Date() }: { issuedTo?: number[]; now?: Date } = {}
 ) {
-  const recorded = new Set<string>();
+  const { owners, readFailed } = await recordedKeyOwners(keys, { now });
+  const recorded = new Set(
+    [...owners].filter(([, owner]) => !issuedTo || issuedTo.includes(owner)).map(([key]) => key)
+  );
+  return { recorded, readFailed };
+}
+
+/**
+ * The user each of `keys` was issued to, by its issue record or else its logged upload request;
+ * keys with neither are absent. Keyed as given.
+ */
+export async function recordedKeyOwners(keys: string[], { now = new Date() }: { now?: Date } = {}) {
+  const owners = new Map<string, number>();
   let readFailed = false;
   // Looked up MAX_KEYS at a time, as keyIssuers caps one lookup.
   for (let i = 0; i < keys.length; i += MAX_KEYS) {
@@ -516,13 +528,13 @@ export async function recordedKeys(
     const fromRecord = await ownersFromRedis(lower, now);
     const logged = await ownersFromClickhouse(lower.filter((k) => !fromRecord.owners.has(k)));
     readFailed ||= fromRecord.readFailed || logged.failed;
-    const owners = new Map([...fromRecord.owners, ...logged.owners]);
+    const found = new Map([...fromRecord.owners, ...logged.owners]);
     for (const key of chunk) {
-      const owner = owners.get(key.toLowerCase());
-      if (owner !== undefined && (!issuedTo || issuedTo.includes(owner))) recorded.add(key);
+      const owner = found.get(key.toLowerCase());
+      if (owner !== undefined) owners.set(key, owner);
     }
   }
-  return { recorded, readFailed };
+  return { owners, readFailed };
 }
 
 /**

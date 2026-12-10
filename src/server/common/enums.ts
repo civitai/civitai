@@ -314,7 +314,17 @@ export enum ImageConnectionType {
   BountyEntry = 'BountyEntry',
   Article = 'Article',
   CrucibleStartingImage = 'CrucibleStartingImage',
+  /** An image in a model's `description`. */
+  Model = 'Model',
+  /** An image in a model's .com face description (`sfwDescription`). */
+  ModelSfw = 'ModelSfw',
 }
+
+/** The connection types of a model's description images. */
+export const MODEL_DESCRIPTION_CONNECTION_TYPES: readonly string[] = [
+  ImageConnectionType.Model,
+  ImageConnectionType.ModelSfw,
+];
 
 export enum SearchIndexUpdateQueueAction {
   Update = 'Update',
