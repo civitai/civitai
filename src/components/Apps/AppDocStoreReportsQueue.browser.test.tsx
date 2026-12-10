@@ -7,8 +7,11 @@ import type * as NotificationsMod from '~/utils/notifications';
 import type * as TrpcMod from '~/utils/trpc';
 
 /**
- * The `/apps/review` Storage reports tab against a REAL query cache configured like the
- * app's (`staleTime: Infinity`). The component's own query and mutation options reach
+ * The two `/apps/review` tabs that act on App Storage documents — Storage reports
+ * (`AppDocStoreReportsQueue`) and App storage (`AppDocStoreBrowse`, one app, reached from
+ * "Moderate this app") — which share the review dialog and its actions
+ * (`AppDocStoreDocActions.tsx`), so they share this file's fixture. Both run against a REAL
+ * query cache configured like the app's (`staleTime: Infinity`). The component's own query and mutation options reach
  * react-query untouched; only the network calls are replaced (`m.fetch*`, `m.send*`). That is
  * what lets these tests see a review dialog serving a cached older document.
  */
@@ -26,6 +29,12 @@ const m = vi.hoisted(() => ({
   successes: [] as string[],
   historyCalls: [] as Record<string, unknown>[],
   history: [] as Record<string, unknown>[],
+  // App storage (`listByApp`, the app's action log, `bulkHideByAuthor`).
+  browseCalls: [] as Record<string, unknown>[],
+  browsePages: [] as { items: Row[]; nextCursor: string | null }[],
+  logCalls: [] as Record<string, unknown>[],
+  log: [] as Row[],
+  bulkResult: { hidden: 0, skipped: 0, more: false },
 }));
 
 vi.mock('~/utils/notifications', async (importOriginal) => ({
@@ -35,17 +44,20 @@ vi.mock('~/utils/notifications', async (importOriginal) => ({
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { useQuery, useMutation, useQueryClient } = await import('@tanstack/react-query');
+  const { useQuery, useInfiniteQuery, useMutation, useQueryClient } = await import(
+    '@tanstack/react-query'
+  );
+  const BROWSE = ['docStore', 'listByApp'];
   const LIST = ['docStore', 'listReported'];
   const GET = ['docStore', 'get'];
   const LOG = ['docStore', 'modActions'];
-  const mutation = (name: string) => ({
+  const mutation = (name: string, result: () => unknown = () => ({})) => ({
     useMutation: (options: Record<string, unknown>) =>
       useMutation({
         mutationFn: async (input: Record<string, unknown>) => {
           m.sent.push([name, input]);
           if (m.fail) throw m.fail;
-          return {};
+          return result();
         },
         ...options,
       }),
@@ -76,8 +88,36 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           ...options,
         }),
     },
-    // The review dialog's moderation history of the document.
+    listByApp: {
+      useInfiniteQuery: (input: Record<string, unknown>, options: Record<string, unknown>) =>
+        useInfiniteQuery({
+          queryKey: [...BROWSE, input],
+          initialPageParam: undefined as string | undefined,
+          queryFn: async ({ pageParam }) => {
+            m.browseCalls.push(pageParam === undefined ? input : { ...input, cursor: pageParam });
+            const page = m.browsePages[pageParam === undefined ? 0 : Number(pageParam)];
+            return {
+              app: { appBlockId: input.appBlockId, slug: 'pose-studio' },
+              ...(page ?? { items: [], nextCursor: null }),
+            };
+          },
+          ...(options as { getNextPageParam: (p: unknown) => unknown }),
+        }),
+    },
+    bulkHideByAuthor: mutation('bulkHideByAuthor', () => m.bulkResult),
+    // The review dialog's moderation history of the document (`useQuery`), and the App storage
+    // tab's whole-app log (`useInfiniteQuery`).
     modActions: {
+      useInfiniteQuery: (input: Record<string, unknown>, options: Record<string, unknown>) =>
+        useInfiniteQuery({
+          queryKey: [...LOG, 'app', input],
+          initialPageParam: undefined as string | undefined,
+          queryFn: async () => {
+            m.logCalls.push(input);
+            return { items: m.log, nextCursor: null };
+          },
+          ...(options as { getNextPageParam: (p: unknown) => unknown }),
+        }),
       useQuery: (input: Record<string, unknown>, options: Record<string, unknown>) =>
         useQuery({
           queryKey: [...LOG, input],
@@ -112,6 +152,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
               mod: {
                 docStore: {
                   listReported: { invalidate: () => client.invalidateQueries({ queryKey: LIST }) },
+                  listByApp: { invalidate: () => client.invalidateQueries({ queryKey: BROWSE }) },
                   get: { invalidate: () => client.invalidateQueries({ queryKey: GET }) },
                   modActions: { invalidate: () => client.invalidateQueries({ queryKey: LOG }) },
                 },
@@ -127,6 +168,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 const { AppDocStoreReportsQueue, DOC_STORE_ACTION_COPY, DOC_STORE_TRUNCATED_COPY } = await import(
   './AppDocStoreReportsQueue'
 );
+const { AppDocStoreBrowse, APP_STORAGE_BULK_HIDE_COPY } = await import('./AppDocStoreBrowse');
 
 const TARGET = { appBlockId: 'apb_ROW1', collection: 'posts', key: 'k-17' };
 
@@ -190,6 +232,11 @@ beforeEach(() => {
   m.successes = [];
   m.historyCalls = [];
   m.history = [];
+  m.browseCalls = [];
+  m.browsePages = [];
+  m.logCalls = [];
+  m.log = [];
+  m.bulkResult = { hidden: 0, skipped: 0, more: false };
 });
 
 describe('AppDocStoreReportsQueue', () => {
@@ -359,5 +406,187 @@ describe('AppDocStoreReportsQueue', () => {
       .poll(() => m.errors)
       .toEqual(['document changed since it was read; reload and retry']);
     await expect.poll(() => m.listCalls.length).toBe(2);
+  });
+});
+
+const APP_ID = 'apb_BROWSE9';
+
+function browseRow(key: string, over: Row = {}): Row {
+  return {
+    collection: 'posts',
+    key,
+    reports: 0,
+    createdAt: new Date('2026-10-01T10:00:00Z'),
+    updatedAt: new Date('2026-10-02T10:00:00Z'),
+    author: { kind: 'user', userId: 5551, username: 'spammer' },
+    hidden: null,
+    sizeBytes: 40,
+    version: 2,
+    revision: 63,
+    ...over,
+  };
+}
+
+function mountBrowse(appBlockId: string | null = APP_ID, onOpenApp = vi.fn()) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false }, mutations: { retry: false } },
+  });
+  renderWithProviders(
+    <QueryClientProvider client={client}>
+      <AppDocStoreBrowse appBlockId={appBlockId} onOpenApp={onOpenApp} />
+    </QueryClientProvider>
+  );
+  return { onOpenApp };
+}
+
+describe('AppDocStoreBrowse', () => {
+  test('lists the app’s documents with hidden_by/hidden_at, including hidden by default', async () => {
+    m.browsePages = [
+      {
+        items: [
+          browseRow('k-new', { reports: 3 }),
+          browseRow('k-hid', {
+            hidden: { at: new Date('2026-10-05T06:07:00Z'), byUserId: 7123, byUsername: 'mod-z' },
+          }),
+        ],
+        nextCursor: null,
+      },
+    ];
+    mountBrowse();
+    const rows = page.getByTestId('app-storage-row');
+    await expect.poll(() => rows.elements().length).toBe(2);
+    await expect.element(rows.first()).toHaveTextContent('posts/k-new');
+    await expect.element(rows.first()).toHaveTextContent('3 reports');
+    await expect
+      .element(page.getByTestId('app-storage-row-hidden'))
+      .toHaveTextContent('Hidden by mod-z (#7123)');
+    await expect.element(page.getByTestId('app-storage-row-hidden')).toHaveTextContent('2026');
+    expect(m.browseCalls).toStrictEqual([{ appBlockId: APP_ID, includeHidden: true, limit: 50 }]);
+  });
+
+  test('without an app it shows the picker, which opens the entered app', async () => {
+    const { onOpenApp } = mountBrowse(null);
+    await userEvent.fill(page.getByTestId('app-storage-app-input'), '  apb_TYPED4  ');
+    await userEvent.click(page.getByRole('button', { name: 'Open' }));
+    expect(onOpenApp).toHaveBeenCalledWith('apb_TYPED4');
+    expect(m.browseCalls).toStrictEqual([]);
+  });
+
+  test('“Only this author” filters by that author; bulk hide needs a reason and sends it', async () => {
+    m.browsePages = [{ items: [browseRow('k-a')], nextCursor: null }];
+    m.bulkResult = { hidden: 7, skipped: 1, more: true };
+    mountBrowse();
+    await userEvent.click(page.getByTestId('app-storage-filter-author'));
+    await expect
+      .poll(() => m.browseCalls.at(-1))
+      .toStrictEqual({ appBlockId: APP_ID, includeHidden: true, authorUid: 5551, limit: 50 });
+    await expect
+      .element(page.getByTestId('app-storage-author-filter'))
+      .toHaveTextContent('user #5551');
+
+    await userEvent.click(page.getByTestId('app-storage-bulk-hide'));
+    await expect.element(page.getByText(APP_STORAGE_BULK_HIDE_COPY.title)).toBeVisible();
+    await expect.element(page.getByTestId('app-storage-bulk-hide-confirm')).toBeDisabled();
+    expect(m.sent).toStrictEqual([]);
+    await userEvent.fill(page.getByTestId('app-storage-bulk-hide-reason'), 'spam wave');
+    await userEvent.click(page.getByTestId('app-storage-bulk-hide-confirm'));
+    await expect
+      .poll(() => m.sent)
+      .toStrictEqual([
+        [
+          'bulkHideByAuthor',
+          { appBlockId: APP_ID, authorUid: 5551, collection: undefined, reason: 'spam wave' },
+        ],
+      ]);
+    await expect
+      .poll(() => m.successes)
+      .toEqual([
+        'Hid 7 documents, skipped 1 that changed or were gone. More remain: run it again.',
+      ]);
+    // The list is re-read after the bulk hide.
+    await expect.poll(() => m.browseCalls.length).toBeGreaterThan(2);
+  });
+
+  test('the bulk hide is offered only while an author filter is set', async () => {
+    m.browsePages = [{ items: [browseRow('k-a')], nextCursor: null }];
+    mountBrowse();
+    await expect.element(page.getByTestId('app-storage-row')).toBeVisible();
+    expect(page.getByTestId('app-storage-bulk-hide').elements()).toHaveLength(0);
+  });
+
+  test('Include hidden off re-queries without hidden docs', async () => {
+    m.browsePages = [{ items: [browseRow('k-a')], nextCursor: null }];
+    mountBrowse();
+    await expect.element(page.getByTestId('app-storage-row')).toBeVisible();
+    await userEvent.click(page.getByTestId('app-storage-include-hidden'));
+    await expect
+      .poll(() => m.browseCalls.at(-1))
+      .toStrictEqual({ appBlockId: APP_ID, includeHidden: false, limit: 50 });
+  });
+
+  test('Load more fetches the next page with its cursor', async () => {
+    m.browsePages = [
+      { items: [browseRow('k-1')], nextCursor: '1' },
+      { items: [browseRow('k-2')], nextCursor: null },
+    ];
+    mountBrowse();
+    await userEvent.click(page.getByTestId('app-storage-load-more'));
+    await expect.poll(() => page.getByTestId('app-storage-row').elements().length).toBe(2);
+    expect(m.browseCalls.at(-1)).toStrictEqual({
+      appBlockId: APP_ID,
+      includeHidden: true,
+      limit: 50,
+      cursor: '1',
+    });
+  });
+
+  test('the moderation log names who deleted what', async () => {
+    m.log = [
+      {
+        id: 'alme_9',
+        action: 'delete',
+        createdAt: new Date('2026-10-04T09:00:00Z'),
+        actor: { userId: 7123, username: 'mod-z' },
+        reason: 'illegal content',
+        collection: 'board',
+        key: 'gone-1',
+        authorUserId: 5551,
+        bulkByAuthor: null,
+        outcome: 'applied',
+      },
+    ];
+    mountBrowse();
+    const entry = page.getByTestId('doc-store-action-log-row');
+    await expect.element(entry).toHaveTextContent('Deleted');
+    await expect.element(entry).toHaveTextContent('board/gone-1');
+    await expect.element(entry).toHaveTextContent('mod-z (#7123)');
+    await expect.element(entry).toHaveTextContent('illegal content');
+    expect(m.logCalls).toStrictEqual([{ appBlockId: APP_ID, limit: 25 }]);
+  });
+
+  test('Review opens the shared dialog; Hide sends the displayed revision', async () => {
+    m.browsePages = [{ items: [browseRow('k-r')], nextCursor: null }];
+    m.fetchGet = async () => doc(63, 'spam spam');
+    mountBrowse();
+    await userEvent.click(page.getByRole('button', { name: 'Review' }));
+    await expect.element(page.getByTestId('doc-store-review-revision')).toHaveTextContent('63');
+    await userEvent.click(page.getByRole('button', { name: 'Hide' }));
+    await userEvent.fill(page.getByTestId('doc-store-report-reason'), 'spam link');
+    await userEvent.click(page.getByTestId('doc-store-report-confirm'));
+    await expect
+      .poll(() => m.sent)
+      .toStrictEqual([
+        [
+          'setHidden',
+          {
+            appBlockId: APP_ID,
+            collection: 'posts',
+            key: 'k-r',
+            revision: 63,
+            reason: 'spam link',
+            hidden: true,
+          },
+        ],
+      ]);
   });
 });
