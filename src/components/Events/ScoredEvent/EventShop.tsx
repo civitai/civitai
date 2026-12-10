@@ -1,6 +1,6 @@
 import { Button } from '@mantine/core';
 import { IconShoppingBag } from '@tabler/icons-react';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { MysteryBoxCard, MysteryBoxPackCard } from '~/components/MysteryBox/MysteryBoxCard';
 import { MysteryBoxCatalogCard } from '~/components/MysteryBox/MysteryBoxCatalogCard';
@@ -17,6 +17,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
  */
 export function EventShop({
   event,
+  id,
   color,
   boxColor = 'var(--mantine-color-violet-5)',
   title = 'Ornament shop',
@@ -24,6 +25,8 @@ export function EventShop({
   children,
 }: {
   event: string;
+  /** Anchor for deep links and jump buttons. */
+  id?: string;
   color: string;
   boxColor?: string;
   title?: string;
@@ -32,10 +35,15 @@ export function EventShop({
   children?: ReactNode;
 }) {
   const boxes = useEventMysteryBoxes(event);
+  // Event pages render client-side behind an access check, so the browser's own jump to `#id` on
+  // load finds nothing. Content that loads above later is held by scroll anchoring, where supported.
+  useEffect(() => {
+    if (id && window.location.hash === `#${id}`) document.getElementById(id)?.scrollIntoView();
+  }, [id]);
   const catalog = useEventMysteryBoxCatalog(event, boxes.length === 0);
   const boxesShown = useMysteryBoxesShown();
   return (
-    <section className="flex flex-col gap-4" aria-label={title}>
+    <section id={id} className="flex scroll-mt-20 flex-col gap-4" aria-label={title}>
       <EventSectionHeading
         icon={IconShoppingBag}
         color={color}
