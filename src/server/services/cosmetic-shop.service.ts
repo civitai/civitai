@@ -653,7 +653,6 @@ export const upsertCosmeticShopSection = async ({
   const shouldCreateImage = image && !image.id;
   const [imageRecord] = shouldCreateImage
     ? await (async () => {
-        // Copied before the insert, which is not in a transaction here either.
         const images = [image];
         const keysCheckedFor = await checkEntityImageKeys({ images, userId });
         const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });

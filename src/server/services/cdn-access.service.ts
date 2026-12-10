@@ -109,7 +109,7 @@ export type UrlAccessFacts = {
   deletes: ModeratorDeleteFacts[];
   /** `heldUrlSql` for the url; true when it could not be read. Adds to the rows' own `held`. */
   sqlHeld?: boolean;
-  /** A client upload key the sweep or a moderation decision holds: at least `deny`. */
+  /** A client upload key the sweep holds, or a key or copy a moderation decision holds: `deny`. */
   heldUploadSource?: boolean;
 };
 
@@ -546,7 +546,10 @@ export async function recordShopTakedownArtwork(shopItemId: number): Promise<Sho
 async function loadFacts(urls: string[]) {
   const byUrl = new Map<string, UrlAccessFacts>();
   if (!urls.length) return byUrl;
-  const [rows, deleteRows, shopRows, heldSourceRows] = await Promise.all([
+  // Source keys of the rows on these urls, so a copy's url also reads the rows copied beside it.
+  const copiedKeysSql = Prisma.sql`
+    SELECT s."sourceKey" FROM "Image" s WHERE s.url = ANY(${urls}) AND s."sourceKey" IS NOT NULL`;
+  const [rows, deleteRows, shopRows, sweepHeldRows, blockHeldRows] = await Promise.all([
     dbWrite.$queryRaw<FactsRow[]>`
       SELECT
         i.id, i.url, i."sourceKey", i."userId", i.ingestion::text AS ingestion, i."blockedFor",
@@ -579,8 +582,10 @@ async function loadFacts(urls: string[]) {
       LEFT JOIN "Post" p ON p.id = i."postId"
       LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
       LEFT JOIN "Model" mo ON mo.id = mv."modelId"
-      -- A copied row's facts also apply to its source key: blocking the copy denies the upload too.
+      -- Rows copied from one source key serve the same bytes: their facts apply to the key and to
+      -- every copy's url, so blocking one copy denies the upload and the other copies too.
       WHERE i.url = ANY(${urls}) OR i."sourceKey" = ANY(${urls})
+        OR i."sourceKey" IN (${copiedKeysSql})
     `,
     dbWrite.$queryRaw<DeleteRow[]>`
       SELECT "imageId", url, "userId", "csamReview"
@@ -591,8 +596,10 @@ async function loadFacts(urls: string[]) {
     `,
     dbWrite.$queryRaw<{ key: string }[]>`
       SELECT key FROM "UploadSourceHeld" WHERE key = ANY(${urls})
-      UNION
-      SELECT key FROM "UploadSourceBlockHold" WHERE key = ANY(${urls})
+    `,
+    dbWrite.$queryRaw<{ key: string }[]>`
+      SELECT DISTINCT key FROM "UploadSourceBlockHold"
+      WHERE key = ANY(${urls}) OR key IN (${copiedKeysSql})
     `,
   ]);
   const [holds, coverage, sqlHeld] = await Promise.all([
@@ -615,13 +622,20 @@ async function loadFacts(urls: string[]) {
     return facts;
   };
   const urlSet = new Set(urls);
-  const sourceKeyUrls = new Set<string>();
-  for (const row of rows) {
-    const onUrls = [row.url, row.sourceKey].filter(
-      (u, i, all): u is string => !!u && urlSet.has(u) && all.indexOf(u) === i
+  const copyUrls = new Map<string, string[]>();
+  for (const row of rows)
+    if (row.sourceKey)
+      copyUrls.set(row.sourceKey, [...(copyUrls.get(row.sourceKey) ?? []), row.url]);
+  /** The key and every copy's url, among the urls asked for. */
+  const copiesOf = (key: string) =>
+    [key, ...(copyUrls.get(key) ?? [])].filter(
+      (u, i, all) => urlSet.has(u) && all.indexOf(u) === i
     );
-    if (row.sourceKey && urlSet.has(row.sourceKey) && row.sourceKey !== row.url)
-      sourceKeyUrls.add(row.sourceKey);
+  // Urls that read facts from a row on another url.
+  const foldedUrls = new Set<string>();
+  for (const row of rows) {
+    const onUrls = row.sourceKey ? copiesOf(row.sourceKey) : urlSet.has(row.url) ? [row.url] : [];
+    for (const u of onUrls) if (u !== row.url) foldedUrls.add(u);
     const facts: ImageAccessFacts = {
       ownerId: row.userId,
       ingestion: row.ingestion,
@@ -652,7 +666,9 @@ async function loadFacts(urls: string[]) {
     };
     for (const u of onUrls) entry(u).images.push(facts);
   }
-  for (const row of heldSourceRows) entry(row.key).heldUploadSource = true;
+  for (const row of sweepHeldRows) entry(row.key).heldUploadSource = true;
+  for (const row of blockHeldRows)
+    for (const u of copiesOf(row.key)) entry(u).heldUploadSource = true;
   for (const row of deleteRows)
     entry(row.url).deletes.push({
       ownerId: row.userId,
@@ -673,8 +689,8 @@ async function loadFacts(urls: string[]) {
   const compare = sqlHeld.ok && !holds.failed && !coverage.failed;
   for (const [url, facts] of byUrl) {
     facts.sqlHeld = sqlHeld.held(url);
-    // heldUrlSql matches rows by url only; a source key's holds come from its copies' rows.
-    if (!compare || sourceKeyUrls.has(url)) continue;
+    // heldUrlSql matches rows by url only; a folded url's holds also come from other rows.
+    if (!compare || foldedUrls.has(url)) continue;
     const tsHeld = facts.images.some((x) => x.held) || facts.deletes.some((x) => x.held);
     if (tsHeld !== facts.sqlHeld)
       logToAxiom({
@@ -1606,6 +1622,26 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     : [];
   const urlByImage = new Map(imageRows.map((r) => [r.id, r.url]));
   const sourceKeyByImage = new Map(imageRows.map((r) => [r.id, r.sourceKey]));
+  // Every copy of a source key shares its facts (`loadFacts`), so a change to one syncs them all.
+  const sourceKeys = [
+    ...new Set(
+      [
+        ...imageRows.map((r) => r.sourceKey),
+        ...postImageRows.map((r) => r.sourceKey),
+        ...queue.map((q) => q.data?.sourceKey),
+      ].filter((k): k is string => !!k)
+    ),
+  ];
+  const copyRows = sourceKeys.length
+    ? await dbWrite.$queryRaw<{ url: string; sourceKey: string }[]>`
+        SELECT url, "sourceKey" FROM "Image" WHERE "sourceKey" = ANY(${sourceKeys})`
+    : [];
+  const copiesByKey = new Map<string, string[]>();
+  for (const r of copyRows)
+    copiesByKey.set(r.sourceKey, [...(copiesByKey.get(r.sourceKey) ?? []), r.url]);
+  const withCopies = (list: string[]) => [
+    ...new Set(list.flatMap((u) => [u, ...(copiesByKey.get(u) ?? [])])),
+  ];
 
   const urlsFor = (q: QueueRow): string[] => {
     if (q.data?.shopTakedown) return q.data.urls ?? [];
@@ -1622,7 +1658,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     if (q.data?.moderatorDelete && q.data.url) return [q.data.url, ...sourceKeys];
     return sourceKeys;
   };
-  const urlsByRow = queue.map(urlsFor);
+  const urlsByRow = queue.map((q) => withCopies(urlsFor(q)));
   const urls = [...new Set(urlsByRow.flat())];
 
   // A moderator delete arrives after its row is gone, so its url and owner travel in the queue row.

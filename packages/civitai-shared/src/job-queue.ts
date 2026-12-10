@@ -62,8 +62,9 @@ export const JOB_QUEUE_OVERDUE_MINUTES: Record<JobQueueType, number> = {
   // While the `article-rerate-on-image-change` flag is off, or the kept-hide trigger is missing,
   // nothing drains, so rows read overdue.
   UpdateArticleImages: 15,
-  // A sweep row is due a day after its copy, and one a store still names is re-dated each run; one
-  // older than this means the sweep is not deleting (off, in dry run, or failing).
+  // A sweep row comes due after its copy (UPLOAD_SOURCE_DELETE_AFTER_HOURS), and one a store still
+  // names is re-dated each run; one older than this means the sweep is not deleting (off, in dry
+  // run, or failing).
   UploadSourceDelete: 7 * MINUTES_PER_DAY,
 };
 

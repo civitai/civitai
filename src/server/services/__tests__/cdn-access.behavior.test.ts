@@ -630,6 +630,49 @@ describe('client upload keys a row was copied from', () => {
       expect(await blockHolds()).toEqual([{ key: K, imageId: 1 }]);
     });
   });
+
+  describe('two rows copied from one key', () => {
+    it('blocking one denies both copies and the key, and its unblock lifts them all', async () => {
+      await copied(1);
+      await copied(2);
+      await scannerBlock(1);
+      await syncCdnAccess();
+      expect([callsFor(u(1)), callsFor(u(2)), callsFor(K)]).toEqual([['deny'], ['deny'], ['deny']]);
+      await acceptImage(1);
+      await syncCdnAccess();
+      expect([callsFor(u(1)), callsFor(u(2)), callsFor(K)]).toEqual([
+        ['deny', 'allow'],
+        ['deny', 'allow'],
+        ['deny', 'allow'],
+      ]);
+    });
+
+    it("a moderator takedown of one reaches the other copy's url", async () => {
+      await copied(1);
+      await copied(2);
+      await moderatorBlock(1);
+      await syncCdnAccess();
+      expect(callsFor(u(2))).toEqual(['retract']);
+    });
+
+    it('a moderator delete of one denies the other copy', async () => {
+      await copied(1);
+      await copied(2);
+      await sql`DELETE FROM "Image" WHERE id = 1`;
+      await sql`SELECT queue_cdn_access_sync(1, 'Image', ${JSON.stringify({
+        url: u(1),
+        userId: OWNER,
+        moderatorDelete: true,
+        sourceKey: K,
+      })}::jsonb)`;
+      await syncCdnAccess();
+      expect(callsFor(u(2))).toEqual(['deny']);
+      expect(callsFor(K)).toEqual(['deny']);
+      await sql`UPDATE "ImageCdnAccess" SET "lastAssertedAt" = now() - interval '25 days'`;
+      await reconcileCdnAccess();
+      expect(await stateOf(u(2))).toBe('Denied');
+    });
+  });
 });
 
 describe('image takedowns', () => {
