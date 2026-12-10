@@ -12,7 +12,7 @@ import {
   clearDailyCapRefusal,
 } from '~/server/services/blocks/block-buzz-cap';
 import { resolveUserAppCaps } from '~/server/services/blocks/user-app-caps.service';
-import { calendarWindow } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 import type { UsageLimit } from '~/server/services/usage-limits.service';
 import type { SessionUser } from '~/types/session';
 

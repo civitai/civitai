@@ -62,6 +62,7 @@
     namedDownloadUrl,
     overallProgressPct,
     runFileStem,
+    settingsFileName,
     type ArchiveKind,
     type TrainingDetail,
     type TrainingDetailEpoch,
@@ -407,7 +408,7 @@
   function downloadSettings() {
     saveBlob(
       new Blob([JSON.stringify(d.settings, null, 2)], { type: 'application/json' }),
-      `${slugify(d.name, 'training')}-training-settings.json`
+      settingsFileName(d.name, d.base)
     );
   }
 

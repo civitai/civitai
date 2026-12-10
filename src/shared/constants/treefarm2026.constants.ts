@@ -20,6 +20,13 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 export const TREE_CAPACITY = 20;
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
 export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
+/** The most images one getTreeCards read looks up: the official account's images on a feed page. */
+export const TREE_FARM_TREE_CARDS_MAX = 100;
+/** The garland a shipped tree's feed card wears: a `ContentDecoration` cosmetic's shape, as REMIX_FRAME. */
+export const TREE_CARD_FRAME = {
+  cssFrame:
+    'repeating-linear-gradient(45deg, #c92a2a 0 10px, #f1f3f5 10px 20px, #2f9e44 20px 30px)',
+} as const;
 /**
  * Trees on the line at once. Tunable without a deploy through the KeyValue row
  * `TREE_LINE_SLOTS_KEY` (a whole number, 1..TREE_LINE_SLOTS_MAX); this is the fallback.

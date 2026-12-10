@@ -68,10 +68,10 @@ export async function getContentLinkHold(
 
 /**
  * Sorts `urls` (content urls with no `Image` row) by what their keys' issue records say: issued to
- * someone other than `ownerId` and `editorId` is refused; unresolved while either issue store could
- * not be read is deferred; with no record at all, once unrecorded keys are refused on save, it is
- * `unrecorded`: no row and no hold, so readers never see it, unless it was refused before. The rest
- * may be linked.
+ * someone other than `ownerId` and `editorId` is refused; otherwise unresolved while either issue
+ * store could not be read is deferred. Once unrecorded keys are refused on save, a url with no record
+ * that was refused before stays refused, even through an unreadable store; one never refused is
+ * `unrecorded` (no row and no hold) when both stores were read. The rest may be linked.
  */
 export async function classifyUnlinkedContentUrls({
   urls,

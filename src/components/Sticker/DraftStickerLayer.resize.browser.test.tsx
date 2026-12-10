@@ -171,3 +171,41 @@ describe('the movement path and ghosts', () => {
     await expect.poll(guides).toBeNull();
   });
 });
+
+// An ornament hangs once a day, so a draft on a tree offers no copy; anywhere else it does.
+describe('the duplicate control on a Tree Farm tree', () => {
+  const renderDraft = async (onTree: boolean) => {
+    const { useTreeFarmImagesStore } = await import('~/components/Events/TreeFarm/tree-farm.store');
+    useTreeFarmImagesStore.setState({
+      ids: new Set(onTree ? [IMAGE_ID] : []),
+      open: new Set(onTree ? [IMAGE_ID] : []),
+    });
+    renderWithProviders(
+      <div
+        ref={(element) => useStickerPlacementDraftStore.getState().setSurface(element)}
+        style={{ position: 'relative', width: 300, height: 300 }}
+      >
+        <DraftStickerLayer />
+      </div>,
+      { user: { id: 7 } }
+    );
+    useStickerPlacementDraftStore.setState({ targetImageId: IMAGE_ID });
+    useStickerPlacementDraftStore.getState().begin(COSMETIC_ID, { x: 0.5, y: 0.5 }, CAP);
+    // The resize handle shows the draft has drawn, with its toolbar.
+    await vi.waitFor(() => {
+      if (!document.querySelector('span.cursor-nwse-resize')) throw new Error('not drawn yet');
+    });
+  };
+  const duplicates = () =>
+    document.querySelectorAll('button[aria-label="Duplicate this sticker"]').length;
+
+  test('is offered on an ordinary image', async () => {
+    await renderDraft(false);
+    expect(duplicates()).toBe(1);
+  });
+
+  test('is not offered on a tree', async () => {
+    await renderDraft(true);
+    expect(duplicates()).toBe(0);
+  });
+});

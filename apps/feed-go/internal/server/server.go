@@ -622,6 +622,10 @@ type Server struct {
 	V1Models *V1ModelsDeps
 	// ServeV1Models is FEED_GO_SERVE_V1_MODELS (default off); off, every request is the v1-models-off fallback.
 	ServeV1Models bool
+	// ServeV1ModelVersions is FEED_GO_SERVE_V1_MODEL_VERSIONS (default off): `GET
+	// /api/v1/model-versions/{id}` (v1modelversions.go, mounted with V1Fallback); off, every request is
+	// the v1-model-versions-off fallback.
+	ServeV1ModelVersions bool
 	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
 	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
 	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
@@ -955,6 +959,8 @@ type Server struct {
 	computeModelsFn   func(context.Context, *http.Request) (*computed, error)
 	// computeV1ModelsFn replaces both REST model computes (tests only).
 	computeV1ModelsFn func(context.Context, *http.Request) (*computed, error)
+	// computeV1ModelVersionsFn replaces the `GET /api/v1/model-versions/{id}` compute (tests only).
+	computeV1ModelVersionsFn func(context.Context, *http.Request) (*computed, error)
 	// computeAssociatedFn replaces computeAssociated (tests only).
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
@@ -2744,7 +2750,7 @@ func (s *Server) compareAnswer(ctx context.Context, sel Selection, sink compareS
 // isRESTEndpoint: the REST ports (v1-images, v1-models, v1-models-id, site-search).
 func isRESTEndpoint(endpoint string) bool {
 	switch endpoint {
-	case EndpointV1Images, EndpointV1Models, EndpointV1ModelsID, EndpointSearch:
+	case EndpointV1Images, EndpointV1Models, EndpointV1ModelsID, EndpointV1ModelVersions, EndpointSearch:
 		return true
 	}
 	return false

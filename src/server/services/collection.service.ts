@@ -283,9 +283,49 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
 }) => {
   if (privacy && !user?.isModerator) privacy = [CollectionReadConfiguration.Public];
 
-  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }];
+  // `id` is the unique tiebreaker: `createdAt` alone leaves rows that share a timestamp in no
+  // defined order, so a page boundary between two of them could repeat or skip one.
+  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }, { id: 'desc' }];
   if (sort === CollectionSort.MostContributors)
     orderBy.unshift({ contributors: { _count: 'desc' } });
+
+  // 🔴 The newest-first cursor is a hand-written keyset, NOT Prisma's `cursor` argument.
+  // `Collection.createdAt` is nullable, and Prisma (6.x engine, `QueryArguments::
+  // requires_inmemory_processing`) treats any `cursor` combined with an orderBy on a nullable
+  // field — or with an orderBy that is not unique — as needing in-memory pagination: it drops
+  // LIMIT/OFFSET from the SQL, reads every row from the cursor to the end of the table, and
+  // applies `take` in the engine. A page-2 call returned ~46k rows to keep `limit`. The keyset
+  // below keeps the same inclusive semantics in SQL (the cursor row first, then everything after
+  // it in `createdAt DESC NULLS FIRST, id DESC` order), so LIMIT stays in the query.
+  //
+  // MostContributors still uses Prisma's cursor, so it is still paginated in memory: a relation
+  // `_count` cannot be keyset in a Prisma `where`. `/api/v1/collections` rejects a cursor with
+  // that sort, but collection.getInfinite and the App Blocks `popular` (all-time) path still send
+  // one, so this branch is live and not covered by the LIMIT fix.
+  let keyset: Prisma.CollectionWhereInput | undefined;
+  let useKeyset = false;
+  if (cursor && sort !== CollectionSort.MostContributors) {
+    useKeyset = true;
+    // The anchor is read without the listing's filters, as Prisma's cursor subquery was.
+    const anchor = await dbRead.collection.findUnique({
+      where: { id: cursor },
+      select: { createdAt: true },
+    });
+    // Postgres sorts NULLs FIRST under DESC, so a null-createdAt anchor is followed by the
+    // remaining null rows (lower ids) and then every dated row; a dated anchor by its own
+    // timestamp's lower ids and then every strictly older row (a NULL is never `lt`).
+    // A cursor id that matches no row returns an empty page, as Prisma's cursor did.
+    keyset = !anchor
+      ? { id: { in: [] } }
+      : anchor.createdAt === null
+        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+        : {
+            OR: [
+              { createdAt: anchor.createdAt, id: { lte: cursor } },
+              { createdAt: { lt: anchor.createdAt } },
+            ],
+          };
+  }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
   // pre-existing caller, so `undefined` leaves the where clause byte-identical).
@@ -295,13 +335,15 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // songs include them. A NULL type is an untyped collection, so it is matched explicitly.
   const showsPlaylists = canSeeSongs(user) || (!!user && userId === user.id);
 
+  const and: Prisma.CollectionWhereInput[] = [];
+  if (!showsPlaylists) and.push({ OR: [{ type: null }, { type: { not: CollectionType.Music } }] });
+  if (keyset) and.push(keyset);
+
   const collections = await dbRead.collection.findMany({
     take: limit,
-    cursor: cursor ? { id: cursor } : undefined,
+    cursor: cursor && !useKeyset ? { id: cursor } : undefined,
     where: {
-      AND: showsPlaylists
-        ? undefined
-        : [{ OR: [{ type: null }, { type: { not: CollectionType.Music } }] }],
+      AND: and.length > 0 ? and : undefined,
       id: ids && ids.length > 0 ? { in: ids } : undefined,
       read: privacy && privacy.length > 0 ? { in: privacy } : CollectionReadConfiguration.Public,
       type: types && types.length > 0 ? { in: types } : undefined,

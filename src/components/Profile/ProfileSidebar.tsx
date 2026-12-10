@@ -360,13 +360,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
-      className={clsx(
-        phoneRedesign &&
-          sidebarBackground &&
-          (colorScheme === 'dark'
-            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)]'
-            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)]')
-      )}
     >
       <ProfileSidebarName user={avatarUser} />
       {memorial && (

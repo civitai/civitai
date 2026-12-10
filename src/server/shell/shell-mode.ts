@@ -12,6 +12,7 @@ import { SHELL_BYPASS_PARAM, SHELL_BYPASS_VALUE } from '~/shared/constants/shell
 import { isSessionCookieName } from '~/shared/utils/session-cookie';
 import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import {
+  hasCanonicalShellPath,
   isCanonicalShellPath,
   requestPath,
   SHELL_ORIGINAL_URL_HEADER,
@@ -37,6 +38,13 @@ export const SHELL_ROUTES = {
     cookie: 'civ-shell-images',
     /** The per-user rollout behind the cookie. */
     flag: 'shellImages',
+  },
+  // Dark prototype: the signed-in model page. No canonical path yet
+  // (`~/server/shell/shell-canonical`), so an edge cache can only share a shell per URL.
+  '/models/[id]/[[...slug]]': {
+    name: 'models',
+    cookie: 'civ-shell-models',
+    flag: 'shellModels',
   },
 } as const satisfies Record<string, { name: string; cookie: string; flag: FeatureFlagKey }>;
 
@@ -81,8 +89,9 @@ function queryParam(url: string, name: string): string | null {
  */
 function judgedUrls(req: ShellRequest, route: ShellRoute): string[] | null {
   const own = req.url ?? '';
-  if (!isCanonicalShellPath(route.name, own)) return [own];
-  const original = shellOriginalUrl(route.name, req.headers[SHELL_ORIGINAL_URL_HEADER]);
+  const name = route.name;
+  if (!hasCanonicalShellPath(name) || !isCanonicalShellPath(name, own)) return [own];
+  const original = shellOriginalUrl(name, req.headers[SHELL_ORIGINAL_URL_HEADER]);
   return original ? [own, original] : null;
 }
 

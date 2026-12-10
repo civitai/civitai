@@ -6,6 +6,7 @@ import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { shellRouteByName } from '~/server/shell/shell-mode';
 import { SHELL_EDGE_HEADERS, SHELL_RENDER_HEADER } from '~/shared/constants/shell.constants';
 import { appendSetCookie } from '~/server/utils/set-cookie';
+import { hasCanonicalShellPath } from '~/server/shell/shell-canonical';
 
 /**
  * What a static shell response carries, and the route cookie that opts a viewer into it.
@@ -50,6 +51,9 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
   res.removeHeader('Set-Cookie');
 }
 
+/** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */
+export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
+
 /**
  * Only once the shell HAS rendered (`_document.getInitialProps`, which Next reaches after the page
  * rendered). Set earlier, they would survive a render that throws: Next renders `/_error` on the
@@ -60,13 +64,17 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
  */
 export function applyShellEdgeHeaders(res: ServerResponse, route: ShellRouteName) {
   applyShellPrivateHeaders(res);
-  res.setHeader(SHELL_CDN_CACHE_CONTROL_HEADER, SHELL_CDN_CACHE_CONTROL);
+  // Edge-cacheable only on a route with a canonical path, which only an edge rewrite of eligible
+  // requests reaches. A route without one is served at its page URL, a key that cannot tell a
+  // signed-out visitor or a viewer's colour scheme (in `pageProps`) apart, so its shell is
+  // explicitly never stored at the edge.
+  res.setHeader(
+    SHELL_CDN_CACHE_CONTROL_HEADER,
+    hasCanonicalShellPath(route) ? SHELL_CDN_CACHE_CONTROL : SHELL_BOUNCE_CDN_CACHE_CONTROL
+  );
   res.setHeader('Cache-Tag', shellCacheTag(route));
   res.setHeader(SHELL_RENDER_HEADER, 'shell');
 }
-
-/** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */
-export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
 
 /**
  * A bounce off a shell route's canonical path (`~/server/shell/shell-canonical`): private, no

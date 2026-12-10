@@ -70,7 +70,10 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 ## Cheer Board
 
 `treeFarm.getRoster` pages the players who opted in, sorted by ornaments owned, ornaments placed or trees helped
-ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
+ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold. The boards and
+this list ignore the showcase "off" switch and show the pick while the player still holds it, else the first
+owned ornament, else the one they hung most (the most recently hung on a tie). With none, a list card shows tree
+art and a top-10 card shows no art.
 The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
 left out of the count and the shelf. Players excluded from leaderboards are not listed. All three

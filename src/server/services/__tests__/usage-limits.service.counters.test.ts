@@ -30,9 +30,8 @@ vi.mock('~/shared/constants/usage-limits', async (importOriginal) => {
 });
 
 const { getUsageLimits } = await import('~/server/services/usage-limits.service');
-const { calendarWindow, usageLimitCounters } = await import(
-  '~/server/services/usage-limit-counters'
-);
+const { usageLimitCounters } = await import('~/server/services/usage-limit-counters');
+const { calendarWindow } = await import('~/server/utils/calendar-window');
 
 const NOW = Date.UTC(2026, 10, 18, 15, 30);
 const NEXT_MONTH = new Date(Date.UTC(2026, 11, 1)).toISOString();

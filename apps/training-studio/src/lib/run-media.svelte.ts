@@ -1,20 +1,23 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { backend } from '$lib/host';
-import { fetchSampleBlob } from '$lib/reuse';
+import { fetchSampleBlob, sampleReadableThroughRun } from '$lib/reuse';
 import { buildDatasetZip, saveBlob } from '$lib/dataset-zip';
 import { runFileStem, sampleZipEntries, type TrainingDetail } from '$lib/data/trainingRows';
 import { resignDelayMs, signedPath } from '$lib/stable-src';
 
 /** "Samples (.zip)": every epoch's samples with their prompts, zipped in the browser like the dataset.
+ *  Only samples readable through the run are zipped, so a legacy run with none never shows it.
  *  State belongs to the run it was started for, so another run's page never shows it. */
 export function samplesZip(detail: () => TrainingDetail) {
   let zippingRun = $state<string | null>(null);
   let failure = $state<{ run: string; message: string } | null>(null);
   const current = () => detail().workflowId;
+  const readable = (d: TrainingDetail) =>
+    sampleZipEntries(d).filter((e) => sampleReadableThroughRun(e.url));
   return {
     get available() {
-      return detail().epochs.some((e) => e.samples.some((s) => s !== null));
+      return readable(detail()).length > 0;
     },
     get zipping() {
       return zippingRun === current();
@@ -24,7 +27,7 @@ export function samplesZip(detail: () => TrainingDetail) {
     },
     async run() {
       const d = detail();
-      const entries = sampleZipEntries(d);
+      const entries = readable(d);
       if (zippingRun || !entries.length) return;
       const run = d.workflowId;
       zippingRun = run;
@@ -50,7 +53,7 @@ export function samplesZip(detail: () => TrainingDetail) {
 }
 
 interface SignedUrls {
-  /** One re-read of the run for fresh signatures, shared by every caller within a few seconds. */
+  /** One re-read of the run for fresh signatures, shared by every caller within `REFRESH_COOLDOWN_MS`. */
   refresh(): Promise<void>;
   /** The freshest signed URL known for the same blob as `url` (itself when none is newer). */
   fresh<T extends string | null | undefined>(url: T): T;

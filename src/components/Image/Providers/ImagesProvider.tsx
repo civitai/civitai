@@ -1,4 +1,8 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
+import {
+  TreeCardBatchProvider,
+  useTreeCardImageIds,
+} from '~/components/Events/TreeFarm/TreeCardBatchProvider';
 import { RemixGalleryBatchProvider } from '~/components/RemixGallery/RemixGalleryBatchProvider';
 import { TurfSummaryProvider } from '~/components/HatTurf/TurfSummaryProvider';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
@@ -108,13 +112,37 @@ export function ImagesProvider({
 
   return (
     <ImagesContext.Provider value={state}>
-      <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch={revealStickers}>
-        <TurfSummaryProvider imageIds={imageIds} gate={hideHatTurf ? null : undefined}>
-          <RemixGalleryBatchProvider imageIds={imageIds}>
-            <StorylineBatchProvider postIds={postIds}>{children}</StorylineBatchProvider>
-          </RemixGalleryBatchProvider>
-        </TurfSummaryProvider>
-      </StickerPlacementBatchProvider>
+      <TreeCardBatchProvider images={images}>
+        <StickerBatch imageIds={imageIds} revealStickers={revealStickers}>
+          <TurfSummaryProvider imageIds={imageIds} gate={hideHatTurf ? null : undefined}>
+            <RemixGalleryBatchProvider imageIds={imageIds}>
+              <StorylineBatchProvider postIds={postIds}>{children}</StorylineBatchProvider>
+            </RemixGalleryBatchProvider>
+          </TurfSummaryProvider>
+        </StickerBatch>
+      </TreeCardBatchProvider>
     </ImagesContext.Provider>
+  );
+}
+
+/** A shipped tree's card draws its ornaments for everyone, so its placements are fetched for everyone. */
+function StickerBatch({
+  imageIds,
+  revealStickers,
+  children,
+}: {
+  imageIds: number[];
+  revealStickers?: boolean;
+  children: React.ReactNode;
+}) {
+  const treeIds = useTreeCardImageIds();
+  return (
+    <StickerPlacementBatchProvider
+      imageIds={imageIds}
+      alwaysFetch={revealStickers}
+      alwaysFetchIds={treeIds}
+    >
+      {children}
+    </StickerPlacementBatchProvider>
   );
 }

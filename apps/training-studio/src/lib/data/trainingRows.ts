@@ -916,6 +916,11 @@ export function runFileStem(name: string, base: string): string {
   return baseSlug && !run.includes(baseSlug) ? `${run}-${baseSlug}` : run;
 }
 
+/** The run's "Training settings" download, named like its other files. */
+export function settingsFileName(name: string, base: string): string {
+  return `${runFileStem(name, base)}-training-settings.json`;
+}
+
 /** Zero-padded to the run's largest epoch number (min 2 digits) so names sort in epoch order. */
 export function epochTag(epoch: number, maxEpoch: number): string {
   return String(epoch).padStart(Math.max(2, String(maxEpoch).length), '0');

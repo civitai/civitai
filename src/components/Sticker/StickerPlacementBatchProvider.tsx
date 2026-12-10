@@ -49,6 +49,7 @@ export function StickerPlacementBatchProvider({
   imageIds,
   children,
   alwaysFetch,
+  alwaysFetchIds,
 }: {
   imageIds: number[];
   children: React.ReactNode;
@@ -61,6 +62,11 @@ export function StickerPlacementBatchProvider({
    * with no stickers on them and no error anywhere.
    */
   alwaysFetch?: boolean;
+  /**
+   * Images whose placements are fetched whatever the viewer: a shipped tree's card draws its
+   * ornaments for everyone. Only these: the rest of the surface keeps the counts-only call.
+   */
+  alwaysFetchIds?: number[];
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -102,6 +108,22 @@ export function StickerPlacementBatchProvider({
     )
   );
 
+  // Already in the combined call when the viewer wants every image's placements.
+  const forcedChunks = useMemo(
+    () =>
+      enabled && !wantPlacements && alwaysFetchIds?.length
+        ? chunkIds(alwaysFetchIds, PLACEMENT_FETCH_CHUNK)
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [alwaysFetchIds?.join(','), enabled, wantPlacements]
+  );
+  const forcedQueries = trpc.useQueries((t) =>
+    forcedChunks.map((chunk) =>
+      t.placement.getStickerPlacementsAndCounts({ imageIds: chunk }, { staleTime: 60_000 })
+    )
+  );
+  const forcedStamps = forcedQueries.map((query) => query.dataUpdatedAt).join(',');
+
   // Change stamps rather than the query arrays, which are new on every render.
   const countStamps = countQueries.map((query) => query.dataUpdatedAt).join(',');
   const combinedStamps = combinedQueries.map((query) => query.dataUpdatedAt).join(',');
@@ -134,12 +156,12 @@ export function StickerPlacementBatchProvider({
   const byImage = useMemo(
     () =>
       groupPlacementsByImage(
-        combinedQueries.flatMap(
+        [...combinedQueries, ...forcedQueries].flatMap(
           (query) => (query.data as StickerPlacementBundle | undefined)?.placements ?? []
         )
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [combinedStamps]
+    [combinedStamps, forcedStamps]
   );
 
   // Resolved here rather than per card. `useStickerCosmetics` chunks at 100 ids,
