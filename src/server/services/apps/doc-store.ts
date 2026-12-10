@@ -219,6 +219,22 @@ const REVIEW_NS = /^rev:([A-Za-z0-9_-]{1,64}):([1-9][0-9]{0,9})$/;
 const INDEX_NAME_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,2}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+/**
+ * A transaction's options. `statementTimeoutMs` sets `statement_timeout` for that transaction
+ * only (`SET LOCAL`); the cross-app reads (`doc-store-per-app.ts`) and the moderator browse pass
+ * it so one slow app cannot hold a connection.
+ */
+export type TxOptions = { statementTimeoutMs?: number };
+
+/** The `set_config` fragment for `statementTimeoutMs`, or nothing. An integer only. */
+function statementTimeoutSetting(ms: number | undefined): string {
+  if (ms === undefined) return '';
+  if (!(Number.isSafeInteger(ms) && ms > 0 && ms <= 600_000)) {
+    throw new Error('doc-store: malformed statement timeout');
+  }
+  return `, set_config('statement_timeout', '${ms}ms', true)`;
+}
+
 function invalid(message: string, details?: Record<string, unknown>): DocStoreError {
   return new DocStoreError('invalid_request', message, details);
 }
@@ -2240,7 +2256,8 @@ function buildDocStore(deps: DocStoreDeps) {
    */
   async function withTx<T>(
     ctx: DocStoreContext,
-    fn: (c: DocStoreClient) => Promise<T>
+    fn: (c: DocStoreClient) => Promise<T>,
+    opts: TxOptions = {}
   ): Promise<T> {
     assertContext(ctx);
     return runTx(
@@ -2248,7 +2265,9 @@ function buildDocStore(deps: DocStoreDeps) {
         ctx.appId
       )}, true), set_config('appdata.ns', ${escapeLiteral(
         ctx.ns
-      )}, true), set_config('lock_timeout', '${LOCK_TIMEOUT}', true)`,
+      )}, true), set_config('lock_timeout', '${LOCK_TIMEOUT}', true)${statementTimeoutSetting(
+        opts.statementTimeoutMs
+      )}`,
       fn
     );
   }
@@ -3015,17 +3034,21 @@ function buildDocStore(deps: DocStoreDeps) {
   }
 
   /** The (app, ns) usage and the viewer's own share of it, in the stored unit. */
-  async function usage(ctx: DocStoreContext): Promise<DocStoreUsage> {
+  async function usage(ctx: DocStoreContext, opts: TxOptions = {}): Promise<DocStoreUsage> {
     const toUsage = (row: Record<string, unknown> | undefined) => ({
       bytes: Number(row?.bytes ?? 0),
       docs: Number(row?.docs ?? 0),
     });
-    return withTx(ctx, async (c) => {
-      const app = (await c.query(SQL_USAGE_APP, [ctx.appId, ctx.ns])).rows[0];
-      if (ctx.viewerUid === null) return { app: toUsage(app), viewer: null };
-      const viewer = (await c.query(SQL_USAGE_USER, [ctx.appId, ctx.ns, ctx.viewerUid])).rows[0];
-      return { app: toUsage(app), viewer: toUsage(viewer) };
-    });
+    return withTx(
+      ctx,
+      async (c) => {
+        const app = (await c.query(SQL_USAGE_APP, [ctx.appId, ctx.ns])).rows[0];
+        if (ctx.viewerUid === null) return { app: toUsage(app), viewer: null };
+        const viewer = (await c.query(SQL_USAGE_USER, [ctx.appId, ctx.ns, ctx.viewerUid])).rows[0];
+        return { app: toUsage(app), viewer: toUsage(viewer) };
+      },
+      opts
+    );
   }
 
   /**
@@ -4571,7 +4594,11 @@ export type ModeratedDoc = ReportedDocRow & {
 };
 
 type ModerationDeps = {
-  withTx: <T>(ctx: DocStoreContext, fn: (c: DocStoreClient) => Promise<T>) => Promise<T>;
+  withTx: <T>(
+    ctx: DocStoreContext,
+    fn: (c: DocStoreClient) => Promise<T>,
+    opts?: TxOptions
+  ) => Promise<T>;
   charge: (
     c: DocStoreClient,
     ctx: DocStoreContext,
@@ -4630,31 +4657,34 @@ const SQL_MOD_GET = `SELECT d.coll, d.key, d.data, md5(d.data::text) AS data_md5
   FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = 0 AND d.key = $4`;
 
-// The per-app BROWSE ("Moderate this app"): every shared document of ONE (app, ns), newest
-// first, reported or not, with its open-report count. `cond` is a fixed string of extra
-// predicates built in `listByApp` from the filters given (never from input text); their
-// parameters follow $4. The keyset is (created_at, coll, key), all DESC, so a page never repeats
-// or skips a row. With a collection named, `doc_created_idx` serves the order; across
-// collections the app's shared documents are sorted, which the limit bounds in output only.
-// `created_cursor` is created_at in microseconds, UTC, so the cursor round-trips exactly (a JS
-// Date would drop the microseconds and could skip a row). $1 app, $2 ns, $3 the report mark
-// name, $4 limit.
+// The per-app BROWSE ("Moderate this app"): the shared documents of ONE collection of ONE
+// (app, ns), most recently updated first, reported or not, with each one's open-report count.
+// The collection is required: the order then comes from `doc_updated_idx` (app_id, ns, coll,
+// scope_uid, updated_at, key), read backwards, while an all-collections read sorts every shared
+// document of the app. `cond` is a fixed string of extra predicates built in `listByApp` from the
+// filters given (never from input text); their parameters follow $5. The keyset is
+// (updated_at, key), both DESC, so a page never repeats or skips a row. `updated_cursor` is
+// updated_at in microseconds, UTC, so the cursor round-trips exactly (a JS Date would drop the
+// microseconds and could skip a row). $1 app, $2 ns, $3 coll, $4 the report mark name, $5 limit.
 const sqlModBrowse = (cond: string) => `SELECT d.coll, d.key, d.author_uid, d.author_kind,
     d.created_at, d.updated_at, d.hidden_at, d.hidden_by, d.size_bytes, d.version, d.seq,
-    to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_cursor,
+    to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_cursor,
     (SELECT count(*) FROM appdata.doc_mark rm
-      WHERE rm.app_id = $1 AND rm.ns = $2 AND rm.coll = d.coll AND rm.key = d.key AND rm.name = $3
+      WHERE rm.app_id = $1 AND rm.ns = $2 AND rm.coll = d.coll AND rm.key = d.key AND rm.name = $4
         AND (d.reports_dismissed_at IS NULL OR rm.created_at > d.reports_dismissed_at)) AS reports
   FROM appdata.doc d
-  WHERE d.app_id = $1 AND d.ns = $2 AND d.scope_uid = 0${cond}
-  ORDER BY d.created_at DESC, d.coll DESC, d.key DESC
-  LIMIT $4::int`;
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = 0${cond}
+  ORDER BY d.updated_at DESC, d.key DESC
+  LIMIT $5::int`;
 
 /** Where the next browse page starts: the last row's keyset, exclusive. */
-export type ModBrowseCursor = { createdAt: string; collection: string; key: string };
+export type ModBrowseCursor = { updatedAt: string; key: string };
 
 /** A browse cursor's timestamp, exactly as `sqlModBrowse` writes it. */
 const MOD_BROWSE_CURSOR_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/** `all`: every shared document; `hidden`: hidden ones only; `visible`: not hidden. */
+export type ModBrowseStatus = 'all' | 'hidden' | 'visible';
 
 export type ModBrowseRow = ReportedDocRow & { cursor: ModBrowseCursor };
 
@@ -4828,7 +4858,7 @@ function createModeration({ withTx, charge }: ModerationDeps) {
   async function listReported(
     appId: string,
     ns: string,
-    opts: { status: ModeratedDocStatus; limit: number }
+    opts: { status: ModeratedDocStatus; limit: number; statementTimeoutMs?: number }
   ): Promise<ReportedDocRow[]> {
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > B.listLimitMax + 1) {
       throw invalid(`limit must be 1–${B.listLimitMax + 1}`);
@@ -4843,7 +4873,8 @@ function createModeration({ withTx, charge }: ModerationDeps) {
     const sql = sqlModReported(sqlModOpenReported(statusCond), opts.status !== 'open');
     const rows = await withTx(
       modCtx(appId, ns),
-      async (c) => (await c.query(sql, [appId, ns, REPORT_MARK, opts.limit])).rows
+      async (c) => (await c.query(sql, [appId, ns, REPORT_MARK, opts.limit])).rows,
+      { statementTimeoutMs: opts.statementTimeoutMs }
     );
     return rows.map((r) => ({
       collection: r.coll as string,
@@ -4862,59 +4893,56 @@ function createModeration({ withTx, charge }: ModerationDeps) {
   }
 
   /**
-   * One app's shared documents, newest first (created, then collection and key, all
-   * descending), reported or not — the per-app browse. Filters: one collection, one author
-   * user, and whether hidden documents are included. Each row carries its keyset; pass the last
-   * row's as `after` for the next page. The caller asks for one more than it shows, to know
-   * whether there is a next page. Private (per-viewer) documents are never listed.
+   * One collection of one app's shared documents, most recently updated first (then key, both
+   * descending), reported or not — the per-app browse. Filters: one author user, and `status`
+   * (all, hidden only, or visible only). Each row carries its keyset; pass the last row's as
+   * `after` for the next page. The caller asks for one more than it shows, to know whether there
+   * is a next page. Private (per-viewer) documents are never listed.
    */
   async function listByApp(
     appId: string,
     ns: string,
     opts: {
-      collection?: string;
+      collection: string;
       authorUid?: number;
-      includeHidden: boolean;
+      status: ModBrowseStatus;
       limit: number;
       after?: ModBrowseCursor;
+      statementTimeoutMs?: number;
     }
   ): Promise<ModBrowseRow[]> {
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > B.listLimitMax + 1) {
       throw invalid(`limit must be 1–${B.listLimitMax + 1}`);
     }
-    const params: unknown[] = [appId, ns, REPORT_MARK, opts.limit];
+    if (typeof opts.collection !== 'string' || !B.collectionName.test(opts.collection)) {
+      throw invalid('invalid collection name');
+    }
+    const params: unknown[] = [appId, ns, opts.collection, REPORT_MARK, opts.limit];
     const next = (v: unknown) => {
       params.push(v);
       return `$${params.length}`;
     };
     let cond = '';
-    if (opts.collection !== undefined) {
-      if (!B.collectionName.test(opts.collection)) throw invalid('invalid collection name');
-      cond += ` AND d.coll = ${next(opts.collection)}`;
-    }
     if (opts.authorUid !== undefined) {
       if (!(Number.isSafeInteger(opts.authorUid) && opts.authorUid > 0)) {
         throw invalid('invalid author');
       }
       cond += ` AND d.author_uid = ${next(opts.authorUid)}::int`;
     }
-    if (!opts.includeHidden) cond += ' AND d.hidden_at IS NULL';
+    if (opts.status === 'hidden') cond += ' AND d.hidden_at IS NOT NULL';
+    else if (opts.status === 'visible') cond += ' AND d.hidden_at IS NULL';
+    else if (opts.status !== 'all') throw invalid('invalid status');
     if (opts.after) {
-      const { createdAt, collection, key } = opts.after;
-      if (
-        !MOD_BROWSE_CURSOR_TS.test(createdAt) ||
-        !B.collectionName.test(collection) ||
-        !B.key.test(key)
-      ) {
+      const { updatedAt, key } = opts.after;
+      if (!MOD_BROWSE_CURSOR_TS.test(updatedAt) || !B.key.test(key)) {
         throw invalid('invalid cursor');
       }
-      cond += ` AND (d.created_at, d.coll, d.key) < (${next(createdAt)}::timestamptz, ${next(
-        collection
-      )}::text, ${next(key)}::text)`;
+      cond += ` AND (d.updated_at, d.key) < (${next(updatedAt)}::timestamptz, ${next(key)}::text)`;
     }
     const rows = await withTx(
       modCtx(appId, ns),
-      async (c) => (await c.query(sqlModBrowse(cond), params)).rows
+      async (c) => (await c.query(sqlModBrowse(cond), params)).rows,
+      { statementTimeoutMs: opts.statementTimeoutMs }
     );
     return rows.map((r) => ({
       collection: r.coll as string,
@@ -4929,11 +4957,7 @@ function createModeration({ withTx, charge }: ModerationDeps) {
       sizeBytes: Number(r.size_bytes),
       version: Number(r.version),
       revision: Number(r.seq),
-      cursor: {
-        createdAt: r.created_cursor as string,
-        collection: r.coll as string,
-        key: r.key as string,
-      },
+      cursor: { updatedAt: r.updated_cursor as string, key: r.key as string },
     }));
   }
 

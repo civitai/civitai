@@ -1,5 +1,6 @@
 import {
   Alert,
+  Autocomplete,
   Badge,
   Button,
   Center,
@@ -7,8 +8,8 @@ import {
   Loader,
   NumberInput,
   Paper,
+  SegmentedControl,
   Stack,
-  Switch,
   Text,
   TextInput,
   Title,
@@ -29,29 +30,32 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 
 /**
- * `/apps/review?tab=app-storage&app=<AppBlock.id>` — "App storage": ONE app's shared documents
- * in the App Blocks document store, newest first, reported or not, hidden ones included unless
- * the moderator turns them off (`apps.mod.docStore.listByApp`). Reached from "Moderate this
- * app" in the app chrome (moderators only), or by pasting an app id here.
+ * `/apps/review?tab=storage-reports&view=app&app=<AppBlock.id>` — "App content" → "By app": ONE
+ * collection of ONE app's shared documents in the App Blocks document store, most recently
+ * updated first, reported or not; All (hidden ones included) or Hidden only
+ * (`apps.mod.docStore.listByApp`). Reached from "Moderate this app" in the app chrome (moderators
+ * only), or by entering an app id here. The collection is required: the server reads one
+ * collection's index range at a time, never a sort of the whole app. The app's declared shared
+ * collections are offered (`appCollections`); the first is chosen.
  *
- * A document opens in the same review dialog as the Storage reports tab, with the same hide /
- * unhide / dismiss / delete actions (`AppDocStoreDocActions.tsx`). Filtering by an author offers
- * "Hide all visible by this author" (`bulkHideByAuthor`) for a spam wave: each document is hidden
- * and audited as if one by one, up to a bound per click. The action log below the list reads
+ * A document opens in the same review dialog as the Reported view, with the same hide / unhide /
+ * dismiss / delete actions (`AppDocStoreDocActions.tsx`). The dialog shows the document's data as
+ * JSON text only; it renders no media. Filtering by an author offers "Hide all visible by this
+ * author" in this collection (`bulkHideByAuthor`) for a spam wave: each document is hidden and
+ * audited as if one by one, up to a bound per click. The moderation log below the list reads
  * those audit rows back (`modActions`), so it also shows what was DELETED, and by whom.
  */
 
 type BrowseRow = RouterOutput['apps']['mod']['docStore']['listByApp']['items'][number];
 
-const PAGE_SIZE = 50;
-
 export const APP_STORAGE_BULK_HIDE_COPY = {
   title: 'Hide every visible document by this author?',
-  body: 'Each of their visible documents in this app is hidden, as if one by one, and recorded in the moderation audit log. You can unhide them one at a time.',
+  body: 'Each of their visible documents in this collection of this app is hidden, as if one by one, and recorded in the moderation audit log. You can unhide them one at a time.',
   button: 'Hide all',
 };
 
-type Filters = { collection?: string; authorUid?: number; includeHidden: boolean };
+type Status = 'all' | 'hidden';
+type Filters = { authorUid?: number; status: Status };
 
 function AppPicker({ onOpenApp }: { onOpenApp: (appBlockId: string) => void }) {
   const [value, setValue] = useState('');
@@ -185,20 +189,34 @@ function ActionLog({ appBlockId }: { appBlockId: string }) {
   );
 }
 
+const STATUS_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'hidden', label: 'Hidden' },
+];
+
 function Browse({ appBlockId }: { appBlockId: string }) {
-  const [filters, setFilters] = useState<Filters>({ includeHidden: true });
-  const [draftCollection, setDraftCollection] = useState('');
+  const [filters, setFilters] = useState<Filters>({ status: 'all' });
+  const [collection, setCollection] = useState<string | null>(null);
   const [draftAuthor, setDraftAuthor] = useState<string | number>('');
   const [bulkOpen, setBulkOpen] = useState(false);
   const [reason, setReason] = useState('');
 
   const utils = trpc.useUtils();
+  const meta = trpc.apps.mod.docStore.appCollections.useQuery({ appBlockId }, { retry: false });
+  const declared = meta.data?.collections ?? [];
+  // The chosen collection, else the first one the manifest declares.
+  const active = collection ?? declared[0] ?? null;
+  const activeValid = active !== null && APP_STORAGE_COLLECTION_NAME_RE.test(active);
   const list = trpc.apps.mod.docStore.listByApp.useInfiniteQuery(
-    { appBlockId, ...filters, limit: PAGE_SIZE },
-    { getNextPageParam: (last) => last.nextCursor ?? undefined, retry: false }
+    { appBlockId, collection: active ?? '', ...filters },
+    {
+      enabled: activeValid,
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+      retry: false,
+    }
   );
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
-  const slug = list.data?.pages[0]?.app.slug;
+  const slug = meta.data?.app.slug ?? list.data?.pages[0]?.app.slug;
   const refreshAll = () =>
     Promise.all([
       utils.apps.mod.docStore.listByApp.invalidate(),
@@ -228,24 +246,17 @@ function Browse({ appBlockId }: { appBlockId: string }) {
     },
   });
 
-  const collectionValid =
-    draftCollection.trim() === '' || APP_STORAGE_COLLECTION_NAME_RE.test(draftCollection.trim());
   const draftAuthorUid =
     typeof draftAuthor === 'number' && Number.isSafeInteger(draftAuthor) && draftAuthor > 0
       ? draftAuthor
       : undefined;
-  const apply = () =>
-    setFilters((f) => ({
-      ...f,
-      collection: draftCollection.trim() || undefined,
-      authorUid: draftAuthorUid,
-    }));
   const filterAuthor = (uid: number) => {
     setDraftAuthor(uid);
     setFilters((f) => ({ ...f, authorUid: uid }));
   };
 
-  if (list.error && isModAuthzError(list.error)) return null;
+  if ((list.error && isModAuthzError(list.error)) || (meta.error && isModAuthzError(meta.error)))
+    return null;
 
   return (
     <Stack gap="md" data-testid="app-storage-browse">
@@ -255,15 +266,30 @@ function Browse({ appBlockId }: { appBlockId: string }) {
           {appBlockId}
         </Text>
       </Group>
+      {meta.error && (
+        <ModQueryError
+          error={meta.error}
+          onRetry={() => meta.refetch()}
+          isRetrying={meta.isFetching}
+          title="Couldn’t load this app"
+        />
+      )}
       <Group align="flex-end" gap="md" wrap="wrap">
-        <TextInput
+        <Autocomplete
           label="Collection"
-          placeholder="Any"
-          value={draftCollection}
-          onChange={(e) => setDraftCollection(e.currentTarget.value)}
-          error={collectionValid ? undefined : 'Not a collection name'}
-          w={180}
-          data-testid="app-storage-filter-collection"
+          placeholder={declared.length ? undefined : 'Collection name'}
+          data={declared}
+          value={active ?? ''}
+          onChange={(v) => setCollection(v.trim())}
+          error={active && !activeValid ? 'Not a collection name' : undefined}
+          w={200}
+          data-testid="app-storage-collection"
+        />
+        <SegmentedControl
+          data={STATUS_OPTIONS}
+          value={filters.status}
+          onChange={(v) => setFilters((f) => ({ ...f, status: v as Status }))}
+          data-testid="app-storage-status"
         />
         <NumberInput
           label="Author user id"
@@ -277,33 +303,27 @@ function Browse({ appBlockId }: { appBlockId: string }) {
           w={160}
           data-testid="app-storage-filter-author-input"
         />
-        <Button variant="default" onClick={apply} disabled={!collectionValid}>
+        <Button
+          variant="default"
+          onClick={() => setFilters((f) => ({ ...f, authorUid: draftAuthorUid }))}
+        >
           Apply
         </Button>
-        <Switch
-          label="Include hidden"
-          checked={filters.includeHidden}
-          onChange={(e) => {
-            const includeHidden = e.currentTarget.checked;
-            setFilters((f) => ({ ...f, includeHidden }));
-          }}
-          data-testid="app-storage-include-hidden"
-        />
         <Button
           variant="default"
           onClick={() => list.refetch()}
+          disabled={!activeValid}
           loading={list.isFetching && !list.isFetchingNextPage}
         >
           Refresh
         </Button>
       </Group>
 
-      {filters.authorUid !== undefined && (
+      {filters.authorUid !== undefined && activeValid && (
         <Alert color="orange" variant="light" data-testid="app-storage-author-filter">
           <Group justify="space-between" wrap="wrap">
             <Text size="sm">
-              Showing documents by user #{filters.authorUid}
-              {filters.collection ? ` in ${filters.collection}` : ''}.
+              Showing documents by user #{filters.authorUid} in {active}.
             </Text>
             <Group gap="xs">
               <Button
@@ -329,7 +349,11 @@ function Browse({ appBlockId }: { appBlockId: string }) {
         </Alert>
       )}
 
-      {list.isLoading ? (
+      {!activeValid ? (
+        <Text c="dimmed" py="lg" ta="center" data-testid="app-storage-pick-collection">
+          {meta.isLoading ? 'Loading the app’s collections…' : 'Choose a collection to list.'}
+        </Text>
+      ) : list.isLoading ? (
         <Center py="xl">
           <Loader />
         </Center>
@@ -395,11 +419,11 @@ function Browse({ appBlockId }: { appBlockId: string }) {
         submitLabel={APP_STORAGE_BULK_HIDE_COPY.button}
         submitTestId="app-storage-bulk-hide-confirm"
         onSubmit={() => {
-          if (filters.authorUid === undefined) return;
+          if (filters.authorUid === undefined || !active || !activeValid) return;
           bulkHide.mutate({
             appBlockId,
             authorUid: filters.authorUid,
-            collection: filters.collection,
+            collection: active,
             reason: reason.trim(),
           });
         }}

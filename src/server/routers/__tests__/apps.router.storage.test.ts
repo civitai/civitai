@@ -1877,8 +1877,9 @@ describe('apps.mod.* mount seam', () => {
     expect(modProcedurePaths()).toEqual([
       // Document-store moderation; behaviour through this mount is in
       // `apps-mod-doc-store.router.test.ts`.
-      // The per-app browse behind "Moderate this app": `bulkHideByAuthor`, `listByApp`,
-      // `modActions` (same file).
+      // The per-app browse behind "Moderate this app": `appCollections`, `bulkHideByAuthor`,
+      // `listByApp`, `modActions` (same file).
+      'mod.docStore.appCollections',
       'mod.docStore.bulkHideByAuthor',
       'mod.docStore.delete',
       'mod.docStore.dismissReports',

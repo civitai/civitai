@@ -39,7 +39,9 @@ import { appsModRouter } from '~/server/routers/apps-shared.router';
 import { createDocStore, createDocStoreModeration } from '~/server/services/apps/doc-store';
 import {
   MOD_APP_CONCURRENCY,
+  MOD_BROWSE_PAGE,
   MOD_BULK_HIDE_MAX,
+  MOD_QUEUE_DEADLINE_MS,
   MOD_QUEUE_MAX,
   MOD_QUEUE_PER_APP,
 } from '~/server/services/apps/doc-store-moderation.service';
@@ -254,13 +256,19 @@ describe('access: session moderators only', () => {
       ['get', () => c.get(target)],
       ['setHidden', () => c.setHidden({ ...target, hidden: true, reason: 'abuse report' })],
       ['delete', () => c.delete({ ...target, reason: 'abuse report' })],
-      ['listByApp', () => c.listByApp({ appBlockId: APP_A.id })],
+      ['listByApp', () => c.listByApp({ appBlockId: APP_A.id, collection: 'posts' })],
       [
         'bulkHideByAuthor',
         () =>
-          c.bulkHideByAuthor({ appBlockId: APP_A.id, authorUid: VIEWER_1, reason: 'spam wave' }),
+          c.bulkHideByAuthor({
+            appBlockId: APP_A.id,
+            authorUid: VIEWER_1,
+            collection: 'posts',
+            reason: 'spam wave',
+          }),
       ],
       ['modActions', () => c.modActions({ appBlockId: APP_A.id })],
+      ['appCollections', () => c.appCollections({ appBlockId: APP_A.id })],
     ] as const;
 
   async function expectRefusedAndUntouched(c: ReturnType<typeof caller>, code: string) {
@@ -294,7 +302,9 @@ describe('access: session moderators only', () => {
     await seedQueue();
     expect((await caller().listReported({})).items).toHaveLength(6);
     expect((await caller().get(target)).key).toBe('a1');
-    expect((await caller().listByApp({ appBlockId: APP_A.id })).items).toHaveLength(3);
+    expect(
+      (await caller().listByApp({ appBlockId: APP_A.id, collection: 'posts' })).items
+    ).toHaveLength(2);
     expect(await caller().modActions({ appBlockId: APP_A.id })).toEqual({
       items: [],
       nextCursor: null,
@@ -358,7 +368,7 @@ describe('listReported: the cross-app queue', () => {
     await caller().listReported({ status: 'hidden' });
     expect(spy.mock.calls.map((c) => c[0]).sort()).toEqual(APPS.map((a) => a.id).sort());
     expect(spy.mock.calls.map((c) => c[2])).toEqual(
-      APPS.map(() => ({ status: 'hidden', limit: MOD_QUEUE_PER_APP + 1 }))
+      APPS.map(() => ({ status: 'hidden', limit: MOD_QUEUE_PER_APP + 1, statementTimeoutMs: 5000 }))
     );
   });
 
@@ -447,7 +457,9 @@ describe('listReported: the cross-app queue', () => {
     });
   });
 
-  it('keeps exactly MOD_APP_CONCURRENCY per-app store calls in flight, not more', async () => {
+  it('keeps exactly 2 per-app store calls in flight (MOD_APP_CONCURRENCY), never more', async () => {
+    // Half the store's pool: the literal is the requirement, not the constant.
+    expect(MOD_APP_CONCURRENCY).toBe(2);
     // More apps than the limit, and store calls that overlap for as long as they are allowed
     // to, so an unbounded fan-out would reach the app count instead of the limit.
     const ids = Array.from({ length: MOD_APP_CONCURRENCY + 3 }, (_, i) => `apb_FAN${i}`);
@@ -466,8 +478,68 @@ describe('listReported: the cross-app queue', () => {
     await caller().listReported({});
     expect({ calls: spy.mock.calls.length, peak }).toEqual({
       calls: ids.length,
-      peak: MOD_APP_CONCURRENCY,
+      peak: 2,
     });
+  });
+
+  it('each per-app transaction runs under a 5s statement_timeout, set in its BEGIN', async () => {
+    await seedQueue();
+    const spy = vi.spyOn(h.mod, 'listReported');
+    const before = harness.statements.length;
+    await caller().listReported({});
+    expect(spy.mock.calls.map((c) => c[2].statementTimeoutMs)).toEqual(APPS.map(() => 5000));
+    // The real transactions: every statement of this read ran in a transaction whose BEGIN set
+    // it, in each of the apps.
+    const ran = harness.statements.slice(before);
+    expect(new Set(ran.map((st) => st.app))).toEqual(new Set(APPS.map((a) => a.id)));
+    expect(ran.map((st) => st.statementTimeoutMs)).toEqual(ran.map(() => 5000));
+  });
+
+  it('a per-app read that hits its statement timeout lands in failedApps; the others list', async () => {
+    await seedQueue();
+    const real = h.mod.listReported;
+    vi.spyOn(h.mod, 'listReported').mockImplementation(async (appId, ns, opts) => {
+      if (appId === APP_B.id) {
+        throw Object.assign(new Error('canceling statement due to statement timeout'), {
+          code: '57014',
+        });
+      }
+      return real(appId, ns, opts);
+    });
+    const out = await caller().listReported({});
+    expect({ failedApps: out.failedApps, truncated: out.truncated }).toEqual({
+      failedApps: 1,
+      truncated: false,
+    });
+    expect(out.items.map(tag)).toEqual(EXPECTED_ORDER.filter((t) => !t.startsWith(APP_B.id)));
+  });
+
+  it('apps not started by the 20s deadline are not read: failedApps and truncated, partial items', async () => {
+    await seedQueue();
+    const real = h.mod.listReported;
+    const t0 = Date.now();
+    const read: string[] = [];
+    vi.spyOn(h.mod, 'listReported').mockImplementation(async (appId, ns, opts) => {
+      const nth = read.push(appId);
+      const rows = await real(appId, ns, opts);
+      // The first app's read "takes" the whole budget: the clock is past the deadline after it.
+      if (nth === 1) vi.setSystemTime(t0 + MOD_QUEUE_DEADLINE_MS + 1);
+      return rows;
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: t0 });
+    try {
+      const out = await caller().listReported({});
+      // Two start at once (the concurrency), so the deadline stops only the third.
+      expect(read).toHaveLength(2);
+      expect({ failedApps: out.failedApps, truncated: out.truncated }).toEqual({
+        failedApps: 1,
+        truncated: true,
+      });
+      expect(new Set(out.items.map((i) => i.appBlockId))).toEqual(new Set(read));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(MOD_QUEUE_DEADLINE_MS).toBe(20_000);
   });
 });
 
@@ -869,12 +941,12 @@ describe("the item's App Store card follows a moderator hide or delete, as for l
 });
 
 /**
- * The per-app browse fixture. APP_A, shared, by created_at (pairwise distinct, none equal to any
+ * The per-app browse fixture. APP_A, shared, by updated_at (pairwise distinct, none equal to any
  * count asserted): posts/s1 (V1) < posts/s2 (V2) < board/s3 (V1) < posts/s4 (V1, hidden by MOD)
- * < posts/s5 (V1, 2 reports). APP_B holds a NEWER doc by V1 under a key APP_A also has, and
- * APP_C one more by V1, so an app filter that leaked would show them first.
+ * < posts/s5 (V1, 2 reports). APP_B holds a doc by V1 under a key APP_A also has, updated LATER
+ * than all of them, and APP_C one more by V1, so an app filter that leaked would show them first.
  */
-const BROWSE_CREATED: [string, string][] = [
+const BROWSE_UPDATED: [string, string][] = [
   ['s1', '2026-04-02T03:04:05.000000Z'],
   ['s2', '2026-04-03T06:07:08.000000Z'],
   ['s3', '2026-04-05T09:10:11.000000Z'],
@@ -891,31 +963,26 @@ async function seedBrowse() {
   await h.mod.setHidden(APP_A.id, NS_PROD, 'posts', 's4', true, MOD.id);
   await h.store.put(v(APP_B), POSTS, 's1', { status: 'open' });
   await h.store.put(v(APP_C), POSTS, 'c_only', { status: 'open' });
-  for (const [key, at] of BROWSE_CREATED) {
+  for (const [key, at] of BROWSE_UPDATED) {
     await harness.raw(
-      `UPDATE appdata.doc SET created_at = $2::timestamptz WHERE app_id = $1 AND key = $3`,
+      `UPDATE appdata.doc SET updated_at = $2::timestamptz WHERE app_id = $1 AND key = $3`,
       [APP_A.id, at, key]
     );
   }
   await harness.raw(
-    `UPDATE appdata.doc SET created_at = '2026-05-01T00:00:00Z' WHERE app_id IN ($1, $2)`,
+    `UPDATE appdata.doc SET updated_at = '2026-05-01T00:00:00Z' WHERE app_id IN ($1, $2)`,
     [APP_B.id, APP_C.id]
   );
 }
 const ctag = (i: { collection: string; key: string }) => `${i.collection}/${i.key}`;
+const POSTS_A = { appBlockId: APP_A.id, collection: 'posts' };
 
-describe('listByApp: one app, newest first', () => {
-  it('lists every shared doc of the app, hidden INCLUDED by default, with hidden_by and reports', async () => {
+describe('listByApp: one collection of one app, most recently updated first', () => {
+  it('lists the collection, hidden INCLUDED by default (All), with hidden_by and reports', async () => {
     await seedBrowse();
-    const out = await caller().listByApp({ appBlockId: APP_A.id });
+    const out = await caller().listByApp(POSTS_A);
     expect(out.app).toEqual({ appBlockId: APP_A.id, slug: 'mod-a-store' });
-    expect(out.items.map(ctag)).toEqual([
-      'posts/s5',
-      'posts/s4',
-      'board/s3',
-      'posts/s2',
-      'posts/s1',
-    ]);
+    expect(out.items.map(ctag)).toEqual(['posts/s5', 'posts/s4', 'posts/s2', 'posts/s1']);
     expect(out.nextCursor).toBeNull();
     const s4 = out.items.find((i) => i.key === 's4')!;
     expect(s4.hidden).toMatchObject({ byUserId: MOD.id, byUsername: `user${MOD.id}` });
@@ -926,83 +993,125 @@ describe('listByApp: one app, newest first', () => {
       userId: VIEWER_2,
       username: `user${VIEWER_2}`,
     });
+    // Another collection is another read.
+    expect((await caller().listByApp({ ...POSTS_A, collection: 'board' })).items.map(ctag)).toEqual(
+      ['board/s3']
+    );
     // A read: nothing audited.
     expect(audit).toEqual([]);
   });
 
-  it('never lists another app’s documents, even the same author and key', async () => {
+  it('a collection is REQUIRED: no all-collections read', async () => {
     await seedBrowse();
-    const a = await caller().listByApp({ appBlockId: APP_A.id, authorUid: VIEWER_1 });
-    expect(a.items.map(ctag)).toEqual(['posts/s5', 'posts/s4', 'board/s3', 'posts/s1']);
-    const b = await caller().listByApp({ appBlockId: APP_B.id });
+    await expect(
+      caller().listByApp({ appBlockId: APP_A.id } as Parameters<
+        ReturnType<typeof caller>['listByApp']
+      >[0])
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('never lists another app’s documents, even the same author, collection and key', async () => {
+    await seedBrowse();
+    const a = await caller().listByApp({ ...POSTS_A, authorUid: VIEWER_1 });
+    expect(a.items.map(ctag)).toEqual(['posts/s5', 'posts/s4', 'posts/s1']);
+    const b = await caller().listByApp({ appBlockId: APP_B.id, collection: 'posts' });
     expect(b.items.map(ctag)).toEqual(['posts/s1']);
     expect(b.app.slug).toBe('mod-b');
   });
 
-  it('includeHidden: false leaves the hidden doc out', async () => {
+  it('status hidden lists the hidden doc only', async () => {
     await seedBrowse();
-    const out = await caller().listByApp({ appBlockId: APP_A.id, includeHidden: false });
-    expect(out.items.map(ctag)).toEqual(['posts/s5', 'board/s3', 'posts/s2', 'posts/s1']);
+    const out = await caller().listByApp({ ...POSTS_A, status: 'hidden' });
+    expect(out.items.map(ctag)).toEqual(['posts/s4']);
   });
 
-  it('filters by author and collection', async () => {
-    await seedBrowse();
-    const out = await caller().listByApp({
-      appBlockId: APP_A.id,
-      authorUid: VIEWER_1,
-      collection: 'posts',
-    });
-    expect(out.items.map(ctag)).toEqual(['posts/s5', 'posts/s4', 'posts/s1']);
-  });
-
-  it('pages with a cursor: no repeat, no skip, null at the end', async () => {
-    await seedBrowse();
-    const seen: string[] = [];
-    let cursor: string | undefined;
-    const cursors: (string | null)[] = [];
-    for (let i = 0; i < 5; i += 1) {
-      const page = await caller().listByApp({ appBlockId: APP_A.id, limit: 2, cursor });
-      seen.push(...page.items.map(ctag));
-      cursors.push(page.nextCursor);
-      if (!page.nextCursor) break;
-      cursor = page.nextCursor;
+  it(`pages ${MOD_BROWSE_PAGE} at a time by (updated_at, key): no repeat, no skip, null at the end`, async () => {
+    expect(MOD_BROWSE_PAGE).toBe(50);
+    const total = MOD_BROWSE_PAGE + 7;
+    for (let i = 0; i < total; i += 1) {
+      await h.store.put(v(APP_A), POSTS, `p${String(i).padStart(3, '0')}`, { status: 'open' });
     }
-    expect(seen).toEqual(['posts/s5', 'posts/s4', 'board/s3', 'posts/s2', 'posts/s1']);
-    expect(cursors.map((c) => c !== null)).toEqual([true, true, false]);
+    // Every doc in ONE microsecond-distinct second, so the order is updated_at alone, and the
+    // keyset must carry the microseconds.
+    await harness.raw(
+      `UPDATE appdata.doc SET updated_at = '2026-04-20T00:00:00Z'::timestamptz
+         + (substr(key, 2)::int * interval '1 microsecond') WHERE app_id = $1`,
+      [APP_A.id]
+    );
+    const first = await caller().listByApp(POSTS_A);
+    expect(first.items).toHaveLength(MOD_BROWSE_PAGE);
+    expect(first.items[0].key).toBe(`p${String(total - 1).padStart(3, '0')}`);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await caller().listByApp({ ...POSTS_A, cursor: first.nextCursor! });
+    expect(second.nextCursor).toBeNull();
+    const keys = [...first.items, ...second.items].map((i) => i.key);
+    expect(keys).toEqual(
+      Array.from({ length: total }, (_, i) => `p${String(total - 1 - i).padStart(3, '0')}`)
+    );
   });
 
-  it('a malformed cursor is BAD_REQUEST; an unknown app NOT_FOUND; the limit is bounded', async () => {
+  it('a malformed cursor is BAD_REQUEST; an unknown app NOT_FOUND', async () => {
     await seedBrowse();
-    for (const cursor of [
-      'not-base64-json',
-      Buffer.from('["x","posts","k"]').toString('base64url'),
-    ]) {
-      await expect(caller().listByApp({ appBlockId: APP_A.id, cursor })).rejects.toMatchObject({
+    for (const cursor of ['not-base64-json', Buffer.from('["x","k"]').toString('base64url')]) {
+      await expect(caller().listByApp({ ...POSTS_A, cursor })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
       });
     }
-    await expect(caller().listByApp({ appBlockId: 'apb_NOPE' })).rejects.toMatchObject({
-      code: 'NOT_FOUND',
+    await expect(
+      caller().listByApp({ appBlockId: 'apb_NOPE', collection: 'posts' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('runs under the 5s statement_timeout', async () => {
+    await seedBrowse();
+    const spy = vi.spyOn(h.mod, 'listByApp');
+    await caller().listByApp(POSTS_A);
+    expect(spy.mock.calls[0][2].statementTimeoutMs).toBe(5000);
+  });
+});
+
+describe('appCollections: what the browse picks from', () => {
+  it('lists the shared collections of the approved manifest, sorted; private ones left out', async () => {
+    mockRead.appBlock.findUnique.mockImplementation(async ({ where, select }: any) => {
+      const a = APPS.find((x) => x.id === where.id);
+      if (!a) return null;
+      if (select?.manifest) {
+        return {
+          manifest: {
+            scopes: ['apps:storage'],
+            storage: {
+              collections: {
+                zeta: { visibility: 'shared', write: 'own' },
+                alpha: { visibility: 'shared', write: 'own' },
+                mine: { visibility: 'private' },
+              },
+            },
+          },
+        };
+      }
+      return { id: a.id, blockId: a.blockId, appListing: a.listing };
     });
-    await expect(caller().listByApp({ appBlockId: APP_A.id, limit: 101 })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
+    const out = await caller().appCollections({ appBlockId: APP_A.id });
+    expect(out).toEqual({
+      app: { appBlockId: APP_A.id, slug: 'mod-a-store' },
+      collections: ['alpha', 'zeta'],
     });
   });
 });
 
-describe('bulkHideByAuthor: one author’s visible docs in one app', () => {
-  it('hides exactly that author’s visible docs in that app, each audited as a hide', async () => {
+describe('bulkHideByAuthor: one author’s visible docs in one collection of one app', () => {
+  it('hides exactly that author’s visible docs there, each audited as a hide', async () => {
     await seedBrowse();
     const out = await caller().bulkHideByAuthor({
-      appBlockId: APP_A.id,
+      ...POSTS_A,
       authorUid: VIEWER_1,
       reason: 'spam wave',
     });
-    // s5, s3, s1 were visible; s4 was already hidden; s2 is another author's.
-    expect(out).toEqual({ hidden: 3, skipped: 0, more: false });
+    // s5, s1 were visible in posts; s4 was already hidden; s2 is another author's; s3 is in board.
+    expect(out).toEqual({ hidden: 2, skipped: 0, more: false });
     expect(await h.store.get(v(APP_A), POSTS, 's5')).toBeNull();
-    expect(await h.store.get(v(APP_A), BOARD, 's3')).toBeNull();
     expect(await h.store.get(v(APP_A), POSTS, 's1')).toBeNull();
+    expect(await h.store.get(v(APP_A), BOARD, 's3')).not.toBeNull();
     expect(await h.store.get(v(APP_A, VIEWER_2), POSTS, 's2')).not.toBeNull();
     // The same author's docs in other apps are untouched.
     expect(await h.store.get(v(APP_B), POSTS, 's1')).not.toBeNull();
@@ -1011,34 +1120,21 @@ describe('bulkHideByAuthor: one author’s visible docs in one app', () => {
       audit.map((r) => [r.action, r.before.collection, r.before.key, r.before.bulkByAuthor])
     ).toEqual([
       ['storage-doc-hide', 'posts', 's5', VIEWER_1],
-      ['storage-doc-hide', 'board', 's3', VIEWER_1],
       ['storage-doc-hide', 'posts', 's1', VIEWER_1],
     ]);
     expect(audit.every((r) => r.reason === 'spam wave' && r.actorUserId === MOD.id)).toBe(true);
     expect(audit.every((r) => r.after?.outcome === 'applied')).toBe(true);
-    const listed = await caller().listByApp({ appBlockId: APP_A.id, authorUid: VIEWER_1 });
+    const listed = await caller().listByApp({ ...POSTS_A, authorUid: VIEWER_1 });
     expect(listed.items.every((i) => i.hidden?.byUserId === MOD.id)).toBe(true);
   });
 
   it('is idempotent: a repeat hides nothing and writes no audit row', async () => {
     await seedBrowse();
-    const input = { appBlockId: APP_A.id, authorUid: VIEWER_1, reason: 'spam wave' };
+    const input = { ...POSTS_A, authorUid: VIEWER_1, reason: 'spam wave' };
     await caller().bulkHideByAuthor(input);
     const rows = audit.length;
     expect(await caller().bulkHideByAuthor(input)).toEqual({ hidden: 0, skipped: 0, more: false });
     expect(audit).toHaveLength(rows);
-  });
-
-  it('a collection narrows it', async () => {
-    await seedBrowse();
-    const out = await caller().bulkHideByAuthor({
-      appBlockId: APP_A.id,
-      authorUid: VIEWER_1,
-      collection: 'board',
-      reason: 'spam wave',
-    });
-    expect(out).toEqual({ hidden: 1, skipped: 0, more: false });
-    expect(await h.store.get(v(APP_A), POSTS, 's5')).not.toBeNull();
   });
 
   it(`stops at MOD_BULK_HIDE_MAX (${MOD_BULK_HIDE_MAX}) and says more remain; the next call finishes`, async () => {
@@ -1048,7 +1144,7 @@ describe('bulkHideByAuthor: one author’s visible docs in one app', () => {
         status: 'open',
       });
     }
-    const input = { appBlockId: APP_A.id, authorUid: VIEWER_2, reason: 'spam wave' };
+    const input = { ...POSTS_A, authorUid: VIEWER_2, reason: 'spam wave' };
     expect(await caller().bulkHideByAuthor(input)).toEqual({
       hidden: MOD_BULK_HIDE_MAX,
       skipped: 0,
@@ -1057,9 +1153,16 @@ describe('bulkHideByAuthor: one author’s visible docs in one app', () => {
     expect(await caller().bulkHideByAuthor(input)).toEqual({ hidden: 3, skipped: 0, more: false });
   });
 
-  it('a reason is required', async () => {
+  it('a reason and a collection are required', async () => {
     await expect(
-      caller().bulkHideByAuthor({ appBlockId: APP_A.id, authorUid: VIEWER_1, reason: 'x' })
+      caller().bulkHideByAuthor({ ...POSTS_A, authorUid: VIEWER_1, reason: 'x' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller().bulkHideByAuthor({
+        appBlockId: APP_A.id,
+        authorUid: VIEWER_1,
+        reason: 'spam wave',
+      } as Parameters<ReturnType<typeof caller>['bulkHideByAuthor']>[0])
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });

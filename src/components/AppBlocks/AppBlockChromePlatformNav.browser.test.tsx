@@ -42,6 +42,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 import { AppBlockChrome } from '~/components/AppBlocks/IframeHost';
 // eslint-disable-next-line import/first
 import { renderWithProviders } from '../../../test/component-setup';
+// eslint-disable-next-line import/first
+import { SessionProvider } from '~/providers/SessionProvider';
 
 /**
  * 🔴 A DESKTOP VIEWPORT, PINNED — every render below is `slotId="app.page"`, and F3
@@ -155,47 +157,41 @@ describe('AppBlockChrome "Permissions & activity" item (Part B)', () => {
   });
 });
 
-// "Moderate this app" in the ⋯ menu: moderators only (the same `isAppReviewer` gate as the
-// platform nav's "Review" link above), and only when the chrome knows the app (`appBlockId`).
-// It links to the app's App storage tab in /apps/review.
+// "Moderate this app": in the platform nav, a moderator's "Review" link becomes "Moderate this
+// app" when the chrome knows the running app (`appBlockId`), deep-linking to that app in
+// /apps/review (App content → By app). Withheld from a non-moderator and from an impersonating
+// session. The impersonation is the REAL session provider seeded with `impersonatedBy`, so no
+// module is mocked for it.
 // An id with a character that must be escaped, so a link built without encoding is caught.
 const APP_ID = 'apb_01MOD/ERATE7';
 
-async function openOverflow() {
-  await page.getByTestId('app-block-menu-trigger').click();
-  // Present for every viewer when an app id is threaded: proves the menu mounted.
-  await expect
-    .element(page.getByRole('menuitem', { name: 'Permissions & activity' }))
-    .toBeInTheDocument();
+function chrome(blockInstanceId: string, appBlockId?: string) {
+  return (
+    <AppBlockChrome
+      blockInstanceId={blockInstanceId}
+      appName="App"
+      slotId="app.page"
+      appBlockId={appBlockId}
+    />
+  );
 }
 
 describe('AppBlockChrome "Moderate this app"', () => {
-  test('a moderator sees it, linking to the app’s App storage tab in /apps/review', async () => {
+  test('a moderator with the app known sees it in place of Review, deep-linking to the app', async () => {
     holder.user = { id: 4411, username: 'mod', isModerator: true };
-    renderWithProviders(
-      <AppBlockChrome
-        blockInstanceId="inst-mod"
-        appName="App"
-        slotId="app.page"
-        appBlockId={APP_ID}
-      />
-    );
-    await openOverflow();
+    renderWithProviders(chrome('inst-mod', APP_ID));
+    await openPlatformNav();
     const item = page.getByRole('menuitem', { name: 'Moderate this app' }).element();
-    expect(item.getAttribute('href')).toBe('/apps/review?tab=app-storage&app=apb_01MOD%2FERATE7');
+    expect(item.getAttribute('href')).toBe(
+      '/apps/review?tab=storage-reports&view=app&app=apb_01MOD%2FERATE7'
+    );
+    await expect.element(page.getByRole('menuitem', { name: 'Review' })).not.toBeInTheDocument();
   });
 
   test('a non-moderator does not see it', async () => {
     holder.user = { id: 4422, username: 'viewer', isModerator: false };
-    renderWithProviders(
-      <AppBlockChrome
-        blockInstanceId="inst-nonmod"
-        appName="App"
-        slotId="app.page"
-        appBlockId={APP_ID}
-      />
-    );
-    await openOverflow();
+    renderWithProviders(chrome('inst-nonmod', APP_ID));
+    await openPlatformNav();
     await expect
       .element(page.getByRole('menuitem', { name: 'Moderate this app' }))
       .not.toBeInTheDocument();
@@ -203,27 +199,50 @@ describe('AppBlockChrome "Moderate this app"', () => {
 
   test('a signed-out viewer does not see it', async () => {
     holder.user = null;
-    renderWithProviders(
-      <AppBlockChrome
-        blockInstanceId="inst-anon"
-        appName="App"
-        slotId="app.page"
-        appBlockId={APP_ID}
-      />
-    );
-    await openOverflow();
+    renderWithProviders(chrome('inst-anon', APP_ID));
+    await openPlatformNav();
     await expect
       .element(page.getByRole('menuitem', { name: 'Moderate this app' }))
       .not.toBeInTheDocument();
   });
 
-  test('a moderator does not see it when the chrome has no app id to link to', async () => {
-    holder.user = { id: 4433, username: 'mod', isModerator: true };
+  test('a moderator IMPERSONATING someone does not see it', async () => {
+    holder.user = { id: 4444, username: 'mod', isModerator: true };
     renderWithProviders(
-      <AppBlockChrome blockInstanceId="inst-noid" appName="App" slotId="app.page" />
+      <SessionProvider
+        session={{ user: { id: 4444, username: 'mod' } as never, impersonatedBy: 4455 }}
+        refetchOnWindowFocus={false}
+      >
+        {chrome('inst-imp', APP_ID)}
+      </SessionProvider>
     );
-    await page.getByTestId('app-block-menu-trigger').click();
-    await expect.element(page.getByTestId('app-block-menu-dropdown')).toBeInTheDocument();
+    await openPlatformNav();
+    await expect
+      .element(page.getByRole('menuitem', { name: 'Moderate this app' }))
+      .not.toBeInTheDocument();
+  });
+
+  test('positive control for the impersonation case: the same session WITHOUT the claim shows it', async () => {
+    holder.user = { id: 4444, username: 'mod', isModerator: true };
+    renderWithProviders(
+      <SessionProvider
+        session={{ user: { id: 4444, username: 'mod' } as never }}
+        refetchOnWindowFocus={false}
+      >
+        {chrome('inst-noimp', APP_ID)}
+      </SessionProvider>
+    );
+    await openPlatformNav();
+    await expect
+      .element(page.getByRole('menuitem', { name: 'Moderate this app' }))
+      .toBeInTheDocument();
+  });
+
+  test('without an app id a moderator keeps the plain Review link', async () => {
+    holder.user = { id: 4433, username: 'mod', isModerator: true };
+    renderWithProviders(chrome('inst-noid'));
+    await openPlatformNav();
+    await expect.element(page.getByRole('menuitem', { name: 'Review' })).toBeInTheDocument();
     await expect
       .element(page.getByRole('menuitem', { name: 'Moderate this app' }))
       .not.toBeInTheDocument();

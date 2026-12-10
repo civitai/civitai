@@ -1,9 +1,8 @@
-import { Badge, Box, Divider, Tabs, Text } from '@mantine/core';
+import { Badge, Box, Divider, SegmentedControl, Tabs, Text } from '@mantine/core';
 import { keepPreviousData } from '@tanstack/react-query';
 import {
   IconCheck,
   IconDatabase,
-  IconDatabaseSearch,
   IconClipboardList,
   IconClock,
   IconFlag,
@@ -69,7 +68,7 @@ import { trpc } from '~/utils/trpc';
  * /apps/review — Moderator review queue + history for Apps (on-site App Blocks AND
  * off-site external listings), UNIFIED into one list per tab.
  *
- * Ten tabs, and an eleventh (Replies) behind a flag:
+ * Nine tabs, and a tenth (Replies) behind a flag:
  *  - Pending  — ONE oldest-first FIFO list interleaving on-site publish requests
  *               (`blocks.listPendingRequests`) + off-site requests
  *               (`appListings.listPendingRequests`). Each row carries a kind badge
@@ -80,11 +79,12 @@ import { trpc } from '~/utils/trpc';
  *  - Manage listings — the full all-status lifecycle table (reset/relist/claim/purge).
  *  - Sub-listings — store items inside apps, and staged edits to them.
  *  - App feedback — users' private feedback to app developers, with hide/unhide.
- *  - Storage reports — viewer-reported shared documents in the App Blocks document store,
- *               across apps, with hide/unhide/delete (`apps.mod.docStore.*`).
- *  - App storage — ONE app's shared documents (`?app=<AppBlock.id>`), newest first, with the
- *               same actions, an author filter + bulk hide, and the app's moderation log
- *               (`AppDocStoreBrowse`). Opened from "Moderate this app" in the app chrome.
+ *  - App content — shared documents in the App Blocks document store (`apps.mod.docStore.*`),
+ *               in two views (`?view=`): Reported (default) — viewer-reported documents across
+ *               apps (`AppDocStoreReportsQueue`); By app (`&app=<AppBlock.id>`) — one collection
+ *               of one app, newest updated first, with an author filter + bulk hide and the
+ *               app's moderation log (`AppDocStoreBrowse`), opened from "Moderate this app" in
+ *               the app chrome. Both share the review dialog and hide/unhide/dismiss/delete.
  *  - Access requests — "Request access" submissions from `/apps/build`; approving grants builder
  *               access (`AppAccessRequestsQueue`). Its old home, `/moderator/app-access-requests`,
  *               redirects here.
@@ -131,7 +131,6 @@ const TAB_VALUES = [
   'sub-listings',
   'app-feedback',
   'storage-reports',
-  'app-storage',
   'access-requests',
   'replies',
 ] as const;
@@ -367,12 +366,24 @@ export default function ReviewQueuePage() {
     return 'pending';
   }, [router.query.tab, replies]);
   const threadId = typeof router.query.thread === 'string' ? router.query.thread : null;
-  // The App storage tab's app (`AppBlock.id`), set by "Moderate this app" in the app chrome.
+  // App content (`tab=storage-reports`): `view=reported` (default) or `view=app` with
+  // `app=<AppBlock.id>`, which "Moderate this app" in the app chrome links to.
+  const contentView: 'reported' | 'app' = router.query.view === 'app' ? 'app' : 'reported';
   const storageAppId =
     typeof router.query.app === 'string' && router.query.app ? router.query.app : null;
+  const setContentView = (view: 'reported' | 'app') => {
+    void router.replace(
+      { pathname: router.pathname, query: { ...router.query, tab: 'storage-reports', view } },
+      undefined,
+      { shallow: true }
+    );
+  };
   const openStorageApp = (app: string) => {
     void router.replace(
-      { pathname: router.pathname, query: { ...router.query, tab: 'app-storage', app } },
+      {
+        pathname: router.pathname,
+        query: { ...router.query, tab: 'storage-reports', view: 'app', app },
+      },
       undefined,
       { shallow: true }
     );
@@ -524,7 +535,7 @@ export default function ReviewQueuePage() {
               App feedback
             </Tabs.Tab>
             <Tabs.Tab value="storage-reports" leftSection={<IconDatabase size={14} />}>
-              Storage reports
+              App content
             </Tabs.Tab>
             <Tabs.Tab
               value="access-requests"
@@ -561,9 +572,6 @@ export default function ReviewQueuePage() {
             </Tabs.Tab>
             <Tabs.Tab value="manage" leftSection={<IconClipboardList size={14} />}>
               Manage listings
-            </Tabs.Tab>
-            <Tabs.Tab value="app-storage" leftSection={<IconDatabaseSearch size={14} />}>
-              App storage
             </Tabs.Tab>
           </Tabs.List>
 
@@ -619,11 +627,22 @@ export default function ReviewQueuePage() {
           </Tabs.Panel>
 
           <Tabs.Panel value="storage-reports" pt="md">
-            <AppDocStoreReportsQueue />
-          </Tabs.Panel>
-
-          <Tabs.Panel value="app-storage" pt="md">
-            <AppDocStoreBrowse appBlockId={storageAppId} onOpenApp={openStorageApp} />
+            {/* Each view is its own query, so a storage outage fails only the view shown. */}
+            <SegmentedControl
+              mb="md"
+              data={[
+                { value: 'reported', label: 'Reported' },
+                { value: 'app', label: 'By app' },
+              ]}
+              value={contentView}
+              onChange={(v) => setContentView(v === 'app' ? 'app' : 'reported')}
+              aria-label="App content view"
+            />
+            {contentView === 'app' ? (
+              <AppDocStoreBrowse appBlockId={storageAppId} onOpenApp={openStorageApp} />
+            ) : (
+              <AppDocStoreReportsQueue />
+            )}
           </Tabs.Panel>
 
           <Tabs.Panel value="access-requests" pt="md">

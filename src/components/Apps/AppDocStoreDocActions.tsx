@@ -19,12 +19,12 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 
 /**
- * The per-document moderator view and its actions, shared by the two `/apps/review` tabs that
- * reach a shared document in the App Blocks document store: "Storage reports" (the cross-app
- * report queue) and "App storage" (one app's documents, opened from "Moderate this app" in the
- * app chrome). Both open a document the same way and act on it with the same procedures
- * (`apps.mod.docStore.*`), so the review dialog, the reason gate and the action wiring live here
- * once.
+ * The per-document moderator view and its actions, shared by the two views of the
+ * `/apps/review` "App content" tab that reach a shared document in the App Blocks document store:
+ * Reported (the cross-app report queue) and By app (one app's documents, opened from "Moderate
+ * this app" in the app chrome). Both open a document the same way and act on it with the same
+ * procedures (`apps.mod.docStore.*`), so the review dialog, the reason gate and the action wiring
+ * live here once. The dialog shows the document's data as JSON text; it renders no media.
  *
  * Actions live in the review dialog, not on a list row, and send the revision of the document
  * the dialog SHOWS: the store refuses them if the document changed since, so a moderator can

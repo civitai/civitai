@@ -35,6 +35,7 @@ const m = vi.hoisted(() => ({
   logCalls: [] as Record<string, unknown>[],
   log: [] as Row[],
   bulkResult: { hidden: 0, skipped: 0, more: false },
+  collections: [] as string[],
 }));
 
 vi.mock('~/utils/notifications', async (importOriginal) => ({
@@ -105,6 +106,17 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         }),
     },
     bulkHideByAuthor: mutation('bulkHideByAuthor', () => m.bulkResult),
+    appCollections: {
+      useQuery: (input: Record<string, unknown>, options: Record<string, unknown>) =>
+        useQuery({
+          queryKey: ['docStore', 'appCollections', input],
+          queryFn: async () => ({
+            app: { appBlockId: input.appBlockId, slug: 'pose-studio' },
+            collections: m.collections,
+          }),
+          ...options,
+        }),
+    },
     // The review dialog's moderation history of the document (`useQuery`), and the App storage
     // tab's whole-app log (`useInfiniteQuery`).
     modActions: {
@@ -237,6 +249,7 @@ beforeEach(() => {
   m.logCalls = [];
   m.log = [];
   m.bulkResult = { hidden: 0, skipped: 0, more: false };
+  m.collections = ['posts', 'board'];
 });
 
 describe('AppDocStoreReportsQueue', () => {
@@ -439,8 +452,11 @@ function mountBrowse(appBlockId: string | null = APP_ID, onOpenApp = vi.fn()) {
   return { onOpenApp };
 }
 
+/** The first query the By app view sends: the manifest's FIRST shared collection, All. */
+const FIRST = { appBlockId: APP_ID, collection: 'posts', status: 'all' };
+
 describe('AppDocStoreBrowse', () => {
-  test('lists the app’s documents with hidden_by/hidden_at, including hidden by default', async () => {
+  test('lists the first declared collection, hidden INCLUDED (All), with hidden_by/hidden_at', async () => {
     m.browsePages = [
       {
         items: [
@@ -461,7 +477,19 @@ describe('AppDocStoreBrowse', () => {
       .element(page.getByTestId('app-storage-row-hidden'))
       .toHaveTextContent('Hidden by mod-z (#7123)');
     await expect.element(page.getByTestId('app-storage-row-hidden')).toHaveTextContent('2026');
-    expect(m.browseCalls).toStrictEqual([{ appBlockId: APP_ID, includeHidden: true, limit: 50 }]);
+    expect(m.browseCalls).toStrictEqual([FIRST]);
+  });
+
+  test('without a declared collection nothing is listed until one is entered', async () => {
+    m.collections = [];
+    m.browsePages = [{ items: [browseRow('k-typed', { collection: 'notes' })], nextCursor: null }];
+    mountBrowse();
+    await expect.element(page.getByTestId('app-storage-pick-collection')).toBeVisible();
+    expect(m.browseCalls).toStrictEqual([]);
+    await userEvent.fill(page.getByRole('textbox', { name: 'Collection' }), 'notes');
+    await expect
+      .poll(() => m.browseCalls.at(-1))
+      .toStrictEqual({ appBlockId: APP_ID, collection: 'notes', status: 'all' });
   });
 
   test('without an app it shows the picker, which opens the entered app', async () => {
@@ -472,17 +500,15 @@ describe('AppDocStoreBrowse', () => {
     expect(m.browseCalls).toStrictEqual([]);
   });
 
-  test('“Only this author” filters by that author; bulk hide needs a reason and sends it', async () => {
+  test('“Only this author” filters by that author; bulk hide needs a reason and sends app + collection', async () => {
     m.browsePages = [{ items: [browseRow('k-a')], nextCursor: null }];
     m.bulkResult = { hidden: 7, skipped: 1, more: true };
     mountBrowse();
     await userEvent.click(page.getByTestId('app-storage-filter-author'));
-    await expect
-      .poll(() => m.browseCalls.at(-1))
-      .toStrictEqual({ appBlockId: APP_ID, includeHidden: true, authorUid: 5551, limit: 50 });
+    await expect.poll(() => m.browseCalls.at(-1)).toStrictEqual({ ...FIRST, authorUid: 5551 });
     await expect
       .element(page.getByTestId('app-storage-author-filter'))
-      .toHaveTextContent('user #5551');
+      .toHaveTextContent('user #5551 in posts');
 
     await userEvent.click(page.getByTestId('app-storage-bulk-hide'));
     await expect.element(page.getByText(APP_STORAGE_BULK_HIDE_COPY.title)).toBeVisible();
@@ -495,7 +521,7 @@ describe('AppDocStoreBrowse', () => {
       .toStrictEqual([
         [
           'bulkHideByAuthor',
-          { appBlockId: APP_ID, authorUid: 5551, collection: undefined, reason: 'spam wave' },
+          { appBlockId: APP_ID, authorUid: 5551, collection: 'posts', reason: 'spam wave' },
         ],
       ]);
     await expect
@@ -514,14 +540,12 @@ describe('AppDocStoreBrowse', () => {
     expect(page.getByTestId('app-storage-bulk-hide').elements()).toHaveLength(0);
   });
 
-  test('Include hidden off re-queries without hidden docs', async () => {
+  test('Hidden re-queries with status hidden', async () => {
     m.browsePages = [{ items: [browseRow('k-a')], nextCursor: null }];
     mountBrowse();
     await expect.element(page.getByTestId('app-storage-row')).toBeVisible();
-    await userEvent.click(page.getByTestId('app-storage-include-hidden'));
-    await expect
-      .poll(() => m.browseCalls.at(-1))
-      .toStrictEqual({ appBlockId: APP_ID, includeHidden: false, limit: 50 });
+    await userEvent.click(page.getByRole('radio', { name: 'Hidden' }));
+    await expect.poll(() => m.browseCalls.at(-1)).toStrictEqual({ ...FIRST, status: 'hidden' });
   });
 
   test('Load more fetches the next page with its cursor', async () => {
@@ -532,12 +556,7 @@ describe('AppDocStoreBrowse', () => {
     mountBrowse();
     await userEvent.click(page.getByTestId('app-storage-load-more'));
     await expect.poll(() => page.getByTestId('app-storage-row').elements().length).toBe(2);
-    expect(m.browseCalls.at(-1)).toStrictEqual({
-      appBlockId: APP_ID,
-      includeHidden: true,
-      limit: 50,
-      cursor: '1',
-    });
+    expect(m.browseCalls.at(-1)).toStrictEqual({ ...FIRST, cursor: '1' });
   });
 
   test('the moderation log names who deleted what', async () => {
@@ -564,12 +583,13 @@ describe('AppDocStoreBrowse', () => {
     expect(m.logCalls).toStrictEqual([{ appBlockId: APP_ID, limit: 25 }]);
   });
 
-  test('Review opens the shared dialog; Hide sends the displayed revision', async () => {
+  test('Review opens the shared dialog (JSON text, no media); Hide sends the displayed revision', async () => {
     m.browsePages = [{ items: [browseRow('k-r')], nextCursor: null }];
     m.fetchGet = async () => doc(63, 'spam spam');
     mountBrowse();
     await userEvent.click(page.getByRole('button', { name: 'Review' }));
     await expect.element(page.getByTestId('doc-store-review-revision')).toHaveTextContent('63');
+    expect(document.querySelectorAll('[role="dialog"] img, [role="dialog"] video')).toHaveLength(0);
     await userEvent.click(page.getByRole('button', { name: 'Hide' }));
     await userEvent.fill(page.getByTestId('doc-store-report-reason'), 'spam link');
     await userEvent.click(page.getByTestId('doc-store-report-confirm'));

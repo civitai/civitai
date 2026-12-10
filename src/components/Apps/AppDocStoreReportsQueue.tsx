@@ -22,20 +22,20 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 
 /**
- * `/apps/review` → "Storage reports": shared documents in the App Blocks document store with
+ * `/apps/review` → "App content" → Reported (the default view): shared documents in the App Blocks document store with
  * open reports, across every app (`apps.mod.docStore.*`). A moderator opens a document to
  * review it, then hides / unhides it, dismisses its reports (reviewed and kept), or deletes it.
  * Every action requires a reason, written to the moderation audit log.
  *
- * The review dialog and its actions are `AppDocStoreDocActions.tsx`, shared with the per-app
- * "App storage" tab. The list is capped rather than paged; when it was cut off, or an app could
+ * The review dialog and its actions are `AppDocStoreDocActions.tsx`, shared with the By app
+ * view. The list is capped rather than paged; when it was cut off, or an app could
  * not be read, it says so.
  */
 
 type Row = RouterOutput['apps']['mod']['docStore']['listReported']['items'][number];
 type Status = 'open' | 'hidden' | 'all';
 
-// Shared with the per-app "App storage" tab; re-exported for the callers that import it here.
+// Shared with the By app view; re-exported for the callers that import it here.
 export { DOC_STORE_ACTION_COPY };
 
 const STATUS_OPTIONS = [

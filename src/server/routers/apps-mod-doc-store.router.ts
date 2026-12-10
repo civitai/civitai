@@ -1,7 +1,7 @@
 // App Blocks — MODERATOR surface for the DOCUMENT STORE (`trpc.apps.mod.docStore.*`):
 // the cross-app queue of reported shared documents, a read of one, hide / unhide and
-// hard delete; and the per-app browse behind "Moderate this app" (`listByApp`,
-// `bulkHideByAuthor`, `modActions`). The service (`doc-store-moderation.service.ts`) explains how a
+// hard delete; and the per-app browse behind "Moderate this app" (`appCollections`,
+// `listByApp`, `bulkHideByAuthor`, `modActions`). The service (`doc-store-moderation.service.ts`) explains how a
 // cross-app action runs under the store's row-level security and how each action is
 // audited.
 //
@@ -27,11 +27,11 @@ import { isUlidShaped } from '~/server/utils/app-block-ids';
 import { retryAfterSecondsOf, throwAppRateLimited } from '~/server/utils/app-rate-limit';
 import {
   DocStoreModerationError,
-  MOD_BROWSE_LIMIT_MAX,
   bulkHideByAuthor,
   deleteModeratedDoc,
   dismissModeratedDocReports,
   getModeratedDoc,
+  listAppStorageCollections,
   listAppStorageDocs,
   listAppStorageModActions,
   listReportedDocs,
@@ -193,33 +193,37 @@ export const appsModDocStoreRouter = router({
       mapped(() => deleteModeratedDoc({ ...input, actorUserId: ctx.user.id }))
     ),
 
+  /** The shared collections one app's approved manifest declares: what the browse picks from. */
+  appCollections: moderatorProcedure
+    .input(z.object({ appBlockId: appBlockIdInput }))
+    .query(({ input }) => mapped(() => listAppStorageCollections(input))),
+
   /**
-   * One app's shared documents, newest first, reported or not; hidden ones included unless
-   * `includeHidden` is false. Filter by collection and author. Cursor-paged.
+   * One collection of one app's shared documents, most recently updated first, reported or not;
+   * `status` all (hidden ones included) or hidden only. Filter by author. Cursor-paged, 50 a page.
    */
   listByApp: moderatorProcedure
     .input(
       z.object({
         appBlockId: appBlockIdInput,
-        collection: collectionInput.optional(),
+        collection: collectionInput,
         authorUid: authorUidInput.optional(),
-        includeHidden: z.boolean().default(true),
+        status: z.enum(['all', 'hidden']).default('all'),
         cursor: z.string().min(1).max(DOC_STORE_BOUNDS.cursorChars).optional(),
-        limit: z.number().int().min(1).max(MOD_BROWSE_LIMIT_MAX).default(50),
       })
     )
     .query(({ input }) => mapped(() => listAppStorageDocs(input))),
 
   /**
-   * Hide every visible shared document one user authored in one app (optionally one
-   * collection), each audited as its own hide. Bounded per call; `more` says run it again.
+   * Hide every visible shared document one user authored in one collection of one app, each
+   * audited as its own hide. Bounded per call; `more` says run it again.
    */
   bulkHideByAuthor: moderatorProcedure
     .input(
       z.object({
         appBlockId: appBlockIdInput,
         authorUid: authorUidInput,
-        collection: collectionInput.optional(),
+        collection: collectionInput,
         reason: reasonInput,
       })
     )
