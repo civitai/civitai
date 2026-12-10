@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
   createStudioEpochArchive,
+  STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
   studioEpochArchiveSchema,
 } from '~/server/services/training-studio-epoch-archive.service';
 
@@ -28,18 +30,19 @@ const part = (...blobIds: string[]) => ({
   entries: blobIds.map((blobId) => ({ blobId, fileName: `${blobId}` })),
 });
 
-function setup(workflow: object | undefined) {
+function setup(workflow: object | undefined, withheld = false) {
   const archive = vi.fn(async ({ archiveName }: { archiveName?: string }) => ({
     url: `https://orchestration/${archiveName}`,
     entryCount: 1,
   }));
   const readWorkflow = vi.fn(async () => workflow);
+  const isWithheld = vi.fn(async () => withheld);
   const run = (parts: ReturnType<typeof part>[]) =>
     createStudioEpochArchive(
       { userId: 7, workflowId: 'wf-1', parts },
-      { readWorkflow, archive: archive as never }
+      { readWorkflow, isWithheld, archive: archive as never }
     );
-  return { archive, readWorkflow, run };
+  return { archive, readWorkflow, isWithheld, run };
 }
 
 describe('createStudioEpochArchive', () => {
@@ -106,6 +109,29 @@ describe('createStudioEpochArchive', () => {
       // Refused before the first part is built, not partway through.
       expect(archive, foreign).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('a withheld run', () => {
+  it('refuses a taken-down, deleted or weights-locked run its checkpoints', async () => {
+    const { archive, isWithheld, run } = setup(trainingRun, true);
+    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
+    expect(archive).not.toHaveBeenCalled();
+  });
+});
+
+describe('the rate limit', () => {
+  it('is a bucket claimRateLimitAttempt accepts', async () => {
+    // A key that isn't the rules' own bucket throws before counting, failing every request.
+    await expect(
+      claimRateLimitAttempt({
+        rules: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.rules,
+        keyName: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.key,
+        user: undefined,
+        req: { headers: {} } as never,
+      })
+    ).resolves.toBeDefined();
   });
 });
 

@@ -7,7 +7,13 @@ import {
   MAX_BLOB_ARCHIVE_ENTRIES,
 } from '~/server/services/orchestrator/blobArchive';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
-import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  throwAuthorizationError,
+  throwBadRequestError,
+  throwNotFoundError,
+  throwServiceUnavailableError,
+} from '~/server/utils/errorHandling';
 import { usageLimits, type UsageLimitRef } from '~/shared/constants/usage-limits';
 
 /**
@@ -19,7 +25,8 @@ import { usageLimits, type UsageLimitRef } from '~/shared/constants/usage-limits
  */
 
 export const STUDIO_EPOCH_ARCHIVE_RATE_LIMIT = {
-  key: 'training:studioEpochArchive',
+  // The in-app trainer's bucket: `claimRateLimitAttempt` refuses a key that isn't the rules' own.
+  key: 'training:getEpochArchive',
   rules: usageLimits('training.epoch-archive-reads'),
 } satisfies { key: string; rules: UsageLimitRef };
 
@@ -95,29 +102,47 @@ export function assertArchivableParts(
 
 type Deps = {
   readWorkflow: (userId: number, workflowId: string) => Promise<WorkflowLike | undefined>;
+  /** Taken down, deleted by a moderator, or weights-locked: the Studio withholds such a run's epochs. */
+  isWithheld: (userId: number, workflowId: string, isModerator: boolean) => Promise<boolean>;
   archive: typeof createBlobArchive;
 };
 
 const defaultDeps: Deps = {
   async readWorkflow(userId, workflowId) {
     const token = await getOrchestratorToken(userId);
-    const { data } = await clientGetWorkflow({
+    const { data, error, response } = await clientGetWorkflow({
       client: createOrchestratorClient(token),
       path: { workflowId },
     });
-    return data ?? undefined;
+    if (data) return data;
+    if ((response?.status ?? (error as { status?: number } | undefined)?.status) === 404)
+      return undefined;
+    throw throwServiceUnavailableError('Archive services are temporarily unavailable.', error);
+  },
+  async isWithheld(userId, workflowId, isModerator) {
+    const withheld = await studioWithheldWorkflowIds(userId, [workflowId], {
+      lockedOnly: isModerator,
+    });
+    return withheld.includes(workflowId);
   },
   archive: createBlobArchive,
 };
 
 export async function createStudioEpochArchive(
-  { userId, workflowId, parts }: StudioEpochArchiveInput & { userId: number },
+  {
+    userId,
+    isModerator = false,
+    workflowId,
+    parts,
+  }: StudioEpochArchiveInput & { userId: number; isModerator?: boolean },
   deps: Deps = defaultDeps
 ): Promise<Array<BlobArchiveOutput & { archiveName: string }>> {
   // The caller's own token: another user's run reads as missing.
   const workflow = await deps.readWorkflow(userId, workflowId);
   if (!workflow) throw throwNotFoundError('Training not found');
   assertArchivableParts(workflow, parts);
+  if (await deps.isWithheld(userId, workflowId, isModerator))
+    throw throwAuthorizationError("This training's files aren't available.");
 
   const archives: Array<BlobArchiveOutput & { archiveName: string }> = [];
   for (const { entries, archiveName } of parts)

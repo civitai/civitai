@@ -35,7 +35,13 @@ export default AuthedEndpoint(
         req,
       });
       await record();
-      return res.json(await createStudioEpochArchive({ ...input.data, userId: user.id }));
+      return res.json(
+        await createStudioEpochArchive({
+          ...input.data,
+          userId: user.id,
+          isModerator: !!user.isModerator,
+        })
+      );
     } catch (e) {
       return handleEndpointError(res, e);
     }
