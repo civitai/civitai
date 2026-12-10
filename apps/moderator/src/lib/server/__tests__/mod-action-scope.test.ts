@@ -183,6 +183,7 @@ describe('an action naming its acting moderator needs the caller signature', () 
     expect(logAxiomError).not.toHaveBeenCalled();
   });
 
+  // The rollout policy of #12264; it flips to a refusal once the key is required.
   it('with no key configured, an unsigned actor action runs and logs an error', async () => {
     delete process.env.MOD_ACTOR_SIGNING_KEY;
     expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(200);

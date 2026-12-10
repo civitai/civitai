@@ -71,8 +71,6 @@ export const imageModerateInput = z.object({
   userId: z.number().int(),
   ip: z.string().optional(),
   userAgent: z.string().optional(),
-  /** Ignored: the spoke reads `image.removal.confirm` from the acting moderator's own grants. */
-  canConfirmReRemoval: z.boolean().optional(),
 });
 export type ImageModerateInput = z.infer<typeof imageModerateInput>;
 

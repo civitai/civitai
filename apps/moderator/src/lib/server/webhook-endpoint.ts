@@ -216,10 +216,8 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
     return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
 
   const accepted = acceptedTokens(request);
-  // Fails CLOSED — with NO secret configured every wrapped endpoint is unreachable rather than
-  // unguarded. 503 rather than 401 so an operator reading logs sees a deployment problem, not a caller
-  // with a bad token. Either class alone is a configuration (only MOD_INBOUND_TOKEN: no public
-  // intake; only MOD_CASES_TOKEN: no moderation actions).
+  // Fails CLOSED: a path whose credential is not configured is unreachable rather than unguarded. 503
+  // rather than 401 so an operator reading logs sees a deployment problem, not a caller with a bad token.
   if (accepted.length === 0) {
     // Names the classes accepted on this path, derived from the list itself so the two cannot drift.
     const candidates = inScope(request);
