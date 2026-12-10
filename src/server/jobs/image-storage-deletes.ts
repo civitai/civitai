@@ -118,7 +118,7 @@ export const imageStorageDeletes = createJob(
         checked.map(async (row) => {
           if (!row) return;
           const { id, data, outcome, sourceKey, purgeOnFailure } = row;
-          let sourceOutcome = row.sourceCheck;
+          let sourceOutcome: string | undefined = row.sourceCheck;
           if (sourceOutcome === 'ready')
             sourceOutcome = heldNow.has(sourceKey!)
               ? 'skipped'
