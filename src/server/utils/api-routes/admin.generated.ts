@@ -65,6 +65,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-block-image-blurhash'),
   'temp/backfill-creator-milestones': () =>
     import('~/server/api-routes/admin/temp/backfill-creator-milestones'),
+  'temp/backfill-image-dimensions': () =>
+    import('~/server/api-routes/admin/temp/backfill-image-dimensions'),
   'temp/backfill-image-meta-flags': () =>
     import('~/server/api-routes/admin/temp/backfill-image-meta-flags'),
   'temp/backfill-image-scores': () =>

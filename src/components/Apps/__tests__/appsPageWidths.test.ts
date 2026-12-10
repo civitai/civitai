@@ -55,9 +55,11 @@ const CHROME_EXEMPT_TAGS = new Set(['Meta', 'NotFound']);
 
 /**
  * Components a page may render INSTEAD of mounting the chrome itself, because they mount
- * it one level down. `/apps/submit`'s `?edit=<listingId>` branch is the only such case:
- * it returns `<AppsSubmitEditView …/>`, and that component owns its own `AppsPageLayout`
- * (nesting a second one inside it would double the chrome).
+ * it one level down. `/apps/submit`'s `?edit=<listingId>` branch returns
+ * `<AppsSubmitEditView …/>`, and that component owns its own `AppsPageLayout` (nesting a
+ * second one inside it would double the chrome). `/apps/build`'s `request` mode returns
+ * `<AppsBuildRequestLayout />`, its centred layout, so its geometry test renders exactly
+ * what the page does.
  *
  * 🔴 EVERY ENTRY IS VERIFIED, NOT TRUSTED. An allowlist is exactly where a real orphan
  * would hide — "it's fine, that component handles it" is the sentence that stops anyone
@@ -68,6 +70,10 @@ const CHROME_DELEGATES: Record<string, { file: string; exportName: string }> = {
   AppsSubmitEditView: {
     file: 'src/components/Apps/AppsSubmitEditView.tsx',
     exportName: 'AppsSubmitEditView',
+  },
+  AppsBuildRequestLayout: {
+    file: 'src/components/Apps/AppsBuildRequestLayout.tsx',
+    exportName: 'AppsBuildRequestLayout',
   },
 };
 
