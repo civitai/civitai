@@ -20,7 +20,14 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openGreenPurchaseAcknowledgement } from '~/components/Stripe/GreenPurchaseAcknowledgement';
 import { useReferralsContext } from '~/components/Referrals/ReferralsProvider';
 
-function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirmed }: Props) {
+function StripeSubscribeButton({
+  children,
+  priceId,
+  onSuccess,
+  disabled,
+  confirmed,
+  isDowngrade,
+}: Props) {
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const mutateCount = useIsMutating();
@@ -82,8 +89,8 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirm
   };
 
   const handleClick = () => {
-    // Show acknowledgement modal for green subscriptions
-    if (featureFlags.isGreen) {
+    // The purchase acknowledgement is about buying; a downgrade is confirmed in its own modal.
+    if (featureFlags.isGreen && !isDowngrade) {
       openGreenPurchaseAcknowledgement(proceedWithSubscription, 'membership');
     } else {
       proceedWithSubscription();
@@ -232,6 +239,7 @@ export function SubscribeButton({
   disabled,
   forceProvider,
   confirmed,
+  isDowngrade,
 }: Props) {
   const currentUser = useCurrentUser();
   const paymentProvider = usePaymentProvider();
@@ -266,6 +274,7 @@ export function SubscribeButton({
       <StripeSubscribeButton
         priceId={priceId}
         confirmed={confirmed}
+        isDowngrade={isDowngrade}
         onSuccess={onSuccess}
         disabled={disabled || featureFlags.disablePayments}
       >
@@ -304,4 +313,6 @@ type Props = {
   forceProvider?: PaymentProvider;
   /** The plan-change amount the member was shown (`PlanChangeCharge`), for an existing membership. */
   confirmed?: { amountDue: number; currency: string };
+  /** A move to a lower tier: skips the green purchase acknowledgement, which words a purchase. */
+  isDowngrade?: boolean;
 };
