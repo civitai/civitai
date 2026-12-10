@@ -7,10 +7,7 @@ const useDockStore = create<{ docked: boolean }>(() => ({ docked: false }));
 /** True once the page's inline feed controls have scrolled above the scroller's top edge. */
 export const useFeedControlsDocked = () => useDockStore((state) => state.docked);
 
-/**
- * Wraps a landing page's inline feed controls (sort, filters). While they are scrolled past, the
- * sub-nav shows its own copy (`SubNav2`'s `dockFilters`); scrolling back up hands them back.
- */
+/** Wraps a landing page's inline feed controls. While scrolled past, the sub-nav shows its own copy (`SubNav2`'s `dockFilters`). */
 export function FeedControlsAnchor({
   children,
   className,

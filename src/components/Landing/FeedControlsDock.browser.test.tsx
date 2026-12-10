@@ -22,8 +22,7 @@ beforeEach(() => {
   Router.pathname = '/music';
 });
 
-// The layout's shape: one scroller holding the sticky sub-nav and the page.
-function Layout({ dockFilters }: { dockFilters: boolean }) {
+function Layout({ dockFilters, anchored = true }: { dockFilters: boolean; anchored?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <ScrollAreaContext.Provider value={{ ref }}>
@@ -32,9 +31,11 @@ function Layout({ dockFilters }: { dockFilters: boolean }) {
           <SubNav2 filters={<button>Sort in subnav</button>} dockFilters={dockFilters} />
         </div>
         <div style={{ height: 800 }}>Landing sections</div>
-        <FeedControlsAnchor>
-          <button>Sort inline</button>
-        </FeedControlsAnchor>
+        {anchored && (
+          <FeedControlsAnchor>
+            <button>Sort inline</button>
+          </FeedControlsAnchor>
+        )}
         <div style={{ height: 3000 }}>Feed</div>
       </div>
     </ScrollAreaContext.Provider>
@@ -59,4 +60,14 @@ test('the sub-nav shows the feed controls only while the inline ones are scrolle
 test('without dockFilters the sub-nav keeps its filters wherever the page is', async () => {
   await renderWithProviders(<Layout dockFilters={false} />);
   await expect.element(subnavSort()).toBeVisible();
+});
+
+// Navigating away while scrolled past unmounts the anchor; the next page must not inherit a docked bar.
+test('the sub-nav drops the docked controls when the inline ones unmount', async () => {
+  const screen = await renderWithProviders(<Layout dockFilters />);
+  scroller().scrollTop = 1200;
+  await expect.element(subnavSort()).toBeVisible();
+
+  await screen.rerender(<Layout dockFilters anchored={false} />);
+  await expect.element(subnavSort()).not.toBeInTheDocument();
 });
