@@ -97,7 +97,7 @@ const { execLog, mockIngestImage, mockDeleteImages, mockLimitConcurrency } = vi.
   const execLog: { sql: string; values: unknown[] }[] = [];
   return {
     execLog,
-    mockIngestImage: vi.fn(async () => true),
+    mockIngestImage: vi.fn(async (_args: { image: { id: number }; lowPriority?: boolean }) => true),
     mockDeleteImages: vi.fn(async () => undefined),
     // Sequential for deterministic assertions.
     mockLimitConcurrency: vi.fn(async (tasks: Array<() => Promise<unknown>>) => {
@@ -146,7 +146,7 @@ async function runJob<T extends { run: (ctx: any) => { result: Promise<unknown> 
 
 // Ids passed to ingestImage this run (the images actually (re-)sent for scanning).
 function sentIds() {
-  return mockIngestImage.mock.calls.map((c) => (c[0] as { image: { id: number } }).image.id);
+  return mockIngestImage.mock.calls.map(([arg]) => arg.image.id);
 }
 // The id array targeted by a raw write is the sole array among its interpolated
 // values (the UPDATE interpolates only the ids; the DELETE also interpolates the
@@ -172,12 +172,7 @@ function runWith(rows: ReturnType<typeof mkRow>[]) {
 }
 // The lowPriority flag each image was sent with, by id.
 function sentLowPriority() {
-  return new Map(
-    mockIngestImage.mock.calls.map((c) => {
-      const arg = c[0] as { image: { id: number }; lowPriority?: boolean };
-      return [arg.image.id, !!arg.lowPriority];
-    })
-  );
+  return new Map(mockIngestImage.mock.calls.map(([arg]) => [arg.image.id, !!arg.lowPriority]));
 }
 
 beforeEach(() => {
