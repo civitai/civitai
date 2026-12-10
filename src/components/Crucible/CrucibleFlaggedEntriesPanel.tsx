@@ -113,6 +113,9 @@ export function CrucibleFlaggedEntriesPanel({
                     Theme score {item.themeScore ?? 'none'}: {item.themeSummary}
                   </Text>
                 )}
+                <Text size="xs" c="dimmed">
+                  Automated check: it can be wrong. Look at the entry yourself before removing it.
+                </Text>
                 <Group gap="xs" mt={4}>
                   {!item.removing && (
                     <Button
