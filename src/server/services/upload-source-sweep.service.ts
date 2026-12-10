@@ -32,9 +32,8 @@ export const UPLOAD_SOURCE_RUN_BUDGET_MS = 40 * 60 * 1000;
 export type UploadSourceSweepMode = 'off' | 'dry-run' | 'on';
 
 /**
- * Set to true, in its own PR, only once every reader that lists an owner's images by id (including the
- * feed-go mirrors of `image-visibility.service`) hides changed-source rows (`metadata.rewrittenFrom`). Until
- * then `on` runs as `dry-run`, since `on` is what writes changed-source rows.
+ * True only once every reader that lists an owner's images by id hides changed-source rows
+ * (`metadata.rewrittenFrom`). Until then `on` runs as `dry-run`, since `on` writes those rows.
  */
 export const CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS = false;
 
@@ -68,7 +67,6 @@ export type UploadSourceSweepDeps = {
     type: 'image' | 'video' | 'audio';
     sourceKey: string;
   }) => Promise<{ id: number }>;
-  /** Deletes may only run against production data. */
   mayDelete: () => boolean;
   /** Whether `on` may write changed-source rows: `CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS`. */
   onAllowed: () => boolean;
