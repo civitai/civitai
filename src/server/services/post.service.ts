@@ -1,3 +1,4 @@
+import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
 import { credentialViews, ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -460,6 +461,8 @@ export const getPostsInfinite = async ({
         followedUsersIds.length > 0 ? Prisma.join(followedUsersIds) : null
       })`
     );
+    const withoutTrees = followedFeedTreeExclusion(followedUsersIds, 'post');
+    if (withoutTrees) AND.push(withoutTrees);
   }
 
   if (modelVersionId) {

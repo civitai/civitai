@@ -297,6 +297,11 @@ const featureFlags = createFeatureFlags({
   // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
   // fails CLOSED — no static cohort, so nobody gets it until a Flipt rollout turns `shell-models` on.
   shellModels: { availability: [], fliptKey: 'shell-models' },
+  // Kill switch for the `/models/[id]` static shell alone (`SHELL_ROUTES` `killSwitch`), on top of
+  // `shellMaster`: while off, no model request gets a shell whatever its cookie says, and the
+  // image shell is untouched. Read with no user (entity `anonymous`), so `enabled` IS the switch.
+  // `[]`: dark, and fails CLOSED when the key is absent or Flipt is down.
+  shellModelsMaster: { availability: [], fliptKey: 'shell-models-master' },
   // Kill switch for every static shell render (`~/server/shell/shell-mode`): while off, no request
   // gets a shell whatever its cookie says. Read with no user (entity `anonymous`), so it is one
   // switch for everyone, never a per-user rollout. `[]`: dark, and fails CLOSED when the key is

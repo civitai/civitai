@@ -9,21 +9,22 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 const schema = z.object({
   token: z.string(),
 });
-export default WebhookEndpoint(async function (req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
-  const result = schema.safeParse(req.body);
-  if (!result.success) return res.status(400).send(result.error.message);
+export default WebhookEndpoint(
+  async function (req: NextApiRequest, res: NextApiResponse) {
+    if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
+    const result = schema.safeParse(req.body);
+    if (!result.success) return res.status(400).send(result.error.message);
 
-  let userId: number | undefined;
-  try {
-    userId = readToken(result.data.token);
-  } catch (error) {
-    return res.status(403).send('Invalid token');
-  }
+    let userId: number | undefined;
+    try {
+      userId = readToken(result.data.token);
+    } catch (error) {
+      return res.status(403).send('Invalid token');
+    }
 
-  const [user] = await dbRead.$queryRawUnsafe<
-    { id: number; username: string; email: string; tier: string }[]
-  >(`
+    const [user] = await dbRead.$queryRawUnsafe<
+      { id: number; username: string; email: string; tier: string }[]
+    >(`
     SELECT
       u.id,
       u.username,
@@ -41,7 +42,9 @@ export default WebhookEndpoint(async function (req: NextApiRequest, res: NextApi
       AND u."bannedAt" IS NULL
       AND (u.flags & ${UserFlag.Memorialized}) = 0
   `);
-  if (!user) return res.status(403).send('Invalid user');
+    if (!user) return res.status(403).send('Invalid user');
 
-  return res.send(user);
-});
+    return res.send(user);
+  },
+  { scopes: ['user-lookup'] }
+);

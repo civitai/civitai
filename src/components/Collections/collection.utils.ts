@@ -431,7 +431,6 @@ export const useRefreshCollectionFeeds = () => {
     async (type: CollectionType | null | undefined, collectionId: number) => {
       const feeds: Promise<unknown>[] = [
         queryUtils.collection.getById.invalidate({ id: collectionId }),
-        queryUtils.collection.getEntryCount.invalidate({ id: collectionId }),
         queryUtils.collection.getAllCollectionItems.invalidate({ collectionId }),
       ];
       if (type === CollectionType.Model)

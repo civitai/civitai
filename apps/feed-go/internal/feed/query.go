@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,9 @@ import (
 // challengeTagID is dailyChallengeConfig.challengeTagId (src/server/games/daily-challenge/daily-challenge.utils.ts),
 // excluded when `hideChallenges` is set (applyHideChallengesExclusion).
 const challengeTagID = 676575
+
+// officialUserID is constants.system.officialUserId (src/server/common/constants.ts).
+const officialUserID = 12042163
 
 // ImagesQuery is one getAllImages call for the supported subset, after the handler and the blocked-
 // browsing-tags enforcement have shaped it.
@@ -365,6 +369,12 @@ func (q *ImagesQuery) Build() Built {
 	if len(q.FollowedUserIDs) > 0 {
 		// `userId && followed && prefetchedUserFollows?.length`, after the creator clause as there.
 		and = append(and, `i."userId" = ANY(`+a.add(q.FollowedUserIDs)+`::int[])`)
+		// followedFeedTreeExclusion (src/server/events/tree-farm/followed-feed.ts): shipped Tree Farm
+		// trees are CivitaiOfficial posts, kept out of Followed for viewers who follow that account.
+		if slices.Contains(q.FollowedUserIDs, officialUserID) {
+			official := a.add(officialUserID)
+			and = append(and, `(i."userId" <> `+official+` OR NOT EXISTS (SELECT 1 FROM "EventTree" et WHERE et."imageId" = i.id))`)
+		}
 	}
 	if q.NewCreators {
 		// After the follow clause and before the tag scope, as in getAllImagesUncaptured: an empty
