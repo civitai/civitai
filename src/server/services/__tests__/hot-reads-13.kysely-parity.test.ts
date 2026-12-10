@@ -464,11 +464,24 @@ describe.skipIf(!parityUrl)('hot reads 13: Kysely returns exactly what Prisma re
       2,
     ],
     ['a signed-out read, one image per version', { modelVersionIds: [MV_A] }, 1],
+    [
+      "a signed-in viewer's model-page read (not pending), hiding a tag",
+      {
+        modelVersionIds: [MV_A, MV_BIG],
+        imagesPerVersion: 20,
+        excludedTagIds: [T_ONE],
+        user: { id: U_VIEWER, isModerator: false } as SessionUser,
+        browsingLevel: 31,
+      },
+      -1,
+    ],
   ])('getImagesForModelVersion, %s: both paths agree', async (_, args, rows) => {
     const offShape = imagesForModelVersionStatement({ ...args, kyselyOn: false });
     const onShape = imagesForModelVersionStatement({ ...args, kyselyOn: true });
     const { viaPrisma, viaKysely } = await both(offShape!, onShape!);
-    expect(viaPrisma).toHaveLength(rows);
+    // -1: at least one row.
+    if (rows < 0) expect(viaPrisma.length).toBeGreaterThan(0);
+    else expect(viaPrisma).toHaveLength(rows);
     expect(viaKysely).toStrictEqual(viaPrisma);
   });
 
