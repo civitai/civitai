@@ -1,3 +1,4 @@
+import type { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT,
+  TREE_ORNAMENT_SCALE,
 } from '~/shared/constants/treefarm2026.constants';
 import { testerFlag } from '~/test-utils/testerFlagFake';
 
@@ -27,6 +29,18 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isFliptSync: (key: string) => (FLIPT_ON.has(key) ? true : null),
 }));
+// Kysely reads (the tree's size row) run on the same PGlite. No KeyValue row is seeded, so the tree
+// uses its compiled sizes.
+const kyselyPg = vi.hoisted(() => ({
+  db: undefined as unknown as PGlite,
+}));
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { fakeKyselyDbLazy } = await import('~/test-utils/kysely-raw-fake');
+  const { pgliteRaw } = await import('~/server/events/__tests__/pglite-prisma');
+  const run = (strings: readonly string[], ...values: unknown[]) =>
+    pgliteRaw(kyselyPg.db).queryRaw(strings as TemplateStringsArray, ...values);
+  return fakeKyselyDbLazy(run, run);
+});
 vi.mock('~/server/flipt/tester-segment', async () => {
   return (await import('~/test-utils/testerFlagFake')).testerFlagModule;
 });
@@ -46,6 +60,7 @@ const SCHEMA = `
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
     type "CosmeticType" NOT NULL
   );
+  CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);
   CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -77,6 +92,8 @@ const SCHEMA = `
 const PLAYER = 42; // placementCaller's user
 const ORNAMENT = 501;
 const PLAIN_STICKER = 502;
+const TALL_ORNAMENT = 503; // contentScale 2: its art fills twice the box, so its cap halves
+const SQUAT_ORNAMENT = 504; // contentScale 0.5: its cap doubles
 const TREE_IMAGE = 1000;
 const OTHER_IMAGE = 2000;
 const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
@@ -84,8 +101,8 @@ const DURING_EVENT = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 24 * 60 * 60 
 
 /** A non-moderator for whom the sticker flags are off, as everyone but moderators at launch. */
 const nonMod = () => placementCaller({ features: { stickers: false, stickerPlacement: false } });
-const hang = (cosmeticId: number, imageId = TREE_IMAGE) =>
-  nonMod().createSticker({ imageId, data: { ...pose, cosmeticId } });
+const hang = (cosmeticId: number, imageId = TREE_IMAGE, scale = pose.scale) =>
+  nonMod().createSticker({ imageId, data: { ...pose, scale, cosmeticId } });
 const placements = async () =>
   Number((await h.pg.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM "Placement"`)).rows[0].n);
 
@@ -95,6 +112,7 @@ beforeAll(async () => {
   // Loads the Flipt module the synchronous flag reads answer from.
   await getFeatureFlagsAsync({});
   h = await startPglitePrisma(SCHEMA);
+  kyselyPg.db = h.pg;
   await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
 });
 afterAll(async () => {
@@ -122,10 +140,13 @@ beforeEach(async () => {
   await h.pg.exec(
     `INSERT INTO "Cosmetic" (id, data, type) VALUES
        (${ORNAMENT}, '{"event": "${EVENT}", "ornament": true}', 'Sticker'),
-       (${PLAIN_STICKER}, '{"url": "s.png"}', 'Sticker')`
+       (${PLAIN_STICKER}, '{"url": "s.png"}', 'Sticker'),
+       (${TALL_ORNAMENT}, '{"event": "${EVENT}", "ornament": true, "contentScale": 2}', 'Sticker'),
+       (${SQUAT_ORNAMENT}, '{"event": "${EVENT}", "ornament": true, "contentScale": 0.5}', 'Sticker')`
   );
   await h.pg.exec(
-    `INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES (${PLAYER}, ${ORNAMENT}), (${PLAYER}, ${PLAIN_STICKER})`
+    `INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES (${PLAYER}, ${ORNAMENT}), (${PLAYER}, ${PLAIN_STICKER}),
+       (${PLAYER}, ${TALL_ORNAMENT}), (${PLAYER}, ${SQUAT_ORNAMENT})`
   );
 
   // Only these dbWrite methods reach PGlite; anything else stays a mock.
@@ -172,5 +193,21 @@ describe('hanging an ornament with the sticker flags off', () => {
     testerFlag.reset({ testers: [] });
     await expect(hang(ORNAMENT)).rejects.toThrow('The Tree Farm is closed');
     expect(await placements()).toBe(0);
+  });
+});
+
+describe("an ornament's size cap follows its art", () => {
+  const { max } = TREE_ORNAMENT_SCALE;
+
+  it('refuses a tall ornament above max / contentScale, though it fits the plain max', async () => {
+    await expect(hang(TALL_ORNAMENT, TREE_IMAGE, max * 0.9)).rejects.toThrow(
+      `up to ${Math.round((max / 2) * 100)}%`
+    );
+    expect(await placements()).toBe(0);
+  });
+
+  it('accepts a squat ornament above the plain max, up to max / contentScale', async () => {
+    await hang(SQUAT_ORNAMENT, TREE_IMAGE, max * 1.5);
+    expect(await placements()).toBe(1);
   });
 });

@@ -193,3 +193,57 @@ describe('countPending — the /apps/review tab badge', () => {
     expect(service.countPending).not.toHaveBeenCalled();
   });
 });
+
+// Requesting App Blocks author access needs a session: a personal API key (any scope, Full
+// included) is refused before the service, which may auto-approve the request.
+describe('submit refuses a personal API key', () => {
+  const asBearer = (credential: object) =>
+    appAccessRequestRouter.createCaller({
+      ...(ctx(requester) as object),
+      apiKeyId: 9,
+      ...credential,
+    } as never);
+  const personalKey = (tokenScope: bigint) => ({
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 9 },
+    tokenScope,
+  });
+
+  it.each([
+    ['Full', TokenScope.Full],
+    ['Full plus AppBlocksSubmit', TokenScope.Full | TokenScope.AppBlocksSubmit],
+  ])(
+    'refuses a personal key holding %s, telling the user to run `civitai login`',
+    async (_, scope) => {
+      await expect(
+        asBearer(personalKey(scope)).submit({ whatToBuild: IDEA })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message:
+          "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+      });
+      expect(service.submit).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses another app's Full OAuth token", async () => {
+    await expect(
+      asBearer({
+        apiKeyType: 'Access',
+        subject: { type: 'oauth', id: 'third-party-app' },
+        tokenScope: TokenScope.Full,
+      }).submit({ whatToBuild: IDEA })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(service.submit).not.toHaveBeenCalled();
+  });
+
+  it('still lets a session submit', async () => {
+    await asRequester().submit({ whatToBuild: IDEA });
+    expect(service.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves getMine to a personal key (a read of the caller’s own request)', async () => {
+    await asBearer(personalKey(TokenScope.Full)).getMine();
+    expect(service.getMine).toHaveBeenCalledTimes(1);
+  });
+});
