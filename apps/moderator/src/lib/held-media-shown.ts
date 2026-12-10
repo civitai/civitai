@@ -3,10 +3,13 @@ import { playedFraction, WATCHED_FRACTION } from '@civitai/shared/held-media';
 const CAPTURE = { capture: true };
 type Played = Parameters<typeof playedFraction>[0];
 
+/** A video or a song is opened by playing it, which takes longer than an image takes to load. */
+export const isPlayedMedia = (type: string) => type === 'video' || type === 'audio';
+
 /**
  * `use:shown`: calls `onshown` once the media inside `node` is on screen: an image whose pixels
- * loaded, or a video or song (`video: true`) WATCHED_FRACTION played. Listened for in the capture
- * phase, since media events do not bubble.
+ * loaded, or played media (`video: true`, see `isPlayedMedia`) WATCHED_FRACTION played. Listened
+ * for in the capture phase, since media events do not bubble.
  */
 export function shown(node: EventTarget, options: { video: boolean; onshown: () => void }) {
   let done = false;

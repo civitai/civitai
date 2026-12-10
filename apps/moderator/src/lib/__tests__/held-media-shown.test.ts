@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { shown } from '../held-media-shown';
+import { isPlayedMedia, shown } from '../held-media-shown';
 
 /**
  * The full view's "on screen" signal: an image whose pixels loaded, or a video 95% played. The
@@ -102,5 +102,13 @@ describe('shown', () => {
     shown(img as never, { video: false, onshown }).destroy();
     img.dispatchEvent(new Event('load'));
     expect(onshown).not.toHaveBeenCalled();
+  });
+});
+
+describe('isPlayedMedia', () => {
+  it('counts a video or a song by play progress, and an image by its load', () => {
+    expect(isPlayedMedia('video')).toBe(true);
+    expect(isPlayedMedia('audio')).toBe(true);
+    expect(isPlayedMedia('image')).toBe(false);
   });
 });

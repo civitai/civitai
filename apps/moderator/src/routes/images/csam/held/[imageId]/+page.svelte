@@ -1,6 +1,6 @@
 <script lang="ts">
   import HeldMedia from '$lib/components/image-queue/HeldMedia.svelte';
-  import { shown } from '$lib/held-media-shown';
+  import { isPlayedMedia, shown } from '$lib/held-media-shown';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -23,10 +23,7 @@
 {#key data.item.id}
   <div
     class="flex justify-center"
-    use:shown={{
-      video: data.item.type === 'video' || data.item.type === 'audio',
-      onshown: recordOpened,
-    }}
+    use:shown={{ video: isPlayedMedia(data.item.type), onshown: recordOpened }}
   >
     <HeldMedia item={data.item} class="max-h-[90vh] max-w-full object-contain" controls />
   </div>
