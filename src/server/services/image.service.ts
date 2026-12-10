@@ -91,6 +91,7 @@ import {
 } from '~/server/services/feed-primary.service';
 import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
+import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
@@ -3464,6 +3465,8 @@ const getAllImagesUncaptured = async (
   if (userId && followed && prefetchedUserFollows?.length) {
     isPersonalized = true; // per-user follow set
     AND.push(Prisma.sql`i."userId" IN (${Prisma.join(prefetchedUserFollows)})`);
+    const withoutTrees = followedFeedTreeExclusion(prefetchedUserFollows);
+    if (withoutTrees) AND.push(withoutTrees);
   }
 
   // Filter to creators on the "new & upcoming" board. Unlike `followed` this set is
