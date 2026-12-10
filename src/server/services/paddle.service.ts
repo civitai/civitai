@@ -20,6 +20,7 @@ import {
   getOrCreateCustomer,
   getPaddleCustomerSubscriptions,
   getPaddleSubscription,
+  getTransactionById,
   subscriptionBuzzOneTimeCharge,
   updatePaddleSubscription,
   createAnnualSubscriptionDiscount,
@@ -167,6 +168,58 @@ export const getBuzzPurchaseItem = (transaction: TransactionNotification) => {
     return itemMeta?.type === 'buzzPurchase';
   });
 };
+
+/** Paddle transaction statuses at which the buyer's payment has been collected. */
+const PADDLE_PAID_STATUSES: ReadonlySet<string> = new Set(['paid', 'completed']);
+
+/**
+ * Why `transaction` (as Paddle returned it) may not be credited to `userId`, or null when it may.
+ * It must be paid, hold a Buzz line item created for `userId`, and that item's price must be what
+ * its Buzz amount costs (10 Buzz per minor currency unit, as `getBuzzTransactionMetadata` sets it).
+ */
+export function paddleBuzzPurchaseRejection(
+  transaction: Pick<TransactionNotification, 'status' | 'items'>,
+  userId: number
+): string | null {
+  if (!PADDLE_PAID_STATUSES.has(transaction.status)) return 'not paid';
+  const item = getBuzzPurchaseItem(transaction as TransactionNotification);
+  const meta = item?.price?.customData as TransactionMetadataSchema | undefined;
+  if (!item || meta?.type !== 'buzzPurchase') return 'not a buzz purchase';
+  if (Number(meta.user_id ?? meta.userId) !== userId) return 'user mismatch';
+  const buzzAmount = Number(meta.buzz_amount ?? meta.buzzAmount);
+  if (!(buzzAmount > 0) || Number(item.price?.unitPrice?.amount) * 10 !== buzzAmount)
+    return 'charge mismatch';
+  return null;
+}
+
+/**
+ * Credits a Buzz purchase the signed-in user just paid for. The transaction is read from Paddle,
+ * never taken from the client, and must pass `paddleBuzzPurchaseRejection` for `userId`. The
+ * credit is keyed on the Paddle transaction id, so this and the `transaction.completed` webhook
+ * credit it once between them. `getTransaction` is Paddle's `transactions.get`; tests pass a fake.
+ */
+export async function completePaddleBuzzPurchase(
+  { transactionId, userId }: { transactionId: string; userId: number },
+  getTransaction: typeof getTransactionById = getTransactionById
+) {
+  const transaction = await getTransaction(transactionId);
+  const rejection = paddleBuzzPurchaseRejection(transaction, userId);
+  if (rejection) {
+    logToAxiom(
+      {
+        name: 'buzz-purchase-completion-rejected',
+        type: 'warning',
+        provider: 'paddle',
+        reason: rejection,
+        userId,
+        paddleTransactionId: transactionId,
+      },
+      'webhooks'
+    );
+    throw throwBadRequestError('Unable to complete this purchase');
+  }
+  await processCompleteBuzzTransaction(transaction);
+}
 
 export const processCompleteBuzzTransaction = async (
   transaction: TransactionNotification,
