@@ -6,6 +6,7 @@ import { createJob } from '~/server/jobs/job';
 import { imageStorageDeletePayloadSchema } from '~/server/schema/job-queue.schema';
 import { logToAxiom } from '~/server/logging/client';
 import { deleteImageFromS3 } from '~/server/services/image.service';
+import { uploadSourceKeyHolders } from '~/server/services/image-url-ownership';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 
 const STORAGE_DELETE_BATCH_SIZE = 500;
@@ -78,7 +79,7 @@ export const imageStorageDeletes = createJob(
             done.push({ id, data });
             return;
           }
-          const { url, allVersions, keepShopArtwork, attempted } = payload.data;
+          const { url, allVersions, keepShopArtwork, attempted, sourceKey } = payload.data;
           const outcome = await deleteImageFromS3({
             id,
             url,
@@ -89,7 +90,14 @@ export const imageStorageDeletes = createJob(
             purgeOnFailure: !attempted,
             abortSignal: deadline,
           }).catch(() => 'failed' as const);
-          if (outcome === 'failed') {
+          // After the url, so a retry of this row deletes both.
+          const sourceOutcome =
+            outcome !== 'failed' && sourceKey
+              ? await deleteSourceKey(id, sourceKey, !attempted, deadline).catch(
+                  () => 'failed' as const
+                )
+              : undefined;
+          if (outcome === 'failed' || sourceOutcome === 'failed') {
             failedIds.push(id);
             return;
           }
@@ -130,6 +138,24 @@ export const imageStorageDeletes = createJob(
   },
   { lockExpiration: LOCK_SECONDS }
 );
+
+/**
+ * The client upload key a deleted row was copied from, once no store reads it and no block hold
+ * keeps it. A failure stays on this row, which keeps the key and these checks for the retry.
+ */
+async function deleteSourceKey(
+  id: number,
+  key: string,
+  purgeOnFailure: boolean,
+  abortSignal: AbortSignal
+): Promise<'deleted' | 'skipped' | 'failed'> {
+  if ((await uploadSourceKeyHolders([key])).size) return 'skipped';
+  const [held] = await dbWrite.$queryRaw<unknown[]>`
+    SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1
+  `;
+  if (held) return 'skipped';
+  return deleteImageFromS3({ id, url: key, purgeOnFailure, queueOnFailure: false, abortSignal });
+}
 
 /**
  * Removes each row only as this run read it: one a delete re-queued since (a changed key, or an

@@ -387,6 +387,7 @@ import {
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import {
+  CHANGED_SOURCE_METADATA_KEY,
   stripBlockProvenanceMetadata,
   type BlockProvenanceMetadataKey,
 } from '~/shared/utils/block-provenance-metadata';
@@ -751,6 +752,8 @@ type DeleteImageFromS3Args = {
   /** Keep an object that shop artwork still uses (a plain owner delete; see `plainOwnerDeleteSql`). */
   keepShopArtwork?: boolean;
   purgeOnFailure?: boolean;
+  /** Off for a caller that retries the failure itself (the queue row would otherwise be replaced). */
+  queueOnFailure?: boolean;
   abortSignal?: AbortSignal;
   retractionGate?: RetractionGate;
 } & PurgeResizeCacheRetraction;
@@ -794,6 +797,7 @@ async function deleteImageFromStorage({
   // The retry job turns this off: the first failure already purged, and an outage would otherwise
   // re-purge every queued key on every run.
   purgeOnFailure = true,
+  queueOnFailure = true,
   // The shared B2 client sets no request timeout, and it also serves uploads, so a caller that
   // needs a bound supplies its own.
   abortSignal,
@@ -896,7 +900,7 @@ async function deleteImageFromStorage({
       error: safeError(error),
       payload: { allVersions },
     });
-    await queueImageStorageDelete({ id, url, allVersions });
+    if (queueOnFailure) await queueImageStorageDelete({ id, url, allVersions });
   }
 
   // The attribution trail for a retraction (see `PurgeResizeCacheRetraction`). Emitted just before
@@ -6419,6 +6423,7 @@ export async function createImage({
   assertPostOwnedBy = createPostOwnerCheck(),
   clientUrl,
   copyUpload,
+  changedSourceKey,
   allowAudio,
   ...image
 }: ImageSchema & {
@@ -6466,6 +6471,11 @@ export async function createImage({
    * the slice's flag is on for `userId` (see `copyClientUpload`).
    */
   copyUpload?: CopyUploadOption;
+  /**
+   * The client upload key the upload-source sweep ingested `url` from. The only way a row gets
+   * `CHANGED_SOURCE_METADATA_KEY`, and recorded as its `sourceKey`.
+   */
+  changedSourceKey?: string;
 }) {
   // Before any read, write, upload or ingest.
   if (clientUrl) assertBareUploadKeys([image.url]);
@@ -6662,6 +6672,7 @@ export async function createImage({
     if (storedObjectReading) storedObjectReading = { ...storedObjectReading, etag: copied.etag };
   }
 
+  const storedSourceKey = copied?.sourceKey ?? changedSourceKey;
   const meta = sanitizeProvenance(
     image.meta as Record<string, unknown> | null | undefined,
     verifiedSourceImageIds
@@ -6681,7 +6692,7 @@ export async function createImage({
     const row = await tx.image.create({
       data: {
         ...pickClientImageColumns(image),
-        sourceKey: copied?.sourceKey,
+        sourceKey: storedSourceKey,
         userId: image.userId,
         postId: image.postId,
         index: image.index,
@@ -6689,6 +6700,8 @@ export async function createImage({
           ? { ...metadata, [blockProvenance.key]: blockProvenance.appId }
           : feedbackCapture
           ? { ...metadata, [FEEDBACK_CAPTURE_METADATA_KEY]: feedbackCapture }
+          : changedSourceKey
+          ? { ...metadata, [CHANGED_SOURCE_METADATA_KEY]: changedSourceKey }
           : metadata,
         meta: (meta as Prisma.JsonObject) ?? Prisma.JsonNull,
         generationProcess: meta ? getImageGenerationProcess(meta as ImageMetaProps) : null,

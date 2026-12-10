@@ -128,6 +128,12 @@ export const STORED_OBJECT_ETAG_META_KEY = 'storedEtag' as const;
 export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
 
 /**
+ * Marks a row the upload-source sweep ingested from a client upload key whose bytes changed after
+ * the copy; readers hide those rows. Written only through `createImage`'s `changedSourceKey`.
+ */
+export const CHANGED_SOURCE_METADATA_KEY = 'rewrittenFrom' as const;
+
+/**
  * Other server-owned `Image.metadata` keys, dropped from client input the same way:
  *  - `feedbackCapture`: the report a page capture belongs to (`createImage`'s `feedbackCapture`).
  *  - `judgeRating`: see `JUDGE_RATING_METADATA_KEY`.
@@ -137,6 +143,7 @@ export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
  *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
  *  - `csamHold`: see `SONG_CSAM_HOLD_KEY`; a release reads it.
  *  - `keptHide`: see `KEPT_HIDE_MARKER`; article rating reads it.
+ *  - `rewrittenFrom`: see `CHANGED_SOURCE_METADATA_KEY`.
  */
 export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   FEEDBACK_CAPTURE_METADATA_KEY,
@@ -148,6 +155,7 @@ export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   STORED_OBJECT_ANIMATED_META_KEY,
   SONG_CSAM_HOLD_KEY,
   KEPT_HIDE_MARKER,
+  CHANGED_SOURCE_METADATA_KEY,
 ] as const;
 
 const isServerOwnedMetadataKey = (key: string) =>

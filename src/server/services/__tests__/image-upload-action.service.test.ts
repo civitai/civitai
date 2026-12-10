@@ -70,12 +70,12 @@ describe('getImageUploadIpEvents', () => {
     ]);
   });
 
-  it('matches a changed-source row on the client key its metadata names', async () => {
+  it('matches a changed-source row on the client key it was ingested from', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue([
       {
         id: 1,
         url: 'changed-source-copy',
-        sourceKey: null,
+        sourceKey: 'key-one',
         metadata: { rewrittenFrom: 'key-one' },
         createdAt: CREATED,
       },

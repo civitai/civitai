@@ -68,10 +68,8 @@ export const FEEDBACK_CAPTURE_UPLOAD_IP_NOTE =
 const chTime = (d: Date) => `parseDateTimeBestEffort('${d.toISOString()}')`;
 
 /** The client key a row was made from: a server copy's source, else the key `Image.url` holds. */
-const uploadKeyOf = (image: { url: string; sourceKey: string | null; metadata: unknown }) => {
-  const rewrittenFrom = (image.metadata as { rewrittenFrom?: unknown } | null)?.rewrittenFrom;
-  return image.sourceKey ?? (typeof rewrittenFrom === 'string' ? rewrittenFrom : image.url);
-};
+const uploadKeyOf = (image: { url: string; sourceKey: string | null }) =>
+  image.sourceKey ?? image.url;
 
 /** The reporter a feedback page capture's stamp names, or null for any other image. */
 const captureReporterId = (image: { userId: number; metadata: unknown }) =>

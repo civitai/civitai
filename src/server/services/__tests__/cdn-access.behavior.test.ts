@@ -537,12 +537,24 @@ describe('client upload keys a row was copied from', () => {
   });
 
   it('denies the source key of a blocked row the sweep ingested from it', async () => {
-    await sql`INSERT INTO "Image" (id, "userId", url, metadata)
-              VALUES (5, ${OWNER}, ${u(5)}, ${JSON.stringify({ rewrittenFrom: K })}::jsonb)`;
+    await sql`INSERT INTO "Image" (id, "userId", url, "sourceKey", metadata)
+              VALUES (5, ${OWNER}, ${u(5)}, ${K}, ${JSON.stringify({ rewrittenFrom: K })}::jsonb)`;
     await scannerBlock(5);
     await syncCdnAccess();
     expect(callsFor(u(5))).toEqual(['deny']);
     expect(callsFor(K)).toEqual(['deny']);
+  });
+
+  it("holds no key a row's metadata alone names when that row is blocked or deleted", async () => {
+    await sql`INSERT INTO "Image" (id, "userId", url, metadata)
+              VALUES (5, ${OWNER}, ${u(5)}, ${JSON.stringify({ rewrittenFrom: K })}::jsonb)`;
+    await scannerBlock(5);
+    await syncCdnAccess();
+    await sql`DELETE FROM "Image" WHERE id = 5`;
+    await reconcileCdnAccess();
+    expect(callsFor(u(5))).toEqual(['deny']);
+    expect(callsFor(K)).toEqual([]);
+    expect((await sql`SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${K}`).rows).toEqual([]);
   });
 
   it('denies the source key of a copy saved already Blocked', async () => {

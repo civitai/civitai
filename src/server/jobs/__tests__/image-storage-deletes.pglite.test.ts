@@ -43,6 +43,16 @@ beforeAll(async () => {
       data jsonb, "createdAt" timestamp NOT NULL DEFAULT now(),
       UNIQUE ("entityType", "entityId", type)
     );
+    -- What uploadSourceKeyHolders and the block-hold check read.
+    CREATE TABLE "Image" (id int PRIMARY KEY, url text);
+    CREATE TABLE "ComicPanel" ("imageUrl" text, metadata jsonb);
+    CREATE TABLE "Feedback" (context jsonb);
+    CREATE TABLE "ArticleContentLinkHold" (deferred text[]);
+    CREATE TABLE "Cosmetic" (id int, data jsonb);
+    CREATE TABLE "CosmeticShopItem" ("cosmeticId" int, meta jsonb);
+    CREATE TABLE "ItemDefinition" ("imageUrl" text);
+    CREATE TABLE "ImageCdnShopTakedown" (url text);
+    CREATE TABLE "UploadSourceBlockHold" (key text, "imageId" int);
   `);
 });
 afterAll(() => db.close());
@@ -55,7 +65,7 @@ beforeEach(async () => {
   dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
   mockDeleteImageFromS3.mockImplementation(async ({ url }: { url: string }) => OUTCOMES[url]);
   await db.exec(`
-    TRUNCATE "JobQueue";
+    TRUNCATE "JobQueue", "Image", "UploadSourceBlockHold";
     INSERT INTO "JobQueue" ("entityId", "entityType", type, data, "createdAt") VALUES
       (${DELETED_ID}, 'Image', 'ImageStorageDelete', '{"url": "key-deleted"}', '${QUEUED_AT}'),
       (${SKIPPED_ID}, 'Image', 'ImageStorageDelete', '{"url": "key-skipped"}', '${QUEUED_AT}'),
@@ -173,5 +183,53 @@ describe('image-storage-deletes against Postgres', () => {
     const taken = mockDeleteImageFromS3.mock.calls.map(([arg]) => arg.id);
     expect(taken).toContain(1);
     expect(taken.slice(0, 3)).toEqual([1600, 1599, 1598]);
+  });
+
+  describe('with the client upload key a deleted row was copied from', () => {
+    const SOURCE = '11111111-1111-4111-8111-111111111111';
+    const queueSource = () =>
+      db.exec(`UPDATE "JobQueue" SET data = '{"url": "key-deleted", "sourceKey": "${SOURCE}"}'
+        WHERE "entityId" = ${DELETED_ID} AND type = 'ImageStorageDelete'`);
+    const sourceDeletes = () =>
+      mockDeleteImageFromS3.mock.calls.map(([arg]) => arg).filter((arg) => arg.url === SOURCE);
+    const storageRow = async (id: number) =>
+      (await queueRows()).find((row) => row.entityId === id && row.type === 'ImageStorageDelete');
+
+    it('deletes it after the file, as a retry of its own row', async () => {
+      await queueSource();
+      await runJob();
+      expect(sourceDeletes()).toEqual([
+        expect.objectContaining({ id: DELETED_ID, purgeOnFailure: true, queueOnFailure: false }),
+      ]);
+      expect(await storageRow(DELETED_ID)).toBeUndefined();
+    });
+
+    it('keeps it while another image row still uses it', async () => {
+      await queueSource();
+      await db.exec(`INSERT INTO "Image" (id, url) VALUES (99, '${SOURCE}')`);
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
+      expect(await storageRow(DELETED_ID)).toBeUndefined();
+    });
+
+    it('keeps it while a block hold names it', async () => {
+      await queueSource();
+      await db.exec(`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES ('${SOURCE}', 7)`);
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
+    });
+
+    it('retries a failed delete of it on the same row, with the key', async () => {
+      await queueSource();
+      mockDeleteImageFromS3.mockImplementation(async ({ url }: { url: string }) =>
+        url === SOURCE ? 'failed' : OUTCOMES[url]
+      );
+      await runJob();
+      expect((await storageRow(DELETED_ID))?.data).toEqual({
+        url: 'key-deleted',
+        sourceKey: SOURCE,
+        attempted: true,
+      });
+    });
   });
 });

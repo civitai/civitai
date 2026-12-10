@@ -419,7 +419,7 @@ export async function deleteImageRows(
     deleted AS (
       SELECT gone.*,
         -- The client upload key a copied (or ingested) row came from.
-        COALESCE("rowSourceKey", metadata->>'rewrittenFrom') AS "uploadSourceKey",
+        "rowSourceKey" AS "uploadSourceKey",
         COALESCE(${files?.allVersions ?? sql`false`}, false) AS "allVersions",
         COALESCE(${files?.keepShopArtwork ?? sql`false`}, false) AS "keepShopArtwork"
       FROM gone
@@ -430,7 +430,9 @@ export async function deleteImageRows(
         jsonb_strip_nulls(jsonb_build_object(
           'url', url,
           'allVersions', NULLIF("allVersions", false),
-          'keepShopArtwork', NULLIF("keepShopArtwork", false)
+          'keepShopArtwork', NULLIF("keepShopArtwork", false),
+          -- A takedown keeps the source key: the CDN sync holds it denied instead.
+          'sourceKey', ${cdnTakedown ? sql`NULL` : sql`NULLIF("uploadSourceKey", url)`}
         ))
       FROM deleted WHERE ${!!files}
       ${STORAGE_DELETE_UPSERT}

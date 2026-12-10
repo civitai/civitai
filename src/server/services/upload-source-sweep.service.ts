@@ -97,7 +97,7 @@ const defaultDeps: UploadSourceSweepDeps = {
       userId,
       url,
       type,
-      metadata: { rewrittenFrom: sourceKey },
+      changedSourceKey: sourceKey,
       allowAudio: type === 'audio',
     });
   },
@@ -380,7 +380,8 @@ async function ingestChangedSource(
   const { key } = entry.data;
   // A changed-source row this key already produced (a run that stopped before recording it) is reused.
   const [existing] = await deps.db.$queryRaw<{ id: number }[]>`
-    SELECT id FROM "Image" WHERE "userId" = ${uploaderId} AND metadata->>'rewrittenFrom' = ${key}
+    SELECT id FROM "Image"
+    WHERE "userId" = ${uploaderId} AND "sourceKey" = ${key} AND metadata ? 'rewrittenFrom'
     LIMIT 1
   `;
   if (existing) return existing.id;

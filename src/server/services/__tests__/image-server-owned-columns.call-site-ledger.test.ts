@@ -128,9 +128,9 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
   // re-checks here so no other path can write into someone else's post.
   'src/server/services/image.service.ts#createImage': {
     sites: 1,
-    // `metadata`: the stripped client metadata, plus the caller-verified App Blocks stamp or the
-    // feedback capture stamp (one spread each).
-    spreads: ['pickClientImageColumns(image)', 'metadata', 'metadata'],
+    // `metadata`: the stripped client metadata, plus the caller-verified App Blocks stamp, the
+    // feedback capture stamp or the upload-source sweep's changed-source marker (one spread each).
+    spreads: ['pickClientImageColumns(image)', 'metadata', 'metadata', 'metadata'],
     serverColumns: ['postId: image.postId', 'index: image.index'],
     guards: [
       'if (image.postId != null) await assertPostOwnedBy({ postId: image.postId, userId: image.userId });',
@@ -1264,7 +1264,7 @@ describe('Image insert sites', () => {
   });
 
   // insertEntityImageRows is shared, so the link ownership check is pinned in its caller.
-  it('updateEntityImages checks the linked images are the caller\'s before it writes', () => {
+  it("updateEntityImages checks the linked images are the caller's before it writes", () => {
     const source = commentless.get('src/server/services/image.service.ts')!;
     const start = source.indexOf('export const updateEntityImages = async');
     const body = source.slice(start, source.indexOf('\nexport ', start + 1));

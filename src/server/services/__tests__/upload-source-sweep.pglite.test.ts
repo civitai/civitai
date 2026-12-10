@@ -105,8 +105,10 @@ function deps(mode: UploadSourceSweepMode | (() => UploadSourceSweepMode), over 
     readMode: async () => (typeof mode === 'function' ? mode() : mode),
     createChangedSourceImage: async ({ userId, url, sourceKey }) => {
       const [row] = await prisma.$queryRaw<{ id: number }[]>`
-        INSERT INTO "Image" (url, "userId", metadata)
-        VALUES (${url}, ${userId}, ${JSON.stringify({ rewrittenFrom: sourceKey })}::jsonb)
+        INSERT INTO "Image" (url, "userId", "sourceKey", metadata)
+        VALUES (${url}, ${userId}, ${sourceKey}, ${JSON.stringify({
+        rewrittenFrom: sourceKey,
+      })}::jsonb)
         RETURNING id
       `;
       return row;
@@ -367,12 +369,27 @@ describe('sweepUploadSources', () => {
       const key = await queued({ imageId: 1 });
       rewrite(key);
       await prisma.$executeRaw`
-        INSERT INTO "Image" (url, "userId", metadata)
-        VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({ rewrittenFrom: key })}::jsonb)
+        INSERT INTO "Image" (url, "userId", "sourceKey", metadata)
+        VALUES (${randomUUID()}, ${UPLOADER}, ${key}, ${JSON.stringify({
+        rewrittenFrom: key,
+      })}::jsonb)
       `;
       await sweepUploadSources(deps('on'));
       expect(await changedSourceRows(key)).toHaveLength(1);
       expect(objects.has(key)).toBe(false);
+    });
+
+    it('does not take a row whose metadata alone names the key as already ingested', async () => {
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      await prisma.$executeRaw`
+        INSERT INTO "Image" (url, "userId", metadata)
+        VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({ rewrittenFrom: key })}::jsonb)
+      `;
+      await sweepUploadSources(deps('on'));
+      expect(
+        await prisma.$queryRaw`SELECT 1 FROM "Image" WHERE "sourceKey" = ${key} AND metadata ? 'rewrittenFrom'`
+      ).toHaveLength(1);
     });
 
     it('past the daily cap is held: kept, marked, not ingested, and ingested once the cap allows', async () => {
