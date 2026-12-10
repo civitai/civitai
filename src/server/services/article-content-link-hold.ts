@@ -160,8 +160,8 @@ export async function probeContentUploads(
 }
 
 /**
- * Whom a new hold settles against: the saver only when it holds a url their save added. A url
- * already stored must not settle against whoever happened to save next.
+ * Whom a new hold settles against: the saver only when every url it holds is one their save added,
+ * else the owner. A url already stored must not settle against whoever happened to save next.
  */
 export function newHoldEditorId({
   held,
@@ -174,7 +174,7 @@ export function newHoldEditorId({
   userId: number;
   ownerId: number;
 }) {
-  return held.some((url) => addedUrls.has(url)) ? userId : ownerId;
+  return held.length && held.every((url) => addedUrls.has(url)) ? userId : ownerId;
 }
 
 /**

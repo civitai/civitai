@@ -2500,8 +2500,8 @@ export function addedContentUrls(content: string, storedContent?: string | null)
 /**
  * The content urls `linkArticleContentImages` would create rows for, checked against the article's
  * owner. A url this save adds must pass the client image url checks; one already in the stored
- * content is refused only when its row or upload key belongs to someone other than the owner and
- * the editor its hold settles against.
+ * content is refused when its row is not the owner's, or its upload key was issued to someone other
+ * than the owner and the editor its hold settles against.
  */
 export async function assertArticleContentUrlsUsable({
   articleId,

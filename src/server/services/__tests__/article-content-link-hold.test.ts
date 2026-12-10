@@ -798,6 +798,7 @@ describe('settling a held article', () => {
   });
 });
 
+// Who a hold settles against, and whose keys a save may vouch for: civitai/civitai#12204.
 describe("a held url and a later editor's save", () => {
   const editorOf = async () =>
     (
@@ -867,6 +868,43 @@ describe("a held url and a later editor's save", () => {
     await settleContentLinkHolds(at(10 * MINUTE));
     expect(await rows()).toEqual([]);
     expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("proves a url a later editor's save adds against them, and a held one against the hold's editor", async () => {
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+    expect(await editorOf()).toBe(AUTHOR);
+  });
+
+  it("🔴 settles a stored url against the owner when a moderator's save also adds their own", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    lookupsDown();
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    expect((await hold())?.deferred.sort()).toEqual([KEY, KEY2]);
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).not.toContain(KEY);
+    expect((await hold())?.refused).toContain(KEY);
+  });
+
+  it("control: a moderator's save that adds every url it holds settles against the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    const own = `<p>${img(KEY2)}</p>`;
+    await q(`UPDATE "Article" SET content = $1`, [own]);
+    lookupsDown();
+    await link({ userId: EDITOR, content: own, added: [KEY2] });
+    expect(await editorOf()).toBe(EDITOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toBeNull();
   });
 
   it("🔴 holds a stored url against the owner when a moderator's save fails to link", async () => {
