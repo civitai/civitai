@@ -76,11 +76,9 @@ export type ActionsRepositoryLinkWriteClient = {
   $executeRaw: (query: any, ...values: any[]) => Promise<any>;
 };
 
-function wellFormed(r: {
-  repositoryId?: unknown;
-  repositoryOwnerId?: unknown;
-  repository?: unknown;
-}): r is ActionsRepository {
+function wellFormed<
+  T extends { repositoryId?: unknown; repositoryOwnerId?: unknown; repository?: unknown }
+>(r: T): r is T & ActionsRepository {
   return (
     typeof r.repositoryId === 'string' &&
     GITHUB_ID_RE.test(r.repositoryId) &&
