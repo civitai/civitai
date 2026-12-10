@@ -137,7 +137,8 @@ export default AuthedEndpoint(
         submittedByUserId: user.id,
         // Moderator overrides (another owner's app) only on a session: the `civitai login` token
         // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
-        submitterIsModerator: !!withModeratorRightsFor(user, getRequestCredential(req))?.isModerator,
+        submitterIsModerator: !!withModeratorRightsFor(user, getRequestCredential(req))
+          ?.isModerator,
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,

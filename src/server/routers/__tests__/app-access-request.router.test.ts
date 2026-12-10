@@ -212,14 +212,19 @@ describe('submit refuses a personal API key', () => {
   it.each([
     ['Full', TokenScope.Full],
     ['Full plus AppBlocksSubmit', TokenScope.Full | TokenScope.AppBlocksSubmit],
-  ])('refuses a personal key holding %s, telling the user to run `civitai login`', async (_, scope) => {
-    await expect(asBearer(personalKey(scope)).submit({ whatToBuild: IDEA })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message:
-        "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
-    });
-    expect(service.submit).not.toHaveBeenCalled();
-  });
+  ])(
+    'refuses a personal key holding %s, telling the user to run `civitai login`',
+    async (_, scope) => {
+      await expect(
+        asBearer(personalKey(scope)).submit({ whatToBuild: IDEA })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message:
+          "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+      });
+      expect(service.submit).not.toHaveBeenCalled();
+    }
+  );
 
   it("refuses another app's Full OAuth token", async () => {
     await expect(

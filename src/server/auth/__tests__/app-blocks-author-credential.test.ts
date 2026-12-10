@@ -51,11 +51,14 @@ describe('appBlocksAuthorCredentialRefusal', () => {
     ['the CLI login scope', CLI_LOGIN_SCOPE],
     ['AIServicesWrite', TokenScope.AIServicesWrite],
     ['read-only', TokenScope.UserRead],
-  ])('refuses a personal API key holding %s, telling the user to run `civitai login`', (_, scope) => {
-    const key = { ...fullPersonalKey, tokenScope: scope };
-    expect(appBlocksAuthorCredentialRefusal(key)).toBe(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED);
-    expect(mayAuthorAppBlocks(key)).toBe(false);
-  });
+  ])(
+    'refuses a personal API key holding %s, telling the user to run `civitai login`',
+    (_, scope) => {
+      const key = { ...fullPersonalKey, tokenScope: scope };
+      expect(appBlocksAuthorCredentialRefusal(key)).toBe(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED);
+      expect(mayAuthorAppBlocks(key)).toBe(false);
+    }
+  );
 
   it('words the personal-key refusal for the user', () => {
     expect(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED).toBe(
@@ -64,9 +67,15 @@ describe('appBlocksAuthorCredentialRefusal', () => {
   });
 
   it.each([
-    ['another OAuth client carrying AppBlocksSubmit', { subject: { type: 'oauth', id: 'some-app' } }],
+    [
+      'another OAuth client carrying AppBlocksSubmit',
+      { subject: { type: 'oauth', id: 'some-app' } },
+    ],
     ['an App Assistant client', { subject: { type: 'oauth', id: 'app-assistant-51' } }],
-    ['a client id that only starts with civitai-cli', { subject: { type: 'oauth', id: 'civitai-cli-x' } }],
+    [
+      'a client id that only starts with civitai-cli',
+      { subject: { type: 'oauth', id: 'civitai-cli-x' } },
+    ],
     ['a civitai-cli token without AppBlocksSubmit', { tokenScope: TokenScope.UserRead }],
     ['a civitai-cli token at Full without AppBlocksSubmit', { tokenScope: TokenScope.Full }],
     ['a civitai-cli Refresh token', { apiKeyType: 'Refresh' }],

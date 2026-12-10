@@ -79,7 +79,11 @@ const scopedKey = {
   subject: { type: 'apiKey', id: 7 },
 };
 // The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
-const appToken = { ...scopedKey, apiKeyType: 'Access', subject: { type: 'oauth', id: 'civitai-cli' } };
+const appToken = {
+  ...scopedKey,
+  apiKeyType: 'Access',
+  subject: { type: 'oauth', id: 'civitai-cli' },
+};
 // Another app's token carrying the same scope.
 const otherAppToken = { ...appToken, subject: { type: 'oauth', id: 'third-party-app' } };
 const fullKey = { ...scopedKey, tokenScope: TokenScope.Full };

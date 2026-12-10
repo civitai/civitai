@@ -321,7 +321,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
-  it('403 when the token is another OAuth client\'s WITHOUT the AppBlocksSubmit scope, even if the user is a mod', async () => {
+  it("403 when the token is another OAuth client's WITHOUT the AppBlocksSubmit scope, even if the user is a mod", async () => {
     mockGetSession.mockResolvedValueOnce(OAUTH_MOD_NO_SCOPE_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer oauth-client-key' },

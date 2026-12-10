@@ -376,10 +376,19 @@ describe('getMyRevenue — only a session or the civitai-cli token with AppBlock
   });
 
   it.each([
-    ["another app's Full OAuth token with AppBlocksSubmit", oauth(TokenScope.Full | TokenScope.AppBlocksSubmit)],
+    [
+      "another app's Full OAuth token with AppBlocksSubmit",
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
+    ],
     [
       'a Full personal key',
-      { ...fakeCtx(modUser), apiKeyId: 9, apiKeyType: 'User', subject: { type: 'apiKey', id: 9 }, tokenScope: TokenScope.Full },
+      {
+        ...fakeCtx(modUser),
+        apiKeyId: 9,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 9 },
+        tokenScope: TokenScope.Full,
+      },
     ],
   ])('refuses %s before reading any earnings', async (_label, ctx) => {
     mockGetAuthorFeeEarningsForOwner.mockClear();

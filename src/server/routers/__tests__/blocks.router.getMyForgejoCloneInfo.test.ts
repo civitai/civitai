@@ -312,7 +312,10 @@ describe('blocks.getMyForgejoCloneInfo — OAuth scope gate', () => {
     mockEnsureForgejoIdentity.mockClear();
     await expect(
       blocksRouter
-        .createCaller({ ...cliCtx(CLI), subject: { type: 'oauth', id: 'third-party-app' } } as never)
+        .createCaller({
+          ...cliCtx(CLI),
+          subject: { type: 'oauth', id: 'third-party-app' },
+        } as never)
         .getMyForgejoCloneInfo({ slug: 'my-app' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockEnsureForgejoIdentity).not.toHaveBeenCalled();
