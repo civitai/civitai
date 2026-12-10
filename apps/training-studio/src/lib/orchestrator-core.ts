@@ -554,7 +554,7 @@ export interface EpochArchive {
   expiresAt?: string;
 }
 
-/** A run's checkpoint weights (or its sample images) as zips — the orchestrator's blobArchive recipe
+/** A run's checkpoint weights as zips — the orchestrator's blobArchive recipe
  *  over the run's own blobs, one archive per part of `epochArchiveParts` (usually one). The workflow is
  *  re-read here rather than trusting a client-supplied blob list, so a caller can only archive blobs
  *  the token already scopes to. The zips are built and streamed by the orchestrator; nothing is
@@ -569,7 +569,7 @@ export async function createEpochArchive(
     if (getError?.status === 404) throw new RunNotFoundError('archive: run not found');
     throw new Error(`archive: getWorkflow failed (${getError?.detail ?? 'no data returned'})`);
   }
-  const parts = epochArchiveParts(wf, kind);
+  const parts = epochArchiveParts(wf);
   if (parts.length === 0)
     throw new NothingToArchiveError(`archive: no ${kind} are ready to download yet`);
   const archives: EpochArchive[] = [];

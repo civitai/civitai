@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
-import type { TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
+import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
+import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
 import { STICKER_MAX_SCALE_KEY } from '~/shared/utils/sticker-placement';
 import { TREE_CAPACITY } from './tree-farm.types';
 
@@ -31,6 +32,32 @@ export function goalProgress(
   const prevAt = milestones.findLast((m) => m.reached && m.at !== null)?.at ?? 0;
   const fraction = Math.min(1, Math.max(0, (treesShipped - prevAt) / (next.at - prevAt)));
   return { next, fraction, remaining: Math.max(0, next.at - treesShipped) };
+}
+
+/**
+ * When the next rung should open at the recent pace, or null with no target, nothing left to ship,
+ * no ships in the window to project from, or a time at or after `endsAt`: trees stop shipping at the
+ * end, so a later ETA promises an unlock that cannot happen.
+ */
+export function goalEta(
+  remaining: number | null,
+  pace: TreeFarmGoal['pace'],
+  endsAt = TREE_FARM_2026_ENDS_AT
+) {
+  if (!pace || !remaining || pace.trees <= 0) return null;
+  const hours = remaining / (pace.trees / pace.hours);
+  const at = new Date(new Date(pace.asOf).getTime() + hours * 60 * 60 * 1000);
+  return at < endsAt ? { hours, at } : null;
+}
+
+/** "Under an hour", "About 4 hours", "About 3 days". */
+export function formatEtaDuration(hours: number) {
+  if (hours < 1) return 'Under an hour';
+  if (hours < 48) {
+    const n = Math.round(hours);
+    return `About ${n} hour${n === 1 ? '' : 's'}`;
+  }
+  return `About ${Math.round(hours / 24)} days`;
 }
 
 /**

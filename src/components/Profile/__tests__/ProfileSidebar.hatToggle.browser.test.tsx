@@ -291,19 +291,24 @@ describe('ProfileSidebar art follows the picture', () => {
     expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop + top);
   });
 
-  test('on desktop, a hat moves the art down by the room above the plain padding', async () => {
+  test('on desktop, a hat moves the art down by exactly the padding it adds', async () => {
     document.documentElement.style.setProperty('--mantine-spacing-md', '16px');
     profile = hatted;
     const view = await renderSidebar(true);
+    await vi.waitFor(() => expect(artBox(view)).toBeTruthy());
+    React.act(() => setShown?.(false));
+    await vi.waitFor(() => expect(view.container.querySelector('[data-showcase-hat]')).toBeNull());
+    const art = artBox(view) as HTMLElement;
+    const padTop = () => parseFloat(getComputedStyle(rootStack(view)).paddingTop);
+    const plainPadTop = padTop();
+    expect(parseFloat(art.style.top)).toBe(0);
+
     React.act(() => setShown?.(true));
     await vi.waitFor(() =>
       expect(view.container.querySelector('[data-showcase-hat]')).toBeTruthy()
     );
-    const art = artBox(view) as HTMLElement;
-    const room = avatarHatOverhang(user.showcaseHat, constants.profile.sidebarAvatarSize);
-    const top = Math.max(0, room + 4 - constants.profile.sidebarAvatarTop);
-    expect(top).toBeGreaterThan(0);
-    expect(parseFloat(art.style.top)).toBe(top);
+    expect(padTop()).toBeGreaterThan(plainPadTop);
+    expect(parseFloat(art.style.top)).toBe(padTop() - plainPadTop);
   });
 });
 
@@ -323,5 +328,50 @@ describe('ProfileSidebar phone actions', () => {
     expect(
       [...view.container.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Follow')
     ).toBe(true);
+  });
+});
+
+// The phone badge row scrolls sideways and would clip a dropdown opened in place; the desktop
+// sidebar keeps the theme's in-place dropdown.
+describe('ProfileSidebar badge popover', () => {
+  afterEach(() => {
+    profile = user;
+  });
+  const withBadge = {
+    ...user,
+    showcaseHat: null,
+    cosmetics: [
+      {
+        equippedAt: null,
+        cosmetic: { id: 3, name: 'Night Owl', type: 'Badge', data: { url: 'badge.png' } },
+      },
+    ],
+  };
+
+  async function openBadge(width: number) {
+    profile = withBadge;
+    const view = await renderSidebar(true, width);
+    const badge = () => view.container.querySelector<HTMLElement>('img[alt="Night Owl"]');
+    await vi.waitFor(() => expect(badge()).toBeTruthy());
+    React.act(() => (badge() as HTMLElement).click());
+    const dropdown = () =>
+      [...document.querySelectorAll<HTMLElement>('.mantine-Popover-dropdown')].find((el) =>
+        el.textContent?.includes('Night Owl')
+      );
+    await vi.waitFor(() => expect(dropdown()).toBeTruthy());
+    return { view, dropdown: dropdown() as HTMLElement };
+  }
+
+  test('on a phone the dropdown escapes the scrolling badge row', async () => {
+    const { view, dropdown } = await openBadge(390);
+    expect(view.container.querySelector('[data-profile-phone-redesign]')).toBeTruthy();
+    expect(view.container.querySelector('.overflow-x-auto img[alt="Night Owl"]')).toBeTruthy();
+    expect(dropdown.closest('.overflow-x-auto')).toBeNull();
+  });
+
+  test('on desktop the dropdown opens inside the sidebar', async () => {
+    const { view, dropdown } = await openBadge(1000);
+    const sidebar = view.container.querySelector('[data-profile-redesign]') as HTMLElement;
+    expect(sidebar.contains(dropdown)).toBe(true);
   });
 });

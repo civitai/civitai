@@ -54,6 +54,7 @@ import {
   clamFilesScanned,
   clamReadWholeBlob,
   clamScannedEveryEntry,
+  clamSignatures,
   extractedEntryBytes,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
@@ -926,12 +927,8 @@ export function normalizeScanHashes(
 /** Clam statuses for a file the scanner could not fully read: never clean, and not malware. */
 const UNVERIFIED_CLAM_STATUSES = new Set(UNVERIFIED_CLAM_STATUS_LIST);
 
-const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
 const isUnverifiedSignature = (sig: string) =>
   sig.startsWith('Heuristics.Encrypted.') || sig.startsWith('Heuristics.Limits.Exceeded');
-
-const clamSignatures = (text: string | null | undefined) =>
-  [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
 
 type ClamScanOutput = NonNullable<ModelClamScanStep['output']>;
 
