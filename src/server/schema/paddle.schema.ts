@@ -1,6 +1,4 @@
-import type { CurrencyCode } from '@paddle/paddle-js';
 import * as z from 'zod';
-import { constants } from '~/server/common/constants';
 
 const buzzPurchaseMetadataSchema = z
   .object({
@@ -27,30 +25,6 @@ const buzzPurchaseMetadataSchema = z
 export type TransactionMetadataSchema = z.infer<typeof transactionMetadataSchema>;
 
 export const transactionMetadataSchema = z.discriminatedUnion('type', [buzzPurchaseMetadataSchema]);
-
-export type TransactionCreateInput = z.infer<typeof transactionCreateSchema>;
-export const transactionCreateSchema = z.object({
-  // Whole minor units, same rule as the Stripe and Coinbase routes — the purchase form's
-  // Buzz-to-cents division is the shared source of a fraction. See `coinbase.schema.ts`.
-  unitAmount: z
-    .number()
-    .int('The transaction amount must be a whole number of cents')
-    .min(constants.buzz.minChargeAmount)
-    .max(constants.buzz.maxChargeAmount),
-  currency: z
-    .string()
-    .default('USD')
-    .refine((val) => val as CurrencyCode, { error: 'Only USD is supported' }),
-  metadata: transactionMetadataSchema.optional(),
-  recaptchaToken: z.string(),
-});
-
-export type TransactionWithSubscriptionCreateInput = z.infer<
-  typeof transactionWithSubscriptionCreateSchema
->;
-export const transactionWithSubscriptionCreateSchema = transactionCreateSchema.omit({
-  recaptchaToken: true,
-});
 
 export type UpdateSubscriptionInputSchema = z.infer<typeof updateSubscriptionInputSchema>;
 export const updateSubscriptionInputSchema = z.object({
