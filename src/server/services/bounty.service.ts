@@ -59,6 +59,12 @@ import {
   updateEntityImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
+import {
+  BOUNTY_DEADLINE_TOO_SOON,
+  BOUNTY_RUNS_TOO_SHORT,
+  bountyRunsLongEnough,
+  earliestBountyDeadline,
+} from '~/shared/utils/bounty-window';
 import { decreaseDate } from '~/utils/date-helpers';
 import type { NsfwLevel } from '../common/enums';
 import { BountySort, BountyStatus } from '../common/enums';
@@ -852,9 +858,8 @@ async function parseBountyInput<T extends z.ZodType>(schema: T, input: unknown) 
 }
 
 function assertBountyWindow({ startsAt, expiresAt }: { startsAt: Date; expiresAt: Date }) {
-  // At least a day later on the UTC calendar, as when both were stored as days.
-  if (dayjs.utc(expiresAt).startOf('day') <= dayjs.utc(startsAt).startOf('day'))
-    throw throwBadRequestError('Expiration date must come after the start date');
+  if (!bountyRunsLongEnough({ startsAt, expiresAt }))
+    throw throwBadRequestError(BOUNTY_RUNS_TOO_SHORT);
 }
 
 export const upsertBounty = async ({
@@ -872,7 +877,7 @@ export const upsertBounty = async ({
   const stored = id
     ? await dbRead.bounty.findUnique({
         where: { id },
-        select: { lockedProperties: true, userId: true },
+        select: { lockedProperties: true, userId: true, expiresAt: true },
       })
     : null;
   const storedLockedProperties = stored?.lockedProperties ?? [];
@@ -931,6 +936,12 @@ export const upsertBounty = async ({
   if (id) {
     const updateInput = await parseBountyInput(updateBountyInputSchema, { id, ...data });
     assertBountyWindow(updateInput);
+    // Editing something else on a bounty nearing its deadline must not be refused.
+    if (
+      updateInput.expiresAt.getTime() !== stored?.expiresAt?.getTime() &&
+      updateInput.expiresAt < earliestBountyDeadline()
+    )
+      throw throwBadRequestError(BOUNTY_DEADLINE_TOO_SOON);
     const updated = await updateBountyById({
       ...updateInput,
       userId,

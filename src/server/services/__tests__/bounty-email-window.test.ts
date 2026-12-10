@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { bountyEmailWindow } from '~/server/services/bounty-schedule';
 
 // The daily prepare-bounties job emails an owner when their bounty has ended, then again a day later
-// to award it. It used to match `expiresAt` to the run's exact instant, which only worked while the
-// column held a date; with a time of day it matched nothing.
+// to award it.
 const HOUR = 60 * 60 * 1000;
 const inWindow = (at: Date, w: { gt: Date; lte: Date }) => at > w.gt && at <= w.lte;
 
@@ -23,4 +22,14 @@ describe('the daily bounty email windows', () => {
       expect(reminded).toEqual([new Date(ended[0].getTime() + 24 * HOUR)]);
     }
   );
+
+  it('a late run covers the same bounties a punctual one would, so slow runs neither gap nor overlap', () => {
+    const lateBy = [0, 40 * 60 * 1000, 59 * 60 * 1000, 0, 90 * 60 * 1000];
+    const lateRuns = runs.map((run, i) => new Date(run.getTime() + lateBy[i]));
+    for (let minutes = 0; minutes < 4 * 24 * 60; minutes += 7) {
+      const endsAt = new Date(Date.parse('2031-05-01T23:00:00.001Z') + minutes * 60 * 1000);
+      const hits = lateRuns.filter((now) => inWindow(endsAt, bountyEmailWindow('ended', now)));
+      expect(hits).toHaveLength(1);
+    }
+  });
 });

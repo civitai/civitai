@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { BOUNTY_DEADLINE_TOO_SOON, BOUNTY_RUNS_TOO_SHORT } from '~/shared/utils/bounty-window';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ModeModule from '~/server/services/text-scan/mode';
 import { getTextScanMode } from '~/server/services/text-scan/mode';
@@ -681,6 +682,36 @@ describe('upsertBounty — profanity filter vs stored locks', () => {
     expect(updateData().startsAt).toEqual(new Date('2030-03-04T13:00:00.000Z'));
     expect(updateData().expiresAt).toEqual(new Date('2030-03-20T17:00:00.000Z'));
   });
+
+  // Window rules: a deadline must be 24h out only when the edit moves it, so a bounty close to
+  // ending can still be renamed. Instants, not UTC days (civitai/civitai#12286).
+  describe('the deadline floor on an edit', () => {
+    const NOW = Date.parse('2031-06-01T12:00:00.000Z');
+    const HOUR = 60 * 60 * 1000;
+    const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
+    const stored = new Date(NOW + 10 * HOUR);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+      mockDbRead.bounty.findUnique.mockResolvedValue({ lockedProperties: [], expiresAt: stored });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('keeps a deadline that is unchanged although it is under 24h away', async () => {
+      await upsert({ startsAt: at(-48), expiresAt: stored.toISOString() });
+      expect(updateData().expiresAt).toEqual(stored);
+    });
+
+    it('refuses moving the deadline to 23h from now and accepts 25h', async () => {
+      await expect(upsert({ startsAt: at(-48), expiresAt: at(23) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: BOUNTY_DEADLINE_TOO_SOON,
+      });
+      await upsert({ startsAt: at(-48), expiresAt: at(25) });
+      expect(updateData().expiresAt).toEqual(new Date(at(25)));
+    });
+  });
 });
 
 describe('upsertBounty — create path', () => {
@@ -761,34 +792,52 @@ describe('upsertBounty — create path', () => {
     expect(createData().expiresAt).toEqual(new Date(expiryDay.getTime() + 23 * 60 * 60 * 1000));
   });
 
-  it('refuses an expiration before the start date, which the field bounds alone allow', async () => {
-    const day = 24 * 60 * 60 * 1000;
-    await expect(
-      create({
-        startsAt: new Date(Date.now() + 10 * day).toISOString(),
-        expiresAt: new Date(Date.now() + 2 * day).toISOString(),
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'Expiration date must come after the start date',
-    });
-    expect(mockBuzzTransaction).not.toHaveBeenCalled();
-  });
+  describe('the 24 hour window rules (instants, not UTC days)', () => {
+    const NOW = Date.parse('2031-06-01T12:00:00.000Z');
+    const HOUR = 60 * 60 * 1000;
+    const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
 
-  it("refuses a deadline before tomorrow (UTC) and one on the start date's own day", async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      vi.setSystemTime(new Date('2031-06-01T12:00:00.000Z'));
-      // The start is yesterday, so only the deadline floor can refuse an end an hour from now.
-      await expect(
-        create({ startsAt: '2031-05-31T13:00:00.000Z', expiresAt: '2031-06-01T13:00:00.000Z' })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-      await expect(
-        create({ startsAt: '2031-06-02T02:00:00.000Z', expiresAt: '2031-06-02T23:00:00.000Z' })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    } finally {
-      vi.useRealTimers();
-    }
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('refuses a bounty that runs 14 hours and accepts one that runs 24', async () => {
+      await expect(create({ startsAt: at(11), expiresAt: at(25) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: BOUNTY_RUNS_TOO_SHORT,
+      });
+      expect(mockBuzzTransaction).not.toHaveBeenCalled();
+
+      await create({ startsAt: at(1), expiresAt: at(25) });
+      expect(createData().expiresAt).toEqual(new Date(at(25)));
+    });
+
+    it('refuses a deadline 23 hours from now and accepts 25', async () => {
+      await expect(create({ startsAt: at(0), expiresAt: at(23) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: BOUNTY_DEADLINE_TOO_SOON,
+      });
+      await create({ startsAt: at(0), expiresAt: at(25) });
+      expect(createData().expiresAt).toEqual(new Date(at(25)));
+    });
+
+    it('accepts a UTC-8 creator picking 8 PM to 9 PM the next day, local', async () => {
+      // 8 PM on June 1 in UTC-8 is 04:00Z on June 2; 9 PM on June 2 is 05:00Z on June 3.
+      vi.setSystemTime(Date.parse('2031-06-02T03:00:00.000Z'));
+      await create({ startsAt: '2031-06-02T04:00:00.000Z', expiresAt: '2031-06-03T05:00:00.000Z' });
+      expect(createData().expiresAt).toEqual(new Date('2031-06-03T05:00:00.000Z'));
+    });
+
+    it('lets a start that has just passed through, but not one over a day old', async () => {
+      await create({ startsAt: at(-23.9), expiresAt: at(30) });
+      expect(createData().startsAt).toEqual(new Date(at(-23.9)));
+      await expect(create({ startsAt: at(-24.1), expiresAt: at(30) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Start date must be in the future',
+      });
+    });
   });
 
   it('judges the start date against the current day, not the day the module loaded', async () => {

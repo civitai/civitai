@@ -21,6 +21,7 @@ import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApp
 import { useZodRouteParams } from '~/hooks/useZodRouteParams';
 import { BountySort, BountyStatus } from '~/server/common/enums';
 import { pageRefusal } from '~/components/Search/search-refusal';
+import { earliestBountyDeadline } from '~/shared/utils/bounty-window';
 
 export const getBountyCurrency = (bounty?: {
   id: number;
@@ -296,7 +297,7 @@ export const getMinMaxDates = () => {
   return {
     minStartDate: today.toDate(),
     maxStartDate: today.clone().add(1, 'month').toDate(),
-    minExpiresDate: dayjs.utc().add(1, 'day').startOf('day').toDate(),
+    minExpiresDate: earliestBountyDeadline(),
     maxExpiresDate: today.clone().add(1, 'day').add(1, 'month').endOf('day').toDate(),
   };
 };

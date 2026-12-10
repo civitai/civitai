@@ -69,6 +69,12 @@ import {
   Currency,
   TagTarget,
 } from '~/shared/utils/prisma/enums';
+import {
+  BOUNTY_DEADLINE_TOO_SOON,
+  BOUNTY_RUNS_TOO_SHORT,
+  bountyRunsLongEnough,
+  earliestBountyDeadline,
+} from '~/shared/utils/bounty-window';
 import type { BountyGetById } from '~/types/router';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -241,6 +247,19 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
 
   const handleSubmit = async (data: z.infer<typeof formSchema>) => {
     setImagesError('');
+
+    // Mirrors upsertBounty: a deadline that is left alone is not held to the floor.
+    if (
+      data.expiresAt.getTime() !== bounty?.expiresAt.getTime() &&
+      data.expiresAt < earliestBountyDeadline()
+    ) {
+      form.setError('expiresAt', { type: 'custom', message: BOUNTY_DEADLINE_TOO_SOON });
+      return;
+    }
+    if (!bountyRunsLongEnough(data)) {
+      form.setError('expiresAt', { type: 'custom', message: BOUNTY_RUNS_TOO_SHORT });
+      return;
+    }
 
     if (
       data.entryLimit &&
