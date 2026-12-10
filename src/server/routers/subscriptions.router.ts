@@ -53,7 +53,7 @@ export const subscriptionsRouter = router({
     .query(({ ctx }) => getUserMembershipHistory({ userId: ctx.user.id })),
   claimPrepaidToken: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(claimPrepaidTokenSchema)
     .mutation(async ({ input, ctx }) => {
       return claimPrepaidToken({ tokenId: input.tokenId, userId: ctx.user.id });
@@ -74,7 +74,7 @@ export const subscriptionsRouter = router({
     }),
   claimAllPrepaidTokens: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .mutation(async ({ ctx }) => {
       return claimAllPrepaidTokens({ userId: ctx.user.id });
     }),
