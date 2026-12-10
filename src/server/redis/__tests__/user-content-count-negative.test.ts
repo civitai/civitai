@@ -220,7 +220,7 @@ describe('user content counts: USER_CONTENT_COUNT_CACHE_NEGATIVE', () => {
     await view();
     counts.ResourceReview.set(NONE, 1);
     dbMock.dbWrite.model.findMany.mockResolvedValue([{ userId: NONE }]);
-    await caches.refreshHasReceivedReviewsForModels([MODEL]); // review create / toggle / move
+    await caches.refreshHasReceivedReviewsForModels([MODEL]); // review create / toggle / move (a bust)
     expect(dbMock.dbWrite.model.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [MODEL] } } })
     );
@@ -239,6 +239,24 @@ describe('user content counts: USER_CONTENT_COUNT_CACHE_NEGATIVE', () => {
     expect(all.bountyEntryCount).toBe(1);
     expect(all.model3dCount).toBe(1);
     expect((await caches.getUserContentOverviewPublic([NONE]))[NONE].model3dCount).toBe(1);
+  });
+
+  it('on: a refresh reads the primary in every variant, so a lagging replica cannot pin 0', async () => {
+    flagOn = true;
+    await caches.getUserContentOverviewPublic([NONE]); // "none" cached in the public variant
+    counts.Bounty.set(NONE, 1); // on the primary only: the replica has not caught up
+    dbMock.dbRead.$queryRaw.mockImplementation(async (first: unknown, ...values: unknown[]) =>
+      tableOf(sqlOf(first)) === 'Bounty' ? [] : respond(first, ...values)
+    );
+    await caches.userBountyCountCache.refresh(NONE);
+    expect((await caches.getUserContentOverviewPublic([NONE]))[NONE].bountyCount).toBe(1);
+  });
+
+  it('off: a review write costs no owner lookup and touches no counter cache', async () => {
+    dbMock.dbWrite.model.findMany.mockClear();
+    await caches.refreshHasReceivedReviewsForModels([MODEL]);
+    expect(dbMock.dbWrite.model.findMany).not.toHaveBeenCalled();
+    expect(lookedUp('ResourceReview', NONE)).toBe(0);
   });
 
   it('turned off, a bounty created while the zero was cached shows on the next view', async () => {

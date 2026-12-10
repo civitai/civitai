@@ -893,7 +893,8 @@ export const USER_CONTENT_COUNT_NOT_FOUND_TTL = CacheTTL.hour;
 // Factory function to create user content counter caches. `negative`: a user with no row (count 0,
 // or no review received) is cached as a notFound marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is
 // on. Every writer that can move such a counter from 0 must refresh() it, which overwrites the
-// marker (a row) or deletes it (still none); one that does not stays at 0 up to
+// marker (a row) or deletes it (still none), or bust() it, which turns the marker into a short
+// uncached window (refreshHasReceivedReviewsForModels); one that does neither stays at 0 up to
 // USER_CONTENT_COUNT_NOT_FOUND_TTL. Ledger: src/server/redis/__tests__/user-content-count-writers.test.ts.
 const createUserContentCountCache = <T extends Record<string, any>>(
   counterName: string,
@@ -1059,7 +1060,7 @@ export const userModel3DCountSfwCache = createUserContentCountCache<UserModel3DC
 );
 export const userModel3DCountPublicCache = createUserContentCountCache<UserModel3DCount>(
   'model3dCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "model3dCount"
@@ -1212,7 +1213,7 @@ export const userBountyCountSfwCache = createUserContentCountCache<UserBountyCou
 );
 export const userBountyCountPublicCache = createUserContentCountCache<UserBountyCount>(
   'bountyCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "bountyCount"
@@ -1340,7 +1341,7 @@ export const userComicCountSfwCache = createUserContentCountCache<UserComicCount
 );
 export const userComicCountPublicCache = createUserContentCountCache<UserComicCount>(
   'comicCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
     SELECT
       p."userId" as id,
       COUNT(DISTINCT p.id)::INT as "comicCount"
@@ -1405,16 +1406,24 @@ export async function refreshHasReceivedReviews(reviews: { modelOwnerId: number 
  * For the owners of `modelIds`, after a review is written straight to one of their models (not
  * from a post, whose release refreshes through refreshHasReceivedReviews): a first review moves
  * the owner off "none received" (a cached marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is on).
+ *
+ * Only while that switch is on, and a bust rather than a refresh: this runs on every like, and a
+ * refresh re-reads every review the owner has received on the primary even when the answer is
+ * already "yes". The bust costs no query: it turns a "none" marker into a short debounce window
+ * (reads inside it go uncached, so a lagging replica cannot re-pin "none") and marks a cached
+ * "yes" stale. While the switch is off no marker is written or served, so there is nothing to bust.
  */
 export async function refreshHasReceivedReviewsForModels(modelIds: number[]) {
   const ids = [...new Set(modelIds)];
   if (!ids.length) return;
+  if (!(await isFlipt(FLIPT_FEATURE_FLAGS.USER_CONTENT_COUNT_CACHE_NEGATIVE))) return;
   // primary: read right after the review write; a lagging replica can miss a just-created model and skip the refresh.
   const models = await dbWrite.model.findMany({
     where: { id: { in: ids } },
     select: { userId: true },
   });
-  await refreshHasReceivedReviews(models.map((model) => ({ modelOwnerId: model.userId })));
+  const ownerIds = [...new Set(models.map((model) => model.userId))];
+  if (ownerIds.length) await userHasReceivedReviewsCache.bust(ownerIds);
 }
 
 type UserContentOverview = {
