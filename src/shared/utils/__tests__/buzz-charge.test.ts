@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { BUZZ_PER_USD_CENT, buzzAmountToUnitAmount } from '~/shared/utils/buzz-charge';
+import {
+  BUZZ_PER_USD_CENT,
+  buzzAmountToUnitAmount,
+  parseBuzzAmountParam,
+} from '~/shared/utils/buzz-charge';
 
 describe('buzzAmountToUnitAmount', () => {
   it('returns a whole number of cents for the fractional case that reached Stripe', () => {
@@ -42,5 +46,38 @@ describe('buzzAmountToUnitAmount', () => {
   // fixture's ratio, the server-side divisor becomes unguarded.
   it('pins the local Buzz-per-cent ratio constant', () => {
     expect(BUZZ_PER_USD_CENT).toBe(10);
+  });
+});
+
+describe('parseBuzzAmountParam', () => {
+  it('reads an exact Buzz amount from the URL', () => {
+    expect(parseBuzzAmountParam('15000')).toBe(15_000);
+    expect(parseBuzzAmountParam('10000')).toBe(10_000);
+  });
+
+  it.each([
+    '',
+    'abc',
+    '-5000',
+    '0',
+    '1.5e4',
+    '15000.5',
+    ' 15000',
+    '15,000',
+    '0x10',
+    '1'.repeat(16),
+  ])('ignores junk value %j', (raw) => {
+    expect(parseBuzzAmountParam(raw)).toBeUndefined();
+  });
+
+  it('ignores non-string input such as a repeated query param', () => {
+    expect(parseBuzzAmountParam(undefined)).toBeUndefined();
+    expect(parseBuzzAmountParam(['1000', '2000'])).toBeUndefined();
+  });
+
+  it('clamps into the given bounds', () => {
+    expect(parseBuzzAmountParam('500', { min: 1_000 })).toBe(1_000);
+    expect(parseBuzzAmountParam('999999999', { max: 5_000 })).toBe(5_000);
+    expect(parseBuzzAmountParam('15000', { min: 1_000, max: 20_000 })).toBe(15_000);
   });
 });

@@ -42,3 +42,19 @@ export const BUZZ_PER_USD_CENT = 10;
 export function buzzAmountToUnitAmount(buzzAmount: number): number {
   return Math.ceil(buzzAmount / BUZZ_PER_USD_CENT);
 }
+
+/**
+ * Read a Buzz amount from a URL parameter (`/purchase/buzz?amount=15000`).
+ * Only a plain run of digits counts; anything else (decimals, signs, exponents,
+ * text, zero) is ignored. A valid amount is clamped into `[min, max]` (Buzz).
+ */
+export function parseBuzzAmountParam(
+  raw: unknown,
+  { min = 0, max = Number.MAX_SAFE_INTEGER }: { min?: number; max?: number } = {}
+): number | undefined {
+  const value = typeof raw === 'number' ? String(raw) : raw;
+  if (typeof value !== 'string' || !/^\d{1,15}$/.test(value)) return undefined;
+  const amount = Number(value);
+  if (amount <= 0) return undefined;
+  return Math.min(Math.max(amount, min), max);
+}

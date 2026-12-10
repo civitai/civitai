@@ -28,13 +28,20 @@ export const getServerSideProps = createServerSideProps({
 const schema = z.object({
   returnUrl: z.string().optional(),
   minBuzzAmount: z.coerce.number().optional(),
+  amount: z.string().optional(),
   buzzType: z.enum(['yellow', 'green', 'red']).optional(),
   success: z.string().optional(),
 });
 
 export default function PurchaseBuzz() {
   const router = useRouter();
-  const { returnUrl, minBuzzAmount, buzzType, success: successParam } = schema.parse(router.query);
+  const {
+    returnUrl,
+    minBuzzAmount,
+    amount,
+    buzzType,
+    success: successParam,
+  } = schema.parse(router.query);
   const [success, setSuccess] = useState<boolean>(successParam === 'true');
 
   const handlePurchaseSuccess = () => {
@@ -100,6 +107,7 @@ export default function PurchaseBuzz() {
         buzzType={buzzType}
         onPurchaseSuccess={handlePurchaseSuccess}
         minBuzzAmount={minBuzzAmount}
+        initialBuzzAmount={amount}
         purchaseSuccessMessage={
           returnUrl
             ? (purchasedBalance) => (
