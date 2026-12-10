@@ -43,7 +43,10 @@
 
 {#if resolved === 'audio'}
   <!-- A song has no picture of its own: a view that plays songs renders SongCard instead. -->
-  <div class="flex flex-col items-center justify-center gap-1 p-4 text-xs text-dark-2 {className ?? ''}">
+  <div
+    class="flex aspect-square flex-col items-center justify-center gap-1 rounded-md bg-dark-6 p-4 text-xs text-dark-2 {className ??
+      ''}"
+  >
     <IconMusic size={28} aria-hidden="true" />
     <span>Song</span>
   </div>
