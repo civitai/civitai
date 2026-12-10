@@ -617,8 +617,8 @@ export const MembershipUpgradeModal = ({
               <Text component="span" fw="bold">
                 an hour
               </Text>{' '}
-              delay from when you upgrade to when you receive your Buzz &amp; get charged. All other
-              membership perks will be immediate.
+              delay from when you upgrade to when you receive your Buzz. All other membership perks
+              will be immediate.
             </Text>
             {price.interval === 'year' && (
               <Text>

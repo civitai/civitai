@@ -21,8 +21,7 @@ export const createSubscribeSessionSchema = z.object({
   // mint earnings.
   blockAttribution: blockAttributionSchema.optional(),
   // What the member was shown as due today for an in-place plan change (`previewSubscriptionChange`),
-  // in Stripe minor units. An in-place price change without it is refused unless the
-  // `membership-plan-change-confirm-bypass` Flipt flag is on; ignored for a new Checkout.
+  // in Stripe minor units. Ignored for a new Checkout.
   confirmedAmountDue: z.number().int().nonnegative().optional(),
   confirmedCurrency: z.string().optional(),
 });

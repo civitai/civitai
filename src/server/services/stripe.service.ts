@@ -48,6 +48,7 @@ import {
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { invalidateSubscriptionCaches } from '~/server/utils/subscription.utils';
 import { userUpdateCounter } from '~/server/prom/client';
+import { PLAN_CHANGE_IN_PROGRESS_MESSAGE } from '~/shared/constants/plan-change.constants';
 
 const baseUrl = getBaseUrl('green'); // Stripe lives in civitai green
 const log = createLogger('stripe', 'blue');
@@ -267,7 +268,7 @@ export const PLAN_CHANGE_MESSAGES = {
     'An earlier plan change is still waiting for payment. Please check your payment method, then try again.',
   refresh:
     'The amount due for this plan change could not be confirmed. Please refresh the page to see the current price. You have not been charged.',
-  inProgress: 'A plan change is already in progress. Please wait a moment and refresh.',
+  inProgress: PLAN_CHANGE_IN_PROGRESS_MESSAGE,
   outcomeUnknown:
     'We could not confirm whether your plan change went through. Please check your membership page in a few minutes before trying again.',
 } as const;
@@ -749,8 +750,9 @@ async function changePlanInPlace({
     );
   }
 
-  // Upgrades skip Checkout, so the new-sub metadata stamp doesn't apply: patch BOTH ref_code and
-  // the FIN-1 block attribution onto the subscription metadata in the same update call. The next
+  // An in-place change (upgrade or same-interval downgrade) skips Checkout, so the new-sub metadata
+  // stamp doesn't apply: patch BOTH ref_code and the FIN-1 block attribution onto the subscription
+  // metadata in the same update call. The next
   // invoice.paid (billing_reason: subscription_update / _cycle) reads it back via
   // subscription_details.metadata → recordMembershipPaymentReward / recordSubscriptionAttribution.
   const cleanRefCode = refCode?.trim().toUpperCase();
@@ -774,8 +776,7 @@ async function changePlanInPlace({
 
   let updated: Stripe.Subscription;
   try {
-    // The one call that charges: no 10 s give-up, which could abandon an update Stripe then
-    // applies. Retries reuse the SDK's idempotency key, so they cannot charge twice.
+    // Retries reuse the SDK's idempotency key, so they cannot charge twice.
     updated = await stripe.subscriptions.update(
       activeSubscription.id,
       {
