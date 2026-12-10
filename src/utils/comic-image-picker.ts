@@ -5,7 +5,7 @@ import { showErrorNotification } from '~/utils/notifications';
 
 /**
  * Download a generator image using the standard flow and upload it via the provided upload function.
- * Uses `downloadGeneratorImage` (same as posts/challenges) for the download step.
+ * Uses `downloadGeneratorImage`, a one-image wrapper over the download posts and challenges use.
  */
 export async function fetchAndUploadGeneratorImage(
   imageUrl: string,

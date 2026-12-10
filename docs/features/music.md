@@ -253,9 +253,8 @@ the flag on, so no playlist row exists before every reader can decode the value.
   `SONG_TAG_LIMIT`, and never a genre's name. The song's reaction count shows in the details under its
   title, not on its cover, which takes no reactions of its own.
   The cover tile ("Add cover" / "Change cover") offers From generator (one of the owner's generated
-  images, picked in `ImageSelectModal` with `single`) or From device. A generated image is downloaded
-  into a file first (`downloadGeneratorImage`), so both go through the same upload, `setSongCover` and
-  scan.
+  images) or From device. A generated image is downloaded into a file first
+  (`downloadGeneratorImage`), so both take the same upload, `setSongCover` and scan.
 
 ## The song menu
 
