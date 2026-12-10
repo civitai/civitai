@@ -68,8 +68,9 @@ const sfwLevels = 1 | 2
 // withinCap is isRatingWithinCap (src/shared/utils/rating-cap.ts): rated, every bit inside cap.
 func withinCap(level, cap int) bool { return level != 0 && level&cap == level }
 
-// mayHoldDescriptionMedia is mayHoldDescriptionMedia's precheck, read at least as wide: every text
-// Node filters passes, and a text with nothing to remove comes out unchanged.
+// mayHoldDescriptionMedia ports the precheck of the same name in model-description-images.service.ts
+// and must stay at least as wide: every text Node filters passes, and a text with nothing to remove
+// comes out unchanged.
 func mayHoldDescriptionMedia(text string) bool {
 	if text == "" {
 		return false

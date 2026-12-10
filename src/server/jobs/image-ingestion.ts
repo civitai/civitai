@@ -217,7 +217,6 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
-  // Model description images scan on the backfill lane too: their legacy backfill is bulk.
   const images = loadedImages.map((img) =>
     img.isModelDescription ? { ...img, isBackfill: true } : img
   );
@@ -331,13 +330,11 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const agedOutPendingSet = new Set(agedOutPendingIds);
 
   // Split pending into backfill (article or model description, low-priority) and user
-  // uploads (default high-priority). Backfill work shouldn't starve live
-  // uploads. The lane follows isBackfill (the SELECT's Published-article flag, forced on for
-  // model description images after it). Aged-out images, user uploads and model description
-  // images alike, are excluded from the send fan-out: they are terminalized to Error this run, so re-sending
-  // them as Pending would be wasted work (and re-stamp scanRequestedAt). They
-  // still stay in the JobQueue via `processedIds` below (they remain in
-  // `pendingImages`), so next run they are picked up through the Error path.
+  // uploads (default high-priority). Backfill work shouldn't starve live uploads. An aged-out
+  // image is in neither lane: it is terminalized to Error this run, so re-sending it as Pending
+  // would be wasted work (and re-stamp scanRequestedAt). It stays in the JobQueue via
+  // `processedIds` below (it remains in `pendingImages`), so next run it is picked up through
+  // the Error path.
   const pendingBackfill = pendingImages.filter(
     (img) => img.isBackfill && !agedOutPendingSet.has(img.id)
   );

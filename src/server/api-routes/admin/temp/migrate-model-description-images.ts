@@ -93,7 +93,7 @@ export type BackfillStats = {
   /** References to a uuid with no row, no issuer and no map entry: not linked. */
   unmapped: number;
   offSiteImages: number;
-  /** Batches skipped because the issue records could not be read; re-run their ranges. */
+  /** Batches skipped because the issue records could not be read or the batch threw; re-run them. */
   failedRanges: string[];
   errors: number;
 };

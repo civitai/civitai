@@ -434,6 +434,7 @@ describe('off-site images', () => {
   });
 });
 
+// Who is served which description image was decided in civitai/civitai#12192 (its intent and plan).
 describe('the served description', () => {
   const TEXT = img(OWN_ROW) + img(UNRECORDED) + img(PENDING) + img(CSAM_HELD) + link(UNRECORDED);
   const serve = (viewer: { userId: number; isModerator?: boolean }) =>
@@ -509,6 +510,7 @@ describe('the reader filter cost guard', () => {
   });
 });
 
+// Who is served which description image was decided in civitai/civitai#12192 (its intent and plan).
 describe("the reader's rating cap", () => {
   // A non-mature model's own images (10-12) and its .com face's (20-23), all the owner's.
   const key = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
