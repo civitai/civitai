@@ -33,8 +33,12 @@ const typeLabel = { model: 'model', image: 'image' } as const;
 type EntityProps = { item: CivitaiEmbedItem; data: EmbedModel | EmbedImage };
 
 function EntityCard({ item, data }: EntityProps) {
+  const versioned = useCivitaiEmbedContext()?.versionedModels;
   return item.type === 'model' ? (
-    <ModelCard data={data as EmbedModel} linkVersionId={item.versionId} />
+    <ModelCard
+      data={(item.versionId && versioned?.get(item.versionId)) || (data as EmbedModel)}
+      linkVersionId={item.versionId}
+    />
   ) : (
     <ImageCard data={data as EmbedImage} playInPlace />
   );
