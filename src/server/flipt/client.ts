@@ -3,6 +3,10 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Brake for the membership plan-change confirmation. On: an in-place plan change goes ahead
+  // when the confirmed amount due is missing or does not match the preview. Off, missing or
+  // unreadable: the change is refused.
+  MEMBERSHIP_PLAN_CHANGE_CONFIRM_BYPASS = 'membership-plan-change-confirm-bypass',
   // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
   // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
   CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
