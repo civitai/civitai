@@ -229,7 +229,6 @@ globalThis.defineRemixApp = (app) => app;
           stop(effect);
         }
         put(effects, { type: 'ask', spec: effect.spec, answer });
-        // The stand-in, handed over as a logged answer would be: the source itself.
         return own(effect.spec, 'kind') === 'image' ? imageAnswer(answer) : answer;
       }
       if (entry.type !== effect.type) stop(effect);

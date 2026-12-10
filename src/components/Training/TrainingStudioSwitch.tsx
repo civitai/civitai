@@ -163,9 +163,9 @@ export function SwitchToClassicTrainerAlert({
   const { classicTrainerOff } = useFeatureFlags();
   if (classicTrainerOff)
     return pastRunsUrl ? (
-      <AlertWithIcon
+      <DismissibleAlert
+        id="classic-trainer-retired"
         icon={<IconBarbell size={16} />}
-        iconColor="blue"
         color="blue"
         size="sm"
         mb="md"
@@ -177,7 +177,7 @@ export function SwitchToClassicTrainerAlert({
           </Anchor>
           , where you can review and publish them.
         </Text>
-      </AlertWithIcon>
+      </DismissibleAlert>
     ) : null;
 
   return (
