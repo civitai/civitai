@@ -38,6 +38,7 @@ import { readImageTagsViaKysely } from '~/server/redis/image-tags.reads';
 import { userImageVideoCountQuery } from '~/server/redis/user-image-video-count.sql';
 import { imageResourcesQuery } from '~/server/redis/image-resources.sql';
 import { getDbWithoutLagBatch } from '~/server/db/db-lag-helpers';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REDIS_KEYS, redis, type RedisKeyTemplateCache } from '~/server/redis/client';
 import {
@@ -1308,7 +1309,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
 );
 
 type UserComicCount = { id: number; comicCount: number };
-export const userComicCountCache = createUserContentCountCache<UserComicCount>(
+const userComicCountAllCache = createUserContentCountCache<UserComicCount>(
   'comicCount',
   async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
     SELECT
@@ -1365,6 +1366,18 @@ export const userComicCountPublicCache = createUserContentCountCache<UserComicCo
   { negative: true }
 );
 
+// Every comic-count refresh covers all three variants, as userModelCountCache does for models.
+export const userComicCountCache = {
+  ...userComicCountAllCache,
+  refresh: async (userIds: number | number[]) => {
+    await Promise.all([
+      userComicCountAllCache.refresh(userIds),
+      userComicCountSfwCache.refresh(userIds),
+      userComicCountPublicCache.refresh(userIds),
+    ]);
+  },
+};
+
 /**
  * All three comic-count variants, for the users who own `projectIds`. Called when a chapter goes
  * live: a project counts once it has a Published chapter, so a first publish moves the count off 0
@@ -1379,11 +1392,7 @@ export async function refreshUserComicCountsForProjects(projectIds: number[]) {
   });
   const userIds = [...new Set(owners.map((x) => x.userId))];
   if (!userIds.length) return;
-  await Promise.all([
-    userComicCountCache.refresh(userIds),
-    userComicCountSfwCache.refresh(userIds),
-    userComicCountPublicCache.refresh(userIds),
-  ]);
+  await userComicCountCache.refresh(userIds);
 }
 
 type UserHasReceivedReviews = { id: number; hasReceivedReviews: boolean };
@@ -1413,11 +1422,8 @@ export async function refreshHasReceivedReviews(reviews: { modelOwnerId: number 
  * from a post, whose release refreshes through refreshHasReceivedReviews): a first review moves
  * the owner off "none received" (a cached marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is on).
  *
- * Only while that switch is on, and a bust rather than a refresh: this runs on every like, and a
- * refresh re-reads every review the owner has received on the primary even when the answer is
- * already "yes". The bust costs no query: it turns a "none" marker into a short debounce window
- * (reads inside it go uncached, so a lagging replica cannot re-pin "none") and marks a cached
- * "yes" stale. While the switch is off no marker is written or served, so there is nothing to bust.
+ * Only while that switch is on, and a bust, not a refresh: this runs on every like, and a refresh
+ * re-reads all the owner's reviews on the primary.
  */
 export async function refreshHasReceivedReviewsForModels(modelIds: number[]) {
   const ids = [...new Set(modelIds)];
@@ -1641,9 +1647,7 @@ export const userContentOverviewCache = {
       userCollectionCountSfwCache.refresh(ids),
       userCollectionCountPublicCache.refresh(ids),
       userHasReceivedReviewsCache.refresh(ids),
-      userComicCountCache.refresh(ids),
-      userComicCountSfwCache.refresh(ids),
-      userComicCountPublicCache.refresh(ids),
+      userComicCountCache.refresh(ids), // all three variants
       userModel3DCountCache.refresh(ids),
       userModel3DCountSfwCache.refresh(ids),
       userModel3DCountPublicCache.refresh(ids),
@@ -2160,6 +2164,21 @@ type ImageResourcesCacheItem = {
   resources: ImageResourceCacheItem[];
 };
 
+/**
+ * imageResourcesCache's lookup rows (`imageResourcesQuery`) on `db`. `kysely-hot-reads-13` decides
+ * the executor; ids past int4 name no image, so they are left out on that path, as Prisma matched
+ * none of them.
+ */
+export async function readImageResourceRows(
+  db: typeof dbRead | typeof dbWrite,
+  imageIds: number[]
+): Promise<ImageResourceCacheItem[]> {
+  const kyselyOn = hotReads13On();
+  const askedIds = kyselyOn ? int4Only(imageIds) : imageIds;
+  if (askedIds.length === 0) return [];
+  return runHotRead13<ImageResourceCacheItem>(db, imageResourcesQuery(askedIds), kyselyOn, 'sql');
+}
+
 export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
   key: REDIS_KEYS.CACHES.IMAGE_RESOURCES,
   idKey: 'imageId',
@@ -2191,7 +2210,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
     const db = forceWrite ? dbWrite : await getDbWithoutLagBatch('imageResource', imageIds);
     // Ordered by image then model version: the grouping below keeps row order, and that order is
     // the cached order (`modelVersionIds`, and the first Checkpoint's `baseModel`).
-    const resources = await db.$queryRaw<ImageResourceCacheItem[]>(imageResourcesQuery(imageIds));
+    const resources = await readImageResourceRows(db, imageIds);
 
     // Group resources by imageId
     const grouped = resources.reduce((acc, resource) => {

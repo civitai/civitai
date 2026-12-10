@@ -77,6 +77,7 @@ vi.mock('~/server/services/generation/generation.service', () => ({
   getUnavailableResources: vi.fn(),
 }));
 vi.mock('~/server/services/image.service', () => ({
+  enqueueImageIngestion: vi.fn(),
   getImagesForModelVersion: vi.fn(),
   getImagesForModelVersionCache: {},
   queueImageSearchIndexUpdate: vi.fn(),
@@ -185,7 +186,7 @@ import {
   upsertModel,
 } from '~/server/services/model.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import '~/__tests__/mocks/redis.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { getTextScanMode } from '~/server/services/text-scan/mode';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { recordedOwnership } from './model-ownership-db';
@@ -457,6 +458,84 @@ describe('nsfwLockBackfill', () => {
     });
 
     expect(updateData().meta).toEqual({ hideBuzz: true });
+  });
+});
+
+describe('descriptionImagesBackfill', () => {
+  const STORED = { at: '2026-12-10T00:00:00.000Z', priorNsfwLevel: 1 };
+
+  it('keeps the stored record when an owner save sends a forged one', async () => {
+    mockStored({ meta: { descriptionImagesBackfill: STORED } });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      meta: {
+        descriptionImagesBackfill: { at: 'x', priorNsfwLevel: 31 },
+        hideBuzz: true,
+      } as ModelUpsertInput['meta'],
+    });
+
+    expect(updateData().meta).toEqual({ descriptionImagesBackfill: STORED, hideBuzz: true });
+  });
+
+  it('does not let an owner save add one the model never had', async () => {
+    mockStored({ meta: null });
+
+    await upsert({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      meta: { descriptionImagesBackfill: STORED, hideBuzz: true } as ModelUpsertInput['meta'],
+    });
+
+    expect(updateData().meta).toEqual({ hideBuzz: true });
+  });
+});
+
+describe('description images', () => {
+  const KEY = '66666666-6666-4666-8666-666666666666';
+  const description = `<p><img src="https://image.civitai.com/x/${KEY}/original=true" /></p>`;
+  beforeEach(() => {
+    // The key's issue record names the owner.
+    redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+      keys.map((key) => (key.endsWith(KEY) ? String(OWNER_ID) : null))) as never);
+    mockDbWrite.image.createManyAndReturn.mockImplementation((async ({
+      data,
+    }: {
+      data: { url: string }[];
+    }) => data.map((row, i) => ({ id: 500 + i, url: row.url }))) as never);
+  });
+
+  it.each([
+    ['an update', { id: MODEL_ID }],
+    ['a create', { status: ModelStatus.Draft }],
+  ])('%s links an image the owner uploaded as a Pending row', async (_case, input) => {
+    await upsert({ ...input, userId: OWNER_ID, description });
+
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ url: KEY, userId: OWNER_ID, ingestion: 'Pending' })],
+      })
+    );
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: { imageId: 500, entityType: 'Model', entityId: MODEL_ID } })
+    );
+  });
+
+  it('recomputes the level after linking an image that is already scanned', async () => {
+    mockDbWrite.image.findMany.mockResolvedValue([
+      { id: 600, url: KEY, ingestion: 'Scanned', userId: OWNER_ID },
+    ] as never);
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, description });
+
+    const levelWrites = mockDbWrite.$queryRaw.mock.calls
+      .map((call, i) => ({ call, order: mockDbWrite.$queryRaw.mock.invocationCallOrder[i] }))
+      .filter(({ call }) => String((call[0] as Prisma.Sql).sql).includes('"descriptionLevel"'));
+    const linkedAt = mockDbWrite.imageConnection.upsert.mock.invocationCallOrder[0];
+    expect(linkedAt).toBeDefined();
+    expect(levelWrites.some(({ order }) => order > linkedAt)).toBe(true);
   });
 });
 

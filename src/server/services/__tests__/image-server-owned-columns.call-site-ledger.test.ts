@@ -173,7 +173,7 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
     serverColumns: [],
   },
   // Server-built rows: nothing from a client image object is spread.
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     sites: 1,
     spreads: [],
     serverColumns: [],
@@ -614,7 +614,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         'if (input.heroImageId !== null && input.heroImageId !== project.heroImageId) { await getOwnedImageOrThrow(input.heroImageId, ctx.user.id); }',
     },
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },

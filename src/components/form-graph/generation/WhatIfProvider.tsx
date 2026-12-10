@@ -78,21 +78,11 @@ const CONTENT_PLACEHOLDERS = {
 };
 const CONTENT_KEYS = ['prompt', 'negativePrompt', 'musicDescription', 'lyrics', 'styleReferences'];
 
-export function useWhatIfFromStore({
-  store,
-  ext,
-  enabled = true,
-}: {
-  store: GenerationStore;
-  ext: GenerationCtx;
-  enabled?: boolean;
-}) {
-  const currentUser = useCurrentUser();
-  const features = useFeatureFlags();
-  const { creatorTip, civitaiTip } = useTipStore();
-  const { isLoading: resourcesLoading, resources: resourceData } = useResourceDataContext();
-  const imagesPending = useImagesUploadingOrVerifying();
-
+/**
+ * The estimation parse, re-run when a cost-relevant slice of the store changes. `revision`
+ * bumps with each such change.
+ */
+export function useEstimationParse(store: GenerationStore, ext: GenerationCtx) {
   // Re-render only when a cost-relevant slice of state changes
   const [revision, incrementRevision] = useReducer((r: number) => r + 1, 0);
   const prevRelevantRef = useRef<Record<string, unknown> | null>(null);
@@ -104,6 +94,9 @@ export function useWhatIfFromStore({
         store.getComputedKeys()
       );
     prevRelevantRef.current = buildRelevant();
+    // Children's mount effects (remix, deep link, model write-back) write the store before this
+    // subscribes, so the first render may have parsed state that is already stale.
+    incrementRevision();
     return store.subscribe(() => {
       const relevant = buildRelevant();
       if (!isEqual(relevant, prevRelevantRef.current)) {
@@ -126,6 +119,26 @@ export function useWhatIfFromStore({
     }
     return generationHub.parse(reconcileSelectors(raw).raw, ext);
   }, [revision, store, ext]);
+
+  return { revision, parseResult };
+}
+
+export function useWhatIfFromStore({
+  store,
+  ext,
+  enabled = true,
+}: {
+  store: GenerationStore;
+  ext: GenerationCtx;
+  enabled?: boolean;
+}) {
+  const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
+  const { creatorTip, civitaiTip } = useTipStore();
+  const { isLoading: resourcesLoading, resources: resourceData } = useResourceDataContext();
+  const imagesPending = useImagesUploadingOrVerifying();
+
+  const { revision, parseResult } = useEstimationParse(store, ext);
 
   const canEstimateCost = parseResult.success;
 

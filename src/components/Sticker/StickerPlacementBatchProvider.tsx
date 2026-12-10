@@ -1,4 +1,7 @@
-import { createContext, useContext, useMemo } from 'react';
+import { isEqual } from 'lodash-es';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { useStore } from 'zustand';
+import { createStore } from 'zustand/vanilla';
 import type { StickerTreatmentKey } from '~/components/Sticker/treatments/sticker-treatments';
 import { useStickerTreatment } from '~/components/Sticker/treatments/useStickerTreatment';
 import type { PlacedSticker, StickerPlacementBundle } from '~/components/Sticker/placement.util';
@@ -6,6 +9,7 @@ import { groupPlacementsByImage, resolveStickerCounts } from '~/components/Stick
 import type { ResolvedSticker } from '~/components/Sticker/sticker.util';
 import { useStickerCosmetics } from '~/components/Sticker/sticker.util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { stickersRevealed, useStickerRevealStore } from '~/store/sticker-reveal.store';
 import { chunkIds } from '~/utils/array-helpers';
@@ -19,9 +23,11 @@ type StickerPlacementBatch = {
   byImage: Map<number, PlacedSticker[]>;
   sticker: Map<number, ResolvedSticker>;
   treatment: StickerTreatmentKey;
+  /** Ids whose chunk has nothing yet, as when a page lands and the partial last chunk refetches. */
+  loading: Set<number>;
 };
 
-const StickerPlacementBatchContext = createContext<StickerPlacementBatch | null>(null);
+const StickerPlacementBatchContext = createContext<BatchStore | null>(null);
 
 /**
  * Placement data for a whole surface, fetched once for the ids on it.
@@ -189,19 +195,80 @@ export function StickerPlacementBatchProvider({
   // every routed dialog, defeating the memo the feed has for exactly that.
   const treatment = useStickerTreatment();
 
+  const loading = useMemo(() => {
+    const ids = new Set<number>();
+    chunks.forEach((chunk, index) => {
+      const query = wantPlacements ? combinedQueries[index] : countQueries[index];
+      if (query && !query.data && !query.isError) for (const id of chunk) ids.add(id);
+    });
+    return ids;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chunks, wantPlacements, countStamps, combinedStamps]);
+
   const value = useMemo(
-    () => ({ counts, byImage, sticker, treatment }),
-    [counts, byImage, sticker, treatment]
+    () => ({ counts, byImage, sticker, treatment, loading }),
+    [counts, byImage, sticker, treatment, loading]
   );
+
+  // The context carries the store, never the value: a context change re-renders every
+  // card through `React.memo`, so one page landing would redraw the whole surface.
+  const [store] = useState(() => createBatchStore(value));
+  useIsomorphicLayoutEffect(() => store.setState(value, true), [store, value]);
 
   if (!enabled) return <>{children}</>;
 
   return (
-    <StickerPlacementBatchContext.Provider value={value}>
+    <StickerPlacementBatchContext.Provider value={store}>
       {children}
     </StickerPlacementBatchContext.Provider>
   );
 }
+
+type CardBatch = {
+  count: number;
+  placements: PlacedSticker[];
+  pending: PlacedSticker[];
+  sticker: Map<number, ResolvedSticker>;
+  treatment: StickerTreatmentKey;
+};
+
+const NO_PLACEMENTS: PlacedSticker[] = [];
+
+function createBatchStore(initial: StickerPlacementBatch) {
+  const store = createStore<StickerPlacementBatch>(() => initial);
+  const cards = new Map<number, CardBatch>();
+
+  /**
+   * One card's slice, keeping the previous object while nothing in it changed. A refetched
+   * chunk has new placement objects for unchanged rows, so the comparison is by value.
+   */
+  const select = (batch: StickerPlacementBatch, imageId: number): CardBatch => {
+    const previous = cards.get(imageId);
+    // A page landing refetches the partial last chunk under a new key: hold what is drawn rather
+    // than blank the card and remount its stickers.
+    if (previous && batch.loading.has(imageId)) return previous;
+    const placements = batch.byImage.get(imageId) ?? NO_PLACEMENTS;
+    const sticker = new Map<number, ResolvedSticker>();
+    for (const placement of placements) {
+      const resolved = batch.sticker.get(placement.data.cosmeticId);
+      if (resolved) sticker.set(placement.data.cosmeticId, resolved);
+    }
+    const next: CardBatch = {
+      count: batch.counts[imageId] ?? 0,
+      placements,
+      pending: placements.filter((placement) => placement.isPending),
+      sticker,
+      treatment: batch.treatment,
+    };
+    if (previous && isEqual(previous, next)) return previous;
+    cards.set(imageId, next);
+    return next;
+  };
+
+  return Object.assign(store, { select });
+}
+
+type BatchStore = ReturnType<typeof createBatchStore>;
 
 /**
  * What one card gets, or `null` on a surface with no provider.
@@ -212,17 +279,15 @@ export function StickerPlacementBatchProvider({
  * surface without one shows no stickers, which is a thing you can see.
  */
 export function useStickerPlacementBatch(imageId: number) {
-  const batch = useContext(StickerPlacementBatchContext);
-
-  return useMemo(() => {
-    if (!batch) return null;
-    const placements = batch.byImage.get(imageId) ?? [];
-    return {
-      count: batch.counts[imageId] ?? 0,
-      placements,
-      pending: placements.filter((placement) => placement.isPending),
-      sticker: batch.sticker,
-      treatment: batch.treatment,
-    };
-  }, [batch, imageId]);
+  const store = useContext(StickerPlacementBatchContext);
+  return useStore(
+    store ?? NO_STORE,
+    useCallback(
+      (batch: StickerPlacementBatch | null) =>
+        store && batch ? store.select(batch, imageId) : null,
+      [store, imageId]
+    )
+  );
 }
+
+const NO_STORE = createStore<StickerPlacementBatch | null>(() => null);

@@ -356,6 +356,37 @@ func attachMetricsSwitch(ctx context.Context, cfg *config.Config, c *hydrate.Mis
 	return sw, nil
 }
 
+// descriptionMediaRawSwitch reads v1models.DescriptionMediaRawFlag in the background (every
+// flipt.RefreshInterval, until ctx ends) and returns its On. Unread, unknown, stale past
+// flipt.DefaultMaxStale, or without FLIPT_URL it reads off: the description filter applies.
+func descriptionMediaRawSwitch(ctx context.Context, cfg *config.Config, log *slog.Logger) (func() bool, error) {
+	if cfg.FliptURL == "" {
+		log.Info("description media flag: no FLIPT_URL, read as off", "flag", v1models.DescriptionMediaRawFlag)
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, v1models.DescriptionMediaRawFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", v1models.DescriptionMediaRawFlag, "err", err)
+		}
+	}
+	sw.OnStale = func(age time.Duration) {
+		log.Error("flag unread past its staleness bound; reads as off", "flag", v1models.DescriptionMediaRawFlag,
+			"since_last_good", age.Round(time.Second).String())
+	}
+	// Read once before serving: a never-read flag reads off, which would filter every description
+	// on a restart while the flag is on.
+	sw.Refresh(ctx)
+	sw.Start(ctx)
+	return sw.On, nil
+}
+
 // generationDataGate reads server.GenerationDataLoginFlag in the background for each host color, as
 // the Node app evaluates it for a signed-out request (entity `anonymous`, its context with `domain`:
 // server.GenerationDataContext), every flipt.RefreshInterval. A request never waits on it: until a
@@ -1147,16 +1178,21 @@ func run(log *slog.Logger) error {
 			log.Warn("BLOCK_ALLOWED_ORIGINS holds entries not normalized here: every [id] request with an Origin falls back (v1-models-origin-list)", "entries", n)
 		}
 	}
+	descriptionMediaRaw, err := descriptionMediaRawSwitch(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
 	v1Models := &server.V1ModelsDeps{
 		Deps: &v1models.Deps{
-			DB:      pool,
-			Packed:  packed,
-			Sources: sources,
-			Gallery: deps.Gallery,
-			Addons:  deps.Addons.Addons,
-			Blocked: blocked,
-			Search:  search,
-			Primary: primary,
+			DescriptionMediaRaw: descriptionMediaRaw,
+			DB:                  pool,
+			Packed:              packed,
+			Sources:             sources,
+			Gallery:             deps.Gallery,
+			Addons:              deps.Addons.Addons,
+			Blocked:             blocked,
+			Search:              search,
+			Primary:             primary,
 			Config: v1models.Config{
 				ServeQuery:           mc.ServeQuery,
 				ImageLocation:        cfg.ImageLocation,

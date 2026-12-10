@@ -607,7 +607,7 @@ var ownListStoreReasons = []string{
 	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
 	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
 	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",
-	"v1-models-invalid-utf8",
+	"v1-models-invalid-utf8", "v1-models-description-owner",
 	"blocked-tags-miss", "blocked-tags-read-failed", "blocked-tags-stale", "blocked-tags-unconfigured",
 	"gallery-settings-miss", "gallery-settings-miss-failed", "gallery-settings-read-failed", "gallery-settings-stale",
 	"statement-timeout", "bulkhead",

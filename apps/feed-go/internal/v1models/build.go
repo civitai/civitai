@@ -353,6 +353,9 @@ type Deps struct {
 	Primary Querier
 	Config  Config
 	Now     func() time.Time
+	// DescriptionMediaRaw is the DescriptionMediaRawFlag switch's On: true serves each description as
+	// stored. nil reads off, so the description filter applies.
+	DescriptionMediaRaw func() bool
 }
 
 func (d *Deps) now() time.Time {
@@ -679,6 +682,9 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: !in.HidePaid && gated[r.ID] != nil, creator: c,
 			face: served, files: files,
 		})
+	}
+	if err := d.filterDescriptions(ctx, items, in.ViewerID, in.BrowsingLevel); err != nil {
+		return nil, "", 0, err
 	}
 	return items, nextCursor, statementRows, nil
 }

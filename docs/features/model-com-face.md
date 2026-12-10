@@ -57,9 +57,14 @@ matches .com in the feed, both metric tables and search, with no filter changes.
 and its .red standing do not change.
 
 The cover only counts while it is a scanned, unflagged image on one of the creator's published
-posts on a published version of the model. The level is recomputed when the face or a cover is
+posts on a published version of the model. For a mature model, an image in its .com description that
+is unscanned, flagged, a TOS violation or rated outside .com's levels takes the model off .com, as an
+unqualifying cover does. A non-mature model's level is not changed by its .com description: an image
+that fails these checks is withheld from that description instead.
+The level is recomputed when the face or a cover is
 saved, when one of the creator's images or posts on the model is deleted, blocked or otherwise
-moderated, when a version is unpublished, and when an image's rating changes. When the cover stops
+moderated, when a version is unpublished, when a description image's scan or rating changes, and
+when an image's rating changes. When the cover stops
 qualifying, the model leaves .com again.
 
 The editor's .com tab says "Not listed on civitai.com" when a saved cover does not count, with what

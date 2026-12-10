@@ -79,6 +79,16 @@ describe('a standing not-a-minor ruling', () => {
     expect(await stands()).toBe(true);
   });
 
+  it('ends at a kept ruling with the same timestamp, failing closed (civitai/civitai#12225)', async () => {
+    await db.query(
+      `INSERT INTO "ModActivity" ("entityType", "entityId", activity, details, "createdAt")
+       VALUES ('image', $1, 'clearMinor', NULL, '2026-01-01T00:00:00Z'),
+              ('image', $1, 'minor:true', NULL, '2026-01-01T00:00:00Z')`,
+      [IMAGE]
+    );
+    expect(await stands()).toBe(false);
+  });
+
   it('stands when the clear came after a kept ruling', async () => {
     await log('minor:true', 10);
     await log('clearMinor', 5);

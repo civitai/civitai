@@ -9,6 +9,7 @@ import {
   formatChance,
   revealChance,
   shelfPricesByCosmetic,
+  sortByRarity,
   tierColor,
   FALLBACK_TIER_COLORS,
   CREATOR_TIER_COLORS,
@@ -168,6 +169,18 @@ describe('afterOpen', () => {
     ]);
     expect(after.heldBoxItemIds).toEqual(['502']);
     expect(collectedCount(after)).toEqual({ collected: 1, left: 2, total: 3 });
+  });
+});
+
+describe('sortByRarity', () => {
+  it('puts the rarest pull first and keeps the open order within a tier', () => {
+    const pulls = [
+      { boxItemId: 'a', tierId: COMMON },
+      { boxItemId: 'b', tierId: RARE },
+      { boxItemId: 'c', tierId: COMMON },
+      { boxItemId: 'd', tierId: RARE },
+    ];
+    expect(sortByRarity(view(), pulls).map((p) => p.boxItemId)).toEqual(['b', 'd', 'a', 'c']);
   });
 });
 

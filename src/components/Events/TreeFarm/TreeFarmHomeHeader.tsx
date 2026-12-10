@@ -123,7 +123,7 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
             className="bg-clip-text text-transparent"
             style={{ backgroundImage: `linear-gradient(90deg, ${BULB_COLORS.join(', ')})` }}
           >
-            Hang an ornament.
+            Add your ornament.
           </span>
         </Text>
         <SlimGoal goal={goal} />
