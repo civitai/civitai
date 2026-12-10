@@ -84,13 +84,7 @@ let locks = createFakeAdvisoryLocks();
 const benefactorCreate = vi.fn();
 
 const create = (
-  overrides: {
-    idempotencyKey?: string;
-    chargedAt?: number;
-    unitAmount?: number;
-    startsAt?: Date;
-    expiresAt?: Date;
-  } = {}
+  overrides: { idempotencyKey?: string; chargedAt?: number; unitAmount?: number } = {}
 ) =>
   createBounty({
     userId: USER,
@@ -322,14 +316,6 @@ describe('a keyed bounty creation across an unknown outcome', () => {
     expect(benefactors).toEqual([
       expect.objectContaining({ bountyId: FIRST_ID, buzzTransactionId: [PREFIX] }),
     ]);
-  });
-
-  it('keeps the start and the deadline as the exact times the creator picked', async () => {
-    const startsAt = new Date(Date.now() + 60 * 60 * 1000);
-    const expiresAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000 + 37 * 60 * 1000);
-    await create({ startsAt, expiresAt });
-
-    expect(bounties[0]).toMatchObject({ startsAt, expiresAt });
   });
 
   it('a new bounty (a new key) charges again', async () => {

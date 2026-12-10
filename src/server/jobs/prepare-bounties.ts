@@ -42,8 +42,8 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
   const justExpiredBounties = await dbWrite.bounty.findMany({
     where: {
       complete: false,
-      // Expires today
-      expiresAt: dayjs().toDate(),
+      // Ended in the last 24 hours (the job runs daily, so each bounty is picked up once)
+      expiresAt: { gt: dayjs().subtract(1, 'day').toDate(), lte: dayjs().toDate() },
       userId: { not: null },
       user: {
         email: { not: null },
@@ -106,7 +106,11 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
   const needReminderBounties = await dbWrite.bounty.findMany({
     where: {
       complete: false,
-      expiresAt: dayjs().subtract(1, 'day').toDate(),
+      // Ended 24 to 48 hours ago
+      expiresAt: {
+        gt: dayjs().subtract(2, 'day').toDate(),
+        lte: dayjs().subtract(1, 'day').toDate(),
+      },
       entries: {
         some: {},
       },

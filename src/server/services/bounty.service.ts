@@ -653,7 +653,6 @@ export const updateBountyById = async ({
    */
   blurbUses?: BlurbUse[];
 }) => {
-  // Convert dates to UTC for storing
   const startsAt = new Date(incomingStartsAt);
   const expiresAt = new Date(incomingExpiresAt);
 
@@ -853,7 +852,7 @@ async function parseBountyInput<T extends z.ZodType>(schema: T, input: unknown) 
 }
 
 function assertBountyWindow({ startsAt, expiresAt }: { startsAt: Date; expiresAt: Date }) {
-  if (expiresAt <= startsAt) throw throwBadRequestError('Expiration must come after the start');
+  if (expiresAt <= startsAt) throw throwBadRequestError('Expiration date must come after the start date');
 }
 
 export const upsertBounty = async ({

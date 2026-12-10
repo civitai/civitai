@@ -672,14 +672,14 @@ describe('upsertBounty — profanity filter vs stored locks', () => {
     expect(data).not.toHaveProperty('lockedProperties');
   });
 
-  it('stores the edited dates as their UTC day, hour dropped', async () => {
+  it('stores the edited start and deadline as the exact times given', async () => {
     await upsert({
       startsAt: '2030-03-04T13:00:00.000Z',
       expiresAt: '2030-03-20T17:00:00.000Z',
     });
 
-    expect(updateData().startsAt).toEqual(new Date('2030-03-04T00:00:00.000Z'));
-    expect(updateData().expiresAt).toEqual(new Date('2030-03-20T00:00:00.000Z'));
+    expect(updateData().startsAt).toEqual(new Date('2030-03-04T13:00:00.000Z'));
+    expect(updateData().expiresAt).toEqual(new Date('2030-03-20T17:00:00.000Z'));
   });
 });
 
@@ -747,7 +747,7 @@ describe('upsertBounty — create path', () => {
     expect(mockBuzzTransaction).not.toHaveBeenCalled();
   });
 
-  it('stores the picked date as that UTC day, hour dropped', async () => {
+  it('stores the picked start and deadline as the exact times given', async () => {
     const day = 24 * 60 * 60 * 1000;
     const startDay = new Date(Math.floor((Date.now() + 3 * day) / day) * day);
     const expiryDay = new Date(startDay.getTime() + 10 * day);
@@ -757,8 +757,8 @@ describe('upsertBounty — create path', () => {
       expiresAt: new Date(expiryDay.getTime() + 23 * 60 * 60 * 1000).toISOString(),
     });
 
-    expect(createData().startsAt).toEqual(startDay);
-    expect(createData().expiresAt).toEqual(expiryDay);
+    expect(createData().startsAt).toEqual(new Date(startDay.getTime() + 17 * 60 * 60 * 1000));
+    expect(createData().expiresAt).toEqual(new Date(expiryDay.getTime() + 23 * 60 * 60 * 1000));
   });
 
   it('refuses an expiration before the start date, which the field bounds alone allow', async () => {

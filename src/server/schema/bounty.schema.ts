@@ -67,7 +67,12 @@ export const createBountyInputSchema = z.object({
     .max(constants.bounties.maxCreateAmount),
   currency: z.enum(Currency),
   expiresAt: stringToDate(
-    z.date().refine((date) => date > new Date(), 'Expiration must be in the future')
+    z
+      .date()
+      .refine(
+        (date) => date > dayjs().add(1, 'day').toDate(),
+        'Expiration must be at least a day from now'
+      )
   ),
   // A start time the form picked a moment ago may have passed by submit; a day of slack covers it.
   startsAt: z.coerce
