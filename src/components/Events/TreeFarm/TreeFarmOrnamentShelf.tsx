@@ -99,7 +99,8 @@ export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: 
                         buzzAmount={item.unitAmount}
                         exactAccountTypes={['blue']}
                         colorType="blue"
-                        label="Buy with Blue (1/day)"
+                        label="Blue · 1/day"
+                        compact
                         loading={purchasingShopItem}
                         onPerformTransaction={() => buyWithBlue(item)}
                         data-testid="ornament-buy-blue"
