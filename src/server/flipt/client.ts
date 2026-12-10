@@ -261,10 +261,6 @@ export enum FLIPT_FEATURE_FLAGS {
   // Per-uploader rollout of the server copy of a client upload at row creation, one flag per family
   // of save paths (`UploadCopySlice` in upload-copy.service). Off: the row keeps the upload key.
   UPLOAD_COPY_SLICE_A = 'upload-copy-slice-a',
-  UPLOAD_COPY_SLICE_B = 'upload-copy-slice-b',
-  UPLOAD_COPY_SLICE_C = 'upload-copy-slice-c',
-  UPLOAD_COPY_SLICE_D = 'upload-copy-slice-d',
-  UPLOAD_COPY_SLICE_E = 'upload-copy-slice-e',
   // Variant flag (`off` / `dry-run` / `on`) for `remove-upload-sources`. Anything but `on` deletes nothing.
   UPLOAD_SOURCE_DELETE = 'upload-source-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',

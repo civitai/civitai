@@ -244,6 +244,12 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     serverColumns: [],
   },
   'src/pages/api/testing/model3d-seed.ts#handler': { calls: 1, spreads: [], serverColumns: [] },
+  // The upload-source job's ingest: a server-minted key it copied the source to, for the uploader.
+  'src/server/services/upload-source-sweep.service.ts#<module>': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+  },
   'src/server/services/blocks/block-image-upload.service.ts#persistBlockUploadImage': {
     calls: 1,
     spreads: ['blurhashMetadata(blur)'],
@@ -1255,6 +1261,22 @@ describe('Image insert sites', () => {
         .map((guard) => `${site.key}: ${guard}`)
     );
     expect(missing).toEqual([]);
+  });
+
+  // insertEntityImageRows is shared, so the link ownership check is pinned in its caller.
+  it('updateEntityImages checks the linked images are the caller\'s before it writes', () => {
+    const source = commentless.get('src/server/services/image.service.ts')!;
+    const start = source.indexOf('export const updateEntityImages = async');
+    const body = source.slice(start, source.indexOf('\nexport ', start + 1));
+    const guard = normalized(
+      'const owned = await dbClient.image.count({ where: { id: { in: linkIds }, userId } });' +
+        ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();'
+    );
+    expect(start).toBeGreaterThan(-1);
+    expect(normalized(body)).toContain(guard);
+    expect(normalized(body).indexOf(guard)).toBeLessThan(
+      normalized(body).indexOf('insertEntityImageRows(')
+    );
   });
 
   it('the copied-row insert copies no server-owned column', () => {

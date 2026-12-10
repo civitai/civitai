@@ -27,7 +27,7 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL, "postId" int,
       "nsfwLevel" int NOT NULL DEFAULT 1, ingestion text NOT NULL DEFAULT 'Scanned',
-      "needsReview" text, "blockedFor" text, metadata jsonb
+      "needsReview" text, "blockedFor" text, metadata jsonb, "sourceKey" text
     );
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TYPE "JobQueueType" AS ENUM ('PendingDelete', 'ImageStorageDelete', 'CdnAccessSync', 'UpdateNsfwLevel', 'ImageDelete');
@@ -270,6 +270,16 @@ describe('deleteImageRows queueing in the same statement', () => {
       ).toEqual([
         [1, { url: 'a', userId: OWNER, csamReview: false, moderatorDelete: true }],
         [2, { url: 'b', userId: OTHER, csamReview: true, moderatorDelete: true }],
+      ]);
+    });
+
+    it('carries the client upload key a deleted row was copied or ingested from', async () => {
+      await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1;
+        UPDATE "Image" SET metadata = '{"rewrittenFrom": "k2"}' WHERE id = 2`);
+      await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, cdnTakedown: true });
+      expect((await cdnRows()).map(({ entityId, data }) => [entityId, data.sourceKey])).toEqual([
+        [1, 'k1'],
+        [2, 'k2'],
       ]);
     });
 

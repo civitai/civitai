@@ -2,7 +2,7 @@
 --
 -- For a row copied from a client upload key ("sourceKey") or ingested from one by the upload-source
 -- sweep (metadata.rewrittenFrom):
---   - into Blocked: lists (key, row) in "UploadSourceBlockHold", which the CDN sync denies while any
+--   - into Blocked, or inserted Blocked (a banned owner's save): lists (key, row) in "UploadSourceBlockHold", which the CDN sync denies while any
 --     row names the key, so the deny outlives the row when another store still reads the key; queues
 --     the key's CDN sync; makes a copied row's sweep row due at once rather than a day after the copy.
 --   - out of Blocked: removes that row's own hold and queues the key's CDN sync, so an unblock lifts
@@ -10,10 +10,6 @@
 --     ("UploadSourceHeld") are not touched.
 -- A copied row's own CDN sync (queued by the cdn-access trigger) already carries its source key; an
 -- ingested row's does not, hence the explicit queue.
---
--- Write cost: WHEN-filtered at the row level, so only a transition into or out of Blocked of a row
--- with one of those keys calls a function: one hold upsert or delete by primary key, one queue upsert,
--- and on block one "JobQueue" update by primary key.
 
 CREATE OR REPLACE FUNCTION upload_source_block_hold()
 RETURNS TRIGGER AS $$
@@ -53,9 +49,19 @@ CREATE TRIGGER trg_upload_source_block_hold
   AFTER UPDATE OF ingestion ON "Image"
   FOR EACH ROW
   WHEN (
-    (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
-    AND NEW.ingestion = 'Blocked'
+    NEW.ingestion = 'Blocked'
     AND OLD.ingestion IS DISTINCT FROM 'Blocked'
+    AND (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
+  )
+  EXECUTE FUNCTION upload_source_block_hold();
+
+DROP TRIGGER IF EXISTS trg_upload_source_block_hold_insert ON "Image";
+CREATE TRIGGER trg_upload_source_block_hold_insert
+  AFTER INSERT ON "Image"
+  FOR EACH ROW
+  WHEN (
+    NEW.ingestion = 'Blocked'
+    AND (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
   )
   EXECUTE FUNCTION upload_source_block_hold();
 
@@ -64,9 +70,9 @@ CREATE TRIGGER trg_upload_source_block_release
   AFTER UPDATE OF ingestion ON "Image"
   FOR EACH ROW
   WHEN (
-    (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
-    AND OLD.ingestion = 'Blocked'
+    OLD.ingestion = 'Blocked'
     AND NEW.ingestion IS DISTINCT FROM 'Blocked'
+    AND (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
   )
   EXECUTE FUNCTION upload_source_block_release();
 

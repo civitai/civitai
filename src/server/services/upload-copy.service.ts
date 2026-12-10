@@ -25,18 +25,13 @@ import {
 
 /**
  * Families of save paths that store a client upload key on a row, each ramped by its own flag so a
- * failure in one family can be stopped without the others. A caller names its slice.
+ * failure in one family can be stopped without the others. A caller names its slice; a later family
+ * adds its slice and flag with its wiring.
  */
-export type UploadCopySlice = 'a' | 'b' | 'c' | 'd' | 'e';
+export type UploadCopySlice = 'a';
 
 function sliceFlag(slice: UploadCopySlice): FLIPT_FEATURE_FLAGS {
-  return {
-    a: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_A,
-    b: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_B,
-    c: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_C,
-    d: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_D,
-    e: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_E,
-  }[slice];
+  return { a: FLIPT_FEATURE_FLAGS.UPLOAD_COPY_SLICE_A }[slice];
 }
 
 /** The probe's bounds (`CREATED_IMAGE_MEDIA_PROBE_DEADLINE_MS`): a HEAD on the save path. */

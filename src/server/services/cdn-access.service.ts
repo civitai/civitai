@@ -1634,6 +1634,14 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
               ${q.data.csamReview !== false})
       ON CONFLICT ("imageId") DO NOTHING
     `;
+    // A takedown of a row copied from a client upload key holds that key denied too; the row is
+    // gone, so nothing releases it.
+    if (q.data.sourceKey)
+      await dbWrite.$executeRaw`
+        INSERT INTO "UploadSourceBlockHold" (key, "imageId")
+        VALUES (${q.data.sourceKey}, ${q.entityId}::int)
+        ON CONFLICT (key, "imageId") DO NOTHING
+      `;
   }
 
   const readAt = await dbClock();

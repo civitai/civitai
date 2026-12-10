@@ -410,12 +410,16 @@ export async function deleteImageRows(
       ${remove}
       RETURNING id, url, "userId", "postId", "nsfwLevel", ingestion, "needsReview", "blockedFor", "scannedAt",
         metadata, "updatedAt",
+        -- Through jsonb, so a schema without the column reads null.
+        to_jsonb("Image")->>'sourceKey' AS "rowSourceKey",
         CASE WHEN metadata->>'parentId' ~ '^[0-9]{1,10}$' THEN
           CASE WHEN (metadata->>'parentId')::bigint <= 2147483647 THEN (metadata->>'parentId')::int END
         END AS "parentId"
     ),
     deleted AS (
       SELECT gone.*,
+        -- The client upload key a copied (or ingested) row came from.
+        COALESCE("rowSourceKey", metadata->>'rewrittenFrom') AS "uploadSourceKey",
         COALESCE(${files?.allVersions ?? sql`false`}, false) AS "allVersions",
         COALESCE(${files?.keepShopArtwork ?? sql`false`}, false) AS "keepShopArtwork"
       FROM gone
@@ -444,9 +448,9 @@ export async function deleteImageRows(
       -- and owner travel in the payload.
       INSERT INTO "JobQueue" ("entityId", "entityType", "type", "data")
       SELECT id, 'Image'::"EntityType", 'CdnAccessSync'::"JobQueueType",
-        jsonb_build_object('url', url, 'userId', "userId",
+        jsonb_strip_nulls(jsonb_build_object('url', url, 'userId', "userId",
           'csamReview', "needsReview" IS NOT DISTINCT FROM 'csam', 'moderatorDelete', true,
-          'seq', clock_timestamp())
+          'sourceKey', "uploadSourceKey", 'seq', clock_timestamp()))
       FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"

@@ -545,6 +545,33 @@ describe('client upload keys a row was copied from', () => {
     expect(callsFor(K)).toEqual(['deny']);
   });
 
+  it('denies the source key of a copy saved already Blocked', async () => {
+    await sql`INSERT INTO "Image" (id, "userId", url, "sourceKey", ingestion, "blockedFor")
+              VALUES (1, ${OWNER}, ${u(1)}, ${K}, 'Blocked', 'moderated')`;
+    await syncCdnAccess();
+    await sql`DELETE FROM "Image" WHERE id = 1`;
+    await reconcileCdnAccess();
+    expect(callsFor(K)).toEqual(['deny']);
+    expect(await stateOf(K)).toBe('Denied');
+  });
+
+  it('a takedown delete of the copy denies its source key for good', async () => {
+    await copied(1);
+    await sql`DELETE FROM "Image" WHERE id = 1`;
+    await sql`SELECT queue_cdn_access_sync(1, 'Image', ${JSON.stringify({
+      url: u(1),
+      userId: OWNER,
+      moderatorDelete: true,
+      sourceKey: K,
+    })}::jsonb)`;
+    await syncCdnAccess();
+    expect(callsFor(K)).toEqual(['deny']);
+    await sql`UPDATE "ImageCdnAccess" SET "lastAssertedAt" = now() - interval '25 days'`;
+    await reconcileCdnAccess();
+    expect(await stateOf(K)).toBe('Denied');
+    expect(callsFor(K)).not.toContain('allow');
+  });
+
   describe('an unblock', () => {
     const blockHolds = async () =>
       (await sql`SELECT key, "imageId" FROM "UploadSourceBlockHold" ORDER BY "imageId"`).rows;
