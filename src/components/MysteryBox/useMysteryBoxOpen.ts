@@ -260,7 +260,6 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     }
     const { boxItemId, boxItemIds } = bought;
     recordPurchase(view.boxDefinitionId, boxItemIds, blue);
-    // A pack opens all at once, its guaranteed box first.
     if (pack) return openMany(view, [boxItemId, ...boxItemIds.filter((id) => id !== boxItemId)]);
     return open(view, boxItemId);
   };

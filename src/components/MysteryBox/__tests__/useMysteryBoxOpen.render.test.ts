@@ -297,6 +297,7 @@ describe('useMysteryBoxOpen', () => {
     expect(spies.open).toHaveBeenCalledTimes(3);
   });
 
+  // OPEN_ALL_MAX: one 10x pack per run (hq:mystery_box_10x_77q4). Raising the cap means changing this.
   it('opens at most ten held boxes in one open-all', async () => {
     const held = Array.from({ length: 12 }, (_, i) => String(600 + i));
     spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>

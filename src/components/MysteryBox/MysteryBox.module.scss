@@ -192,7 +192,6 @@
   }
 }
 
-// Three across on a phone, five from sm; a short last row stays centred.
 .grid {
   --cols: 3;
   --gap: 8px;
@@ -212,8 +211,6 @@
   }
 }
 
-// One box of an "Open all": the closed box pops away and the reward lands in its rarity frame,
-// each tile --delay after the one before, rarest first.
 .gridTile {
   position: relative;
   display: grid;
