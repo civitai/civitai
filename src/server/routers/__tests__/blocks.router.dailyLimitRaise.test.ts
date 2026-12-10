@@ -281,6 +281,20 @@ describe('blocks.raiseAppDailyLimit', () => {
       ];
       expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(2000));
     });
+
+    it("a limit set while opting in reaches the app's OAuth consent limit", async () => {
+      m.withinLimitFlag.mockResolvedValue(true);
+      m.optIn.mockResolvedValue({ limit: 2000 });
+      await caller().optInConfirmWithinLimit({
+        appBlockId: APP,
+        maxJobBuzz: 1040,
+        buzzBudgetPerDay: 2000,
+      });
+      const [arg] = dbMock.dbWrite.oauthConsent.upsert.mock.calls[0] as unknown as [
+        { update: { buzzLimit: unknown } }
+      ];
+      expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(2000));
+    });
   });
 
   it('flag off: FORBIDDEN, nothing written', async () => {

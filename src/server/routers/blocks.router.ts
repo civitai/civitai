@@ -4894,7 +4894,7 @@ export const blocksRouter = router({
       }
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
-        select: { status: true },
+        select: { status: true, manifest: true },
       });
       if (!block) throw throwNotFoundError('App block not found');
       if (block.status !== 'approved') {
@@ -4922,6 +4922,7 @@ export const blocksRouter = router({
           previousLimit: null,
           limit: optedIn.limit,
         });
+        await mirrorBlockConsent(userId, input.appBlockId, block.manifest, 'grant');
       }
       return { limit: optedIn.limit };
     }),
