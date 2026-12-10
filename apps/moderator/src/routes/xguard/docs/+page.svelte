@@ -60,8 +60,7 @@
         <code class="font-mono text-dark-1">/api/xguard/*</code> and
         <code class="font-mono text-dark-1">/api/scan-labels/quota</code>. The other service tokens
         this app accepts are not valid here.
-        <code class="font-mono text-dark-1">WEBHOOK_TOKEN</code> is not accepted by this app at all
-        and <strong>no longer is</strong> anywhere: a caller presenting it gets a 401.
+        <code class="font-mono text-dark-1">WEBHOOK_TOKEN</code> is not accepted by this app.
       </li>
       <li class="mb-1">
         Send it as <code class="font-mono text-dark-1">Authorization: Bearer &lt;token&gt;</code>.

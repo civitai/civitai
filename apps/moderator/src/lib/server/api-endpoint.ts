@@ -107,7 +107,7 @@ function build<S extends z.ZodType, E extends RequestEvent>(
   return Object.assign(handle, { spec });
 }
 
-/** Service-authenticated: a service token, verified in hooks.server.ts, whose scope covers this request. No user. */
+/** A service token whose scope covers this request; no user. */
 export function defineWebhookEndpoint<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>
 ) {

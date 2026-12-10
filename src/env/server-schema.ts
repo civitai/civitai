@@ -552,8 +552,8 @@ export const serverSchema = z
     // fails the WHOLE schema parse and the process refuses to boot. Turning a typo into an outage
     // is the opposite of what the fallback is for. '' is falsy, so it takes the fallback branch.
     MODERATOR_APP_INTERNAL_URL: z.union([z.url(), z.literal('')]).optional(),
-    // The narrow, inbound-only credential the moderator app accepts, and the one this app should
-    // present when calling it. OPTIONAL on purpose — see moderator-app.service.ts for why the
+    // The credential the moderator app accepts on the moderation actions this app calls (/api/mod/*),
+    // and the one this app presents when calling them. OPTIONAL on purpose — see moderator-app.service.ts for why the
     // fallback to WEBHOOK_TOKEN has to stay. (Named for the value, not for the direction of any one
     // caller: it is one secret, and the sibling jobs that call in already use this name.)
     MOD_INBOUND_TOKEN: z.string().optional(),

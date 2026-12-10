@@ -43,8 +43,9 @@ export const CASE_ACTIONS: ReadonlySet<ModActionName> = new Set([
 export type ModActionName = (typeof MOD_ACTION)[keyof typeof MOD_ACTION];
 
 /**
- * The actions whose `userId` is the moderator acting. The spoke takes that moderator only from a request
- * the main app signed with MOD_ACTOR_SIGNING_KEY (`ACTOR_SIGNATURE_HEADERS`), and re-checks them itself.
+ * The actions whose `userId` is the moderator acting. Once the spoke holds MOD_ACTOR_SIGNING_KEY it takes
+ * that moderator only from a request the main app signed (`ACTOR_SIGNATURE_HEADERS`); either way it
+ * re-checks the moderator itself.
  */
 export const ACTOR_ACTIONS: ReadonlySet<ModActionName> = new Set([
   MOD_ACTION.imageModerate,

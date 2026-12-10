@@ -117,6 +117,15 @@ describe('an action naming its acting moderator needs the caller signature', () 
     expect(handled).toHaveBeenCalledWith(JSON.parse(BODY));
   });
 
+  it('the signature covers the bytes sent, not a re-serialisation of them', async () => {
+    const spaced = JSON.stringify(JSON.parse(BODY), null, 2);
+    const res = await call('image-moderate', 'MOD_INBOUND_TOKEN', {
+      body: spaced,
+      headers: signed('image-moderate', spaced),
+    });
+    expect(res.status).toBe(200);
+  });
+
   it('an unsigned request is refused', async () => {
     expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(401);
     expect(handled).not.toHaveBeenCalled();

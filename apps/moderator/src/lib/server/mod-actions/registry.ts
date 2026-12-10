@@ -49,8 +49,8 @@ import { resolvePermissions } from '../access';
 // `/api/mod/[action]` to a spoke handler. The input SCHEMA is the shared `@civitai/moderation` contract
 // (so the endpoint validates the exact shape the main-app client sends); the HANDLER calls the same spoke
 // services the moderator pages use, so both entry points run identical code. Where an action has an acting
-// moderator (ACTOR_ACTIONS), `userId` is that moderator: the main app gated the action and signed the
-// request, and the handler re-checks the moderator here. Scheduled callers have none.
+// moderator (ACTOR_ACTIONS), `userId` is that moderator, and the handler re-checks them here. Scheduled
+// callers have none.
 //
 // This is the ONE sanctioned inbound seam. Add an action here + its schema/method in @civitai/moderation;
 // don't add ad-hoc endpoints.
