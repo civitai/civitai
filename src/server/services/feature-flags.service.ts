@@ -949,7 +949,7 @@ const featureFlags = createFeatureFlags({
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
-  articleCivitaiCards: ['mod'],
+  articleCivitaiCards: ['public'],
   // #region [Domain Specific Features]
   isGreen: ['public', 'green'],
   isBlue: ['public', 'blue', 'red'],
