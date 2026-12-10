@@ -1,5 +1,8 @@
 <script lang="ts">
   import HeldMedia from '$lib/components/image-queue/HeldMedia.svelte';
+  import SongCard from '$lib/components/SongCard.svelte';
+  import { isSong } from '$lib/music/song-card';
+  import { isPlayedMedia } from '@civitai/shared/held-media';
   import { shown } from '$lib/held-media-shown';
   import type { PageData } from './$types';
 
@@ -23,9 +26,14 @@
 {#key data.item.id}
   <div
     class="flex justify-center"
-    use:shown={{ video: data.item.type === 'video', onshown: recordOpened }}
+    use:shown={{ video: isPlayedMedia(data.item.type), onshown: recordOpened }}
   >
-    <HeldMedia item={data.item} class="max-h-[90vh] max-w-full object-contain" controls />
+    {#if isSong(data.item)}
+      <!-- A held card never reads `url`: its song and cover come from /api/held-media by id. -->
+      <SongCard item={{ id: data.item.id, url: '' }} held variant="detail" class="max-w-2xl" />
+    {:else}
+      <HeldMedia item={data.item} class="max-h-[90vh] max-w-full object-contain" controls />
+    {/if}
   </div>
 {/key}
 {#if refusedId === data.item.id}

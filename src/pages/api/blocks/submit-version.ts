@@ -13,7 +13,7 @@ import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
-import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 
 /**
@@ -30,7 +30,7 @@ import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants
  * (`src/pages/api/v1/blocks/submit-version.ts`), with the SAME gates, and it hands the bundle
  * to the SAME `submitVersion` service — nothing is published: every submission lands in the
  * moderator review queue as `pending`.
- *   - auth: a signed-in session, or the `civitai login` token (`requireAppBlocksAuthorCredential`);
+ *   - auth: a signed-in session, or the `civitai login` token (`respondUnlessAppBlocksAuthorCredential`);
  *     a personal API key of any scope, Full included, and any other app's token are refused,
  *   - not banned, and the authoring capability (`isAppBlocksAuthorEnabled`, mod floor) — the
  *     CLI route's step 2, verbatim,
@@ -70,7 +70,7 @@ export default AuthedEndpoint(
     // The App Blocks author credential rule (`appBlocksAuthorCredentialRefusal`): a session, or
     // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
     // token (App Assistant's included) are refused 403.
-    if (!requireAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
+    if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
     if (
       refuseWhileImpersonating(session, res, "App versions can't be submitted while impersonating")
     )

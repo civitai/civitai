@@ -6,6 +6,9 @@ import {
   withheldSortReason,
 } from '~/components/Filters/sort-availability';
 import { ImageSort, ImageSortHidden, ModelSort } from '~/server/common/enums';
+import type { FilterSubTypes } from '~/providers/FiltersProvider';
+import parity from './sort-availability.parity.json';
+import { feedSortExempt } from '~/server/utils/image-feed-sort';
 
 // The three availabilities the rule distinguishes. `.green` is the domain that
 // withholds Newest and Oldest outright; SFW-by-choice (also a guest on .red)
@@ -172,5 +175,27 @@ describe('withheldSortReason', () => {
 
   it('says nothing on a feed that keeps its sort', () => {
     expect(withheldSortReason({ type: 'models', value: ModelSort.Newest }, green)).toBeNull();
+  });
+});
+
+describe('resolveFeedSort parity cases', () => {
+  // The same file drives apps/feed-go's browsing.ResolveFeedSort test, so the two rules cannot drift.
+  it('serves every case in sort-availability.parity.json', () => {
+    for (const { type, sort, want, ...availability } of parity.cases) {
+      expect(
+        resolveFeedSort({ type: type as FilterSubTypes, value: sort }, availability),
+        JSON.stringify({ type, sort, ...availability })
+      ).toBe(want);
+    }
+  });
+});
+
+describe('feedSortExempt parity cases', () => {
+  // The `exempt` cases drive apps/feed-go's browsing.FeedSortExempt test too.
+  it('exempts every case in sort-availability.parity.json that wants it', () => {
+    expect(parity.exempt.length).toBeGreaterThan(0);
+    for (const { name, collectionId, userId, sessionUserId, want } of parity.exempt) {
+      expect(feedSortExempt({ collectionId, userId }, sessionUserId || undefined), name).toBe(want);
+    }
   });
 });

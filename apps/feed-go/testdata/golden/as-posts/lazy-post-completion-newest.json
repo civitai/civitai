@@ -12,7 +12,7 @@
   "request": {
     "input": "{\"json\":{\"modelId\":5001,\"modelVersionId\":6002,\"sort\":\"Newest\",\"browsingLevel\":1,\"limit\":2}}",
     "headers": {
-      "host": "green.example.test"
+      "host": "blue.example.test"
     },
     "session": null
   },
@@ -2438,7 +2438,7 @@
         "v": 1
       }
     },
-    "cacheable": true,
+    "cacheable": false,
     "writes": {}
   }
 }

@@ -108,6 +108,11 @@ import type {
   ActionsRunSource,
   ReviewSourceProvenance,
 } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+  AppBlocksAuthorCredentialRefusal,
+  type AppBlocksAuthorCredential,
+} from '~/server/auth/full-user-credential';
 import { recordListingRatingChangeAfterCommit } from '~/server/services/blocks/app-listing-rating';
 import type { ListingMediaSplitDecision } from '~/shared/utils/listing-media-split';
 import {
@@ -284,6 +289,14 @@ export type SubmitVersionParams = {
    * 🔴 A credential: never logged or echoed.
    */
   githubOidcToken?: string;
+  /**
+   * Set ONLY by `POST /api/v1/blocks/submit-version` for a personal API key, which the App Blocks
+   * author credential rule refuses except for a submit from GitHub Actions: the credential, decided
+   * HERE once the bundle names its app and `githubOidcToken` is verified, by
+   * `authorizeActionsRunSubmit` (the token's repository must be the one the app's owner linked).
+   * Without a token it is refused at once. Absent: the route already allowed the credential.
+   */
+  actionsSubmitCredential?: AppBlocksAuthorCredential;
   /**
    * The packages the client reported submitting below the platform minimum with
    * `--allow-outdated-sdk` (`sdk-floor.ts`). A claim, recorded beside the server's own lockfile
@@ -1266,7 +1279,12 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     allowUnmergedPlatformUpdate,
     submittedOnBehalf,
     changelog,
+    actionsSubmitCredential,
   } = params;
+  // A personal key is allowed only for a submit from GitHub Actions (decided below, after the
+  // token is verified); with no token there is nothing to decide, so refuse before any work.
+  if (actionsSubmitCredential && !githubOidcToken)
+    throw new AppBlocksAuthorCredentialRefusal(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED);
   if ((onBehalf || submittedOnBehalf) && !submitterIsModerator)
     throw new Error('only a moderator can submit on behalf of an app owner');
 
@@ -1654,9 +1672,24 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       manifestVersion: version,
       sourceCommit,
     });
-    // The repository this app's verified submits are pinned to (the first one's); a token from
-    // another repository is refused 409. No pin is possible while the columns are missing.
-    await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
+    if (actionsSubmitCredential) {
+      // A personal API key: allowed only when the verified run is from the repository this app's
+      // owner linked (`appBlocksAuthorCredentialRefusal`'s GitHub Actions exception). Refused 403
+      // otherwise, before any side effect. The owner-confirmed link replaces the first-submit pin.
+      const { authorizeActionsRunSubmit } = await import('./actions-repository-link.service');
+      await authorizeActionsRunSubmit({
+        db: dbRead,
+        credential: actionsSubmitCredential,
+        appBlockId: existingApp?.id ?? null,
+        appOwnerUserId: existingApp?.app?.userId ?? null,
+        submittedByUserId,
+        run: actionsRunSource,
+      });
+    } else {
+      // The repository this app's verified submits are pinned to (the first one's); a token from
+      // another repository is refused 409. No pin is possible while the columns are missing.
+      await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
+    }
   }
 
   // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
