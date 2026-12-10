@@ -268,8 +268,8 @@
       <div>
         <Label for="announcement-broadcast">Broadcast to followers</Label>
         <p class="text-sm text-dark-2">
-          Sends it to your followers via their notifications panel. Turned off, it only appears on
-          your profile.
+          Sends it to your followers via their notifications panel. Turn this off to post it only on
+          your profile — profile-only announcements don't count toward your limit.
         </p>
       </div>
     </div>
