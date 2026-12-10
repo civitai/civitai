@@ -305,3 +305,22 @@ cache, the Civitai-user cache, and the creator-membership-validity cache.
 - `getBuzzMembershipPrice`, `BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE`,
   `getSubscriptionDisplayBuzzType` — `src/shared/utils/buzz-membership.ts`
 - `scripts/oneoffs/seed-buzz-membership-products.sql` — catalog seed
+
+## Plan changes: what is charged (cash memberships, Stripe)
+
+An existing member's plan change is made in place (`createSubscribeSession` → `subscriptions.update`),
+not through Checkout, so it charges the saved card at once. What is charged:
+
+- **Tier upgrade** (same interval, or monthly to a higher-tier yearly plan): the full new price, now.
+  The billing cycle restarts today; the unused time on the current plan is not credited.
+- **Same-interval downgrade**: nothing now. The plan changes at once and the lower price is billed
+  at the next renewal.
+- **Refused before any write**: a same-tier or lower-tier change of billing interval (Stripe rejects
+  it with the cycle unchanged), any yearly-to-monthly change, a paused subscription, and a change
+  while an earlier upgrade waits on its invoice (the member is sent to that invoice).
+
+The upgrade and downgrade modals show the amount from `stripe.previewSubscriptionChange`, Stripe's
+invoice preview of the same update (`buildPlanChange` builds both). The mutation requires that
+amount back (`confirmedAmountDue`, `confirmedCurrency`), re-previews under a per-member lock, and
+refuses with a "refresh" message when it is missing or no longer matches. The
+`membership-plan-change-confirm-bypass` Flipt key (off by default) lifts that requirement.

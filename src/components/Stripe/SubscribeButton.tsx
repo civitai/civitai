@@ -17,7 +17,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openGreenPurchaseAcknowledgement } from '~/components/Stripe/GreenPurchaseAcknowledgement';
 import { useReferralsContext } from '~/components/Referrals/ReferralsProvider';
 
-function StripeSubscribeButton({ children, priceId, onSuccess, disabled }: Props) {
+function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirmed }: Props) {
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const mutateCount = useIsMutating();
@@ -48,7 +48,12 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled }: Props
     });
 
   const proceedWithSubscription = () => {
-    stripeCreateSubscriptionSession({ priceId, refCode });
+    stripeCreateSubscriptionSession({
+      priceId,
+      refCode,
+      confirmedAmountDue: confirmed?.amountDue,
+      confirmedCurrency: confirmed?.currency,
+    });
   };
 
   const handleClick = () => {
@@ -195,7 +200,14 @@ function PaddleSubscribeButton({ children, priceId, onSuccess, disabled }: Props
   );
 }
 
-export function SubscribeButton({ children, priceId, onSuccess, disabled, forceProvider }: Props) {
+export function SubscribeButton({
+  children,
+  priceId,
+  onSuccess,
+  disabled,
+  forceProvider,
+  confirmed,
+}: Props) {
   const currentUser = useCurrentUser();
   const paymentProvider = usePaymentProvider();
   const featureFlags = useFeatureFlags();
@@ -228,6 +240,7 @@ export function SubscribeButton({ children, priceId, onSuccess, disabled, forceP
     return (
       <StripeSubscribeButton
         priceId={priceId}
+        confirmed={confirmed}
         onSuccess={onSuccess}
         disabled={disabled || featureFlags.disablePayments}
       >
@@ -264,4 +277,6 @@ type Props = {
   onSuccess?: () => void;
   disabled?: boolean;
   forceProvider?: PaymentProvider;
+  /** The plan-change amount the member was shown (`PlanChangeCharge`), for an existing membership. */
+  confirmed?: { amountDue: number; currency: string };
 };

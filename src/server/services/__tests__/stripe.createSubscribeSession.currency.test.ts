@@ -4,6 +4,8 @@ import type * as GetServerStripeModule from '~/server/utils/get-server-stripe';
 import type * as SessionInvalidationModule from '~/server/auth/session-invalidation';
 import type * as ReferralServiceModule from '~/server/services/referral.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
  * Stripe pins a customer to ONE billing currency the first time they are invoiced
@@ -57,7 +59,11 @@ vi.mock('~/server/services/vault.service', () => ({
   getOrCreateVault: vi.fn(),
 }));
 
-import { createSubscribeSession } from '../stripe.service';
+import {
+  PLAN_CHANGE_MESSAGES,
+  createSubscribeSession,
+  previewSubscriptionChange,
+} from '../stripe.service';
 
 const USER = { id: 100, email: 'buyer@example.com' };
 // Deliberately not spelled with Stripe's real id prefixes where it would matter: nothing
@@ -76,6 +82,11 @@ let mockSubscriptionsList: ReturnType<typeof vi.fn>;
 let mockCustomersRetrieve: ReturnType<typeof vi.fn>;
 let mockPricesRetrieve: ReturnType<typeof vi.fn>;
 let mockPricesList: ReturnType<typeof vi.fn>;
+let mockInvoicesRetrieveUpcoming: ReturnType<typeof vi.fn>;
+
+// An in-place plan change goes ahead only with the amount the member confirmed, which must equal
+// Stripe's preview. Every plan change here confirms the previewed amount.
+const PREVIEW_AMOUNT_DUE = 2500;
 
 /**
  * @param customerCurrency what Stripe has pinned the customer to — `null` for a customer
@@ -110,7 +121,11 @@ function stubStripe({
                 {
                   id: 'subscription_item_fixture',
                   subscription: 'subscription_fixture',
-                  price: { id: BRONZE_PRICE_USD, product: BRONZE_PRODUCT_ID },
+                  price: {
+                    id: BRONZE_PRICE_USD,
+                    product: BRONZE_PRODUCT_ID,
+                    recurring: { interval: 'month', interval_count: 1 },
+                  },
                 },
               ],
             },
@@ -153,6 +168,8 @@ async function subscribe() {
     priceId: GOLD_PRICE_USD,
     customerId: CUSTOMER_ID,
     user: USER,
+    confirmedAmountDue: PREVIEW_AMOUNT_DUE,
+    confirmedCurrency: 'usd',
   });
 }
 
@@ -168,6 +185,16 @@ beforeEach(() => {
   mockCustomersRetrieve = vi.fn();
   mockPricesRetrieve = vi.fn();
   mockPricesList = vi.fn();
+  mockInvoicesRetrieveUpcoming = vi.fn().mockResolvedValue({
+    currency: 'usd',
+    amount_due: PREVIEW_AMOUNT_DUE,
+    total: PREVIEW_AMOUNT_DUE,
+    subtotal: PREVIEW_AMOUNT_DUE,
+    lines: { data: [] },
+    total_discount_amounts: [],
+    period_end: 1,
+    next_payment_attempt: 1,
+  });
 
   mockGetServerStripe.mockResolvedValue({
     checkout: { sessions: { create: mockCheckoutSessionsCreate } },
@@ -178,6 +205,7 @@ beforeEach(() => {
     },
     customers: { retrieve: mockCustomersRetrieve, update: vi.fn() },
     prices: { retrieve: mockPricesRetrieve, list: mockPricesList },
+    invoices: { retrieveUpcoming: mockInvoicesRetrieveUpcoming, retrieve: vi.fn() },
     paymentMethods: { list: vi.fn().mockResolvedValue({ data: [] }) },
     coupons: { create: vi.fn(), del: vi.fn().mockResolvedValue({}) },
   });
@@ -347,7 +375,8 @@ describe('createSubscribeSession — leaves the requested price alone when it is
 
     expect(mockPricesRetrieve).toHaveBeenCalledWith(
       GOLD_PRICE_USD,
-      expect.objectContaining({ expand: expect.arrayContaining(['currency_options']) })
+      expect.objectContaining({ expand: expect.arrayContaining(['currency_options']) }),
+      expect.anything()
     );
   });
 });
@@ -468,6 +497,8 @@ describe('createSubscribeSession — an upgrade that is not paid', () => {
       priceId: GOLD_PRICE_USD,
       customerId: CUSTOMER_ID,
       user: USER,
+      confirmedAmountDue: PREVIEW_AMOUNT_DUE,
+      confirmedCurrency: 'usd',
       ...input,
     });
   };
@@ -576,7 +607,11 @@ describe('createSubscribeSession — an upgrade that is not paid', () => {
               {
                 id: 'subscription_item_fixture',
                 subscription: 'subscription_fixture',
-                price: { id: GOLD_PRICE_USD, product: GOLD_PRODUCT_ID },
+                price: {
+                  id: GOLD_PRICE_USD,
+                  product: GOLD_PRODUCT_ID,
+                  recurring: { interval: 'month', interval_count: 1 },
+                },
               },
             ],
           },
@@ -590,24 +625,21 @@ describe('createSubscribeSession — an upgrade that is not paid', () => {
       recurring: { interval: 'month', interval_count: 1 },
     });
 
-    await expect(subscribe()).resolves.toEqual({
+    await expect(
+      createSubscribeSession({
+        priceId: BRONZE_PRICE_USD,
+        customerId: CUSTOMER_ID,
+        user: USER,
+        confirmedAmountDue: 0,
+        confirmedCurrency: 'usd',
+      })
+    ).resolves.toEqual({
       sessionId: null,
       url: '/user/membership?downgraded=true&tier=bronze',
     });
     const params = mockSubscriptionsUpdate.mock.calls[0][1];
     expect(params.payment_behavior).toBeUndefined();
-    expect(params.expand).toBeUndefined();
     expect(params.billing_cycle_anchor).toBe('unchanged');
-  });
-
-  it('does not hold the change for a paused subscription it has just resumed unpaid', async () => {
-    stubStripe({ customerCurrency: 'usd', withActiveBronzeSubscription: true });
-    const { data } = await mockSubscriptionsList();
-    mockSubscriptionsList.mockResolvedValue({ data: [{ ...data[0], status: 'paused' }] });
-
-    await subscribe();
-
-    expect(mockSubscriptionsUpdate.mock.calls[0][1].payment_behavior).toBe('default_incomplete');
   });
 });
 
@@ -630,5 +662,369 @@ describe('createSubscribeSession — membership checkout takes cards only', () =
 
     expect(mockSubscriptionsUpdate).toHaveBeenCalledTimes(1);
     expect(mockCheckoutSessionsCreate).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * An in-place membership plan change charges the saved card at once (HQ report: "it immediately
+ * charged me"). It goes ahead only with the amount due the member confirmed, and only while that
+ * still equals Stripe's preview of the same update (plan-change confirm, PR1 of the upgrade-charge
+ * preview work). Its own fixtures; Stripe and Redis are faked at the boundary.
+ */
+describe('plan change confirmation', () => {
+  const SUBSCRIPTION_ID = 'subscription_fixture';
+  const ITEM_ID = 'subscription_item_fixture';
+  const BRONZE = 'product_fixture_bronze';
+  const GOLD = 'product_fixture_gold';
+  const PRICES = {
+    bronzeMonth: { id: 'bronze_month', product: BRONZE, interval: 'month' },
+    bronzeYear: { id: 'bronze_year', product: BRONZE, interval: 'year' },
+    goldMonth: { id: 'gold_month', product: GOLD, interval: 'month' },
+  } as const;
+  type Fixture = (typeof PRICES)[keyof typeof PRICES];
+  const asStripePrice = (p: Fixture) => ({
+    id: p.id,
+    product: p.product,
+    currency: 'usd',
+    recurring: { interval: p.interval, interval_count: 1 },
+  });
+
+  const PREVIEW_DUE = 5000;
+  const OLD_INVOICE = { id: 'invoice_old', billing_reason: 'subscription_cycle', amount_due: 1000 };
+
+  let stripeFake: {
+    subscriptions: Record<string, ReturnType<typeof vi.fn>>;
+    customers: Record<string, ReturnType<typeof vi.fn>>;
+    prices: Record<string, ReturnType<typeof vi.fn>>;
+    invoices: Record<string, ReturnType<typeof vi.fn>>;
+    paymentMethods: Record<string, ReturnType<typeof vi.fn>>;
+    coupons: Record<string, ReturnType<typeof vi.fn>>;
+    checkout: { sessions: Record<string, ReturnType<typeof vi.fn>> };
+    billingPortal: { sessions: Record<string, ReturnType<typeof vi.fn>> };
+  };
+
+  function member({
+    current = PRICES.bronzeMonth,
+    status = 'active',
+    pendingUpdate = false,
+  }: { current?: Fixture; status?: string; pendingUpdate?: boolean } = {}) {
+    stripeFake.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: SUBSCRIPTION_ID,
+          status,
+          pending_update: pendingUpdate ? { expires_at: 1 } : null,
+          latest_invoice: OLD_INVOICE.id,
+          items: {
+            data: [{ id: ITEM_ID, subscription: SUBSCRIPTION_ID, price: asStripePrice(current) }],
+          },
+        },
+      ],
+    });
+  }
+
+  function wants(target: Fixture) {
+    stripeFake.prices.retrieve.mockResolvedValue(asStripePrice(target));
+  }
+
+  const change = (target: Fixture, confirmed?: { amount: number; currency: string }) =>
+    createSubscribeSession({
+      priceId: target.id,
+      customerId: CUSTOMER_ID,
+      user: USER,
+      ...(confirmed
+        ? { confirmedAmountDue: confirmed.amount, confirmedCurrency: confirmed.currency }
+        : {}),
+    });
+
+  /** Every Stripe or DB write the in-place branch can make before or as it charges. */
+  function expectNoWrites() {
+    expect(stripeFake.subscriptions.update).not.toHaveBeenCalled();
+    expect(stripeFake.subscriptions.resume).not.toHaveBeenCalled();
+    expect(stripeFake.customers.update).not.toHaveBeenCalled();
+    expect(stripeFake.coupons.del).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.membershipGift.update).not.toHaveBeenCalled();
+  }
+
+  const mismatchLogs = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([entry]: [{ name?: string }]) => entry?.name === 'membership-plan-change-charge-mismatch'
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stripeFake = {
+      subscriptions: {
+        list: vi.fn(),
+        update: vi.fn().mockResolvedValue({
+          id: SUBSCRIPTION_ID,
+          pending_update: null,
+          latest_invoice: {
+            id: 'invoice_new',
+            billing_reason: 'subscription_update',
+            amount_due: PREVIEW_DUE,
+          },
+        }),
+        resume: vi.fn(),
+      },
+      customers: {
+        retrieve: vi
+          .fn()
+          .mockResolvedValue({ id: CUSTOMER_ID, currency: 'usd', default_source: null }),
+        update: vi.fn(),
+      },
+      prices: { retrieve: vi.fn(), list: vi.fn() },
+      invoices: {
+        retrieveUpcoming: vi.fn().mockResolvedValue({
+          currency: 'usd',
+          amount_due: PREVIEW_DUE,
+          total: PREVIEW_DUE,
+          subtotal: PREVIEW_DUE,
+          lines: { data: [] },
+          total_discount_amounts: [],
+          period_end: 2_000_000_000,
+          next_payment_attempt: 2_000_000_000,
+        }),
+        retrieve: vi.fn().mockResolvedValue({
+          id: OLD_INVOICE.id,
+          hosted_invoice_url: 'https://invoice.example.test/pay',
+        }),
+      },
+      paymentMethods: { list: vi.fn().mockResolvedValue({ data: [{ id: 'card_fixture' }] }) },
+      coupons: { create: vi.fn(), del: vi.fn().mockResolvedValue({}) },
+      checkout: { sessions: { create: vi.fn() } },
+      billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: '/portal' }) } },
+    };
+    mockGetServerStripe.mockResolvedValue(stripeFake);
+    mockRefreshSession.mockResolvedValue(undefined);
+    dbMock.dbRead.product.findMany.mockResolvedValue([
+      { id: GOLD, metadata: { tier: 'gold' } },
+      { id: BRONZE, metadata: { tier: 'bronze' } },
+    ]);
+    dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue(null);
+    redisMock.redis.set.mockResolvedValue('OK');
+    member();
+    wants(PRICES.goldMonth);
+  });
+
+  describe('createSubscribeSession — an in-place plan change needs the confirmed amount', () => {
+    it('RED CONTROL: refuses an upgrade sent without a confirmed amount, before any write', async () => {
+      const error = (await change(PRICES.goldMonth).catch((e) => e)) as TRPCError;
+
+      expect(error.message).toBe(PLAN_CHANGE_MESSAGES.refresh);
+      expectNoWrites();
+    });
+
+    it('refuses when the confirmed amount is not what Stripe now previews', async () => {
+      const error = (await change(PRICES.goldMonth, { amount: 4500, currency: 'usd' }).catch(
+        (e) => e
+      )) as TRPCError;
+
+      expect(error.message).toBe(PLAN_CHANGE_MESSAGES.refresh);
+      expectNoWrites();
+    });
+
+    it('refuses a confirmed amount in another currency', async () => {
+      await change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'eur' }).catch(
+        () => undefined
+      );
+
+      expectNoWrites();
+    });
+
+    it('refuses a same-interval downgrade sent without confirmation, though it charges nothing now', async () => {
+      member({ current: PRICES.goldMonth });
+      wants(PRICES.bronzeMonth);
+
+      await expect(change(PRICES.bronzeMonth)).rejects.toThrow(PLAN_CHANGE_MESSAGES.refresh);
+      expectNoWrites();
+    });
+
+    it('charges with exactly the change it previewed when the amounts match', async () => {
+      await expect(
+        change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' })
+      ).resolves.toEqual({
+        sessionId: null,
+        url: `/payment/success?cid=${CUSTOMER_ID.slice(-8)}`,
+      });
+
+      const preview = stripeFake.invoices.retrieveUpcoming.mock.calls[0][0];
+      const update = stripeFake.subscriptions.update.mock.calls[0][1];
+      expect(update.items).toEqual(preview.subscription_items);
+      expect(update.billing_cycle_anchor).toBe(preview.subscription_billing_cycle_anchor);
+      expect(update.proration_behavior).toBe(preview.subscription_proration_behavior);
+      expect(update.billing_cycle_anchor).toBe('now');
+      expect(update.proration_behavior).toBe('none');
+      // No gift armed: the update clears nothing it would not keep, and the preview inherits.
+      expect(update.discounts).toEqual([]);
+      expect(preview).not.toHaveProperty('coupon');
+      expect(preview).not.toHaveProperty('discounts');
+    });
+
+    it('previews and sends `coupon: ""` together when an armed gift month is released', async () => {
+      dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue({
+        id: 'gift_fixture',
+        armedCouponId: 'gift_coupon_fixture',
+      });
+
+      await change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' });
+
+      expect(stripeFake.invoices.retrieveUpcoming.mock.calls[0][0].coupon).toBe('');
+      expect(stripeFake.subscriptions.update.mock.calls[0][1].coupon).toBe('');
+    });
+  });
+
+  describe('createSubscribeSession — changes it refuses before any write', () => {
+    it('refuses a same-tier switch to yearly, which Stripe rejects with the cycle unchanged', async () => {
+      wants(PRICES.bronzeYear);
+
+      await expect(change(PRICES.bronzeYear, { amount: 0, currency: 'usd' })).rejects.toThrow(
+        PLAN_CHANGE_MESSAGES.interval
+      );
+      expectNoWrites();
+    });
+
+    it('refuses a yearly member a higher tier billed monthly, which would drop the paid year', async () => {
+      member({ current: PRICES.bronzeYear });
+
+      await expect(
+        change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' })
+      ).rejects.toThrow(PLAN_CHANGE_MESSAGES.interval);
+      expectNoWrites();
+    });
+
+    it('refuses a paused membership and does not resume it', async () => {
+      member({ status: 'paused' });
+
+      await expect(
+        change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' })
+      ).rejects.toThrow(PLAN_CHANGE_MESSAGES.paused);
+      expectNoWrites();
+    });
+
+    it('sends a member with an unpaid held upgrade to its invoice instead of changing again', async () => {
+      member({ pendingUpdate: true });
+
+      await expect(
+        change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' })
+      ).resolves.toEqual({
+        sessionId: null,
+        url: 'https://invoice.example.test/pay',
+      });
+      expectNoWrites();
+    });
+
+    it('answers "already in progress" when another plan change holds the lock', async () => {
+      redisMock.redis.set.mockResolvedValue(null);
+
+      const error = (await change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' }).catch(
+        (e) => e
+      )) as TRPCError;
+
+      expect(error.message).toBe(PLAN_CHANGE_MESSAGES.inProgress);
+      expectNoWrites();
+    });
+  });
+
+  describe('createSubscribeSession — the charge is checked against what was confirmed', () => {
+    it('logs a mismatch when the invoice the update created differs from the confirmed amount', async () => {
+      stripeFake.subscriptions.update.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: null,
+        latest_invoice: {
+          id: 'invoice_new',
+          billing_reason: 'subscription_update',
+          amount_due: 6000,
+        },
+      });
+
+      await change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' });
+
+      expect(mismatchLogs()).toHaveLength(1);
+      expect(mismatchLogs()[0][0].payload).toMatchObject({
+        charged: 6000,
+        confirmedAmountDue: PREVIEW_DUE,
+      });
+    });
+
+    it('logs nothing for a downgrade whose latest invoice is still the earlier cycle’s', async () => {
+      member({ current: PRICES.goldMonth });
+      wants(PRICES.bronzeMonth);
+      stripeFake.subscriptions.update.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: null,
+        latest_invoice: OLD_INVOICE,
+      });
+
+      await expect(
+        change(PRICES.bronzeMonth, { amount: 0, currency: 'usd' })
+      ).resolves.toMatchObject({
+        url: '/user/membership?downgraded=true&tier=bronze',
+      });
+      expect(stripeFake.subscriptions.update.mock.calls[0][1].billing_cycle_anchor).toBe(
+        'unchanged'
+      );
+      expect(mismatchLogs()).toHaveLength(0);
+    });
+  });
+
+  describe('previewSubscriptionChange', () => {
+    it('shows a same-interval downgrade as nothing today and the new price at the next renewal', async () => {
+      member({ current: PRICES.goldMonth });
+      wants(PRICES.bronzeMonth);
+      stripeFake.invoices.retrieveUpcoming.mockResolvedValue({
+        currency: 'usd',
+        amount_due: 1000,
+        total: 1000,
+        subtotal: 1000,
+        lines: { data: [] },
+        total_discount_amounts: [],
+        period_end: 1_900_000_000,
+        next_payment_attempt: 1_900_000_100,
+      });
+
+      await expect(
+        previewSubscriptionChange({
+          priceId: PRICES.bronzeMonth.id,
+          customerId: CUSTOMER_ID,
+          userId: USER.id,
+        })
+      ).resolves.toMatchObject({
+        kind: 'change',
+        chargedToday: 0,
+        renewal: { amount: 1000, date: 1_900_000_100 },
+      });
+    });
+
+    it('projects a forever coupon onto the renewal but not a once coupon', async () => {
+      const RENEWAL = 2_000_000_000;
+      const discount = (duration: string, amount: number) => ({
+        amount,
+        discount: { coupon: { duration }, end: null },
+      });
+      stripeFake.invoices.retrieveUpcoming.mockResolvedValue({
+        currency: 'usd',
+        amount_due: 2500,
+        total: 2500,
+        subtotal: 5000,
+        lines: {
+          data: [{ price: { id: PRICES.goldMonth.id }, amount: 5000, period: { end: RENEWAL } }],
+        },
+        total_discount_amounts: [discount('forever', 1250), discount('once', 1250)],
+        period_end: RENEWAL,
+        next_payment_attempt: RENEWAL,
+      });
+
+      await expect(
+        previewSubscriptionChange({
+          priceId: PRICES.goldMonth.id,
+          customerId: CUSTOMER_ID,
+          userId: USER.id,
+        })
+      ).resolves.toMatchObject({
+        chargedToday: 2500,
+        renewal: { amount: 3750, date: RENEWAL },
+      });
+    });
   });
 });

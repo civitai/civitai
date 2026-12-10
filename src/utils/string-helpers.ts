@@ -31,7 +31,9 @@ const stripeCurrencyMap: Record<string, [string, number]> = {
 };
 
 export function getStripeCurrencyDisplay(unitAmount: number, currency: string) {
-  const [symbol, divisor] = stripeCurrencyMap[currency.toLowerCase()] ?? ['$', 100];
+  const mapped = stripeCurrencyMap[currency.toLowerCase()];
+  if (!mapped) return formatUnmappedStripeCurrency(unitAmount, currency);
+  const [symbol, divisor] = mapped;
 
   const hasDecimals = (unitAmount / divisor).toFixed(2).split('.')[1] !== '00';
 
@@ -39,6 +41,23 @@ export function getStripeCurrencyDisplay(unitAmount: number, currency: string) {
     symbol +
     (unitAmount / divisor).toLocaleString(undefined, { minimumFractionDigits: hasDecimals ? 2 : 0 })
   );
+}
+
+// Stripe minor units follow the currency's ISO decimal places for every currency we sell in.
+function formatUnmappedStripeCurrency(unitAmount: number, currency: string) {
+  try {
+    const digits =
+      new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions()
+        .maximumFractionDigits ?? 2;
+    const amount = unitAmount / 10 ** digits;
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : digits,
+    }).format(amount);
+  } catch {
+    return `${(unitAmount / 100).toFixed(2)} ${currency.toUpperCase()}`;
+  }
 }
 
 const nameOverrides: Record<string, string> = {
