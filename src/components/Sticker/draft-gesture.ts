@@ -69,7 +69,7 @@ export const KNOB_OFFSET = 0.22;
  * pivot (the anchor, or the centre when there is none), in the -180..180 the store stores.
  *
  * 🔴 THE WRAP IS THE WHOLE POINT. `atan2` returns -180..180 and the knob sits
- * straight up, so the `+ 90` that moves zero from right to up pushes the range
+ * straight up (from a centred anchor; `knobGrab` corrects an off-centre one), so the `+ 90` that moves zero from right to up pushes the range
  * to -90..270 — and the store CLAMPS rotation to ±180 rather than wrapping it.
  * Every angle in the lower-left quadrant therefore came out above 180 and
  * clamped: dragging counterclockwise past 90° stopped dead and snapped the
