@@ -41,10 +41,9 @@ import {
   beginShopPurchase,
   chargeForShopPurchase,
   chargeRetryOptions,
-  claimShopPurchaseUnderLock,
+  claimUnderItemHolderLock,
   countDailyBlueClaims,
   countPendingShopPurchaseClaims,
-  findShopPurchaseClaim,
   markClaimPaid,
   purchaseStateUnknown,
   refundCallOptions,
@@ -1082,73 +1081,57 @@ export async function purchaseMysteryBox({
     ? await runPurchaseChecks(pendingClaim, () => getEventBuyerTeam(event, userId))
     : undefined;
 
-  const claim = await dbWrite
-    .$transaction(async (tx) => {
-      await lockItemHolder(tx, userId);
-      // A request with the same key that claimed while this one was on its way here: its purchase
-      // was checked when it claimed, and resuming it answers 'already completed' once it is paid.
-      const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
-      if (!chargedBefore && !sameKeyClaim)
-        await runPurchaseChecks(pendingClaim, async () => {
-          if (
-            dailyBlue &&
-            (await countDailyBlueClaims(tx, {
-              userId,
-              kind: 'blueBox',
-              exceptTransactionId: transactionId,
-            })) > 0
-          )
-            throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
-          await assertBoxSellable(tx, box.id);
-          const pool = await getBoxPoolForUser(tx, { boxDefinitionId: box.id, userId, team });
-          const held = await countHeldItems(tx, { itemDefinitionId: box.id, userId });
-          const pending = await countPendingBoxClaims(tx, {
-            boxDefinitionId: box.id,
-            userId,
-            exceptTransactionId: transactionId,
-          });
-          const reserved = held + pending.boxes;
-          if (pool.length <= reserved)
-            throw throwBadRequestError(
-              reserved > 0
-                ? 'Your unopened boxes already cover everything left in this box'
-                : "You've collected everything in this box"
-            );
-          if (!pack) return;
-          if (pool.length < reserved + pack.size)
-            throw throwBadRequestError(
-              `There are fewer than ${pack.size} things left in this box for you. Buy single boxes instead.`
-            );
-          // Each unopened or pending pack holds one guaranteed draw against the same tiers.
-          const { guaranteedTierIds } = pack;
-          const guaranteedLeft = pool.filter((entry) =>
-            guaranteedTierIds.includes(entry.tierId)
-          ).length;
-          // An unopened first box of a pack still owes its guaranteed draw.
-          const guaranteedHeld = await countHeldItemsBySourceSuffix(tx, {
-            itemDefinitionId: box.id,
-            userId,
-            sourceSuffix: packBoxSourceKey('', 1),
-          });
-          if (guaranteedLeft < guaranteedHeld + pending.packs + 1)
-            throw throwBadRequestError(
-              "There isn't enough left in this box for a pack's guaranteed pull. Buy single boxes instead."
-            );
-        });
-      // Committed with the checks above, before the lock is released: a competing purchase waiting on
-      // the lock then counts it as pending.
-      return claimShopPurchaseUnderLock(
-        tx,
-        claimContext(shopItem.unitAmount),
-        existingClaim ?? sameKeyClaim,
-        expectedUnitAmount
-      );
-    })
-    .catch((error) => {
-      // Rolled back before the charge, so trying again is safe.
-      if (isPrismaLockTimeout(error)) throw throwRateLimitError(ITEM_HOLDER_BUSY_MESSAGE, error);
-      throw error;
-    });
+  const claim = await claimUnderItemHolderLock(start, {
+    userId,
+    context: claimContext(shopItem.unitAmount),
+    expectedAmount: expectedUnitAmount,
+    checks: async (tx) => {
+      if (
+        dailyBlue &&
+        (await countDailyBlueClaims(tx, {
+          userId,
+          kind: 'blueBox',
+          exceptTransactionId: transactionId,
+        })) > 0
+      )
+        throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
+      await assertBoxSellable(tx, box.id);
+      const pool = await getBoxPoolForUser(tx, { boxDefinitionId: box.id, userId, team });
+      const held = await countHeldItems(tx, { itemDefinitionId: box.id, userId });
+      const pending = await countPendingBoxClaims(tx, {
+        boxDefinitionId: box.id,
+        userId,
+        exceptTransactionId: transactionId,
+      });
+      const reserved = held + pending.boxes;
+      if (pool.length <= reserved)
+        throw throwBadRequestError(
+          reserved > 0
+            ? 'Your unopened boxes already cover everything left in this box'
+            : "You've collected everything in this box"
+        );
+      if (!pack) return;
+      if (pool.length < reserved + pack.size)
+        throw throwBadRequestError(
+          `There are fewer than ${pack.size} things left in this box for you. Buy single boxes instead.`
+        );
+      // Each unopened or pending pack holds one guaranteed draw against the same tiers.
+      const { guaranteedTierIds } = pack;
+      const guaranteedLeft = pool.filter((entry) =>
+        guaranteedTierIds.includes(entry.tierId)
+      ).length;
+      // An unopened first box of a pack still owes its guaranteed draw.
+      const guaranteedHeld = await countHeldItemsBySourceSuffix(tx, {
+        itemDefinitionId: box.id,
+        userId,
+        sourceSuffix: packBoxSourceKey('', 1),
+      });
+      if (guaranteedLeft < guaranteedHeld + pending.packs + 1)
+        throw throwBadRequestError(
+          "There isn't enough left in this box for a pack's guaranteed pull. Buy single boxes instead."
+        );
+    },
+  });
 
   const unitAmount = claim.amount;
   const chargeContext = { shopItemId, userId, transactionId, amount: unitAmount };

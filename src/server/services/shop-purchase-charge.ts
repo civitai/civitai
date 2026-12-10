@@ -6,7 +6,13 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { getMultiAccountTransactionsByPrefix } from '~/server/services/buzz.service';
 import { getBuzzApiStatus } from '~/server/utils/buzz-error';
-import { isPrismaUniqueViolation, throwBadRequestError } from '~/server/utils/errorHandling';
+import { ITEM_HOLDER_BUSY_MESSAGE, lockItemHolder } from '~/server/services/item-holder-lock';
+import {
+  isPrismaLockTimeout,
+  isPrismaUniqueViolation,
+  throwBadRequestError,
+  throwRateLimitError,
+} from '~/server/utils/errorHandling';
 import { PURCHASE_ALREADY_COMPLETED_MESSAGE } from '~/shared/constants/cosmetic-shop.constants';
 import { startOfDay } from '~/utils/date-helpers';
 
@@ -362,8 +368,8 @@ export async function claimShopPurchase(
 
 /**
  * claimShopPurchase for a purchase kind whose claims are only ever written inside a transaction
- * holding the buyer's `lockItemHolder` (mystery boxes). Under that lock nothing else can create a
- * claim with this prefix, so the caller's read of it (`existing`, under the lock) decides between
+ * holding the buyer's `lockItemHolder` (claimUnderItemHolderLock). Under that lock nothing else
+ * can create a claim with this prefix, so the caller's read of it (`existing`, under the lock) decides between
  * creating and resuming, and no unique violation can abort its transaction. The claim commits with
  * the caller's checks, on the caller's connection: a claim written on a second pooled connection
  * while waiters hold the rest can stall the pool.
@@ -380,6 +386,42 @@ export async function claimShopPurchaseUnderLock(
     data: { transactionId, userId, shopItemId, amount, status: CLAIM.pending },
   });
   return { transactionId, amount, resumed: false };
+}
+
+/**
+ * The claim for a purchase kind whose claims are only written under the buyer's `lockItemHolder`
+ * (mystery boxes, daily Blue ornaments). `checks` run under the lock unless money already moved
+ * under this key or a same-key request claimed first, and commit with the claim before the lock is
+ * released, so a competing purchase waiting on the lock counts it.
+ */
+export async function claimUnderItemHolderLock(
+  { transactionId, existingClaim, pendingClaim, chargedBefore }: ShopPurchaseStart,
+  {
+    userId,
+    context,
+    expectedAmount,
+    checks,
+  }: {
+    userId: number;
+    context: ShopChargeContext;
+    expectedAmount?: number;
+    checks: (tx: Prisma.TransactionClient) => Promise<void>;
+  }
+): Promise<ShopPurchaseClaim> {
+  return dbWrite
+    .$transaction(async (tx) => {
+      await lockItemHolder(tx, userId);
+      // A request with the same key that claimed while this one was on its way here: its purchase
+      // was checked when it claimed, and resuming it answers 'already completed' once it is paid.
+      const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
+      if (!chargedBefore && !sameKeyClaim) await runPurchaseChecks(pendingClaim, () => checks(tx));
+      return claimShopPurchaseUnderLock(tx, context, existingClaim ?? sameKeyClaim, expectedAmount);
+    })
+    .catch((error) => {
+      // Rolled back before the charge, so trying again is safe.
+      if (isPrismaLockTimeout(error)) throw throwRateLimitError(ITEM_HOLDER_BUSY_MESSAGE, error);
+      throw error;
+    });
 }
 
 /**
@@ -499,11 +541,10 @@ class ShopPurchaseClaimSettledError extends Error {
 }
 
 /**
- * Marks the claim paid. Call before any grant write, but AFTER lockItemHolder
- * where the grant takes it: claimDailyBlueItem takes that lock before it touches
- * claim rows, so the reverse order can deadlock. The row lock taken here is what
- * makes a concurrent grant of the same claim wait, then find it settled and
- * roll back.
+ * Marks the claim paid. Call before any grant write. Where the claim was made
+ * under lockItemHolder (claimUnderItemHolderLock), take that lock first: the
+ * reverse order can deadlock. The row lock taken here is what makes a
+ * concurrent grant of the same claim wait, then find it settled and roll back.
  */
 export async function markClaimPaid(tx: Prisma.TransactionClient, transactionId: string) {
   const { count } = await tx.cosmeticShopPurchaseClaim.updateMany({

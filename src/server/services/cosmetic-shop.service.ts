@@ -87,10 +87,8 @@ import {
   queueCosmeticPerceptualHash,
 } from '~/server/services/cosmetic-phash.service';
 import {
-  isPrismaLockTimeout,
   isPrismaUniqueViolation,
   throwNotFoundError,
-  throwRateLimitError,
   withRetries,
 } from '~/server/utils/errorHandling';
 import {
@@ -99,9 +97,8 @@ import {
   chargeForShopPurchase,
   chargeRetryOptions,
   claimShopPurchase,
-  claimShopPurchaseUnderLock,
+  claimUnderItemHolderLock,
   countDailyBlueClaims,
-  findShopPurchaseClaim,
   markClaimPaid,
   purchaseStateUnknown,
   refundCallOptions,
@@ -113,7 +110,7 @@ import {
   countShopItemSaleAfterGrant,
   setShopItemSaleCount,
 } from '~/server/services/cosmetic-shop-sale-count';
-import { ITEM_HOLDER_BUSY_MESSAGE, lockItemHolder } from '~/server/services/item-holder-lock';
+import { lockItemHolder } from '~/server/services/item-holder-lock';
 import { purchaseMysteryBox } from '~/server/services/mystery-box.service';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import {
@@ -1193,7 +1190,7 @@ export const getShopSectionsWithItems = async ({
   const offersDailyBlue = (
     shopItem: (typeof visibleSections)[number]['items'][number]['shopItem']
   ) =>
-    sellsDailyBlue(
+    sellsDailyBlueOrnament(
       shopItem.meta,
       shopItem.cosmetic && { data: shopItem.cosmetic.data, house: !shopItem.cosmetic.creator }
     );
@@ -1287,7 +1284,7 @@ export const toggleWishlistShopItem = async ({
  * Whether a listing sells under the daily Blue allowance: a house event ornament sold singly whose
  * listing opts in (`meta.dailyBlue`).
  */
-function sellsDailyBlue(meta: unknown, cosmetic: { data: unknown; house: boolean } | null) {
+function sellsDailyBlueOrnament(meta: unknown, cosmetic: { data: unknown; house: boolean } | null) {
   return (
     !!(meta as CosmeticShopItemMeta | null)?.dailyBlue &&
     !!cosmetic?.house &&
@@ -1298,58 +1295,6 @@ function sellsDailyBlue(meta: unknown, cosmetic: { data: unknown; house: boolean
 
 export const DAILY_BLUE_ITEM_USED_MESSAGE =
   "You've already bought today's Blue Buzz ornament. Come back tomorrow.";
-
-/**
- * The claim for a daily Blue ornament, made under the buyer's `lockItemHolder` so two purchases
- * cannot both take the day's one. Its claims are only ever written here, which is what lets
- * `claimShopPurchaseUnderLock` decide create-or-resume from a read under the lock.
- */
-async function claimDailyBlueItem({
-  userId,
-  transactionId,
-  existingClaim,
-  chargedBefore,
-  pendingClaim,
-  context,
-  expectedUnitAmount,
-}: {
-  userId: number;
-  transactionId: string;
-  existingClaim: Awaited<ReturnType<typeof beginShopPurchase>>['existingClaim'];
-  chargedBefore: boolean;
-  pendingClaim: Awaited<ReturnType<typeof beginShopPurchase>>['pendingClaim'];
-  context: Parameters<typeof claimShopPurchaseUnderLock>[1];
-  expectedUnitAmount: number | undefined;
-}) {
-  return dbWrite
-    .$transaction(async (tx) => {
-      await lockItemHolder(tx, userId);
-      // A request with the same key that claimed while this one was on its way here.
-      const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
-      if (!chargedBefore && !sameKeyClaim)
-        await runPurchaseChecks(pendingClaim, async () => {
-          const usedToday = await countDailyBlueClaims(tx, {
-            userId,
-            kind: 'blueItem',
-            exceptTransactionId: transactionId,
-          });
-          if (usedToday > 0) throw throwBadRequestError(DAILY_BLUE_ITEM_USED_MESSAGE);
-        });
-      // Committed with the check above, before the lock is released: a competing purchase waiting
-      // on the lock then counts it.
-      return claimShopPurchaseUnderLock(
-        tx,
-        context,
-        existingClaim ?? sameKeyClaim,
-        expectedUnitAmount
-      );
-    })
-    .catch((error) => {
-      // Rolled back before the charge, so trying again is safe.
-      if (isPrismaLockTimeout(error)) throw throwRateLimitError(ITEM_HOLDER_BUSY_MESSAGE, error);
-      throw error;
-    });
-}
 
 export const purchaseCosmeticShopItem = async ({
   userId,
@@ -1441,7 +1386,7 @@ export const purchaseCosmeticShopItem = async ({
   const dailyBlue = payWith === 'blue';
   if (
     dailyBlue &&
-    !sellsDailyBlue(
+    !sellsDailyBlueOrnament(
       shopItem.meta,
       shopItem.cosmetic && {
         data: shopItem.cosmetic.data,
@@ -1711,14 +1656,18 @@ export const purchaseCosmeticShopItem = async ({
   // new purchase — the ownership check used to be what made that impossible for
   // every type, and it no longer covers stickers.
   const claim = dailyBlue
-    ? await claimDailyBlueItem({
+    ? await claimUnderItemHolderLock(start, {
         userId,
-        transactionId,
-        existingClaim,
-        chargedBefore,
-        pendingClaim,
         context: claimContext(existingClaim?.amount ?? shopItem.unitAmount),
-        expectedUnitAmount,
+        expectedAmount: expectedUnitAmount,
+        checks: async (tx) => {
+          const usedToday = await countDailyBlueClaims(tx, {
+            userId,
+            kind: 'blueItem',
+            exceptTransactionId: transactionId,
+          });
+          if (usedToday > 0) throw throwBadRequestError(DAILY_BLUE_ITEM_USED_MESSAGE);
+        },
       })
     : existingClaim
     ? await resumeShopPurchase(
@@ -1755,7 +1704,7 @@ export const purchaseCosmeticShopItem = async ({
 
   try {
     const data = await dbWrite.$transaction(async (tx) => {
-      // The holder lock before the claim row, the order claimDailyBlueItem takes them in: the
+      // The holder lock before the claim row, the order claimUnderItemHolderLock takes them in: the
       // reverse can deadlock a same-key retry of a daily Blue purchase against this grant.
       await lockItemHolder(tx, userId);
       await markClaimPaid(tx, transactionId);
