@@ -64,7 +64,7 @@ export const KNOB_OFFSET = 0.22;
 
 /**
  * The angle the knob is being dragged to, from the pointer's offset off the
- * sticker's centre, in the -180..180 the store stores.
+ * pivot (the anchor, or the centre when there is none), in the -180..180 the store stores.
  *
  * 🔴 THE WRAP IS THE WHOLE POINT. `atan2` returns -180..180 and the knob sits
  * straight up, so the `+ 90` that moves zero from right to up pushes the range

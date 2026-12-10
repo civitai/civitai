@@ -87,7 +87,7 @@ export function useDraftGestures(maxScale: number) {
         maxScaleRef.current * bounds.width
       );
       // Clamped first, then the pinned point is derived from the clamped size — the
-      // other order lets the anchor drift once a drag hits either bound.
+      // other order lets the fixed corner drift once a drag hits either bound.
       const pinned = rotate(
         (active.sx / 2 + active.pin.x) * width,
         ((active.sy / 2 + active.pin.y) * width) / active.aspect,

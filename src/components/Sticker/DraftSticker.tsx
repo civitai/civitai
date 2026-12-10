@@ -607,7 +607,7 @@ export function DraftSticker({
         if (altCopyId) move(altCopyId, { x: draft.x, y: draft.y });
 
         // Keep the sticker where it was relative to the grab, instead of
-        // snapping its centre to the cursor.
+        // snapping its anchor to the cursor.
         take({
           draftId: altCopyId ?? draft.id,
           pointerId: event.pointerId,
