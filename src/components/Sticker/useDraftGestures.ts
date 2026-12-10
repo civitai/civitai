@@ -8,7 +8,7 @@ import { pointerToSurfaceFraction, useDraftStoreHook } from '~/store/sticker-pla
 /**
  * The one window-bound gesture for every draft on the placement surface: move,
  * corner resize and the rotate knob. Returns the `onGesture` each `DraftSticker`
- * calls on pointer down. `maxScale` caps a resize: one cap, or one per draft id.
+ * calls on pointer down. `maxScale` caps a resize.
  */
 export function useDraftGestures(maxScale: number | ((draftId: string) => number)) {
   const useStore = useDraftStoreHook();

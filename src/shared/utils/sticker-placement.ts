@@ -118,8 +118,8 @@ export function stickerMaxScale(settings?: Record<string, unknown> | null) {
 export const STICKER_MAX_SCALE_KEY = 'maxScale';
 
 /**
- * Divides a size limit (a ceiling or a default) by the art's contentScale, clamped to
- * [min(scale, MIN), max(scale, MAX)] so it stays inside the placement schema's bounds.
+ * Divides a size limit (a ceiling or a default) by the art's contentScale, kept inside the
+ * placement schema's bounds.
  */
 export function scaleForContent(scale: number, contentScale = 1) {
   return Math.max(
