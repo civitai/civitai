@@ -259,6 +259,7 @@ describe('trainingData.resolve on a file its owner deleted', () => {
   });
 });
 
+// The captions access rule (civitai/civitai#11981), applied to the dataset itself.
 describe('trainingData.resolve on a restricted version', () => {
   const V = 123;
   const MOD = { id: 2, isModerator: true };
@@ -278,9 +279,10 @@ describe('trainingData.resolve on a restricted version', () => {
 
   it('refuses a moderator without the CSAM review grant, and signs nothing', async () => {
     await expect(resolve.handler({ modelVersionId: V }, { actor: MOD })).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
+      code: 'FORBIDDEN',
     });
     expect(resolveDownloadUrl).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 
   it('still resolves an unrestricted version for that moderator', async () => {
@@ -303,7 +305,7 @@ describe('trainingData.resolve on a restricted version', () => {
   it('refuses the grant holder when the access cannot be recorded, and signs nothing', async () => {
     executeRaw.mockRejectedValue(new Error('db down'));
     await expect(resolve.handler({ modelVersionId: V }, { actor: GRANTED })).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
+      code: 'FORBIDDEN',
     });
     expect(resolveDownloadUrl).not.toHaveBeenCalled();
   });
@@ -312,7 +314,7 @@ describe('trainingData.resolve on a restricted version', () => {
     await pgHandle.current.exec(`ALTER TABLE "CsamReport" RENAME TO "CsamReportGone"`);
     try {
       await expect(resolve.handler({ modelVersionId: 124 }, { actor: MOD })).rejects.toMatchObject({
-        code: 'UNAUTHORIZED',
+        code: 'FORBIDDEN',
       });
       expect(resolveDownloadUrl).not.toHaveBeenCalled();
     } finally {

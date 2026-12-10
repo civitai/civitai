@@ -6,6 +6,7 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as FileService from '../file.service';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
+import type * as TrainingDataRestricted from '@civitai/db-queries/training-data-restricted';
 import type * as HotReads5Reads from '~/server/services/hot-reads-5.reads';
 import * as queries from '@civitai/db-queries/hot-reads-6';
 import { kyselyRead } from '~/server/db/kyselyDb';
@@ -68,6 +69,13 @@ vi.mock('@prisma/client', () => {
     }
   );
 });
+
+// The moderator training-data check: clear unless a test restricts the version.
+const { restrictedMock } = vi.hoisted(() => ({ restrictedMock: vi.fn() }));
+vi.mock('@civitai/db-queries/training-data-restricted', async (importOriginal) => ({
+  ...(await importOriginal<typeof TrainingDataRestricted>()),
+  isTrainingDataRestricted: restrictedMock,
+}));
 
 // The version and its model, in the Prisma shape the Kysely reader returns; its rows are pinned in
 // hot-reads-5.kysely-parity.test.ts.
@@ -179,6 +187,7 @@ describe("getFileForModelVersion (the version's files)", () => {
       .mockResolvedValue({ url: 'https://cdn/ok', urlExpiryDate: new Date() });
     q.listDownloadFiles.mockReset();
     flag.mockReset().mockResolvedValue(false);
+    restrictedMock.mockReset().mockResolvedValue(false);
   });
 
   const viewer = { id: 1, isModerator: false };
@@ -312,6 +321,8 @@ describe('kept Training Data on the download path', () => {
     installFakeCacheRedis();
     await pg.exec('DELETE FROM "ModelFile"');
     flag.mockReset().mockResolvedValue(false);
+    restrictedMock.mockReset().mockResolvedValue(false);
+    dbMock.dbWrite.$executeRaw.mockReset().mockResolvedValue(1 as never);
     const actual = await vi.importActual<typeof HotReads6>('@civitai/db-queries/hot-reads-6');
     q.listDownloadFiles
       .mockReset()
@@ -458,6 +469,82 @@ describe('kept Training Data on the download path', () => {
       await insert(KEPT_OLD, { deletedAt: 'now()', extra });
       const kept = served(await call(KEPT_OLD));
       expect({ live, kept }).toEqual({ live: expected, kept: expected });
+    });
+  });
+
+  // The captions access rule (civitai/civitai#11981), on the site's own download path.
+  describe('a version the moderator training-data check restricts', () => {
+    const granted = { id: 3, isModerator: true, permissions: ['csamReports'] };
+    const audit = dbMock.dbWrite.$executeRaw;
+    beforeEach(() => restrictedMock.mockResolvedValue(true));
+
+    it('is not-found for a moderator without the grant, by type and by file id, with no url', async () => {
+      await insert(LIVE);
+      await insert(KEPT_OLD, { deletedAt: 'now()' });
+      expect(served(await resolve({ type: 'Training Data', user: moderator }))).toBe('not-found');
+      expect(served(await resolve({ fileId: LIVE, user: moderator }))).toBe('not-found');
+      expect(served(await resolve({ fileId: KEPT_OLD, user: moderator }))).toBe('not-found');
+      expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+      expect(audit).not.toHaveBeenCalled();
+    });
+
+    it('is served to the grant holder, recorded before the url', async () => {
+      await insert(LIVE);
+      audit.mockImplementation((async () => {
+        expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+        return 1;
+      }) as never);
+      expect(served(await resolve({ fileId: LIVE, user: granted }))).toBe(LIVE);
+      expect(audit).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not-found for the grant holder when the record cannot be written', async () => {
+      await insert(LIVE);
+      audit.mockRejectedValue(new Error('db down'));
+      expect(served(await resolve({ fileId: LIVE, user: granted }))).toBe('not-found');
+      expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+    });
+
+    it('is not-found when the check itself fails', async () => {
+      await insert(LIVE);
+      const actual = await vi.importActual<typeof TrainingDataRestricted>(
+        '@civitai/db-queries/training-data-restricted'
+      );
+      const broken = {
+        transaction: () => {
+          throw new Error('no database');
+        },
+      } as unknown as Parameters<typeof actual.isTrainingDataRestricted>[0];
+      restrictedMock.mockImplementation((_db, id, onError) =>
+        actual.isTrainingDataRestricted(broken, id, onError)
+      );
+      expect(served(await resolve({ fileId: LIVE, user: moderator }))).toBe('not-found');
+    });
+
+    // Controls: every other caller and file is answered as before, without the check.
+    it('serves the owner, a stranger and the report archiver as an unrestricted version would', async () => {
+      await insert(LIVE);
+      const answers = async () => [
+        served(await resolve({ fileId: LIVE, user: owner })),
+        served(await resolve({ fileId: LIVE, user: stranger })),
+        served(await archive(moderator)),
+      ];
+      const restricted = await answers();
+      restrictedMock.mockResolvedValue(false);
+      expect(restricted).toEqual(await answers());
+      expect(restricted).toEqual([LIVE, LIVE, LIVE]);
+    });
+
+    it("serves a moderator a restricted version's other files, without the check", async () => {
+      await insert(MODEL_FILE, { type: 'Model' });
+      expect(served(await resolve({ fileId: MODEL_FILE, user: moderator }))).toBe(MODEL_FILE);
+      expect(restrictedMock).not.toHaveBeenCalled();
+    });
+
+    it("serves a moderator an unrestricted version's dataset", async () => {
+      restrictedMock.mockResolvedValue(false);
+      await insert(LIVE);
+      expect(served(await resolve({ fileId: LIVE, user: moderator }))).toBe(LIVE);
     });
   });
 });
