@@ -65,9 +65,11 @@ vi.mock('../useMysteryBoxOpen', async (importOriginal) => ({
             replayed: false,
           }
         : undefined,
+    results: [],
     busy: false,
     buyAndOpen: vi.fn(),
     openHeld: state.openHeld,
+    openAll: vi.fn(),
     reset: vi.fn(),
   }),
 }));
