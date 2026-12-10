@@ -897,6 +897,23 @@ describe('blocks.publishGenerationOutputs — bound to the signed-in session', (
       })
     );
   });
+
+  it('claims each output under the viewer, the workflow and its output position', async () => {
+    // Position 1 is the first (and only) selected output, so a key built from the selection
+    // order instead of the output position would end in :0.
+    redisMock.sysRedis.set.mockClear();
+    await caller(viewerSession).publishGenerationOutputs({
+      blockToken: 'tok',
+      workflowId: OWN_ID,
+      imageIndexes: [1],
+    });
+
+    // Claimed, then the imageId stored, under the same key.
+    const keys = redisMock.sysRedis.set.mock.calls
+      .map(([key]) => String(key))
+      .filter((key) => key.startsWith('block-publish-output:idempotency:'));
+    expect([...new Set(keys)]).toEqual([`block-publish-output:idempotency:${VIEWER}:${OWN_ID}:1`]);
+  });
 });
 
 describe('blocks.publishGenerationOutputs — dev-token ownership proof', () => {

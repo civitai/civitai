@@ -74,14 +74,24 @@ export async function publishWorkflowOutputOnce(
   return minted;
 }
 
-/** The image a repeat would reuse still exists and has not been Blocked by its scan. */
+/**
+ * A stored image a repeat may return: it still exists, its scan has not Blocked it, and it is in no
+ * post yet, since a block can post a published image only while it has none
+ * (`resolveAppPublishedImages`).
+ */
+export function isReusablePublishedImage(
+  row: { ingestion: string; postId: number | null } | undefined
+) {
+  return !!row && row.ingestion !== 'Blocked' && row.postId === null;
+}
+
 async function isPublishedImageUsable(imageId: number) {
   // primary: a repeat often follows the first publish by seconds, and a replica that has not seen
   // the new row yet would mint the second image this guards against.
   const row = await kyselyWrite
     .selectFrom('Image')
-    .select('ingestion')
+    .select(['ingestion', 'postId'])
     .where('id', '=', imageId)
     .executeTakeFirst();
-  return !!row && row.ingestion !== 'Blocked';
+  return isReusablePublishedImage(row);
 }

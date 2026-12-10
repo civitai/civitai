@@ -4,7 +4,10 @@ import {
   IdempotencyUnavailableError,
   type IdempotencyClaim,
 } from '~/server/services/idempotency-key.service';
-import { publishWorkflowOutputOnce } from '~/server/services/blocks/block-publish-output.service';
+import {
+  isReusablePublishedImage,
+  publishWorkflowOutputOnce,
+} from '~/server/services/blocks/block-publish-output.service';
 
 /** The claim/store/release contract of `claimIdempotencyKey`, held in memory. */
 function memoryKeys() {
@@ -120,5 +123,19 @@ describe('publishWorkflowOutputOnce', () => {
       publishWorkflowOutputOnce({ ...output, mint }, { claim, isUsable: async () => true })
     ).rejects.toThrow('Publishing is unavailable');
     expect(minted).toEqual([]);
+  });
+});
+
+describe('isReusablePublishedImage', () => {
+  it('reuses an unposted image that is scanned or still being scanned', () => {
+    expect(isReusablePublishedImage({ ingestion: 'Scanned', postId: null })).toBe(true);
+    expect(isReusablePublishedImage({ ingestion: 'Pending', postId: null })).toBe(true);
+  });
+
+  it('does not reuse an image that is gone, Blocked, or already in a post', () => {
+    expect(isReusablePublishedImage(undefined)).toBe(false);
+    expect(isReusablePublishedImage({ ingestion: 'Blocked', postId: null })).toBe(false);
+    // A block can post a published image only while it has no post.
+    expect(isReusablePublishedImage({ ingestion: 'Scanned', postId: 12 })).toBe(false);
   });
 });
