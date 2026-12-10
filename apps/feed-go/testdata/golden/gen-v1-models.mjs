@@ -1117,7 +1117,11 @@ for (const [name, query] of [
 // `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).
 // Kept: a linked, scanned PG image of the owner. Removed: a linked Pending image, one linked only to
 // the .com face (`ModelSfw`), another user's linked image, an unlinked one, an off-site `img`, a
-// report-listed one (`visible` false). A site link to an unlinked image keeps its text, not its href.
+// report-listed one (`visible` false), and each state isServableBodyImage refuses (held for review,
+// blocked, a violation, minor and mature, rated Blocked). A site link to an unlinked image keeps its
+// text, not its href, on any site host (wasabi, the S3 bucket). An `img` inside an `iframe` (which a
+// save keeps) is filtered too. Model 5992 (PG with a mature description image) is served at the
+// request's level: its PG image stays, its R one leaves.
 {
   const w = baseWorld();
   const cdn = (n, rest = 'original=true') =>
@@ -1134,10 +1138,21 @@ for (const [name, query] of [
     `<p><a target="_blank" rel="ugc" href="${cdn(
       9907
     )}">full size</a> and <a target="_blank" rel="ugc" href="https://elsewhere.example.test/page">elsewhere</a></p>`,
+    ...[9908, 9909, 9910, 9911, 9912].map((n) => `<p><img src="${cdn(n)}" /></p>`),
+    `<iframe><img src="${cdn(9902)}" /></iframe>`,
+    `<p><a href="https://s3.us-east-1.wasabisys.com/bucket-a/${uuid(9914)}/x.jpeg">wasabi</a>`,
+    ` <a href="https://civitai-prod.s3.amazonaws.com/${uuid(9915)}/x.jpeg">s3</a></p>`,
   ].join('');
   addModel(w, modelRow(5991, { description, cursorId: '1|1|5991' }), [version(6991)], {
     files: { 6991: [file(7991, 6991)] },
   });
+  const mature = `<p><img src="${cdn(9921)}" /></p><p><img src="${cdn(9922)}" /></p>`;
+  addModel(
+    w,
+    modelRow(5992, { description: mature, nsfwLevel: 5, cursorId: '1|1|5992' }),
+    [version(6992)],
+    { files: { 6992: [file(7992, 6992)] } }
+  );
   const row = (id, o = {}) => ({
     entityId: 5991,
     entityType: 'Model',
@@ -1160,6 +1175,13 @@ for (const [name, query] of [
     row(9903, { entityType: 'ModelSfw' }),
     row(9904, { userId: 1002 }),
     row(9906, { visible: false }),
+    row(9908, { needsReview: 'minor' }),
+    row(9909, { blockedFor: 'moderated' }),
+    row(9910, { tosViolation: true }),
+    row(9911, { nsfwLevel: 4, minor: true }),
+    row(9912, { nsfwLevel: 32 }),
+    row(9921, { entityId: 5992 }),
+    row(9922, { entityId: 5992, nsfwLevel: 4 }),
   ];
   fx('list-description-images', list('limit=5'), w);
 }

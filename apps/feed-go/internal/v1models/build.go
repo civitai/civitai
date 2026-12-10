@@ -700,7 +700,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			face: served, files: files,
 		})
 	}
-	if err := d.filterDescriptions(ctx, items, in.ViewerID); err != nil {
+	if err := d.filterDescriptions(ctx, items, in.ViewerID, in.BrowsingLevel); err != nil {
 		return nil, "", 0, err
 	}
 	return items, nextCursor, statementRows, nil

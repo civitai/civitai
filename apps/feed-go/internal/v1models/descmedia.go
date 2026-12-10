@@ -42,8 +42,27 @@ var (
 	descriptionImageURL = regexp.MustCompile(`^https://([a-z0-9.-]+)/[A-Za-z0-9_-]+/([0-9a-fA-F-]{36})(/[A-Za-z0-9_=,.-]*)*$`)
 )
 
-// civitaiImageHosts is CIVITAI_IMAGE_HOSTS (src/server/schema/blocks/civitai-image-url.ts).
-var civitaiImageHosts = []string{"civitai.com", "civitai.red", "civitai.green"}
+// civitaiImageHosts is CIVITAI_IMAGE_HOSTS (src/server/schema/blocks/civitai-image-url.ts) and
+// validImageURLHosts isValidCivitaiImageUrl's allowedHosts (src/utils/article-helpers.ts): with the
+// configured image host, the hosts isSiteImageHost (src/server/utils/article-body-media.ts) reads as
+// site media. TestSiteHostsAreNodes holds both lists to Node's.
+var (
+	civitaiImageHosts  = []string{"civitai.com", "civitai.red", "civitai.green"}
+	validImageURLHosts = []string{"image.civitai.com", "civitai.com", "wasabisys.com", "civitai-prod.s3.amazonaws.com"}
+)
+
+// rawTextElements are the elements x/net/html reads as raw text but Node's parser (htmlparser2) reads
+// as markup, and a save keeps (an iframe keeps its children): their text goes through the filter.
+var rawTextElements = map[string]bool{
+	"iframe": true, "noembed": true, "noframes": true, "noscript": true, "plaintext": true,
+	"textarea": true, "xmp": true,
+}
+
+// sfwLevels is sfwBrowsingLevelsFlag (PG | PG-13): the cap of the .com face's description.
+const sfwLevels = 1 | 2
+
+// withinCap is isRatingWithinCap (src/shared/utils/rating-cap.ts): rated, every bit inside cap.
+func withinCap(level, cap int) bool { return level != 0 && level&cap == level }
 
 // mayHoldDescriptionMedia is mayHoldDescriptionMedia's precheck, read at least as wide: every text
 // Node filters passes, and a text with nothing to remove comes out unchanged.
@@ -118,27 +137,28 @@ func (img descriptionImage) servable() bool {
 	return !hydrate.IsMinorMatureImage(img.minor, img.nsfwLevel)
 }
 
-// servedDescription is where an item's served description lives and the connection type that links
-// its images: none under the neutral face, which serves no description.
-func servedDescription(r *rawItem) (*string, string) {
+// servedDescription is where an item's served description lives, the connection type that links
+// its images and the rating cap its images are served under (browsingLevel; the .com face's, within
+// .com's too): none under the neutral face, which serves no description.
+func servedDescription(r *rawItem, browsingLevel int) (*string, string, int) {
 	switch r.face {
 	case modelface.Com:
-		return r.row.SfwDescription, "ModelSfw"
+		return r.row.SfwDescription, "ModelSfw", browsingLevel & sfwLevels
 	case modelface.Neutral:
-		return nil, ""
+		return nil, "", 0
 	}
-	return r.row.Description, "Model"
+	return r.row.Description, "Model", browsingLevel
 }
 
 // filterDescriptions applies the reader filter to each item's served description, in place, unless
 // the raw flag is on. One statement for the page, only when a description may hold media.
-func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerID int) error {
+func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerID, browsingLevel int) error {
 	if d.DescriptionMediaRaw != nil && d.DescriptionMediaRaw() {
 		return nil
 	}
 	var ids []int
 	for _, r := range items {
-		if text, _ := servedDescription(r); text != nil && mayHoldDescriptionMedia(*text) {
+		if text, _, _ := servedDescription(r, browsingLevel); text != nil && mayHoldDescriptionMedia(*text) {
 			if viewerID != 0 && r.row.UserID == viewerID {
 				return errDescriptionOwner
 			}
@@ -168,7 +188,7 @@ func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerI
 		byModel[img.modelID] = append(byModel[img.modelID], img)
 	}
 	for _, r := range items {
-		text, entityType := servedDescription(r)
+		text, entityType, cap := servedDescription(r, browsingLevel)
 		if text == nil || !mayHoldDescriptionMedia(*text) {
 			continue
 		}
@@ -178,7 +198,7 @@ func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerI
 				linked = append(linked, img)
 			}
 		}
-		*text = readerDescription(*text, linked, r.row.UserID, d.imageHost())
+		*text = readerDescription(*text, linked, r.row.UserID, cap, d.imageHost())
 	}
 	return nil
 }
@@ -199,21 +219,37 @@ func deref(s *string) string {
 	return *s
 }
 
-// readerDescription is servedBody for a reader (readerArticleBody with dropOffSiteImages).
-func readerDescription(text string, linked []descriptionImage, ownerID int, imageHost string) string {
+// readerDescription is servedBody for a reader (readerArticleBody with dropOffSiteImages and the
+// rating cap browsingLevel).
+func readerDescription(text string, linked []descriptionImage, ownerID, browsingLevel int, imageHost string) string {
 	kept, withheld := map[string]bool{}, map[string]bool{}
+	// withheldURLs are the withheld rows' urls that are not a bare uuid, lower-cased: as Node's
+	// bodyMediaMatcher `others`, a source or link that contains one names it.
+	var withheldURLs []string
 	for _, img := range linked {
 		set := withheld
-		if img.visible && img.servable() && img.userID == ownerID {
+		if img.visible && img.servable() && img.userID == ownerID && withinCap(img.nsfwLevel, browsingLevel) {
 			set = kept
+		} else if img.url != "" && uuidPattern.FindString(img.url) != img.url {
+			withheldURLs = append(withheldURLs, strings.ToLower(img.url))
 		}
 		for _, u := range uuidsInForms(img.url) {
 			set[u] = true
 		}
 	}
+	namesWithheldURL := func(v string) bool {
+		lower := strings.ToLower(v)
+		for _, u := range withheldURLs {
+			if strings.Contains(lower, u) {
+				return true
+			}
+		}
+		return false
+	}
+	// A uuid one linked row keeps and another withholds is withheld.
 	allKept := func(uuids []string) bool {
 		for _, u := range uuids {
-			if !kept[u] {
+			if !kept[u] || withheld[u] {
 				return false
 			}
 		}
@@ -221,30 +257,52 @@ func readerDescription(text string, linked []descriptionImage, ownerID int, imag
 	}
 	mediumKept := func(src string) bool {
 		uuids := uuidsInForms(src)
-		if len(uuids) == 0 || !allKept(uuids) {
+		if len(uuids) == 0 || !allKept(uuids) || namesWithheldURL(src) {
 			return false
 		}
 		return uuidPattern.FindString(src) == src || isDescriptionImageURL(src, imageHost)
 	}
 	stripHref := func(href string) bool {
+		if namesWithheldURL(href) {
+			return true
+		}
 		uuids := uuidsInForms(href)
 		for _, u := range uuids {
 			if withheld[u] {
 				return true
 			}
 		}
-		return isSiteURL(href) && !allKept(uuids)
+		return isSiteURL(href, imageHost) && !allKept(uuids)
 	}
+	var filter func(string) string
+	filter = func(text string) string {
+		return filterMarkup(text, mediumKept, stripHref, filter)
+	}
+	return filter(text)
+}
 
+// filterMarkup drops each img and edge-media mediumKept refuses, and each href stripHref names. The
+// text of a rawTextElements element goes through rawText.
+func filterMarkup(text string, mediumKept, stripHref func(string) bool, rawText func(string) string) string {
 	var out bytes.Buffer
 	z := xhtml.NewTokenizer(strings.NewReader(text))
 	skipDepth := 0 // inside an edge-media being removed
+	inRawText := false
 	for {
 		tt := z.Next()
 		if tt == xhtml.ErrorToken {
 			break
 		}
 		raw := z.Raw()
+		if inRawText {
+			inRawText = false
+			if tt == xhtml.TextToken {
+				if skipDepth == 0 {
+					out.WriteString(rawText(string(raw)))
+				}
+				continue
+			}
+		}
 		if skipDepth > 0 {
 			name, _ := z.TagName()
 			switch {
@@ -261,6 +319,7 @@ func readerDescription(text string, linked []descriptionImage, ownerID int, imag
 		}
 		raw = append([]byte(nil), raw...)
 		tok := z.Token()
+		inRawText = tt == xhtml.StartTagToken && rawTextElements[tok.Data]
 		switch tok.Data {
 		case "img":
 			if !mediumKept(attr(tok, "src")) {
@@ -335,17 +394,22 @@ func isDescriptionImageURL(src, imageHost string) bool {
 	return false
 }
 
-// isSiteURL reports whether a link may resolve to a site image: relative, unparsed, or on a Civitai
-// host or a subdomain of one (isCivitaiImageHost).
-func isSiteURL(href string) bool {
+// isSiteURL reports whether a link may resolve to a site image (siteImageUrl): relative, unparsed, on
+// a Civitai image host or a validImageURLHosts host or a subdomain of either, or on imageHost.
+func isSiteURL(href, imageHost string) bool {
 	u, err := url.Parse(strings.TrimSpace(href))
 	if err != nil || u.Host == "" {
 		return true
 	}
 	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
-	for _, h := range civitaiImageHosts {
-		if host == h || strings.HasSuffix(host, "."+h) {
-			return true
+	if imageHost != "" && host == imageHost {
+		return true
+	}
+	for _, list := range [][]string{civitaiImageHosts, validImageURLHosts} {
+		for _, h := range list {
+			if host == h || strings.HasSuffix(host, "."+h) {
+				return true
+			}
 		}
 	}
 	return false

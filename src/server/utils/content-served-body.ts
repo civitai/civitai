@@ -13,6 +13,7 @@ import {
   withheldMediaPlaceholders,
 } from '~/server/utils/article-withheld-media';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import {
   WITHHELD_HREF_ATTRIBUTE,
   WITHHELD_MEDIA_TYPE,
@@ -39,8 +40,9 @@ export function withheldFromAuthor(
 /**
  * The body a viewer is served, and the linked images it keeps. `bodyImages` are the rows linked to
  * the entity; `listedHidden` the report-listed ones this viewer may not see.
- * - Neither owner nor moderator: servable images owned by `ownerId` only; site media not among
- *   them leaves (`readerArticleBody`), and so does an off-site `img` given `dropOffSiteImages`.
+ * - Neither owner nor moderator: servable images owned by `ownerId` and, given `browsingLevel`,
+ *   rated wholly within it; site media not among them leaves (`readerArticleBody`), and so does an
+ *   off-site `img` given `dropOffSiteImages`.
  * - Owner: all but what is withheld from the author (`withheldFromAuthor`).
  * - Moderator: all but `listedHidden`.
  * Owner and moderator keep site media with no link only given `keepUnlinked`. On the `edit` read
@@ -59,6 +61,7 @@ export function servedBody<T extends ServedBodyImage>(
     keepUnlinked = false,
     rowUrls,
     dropOffSiteImages = false,
+    browsingLevel,
   }: {
     bodyImages: T[];
     listedHidden: ReadonlySet<number>;
@@ -70,21 +73,33 @@ export function servedBody<T extends ServedBodyImage>(
     /** Urls with an `Image` row; for a reader, media naming one not linked here leaves. */
     rowUrls?: ReadonlySet<string>;
     dropOffSiteImages?: boolean;
+    /** A reader's cap: an image rated outside it is withheld like a listed one. */
+    browsingLevel?: number;
   }
 ) {
+  const reader = !isModerator && !isOwner;
+  const hidden =
+    reader && browsingLevel !== undefined
+      ? new Set([
+          ...listedHidden,
+          ...bodyImages
+            .filter((image) => !isRatingWithinCap(image.nsfwLevel, browsingLevel))
+            .map((image) => image.id),
+        ])
+      : listedHidden;
   const kept = bodyImages.filter(
     (image) =>
-      !listedHidden.has(image.id) &&
+      !hidden.has(image.id) &&
       (isModerator ||
         (isOwner
           ? !withheldFromAuthor(image)
           : isServableBodyImage(image) && image.userId === ownerId))
   );
   if (!content) return { content, kept };
-  if (!isModerator && !isOwner) {
+  if (reader) {
     return {
       kept,
-      content: readerArticleBody(content, bodyImages, listedHidden, {
+      content: readerArticleBody(content, bodyImages, hidden, {
         rowUrls,
         ownerId,
         dropOffSiteImages,

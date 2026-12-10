@@ -23,6 +23,7 @@ import {
   withheldOnSave,
   type ServedBodyImage,
 } from '~/server/utils/content-served-body';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 
 export type ModelDescriptionField = 'description' | 'sfwDescription';
@@ -242,11 +243,14 @@ type ModelDescriptionViewer = {
   userId?: number;
   isModerator?: boolean;
   reportListed: ReportListedViewer;
+  /** The level the viewer is served at; a reader gets no image rated outside it. */
+  browsingLevel: number;
 };
 
 /**
  * The description each model is served to `viewer` (`servedBody`): a reader gets only images
- * linked to the model and cleared, never an off-site `img`; the owner all but what is withheld from
+ * linked to the model, cleared and rated within its browsing level (the .com face's description,
+ * within .com's too), never an off-site `img`; the owner all but what is withheld from
  * them; a moderator all but report-listed images they may not see. With the
  * `model-description-media-raw` flag on (and unless `ignoreRawFlag`), the stored text. At most one
  * query, for the texts that name media at all.
@@ -295,6 +299,10 @@ export async function servedModelDescriptions(
       edit,
       keepUnlinked: true,
       dropOffSiteImages: true,
+      browsingLevel:
+        item.field === 'sfwDescription'
+          ? viewer.browsingLevel & sfwBrowsingLevelsFlag
+          : viewer.browsingLevel,
     }).content;
   }
   return served;

@@ -353,7 +353,7 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const { site, showSfwFace } = modelFaceReader(ctx);
+    const { site, showSfwFace, browsingLevel } = modelFaceReader(ctx);
     const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
@@ -718,6 +718,7 @@ export const getModelHandler = async ({
         userId: ctx.user?.id,
         isModerator: actsAsModerator(ctx),
         reportListed: { userId: ctx.user?.id, ...reportListedViewerOf(ctx) },
+        browsingLevel,
       },
       { edit: editorRead }
     );
@@ -2661,7 +2662,11 @@ export async function getModelTemplateFieldsHandler({
       ? [null]
       : await servedModelDescriptions(
           [{ id: input.id, ownerId: userId, field: 'description', text: restModel.description }],
-          { userId, reportListed: { userId, ...reportListedViewerOf(ctx) } },
+          {
+            userId,
+            reportListed: { userId, ...reportListedViewerOf(ctx) },
+            browsingLevel: getRequestBrowsingLevel(ctx),
+          },
           { ignoreRawFlag: true }
         );
 

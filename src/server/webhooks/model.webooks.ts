@@ -8,6 +8,7 @@ import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { withoutEpochFields } from '~/server/utils/owner-only-file-urls';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { createWebhookProcessor } from '~/server/webhooks/base.webhooks';
+import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 const baseUrl = getBaseUrl();
 
@@ -22,7 +23,7 @@ const readerDescriptions = (
       field: 'description' as const,
       text: model.description,
     })),
-    { reportListed: { seesReportListed: false } }
+    { reportListed: { seesReportListed: false }, browsingLevel: publicBrowsingLevelsFlag }
   );
 
 // Subscribers get a non-Public file's download link, never its storage url (see ownerOnlyFileUrls).

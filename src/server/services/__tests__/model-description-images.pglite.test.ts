@@ -33,6 +33,9 @@ const { linkContentImagesInTx } = await import('~/server/services/content-images
 const { linkModelDescriptionImages, prepareModelDescriptionSave, servedModelDescriptions } =
   await import('~/server/services/model-description-images.service');
 const { ImageConnectionType } = await import('~/server/common/enums');
+const { allBrowsingLevelsFlag, publicBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
+  '~/shared/constants/browsingLevel.constants'
+);
 
 const OWNER = 7;
 const OTHER = 8;
@@ -281,7 +284,11 @@ describe('the put-back of media the saver was not shown', () => {
     await connect([1, 7]);
     const [editForm] = await servedModelDescriptions(
       [{ id: MODEL, ownerId: OWNER, field: 'description', text: stored }],
-      { userId: OWNER, reportListed: { userId: OWNER, seesReportListed: false } },
+      {
+        userId: OWNER,
+        reportListed: { userId: OWNER, seesReportListed: false },
+        browsingLevel: allBrowsingLevelsFlag,
+      },
       { edit: true, ignoreRawFlag: true }
     );
     expect(editForm).not.toContain(url(CSAM_HELD));
@@ -383,6 +390,7 @@ describe('off-site images', () => {
       servedModelDescriptions([{ id: MODEL, ownerId: OWNER, field: 'description', text }], {
         userId,
         reportListed: { userId, seesReportListed: false },
+        browsingLevel: allBrowsingLevelsFlag,
       });
 
     expect((await serve(OWNER))[0]).toContain('example.com');
@@ -398,6 +406,7 @@ describe('the served description', () => {
     servedModelDescriptions([{ id: MODEL, ownerId: OWNER, field: 'description', text: TEXT }], {
       ...viewer,
       reportListed: { userId: viewer.userId, seesReportListed: !!viewer.isModerator },
+      browsingLevel: allBrowsingLevelsFlag,
     }).then(([text]) => text!);
   beforeEach(() => connect([1, 7, 9]));
 
@@ -429,7 +438,11 @@ describe('the served description', () => {
     await connect([2]);
     const [served] = await servedModelDescriptions(
       [{ id: MODEL, ownerId: OTHER, field: 'description', text: TEXT + img(OTHERS_ROW) }],
-      { userId: 99, reportListed: { userId: 99, seesReportListed: false } }
+      {
+        userId: 99,
+        reportListed: { userId: 99, seesReportListed: false },
+        browsingLevel: allBrowsingLevelsFlag,
+      }
     );
     expect(served).toContain(OTHERS_ROW);
     expect(served).not.toContain(OWN_ROW);
@@ -441,6 +454,7 @@ describe('the reader filter cost guard', () => {
     servedModelDescriptions([{ id: MODEL, ownerId: OWNER, field: 'description', text }], {
       userId: OTHER,
       reportListed: { userId: OTHER, seesReportListed: false },
+      browsingLevel: allBrowsingLevelsFlag,
     }).then(([served]) => served);
 
   it.each([
@@ -458,5 +472,78 @@ describe('the reader filter cost guard', () => {
 
     expect(readQueries).toHaveBeenCalledTimes(1);
     expect(served).not.toContain(UNRECORDED);
+  });
+});
+
+describe("the reader's rating cap", () => {
+  // A non-mature model's own images (10-12) and its .com face's (20-23), all the owner's.
+  const key = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const PG = key(10);
+  const R = key(11);
+  const R_STALE = key(12); // linked by a save whose level recompute never ran
+  const FACE_PG = key(20);
+  const FACE_PENDING = key(21);
+  const FACE_R = key(22);
+  const FACE_FLAGGED = key(23);
+  beforeEach(async () => {
+    await h.pg.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview", "modelRestricted") VALUES
+        (10, '${PG}', ${OWNER}, 'Scanned', 1, NULL, FALSE),
+        (11, '${R}', ${OWNER}, 'Scanned', 4, NULL, FALSE),
+        (12, '${R_STALE}', ${OWNER}, 'Scanned', 4, NULL, FALSE),
+        (20, '${FACE_PG}', ${OWNER}, 'Scanned', 1, NULL, FALSE),
+        (21, '${FACE_PENDING}', ${OWNER}, 'Pending', 0, NULL, FALSE),
+        (22, '${FACE_R}', ${OWNER}, 'Scanned', 4, NULL, FALSE),
+        (23, '${FACE_FLAGGED}', ${OWNER}, 'Scanned', 1, 'minor', FALSE);
+    `);
+    await connect([10, 11]);
+    await connect([20, 21, 22, 23], ImageConnectionType.ModelSfw);
+  });
+  const serve = (
+    field: 'description' | 'sfwDescription',
+    text: string,
+    browsingLevel: number,
+    userId?: number
+  ) =>
+    servedModelDescriptions([{ id: MODEL, ownerId: OWNER, field, text }], {
+      userId,
+      reportListed: { userId, seesReportListed: false },
+      browsingLevel,
+    }).then(([served]) => served!);
+
+  it.each([
+    ['a .com viewer', sfwBrowsingLevelsFlag, OTHER],
+    ['a signed-out reader', publicBrowsingLevelsFlag, undefined],
+  ])("serves %s a model's own PG image and not its R one", async (_who, level, userId) => {
+    const served = await serve('description', img(PG) + img(R), level, userId);
+    expect(served).toContain(PG);
+    expect(served).not.toContain(R);
+  });
+
+  it('serves the R image to a viewer whose level includes it (control)', async () => {
+    expect(await serve('description', img(PG) + img(R), allBrowsingLevelsFlag, OTHER)).toContain(R);
+  });
+
+  it('serves no Pending, above-PG13 or flagged .com face image, at any viewer level', async () => {
+    const text = img(FACE_PG) + img(FACE_PENDING) + img(FACE_R) + img(FACE_FLAGGED);
+    for (const level of [sfwBrowsingLevelsFlag, allBrowsingLevelsFlag]) {
+      const served = await serve('sfwDescription', text, level, OTHER);
+      expect(served).toContain(FACE_PG);
+      for (const key of [FACE_PENDING, FACE_R, FACE_FLAGGED]) expect(served).not.toContain(key);
+    }
+  });
+
+  it('withholds an image above the cap when the level recompute after its link never ran', async () => {
+    // The link below leaves Model.nsfwLevel as it was, as a recompute that threw would: the reader
+    // reads no model level, so the cap alone withholds the R image.
+    await linkModelDescriptionImages({
+      modelId: MODEL,
+      ownerId: OWNER,
+      editorId: OWNER,
+      written: { description: img(PG) + img(R_STALE) },
+    });
+    const served = await serve('description', img(PG) + img(R_STALE), sfwBrowsingLevelsFlag, OTHER);
+    expect(served).toContain(PG);
+    expect(served).not.toContain(R_STALE);
   });
 });
