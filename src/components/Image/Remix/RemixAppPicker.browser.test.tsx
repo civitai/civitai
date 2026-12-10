@@ -113,7 +113,7 @@ describe('RemixAppPicker', () => {
     await renderWithProviders(<RemixAppPicker apps={[...apps, userApp]} imageId={5} />);
     const row = page.getByRole('button', { name: /Borrow a style does a thing/ });
     await expect.element(row).toBeEnabled();
-    await expect.element(row).not.toHaveTextContent(/BUZZ/);
+    await expect.element(row).not.toHaveTextContent(/BUZZ|\d/);
     await row.click();
     expect(h.openModal).toHaveBeenCalledWith(
       expect.objectContaining({ app: expect.objectContaining({ slug: 'u1-style-borrow' }) })
