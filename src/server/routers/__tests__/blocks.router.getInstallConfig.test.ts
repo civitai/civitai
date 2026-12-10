@@ -440,6 +440,7 @@ describe('blocks.grantScopes — consent budget', () => {
         revokedAt: null,
         buzzBudgetPerDay: 500,
       });
+      dbMock.dbWrite.oauthConsent.findUnique.mockClear();
       dbMock.dbWrite.oauthConsent.findUnique.mockResolvedValue({
         buzzLimit: DAY_LIMIT(100),
         scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
@@ -458,6 +459,8 @@ describe('blocks.grantScopes — consent budget', () => {
       const writes = dbMock.dbWrite.oauthConsent.upsert.mock.calls as unknown as [
         { update: { buzzLimit: unknown } }
       ][];
+      // The mirror ran (it read the consent) and wrote no other limit.
+      expect(dbMock.dbWrite.oauthConsent.findUnique).toHaveBeenCalled();
       for (const [arg] of writes) expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(100));
     });
   });
