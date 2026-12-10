@@ -24,11 +24,11 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import {
   getVersionsForAir,
-  LOADABLE_FILE_TYPES,
   parseAvailability,
   STATE_FETCH_CONCURRENCY,
   type VersionForAir,
 } from '~/server/services/resource-residency.service';
+import { isLoadableWeightFile, isWeightFile } from '~/server/utils/loadable-weight-file';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { versionIdFromAir } from '~/shared/utils/air';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -36,21 +36,13 @@ import { BuzzTypes } from '~/shared/constants/buzz.constants';
 
 const PREPARE_STEP_NAME = 'prepare-resource';
 
-/**
- * Format is an allow-list because `format` is free text and frequently unset; a deny-list cannot
- * promise the loader only ever sees SafeTensor.
- */
-const LOADABLE_FORMAT = 'SafeTensor';
-
 function checkLoadable(
   files: VersionForAir['files'],
   modelType: ModelType
 ): { loadable: true } | { loadable: false; unloadableReason: UnloadableReason } {
-  const weights = files.filter((f) => !!f.scannedAt && LOADABLE_FILE_TYPES.includes(f.type));
+  const weights = files.filter(isWeightFile);
   if (!weights.length) return { loadable: false, unloadableReason: 'no-weights' };
-  // Scoped to checkpoints to match the coverage view's checkpoint disjunct. Applying it to every
-  // type would refuse the PickleTensor embeddings and LoRAs the view deliberately keeps covered.
-  if (modelType === 'Checkpoint' && !weights.some((f) => f.metadata?.format === LOADABLE_FORMAT))
+  if (!weights.some((f) => isLoadableWeightFile(f, modelType)))
     return { loadable: false, unloadableReason: 'unsupported-format' };
   return { loadable: true };
 }

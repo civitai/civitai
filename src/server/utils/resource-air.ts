@@ -1,7 +1,9 @@
-import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { isLoadableWeightFile } from '~/server/utils/loadable-weight-file';
+import { getPrimaryFile, sortByQuality } from '~/server/utils/model-helpers';
 import { stringifyAIR } from '~/shared/utils/air';
-import type { ModelType } from '~/shared/utils/prisma/enums';
+import type { ModelType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelFileVisibility } from '~/shared/utils/prisma/enums';
+import { getFileLabel } from '~/utils/file-display-helpers';
 
 export type GenerationFileCandidate = {
   id: number;
@@ -10,6 +12,9 @@ export type GenerationFileCandidate = {
   visibility: string;
   /** Absent when the caller's query already excluded replaced files. */
   replacedAt?: Date | null;
+  scannedAt?: Date | null;
+  pickleScanResult?: ScanResultCode | null;
+  virusScanResult?: ScanResultCode | null;
 };
 
 export const generationFileSelect = {
@@ -18,6 +23,9 @@ export const generationFileSelect = {
   metadata: true,
   visibility: true,
   replacedAt: true,
+  scannedAt: true,
+  pickleScanResult: true,
+  virusScanResult: true,
 } as const;
 
 /**
@@ -38,6 +46,75 @@ export function getGenerationFile<T extends GenerationFileCandidate>(
   return getPrimaryFile(pool, preferences) ?? null;
 }
 
+/**
+ * The default file plus every other current Public file of the same `ModelFile.type` the loader
+ * will serve; empty unless there are two or more.
+ *
+ * Checkpoints only: a smaller file of a LoRA would drop its `additionalResourceCharge`. Public
+ * only, with no fallback, because the orchestrator reads the mini endpoint with no user and is
+ * served nothing else. Same type only, so a pin never changes the AIR's type segment.
+ */
+export function getGenerationFileChoices<T extends GenerationFileCandidate>(
+  files: T[],
+  modelType: ModelType
+): T[] {
+  if (modelType !== 'Checkpoint') return [];
+  const generationFile = getGenerationFile(files);
+  if (generationFile?.visibility !== ModelFileVisibility.Public) return [];
+  const choices = files.filter(
+    (file) =>
+      file === generationFile ||
+      (file.replacedAt == null &&
+        file.visibility === ModelFileVisibility.Public &&
+        file.type === generationFile.type &&
+        isLoadableWeightFile(file, modelType))
+  );
+  return choices.length > 1 ? sortByQuality(choices) : [];
+}
+
+type GenerationFileWithName = GenerationFileCandidate & { name: string; sizeKB: number };
+
+/**
+ * The file the generator loads for one resource, given the user's pick. A pick that is not a
+ * choice comes back `refused` (generationFile is still the default) and the caller must reject
+ * it: the quote the user saw named the file they picked. `pinnedFileId` is set only for a
+ * non-default pick, because the default's AIR stays unpinned (`modelVersionToAir`).
+ */
+export function resolveGenerationFile<T extends GenerationFileWithName>({
+  files,
+  modelType,
+  canPick,
+  requestedFileId,
+}: {
+  files: T[];
+  modelType: ModelType;
+  canPick: boolean;
+  requestedFileId?: number;
+}) {
+  const defaultFile = getGenerationFile(files);
+  const choices = canPick ? getGenerationFileChoices(files, modelType) : [];
+  const pickedFile =
+    requestedFileId != null ? choices.find((file) => file.id === requestedFileId) : undefined;
+  const generationFile = pickedFile ?? defaultFile;
+  const fileChoices = choices.length
+    ? choices.map((file) => ({
+        id: file.id,
+        label: getFileLabel(file) ?? undefined,
+        name: file.name,
+        sizeKB: Math.round(file.sizeKB),
+        isDefault: file.id === defaultFile?.id,
+      }))
+    : undefined;
+  return {
+    generationFile,
+    pinnedFileId: pickedFile && pickedFile.id !== defaultFile?.id ? pickedFile.id : undefined,
+    fileId: pickedFile?.id,
+    fileChoices,
+    file: fileChoices?.find((choice) => choice.id === generationFile?.id),
+    refused: requestedFileId != null && !pickedFile,
+  };
+}
+
 export type ModelVersionAirInput = {
   id: number;
   baseModel: string;
@@ -54,8 +131,15 @@ export const modelVersionAirSelect = {
 
 /** Passing `files` can change the AIR (a Checkpoint whose generation file is a diffusion model /
  *  UNET advertises that kind — see `fileTypeUrnMap`), so a caller with files and one without are
- *  asking about different resources. */
-export function modelVersionToAir({ id, baseModel, model, files }: ModelVersionAirInput) {
+ *  asking about different resources.
+ *
+ *  `fileId` (needs `files`, to know the default) pins a file other than the default
+ *  (`+<fileId>`). The orchestrator caches `@v` and `@v+<default>` under separate AIR strings and
+ *  generation has always sent the unpinned one, so the default's AIR stays unpinned. */
+export function modelVersionToAir(
+  { id, baseModel, model, files }: ModelVersionAirInput,
+  fileId?: number
+) {
   const generationFile = files?.length ? getGenerationFile(files) : undefined;
   return stringifyAIR({
     baseModel,
@@ -63,5 +147,6 @@ export function modelVersionToAir({ id, baseModel, model, files }: ModelVersionA
     modelId: model.id,
     id,
     fileType: generationFile?.type,
+    fileId: fileId != null && fileId !== generationFile?.id ? fileId : undefined,
   });
 }

@@ -48,6 +48,15 @@ export function versionIdFromAir(air: string) {
   return Number.isSafeInteger(version) && version > 0 ? version : undefined;
 }
 
+/**
+ * `versionIdFromAir` for an AIR that names the version's default file. A pinned `+<fileId>` AIR
+ * names another file the orchestrator holds as a separate resource, so it says nothing about
+ * whether the version's own generation file is loaded.
+ */
+export function unpinnedVersionIdFromAir(air: string) {
+  return parseAIRSafe(air)?.modelFileId ? undefined : versionIdFromAir(air);
+}
+
 export function isAir(identifier: string) {
   return Air.isAir(identifier);
 }

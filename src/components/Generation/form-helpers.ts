@@ -69,5 +69,6 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
     ...(r.settings?.turboLora && { settings: { turboLora: r.settings.turboLora } }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
+    ...(r.fileId != null && { fileId: r.fileId }),
   };
 }

@@ -22,7 +22,6 @@ import { checkMinorHashOnScan, MINOR_HASH_FILE_TYPE } from '~/server/services/mi
 import { checkPoiHashOnScan } from '~/server/services/poi-hash.service';
 import { checkDuplicateHashOnScan } from '~/server/services/duplicate-model-hash.service';
 import { createNotification } from '~/server/services/notification.service';
-import { LOADABLE_FILE_TYPES } from '~/server/services/resource-residency.service';
 import {
   bustOrchestratorModelCache,
   bustOrchestratorScannedFileCache,
@@ -45,7 +44,8 @@ import {
   addLinkedComponent,
   unpublishModelVersionById,
 } from '~/server/services/model-version.service';
-import { excludedFromCoverage, hasFailedScan } from '~/server/utils/failed-scan';
+import { hasFailedScan } from '~/server/utils/failed-scan';
+import { excludedFromCoverage, LOADABLE_FILE_TYPES } from '~/server/utils/loadable-weight-file';
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { Tracker } from '~/server/clickhouse/client';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';

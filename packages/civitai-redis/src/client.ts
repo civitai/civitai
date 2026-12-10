@@ -3440,6 +3440,8 @@ const REDIS_KEYS_UNPREFIXED = {
     ECOSYSTEM_SEO: 'packed:caches:ecosystem-seo',
     TEXT_SCAN_PROMPTS: 'packed:caches:text-scan-prompts',
     RESOURCE_LOAD_RESIDENCY: 'packed:caches:resource-load-residency',
+    // Keyed by ModelFile id, whose range overlaps version ids, so never reuse the version key above.
+    RESOURCE_LOAD_FILE_RESIDENCY: 'packed:caches:resource-load-file-residency',
     // Full resource-intent responses (degraded ones under a short TTL). The v1
     // segment pins the response shape; see resource-intent.service.ts for the
     // rest of the key (…:<sha256> of prompt|baseModel|browsingLevel|cap|specVersion).

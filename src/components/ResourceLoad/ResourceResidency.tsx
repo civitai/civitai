@@ -28,16 +28,21 @@ export function useRefreshResidencyOnOpen(opened: boolean) {
   }, [opened, utils]);
 }
 
-export function useResourceResidency(modelVersionId: number | undefined) {
+/** A picked file (`fileId`) is asked about as that file: the version's answer describes its default. */
+export function useResourceResidency(modelVersionId: number | undefined, fileId?: number) {
   const currentUser = useCurrentUser();
   const { data } = trpc.resourceLoad.getResidency.useQuery(
-    { modelVersionIds: [modelVersionId ?? 0] },
+    fileId != null ? { fileIds: [fileId] } : { modelVersionIds: [modelVersionId ?? 0] },
     {
       enabled: !!currentUser && modelVersionId != null && modelVersionId > 0,
       ...RESIDENCY_QUERY_OPTIONS,
     }
   );
-  return data?.find((x) => x.modelVersionId === modelVersionId)?.availability;
+  return data?.find((x) =>
+    fileId != null
+      ? x.modelFileId === fileId
+      : x.modelVersionId === modelVersionId && x.modelFileId == null
+  )?.availability;
 }
 
 type Residency = { loaded: boolean; label: string; color: string; description: string };
@@ -145,10 +150,14 @@ export function ResidencyBatchProvider({
   return <ResidencyBatchContext.Provider value={value}>{children}</ResidencyBatchContext.Provider>;
 }
 
-/** Under a `ResidencyBatchProvider` this reads the batch and never fetches, so an id the provider was not given returns null. */
-export function useResidency(modelVersionId: number | undefined) {
-  const batched = useContext(ResidencyBatchContext);
-  const fetched = useResourceResidency(batched ? undefined : modelVersionId);
+/**
+ * Under a `ResidencyBatchProvider` this reads the batch and never fetches, so an id the provider was
+ * not given returns null. The batch holds versions only, so a picked file is always fetched.
+ */
+export function useResidency(modelVersionId: number | undefined, fileId?: number) {
+  const batch = useContext(ResidencyBatchContext);
+  const batched = fileId == null ? batch : null;
+  const fetched = useResourceResidency(batched ? undefined : modelVersionId, fileId);
   const availability = batched
     ? modelVersionId
       ? batched.get(modelVersionId)
@@ -246,11 +255,14 @@ export function LoadedCornerBadge({ readiness }: { readiness: GeneratorReadiness
 /** Names the cold state explicitly: a blank reads as missing data, not as "not loaded". */
 export function ResourceResidencyStatus({
   modelVersionId,
+  fileId,
   className,
   tooltipWidth = 260,
   readiness,
 }: {
   modelVersionId: number;
+  /** The file the user picked for the generator, when not the default. */
+  fileId?: number;
   className?: string;
   tooltipWidth?: number;
   /**
@@ -260,7 +272,7 @@ export function ResourceResidencyStatus({
    */
   readiness?: ResidencyReadiness;
 }) {
-  const live = useResidency(modelVersionId);
+  const live = useResidency(modelVersionId, fileId);
   const residency = live ?? (readiness === undefined ? null : RESIDENCY_BY_READINESS[readiness]);
   if (!residency) return null;
 

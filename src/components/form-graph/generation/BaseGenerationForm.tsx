@@ -39,6 +39,7 @@ import { PromptEnhancePanel } from '~/components/Generation/PromptEnhance/Prompt
 import { usePromptEnhanceStore } from '~/components/Generation/PromptEnhance/promptEnhanceStore';
 import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
+import { withFilePick } from '~/components/generation_v2/inputs/file-pick';
 import {
   needsHydration,
   type PartialResourceValue,
@@ -140,7 +141,7 @@ function useModelWriteBack(store: GenerationStore) {
       const model = state.model as PartialResourceValue | undefined;
       if (!model?.id || !needsHydration(model)) return;
       const data = getResourceData(model.id);
-      if (data) store.set({ model: asResourceValue(data) });
+      if (data) store.set({ model: withFilePick(asResourceValue(data), model) });
     }
     writeBack();
     return store.subscribe(writeBack);

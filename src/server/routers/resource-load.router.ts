@@ -15,10 +15,7 @@ import {
   getResourceLoadState,
   submitResourceLoad,
 } from '~/server/services/resource-load.service';
-import {
-  getLiveResourceResidency,
-  getResourceResidency,
-} from '~/server/services/resource-residency.service';
+import { getResidency } from '~/server/services/resource-residency.service';
 import {
   guardedProcedure,
   isFlagProtected,
@@ -69,11 +66,18 @@ export const resourceLoadRouter = router({
   getResidency: protectedProcedure
     .use(rateLimit(usageLimits('generation.model-residency-reads')))
     .input(getResourceResidencySchema)
-    .query(({ input }) => getResourceResidency(input.modelVersionIds)),
+    .query(({ input }) =>
+      getResidency({ modelVersionIds: input.modelVersionIds, modelFileIds: input.fileIds })
+    ),
   getDownloadStatus: protectedProcedure
     .use(rateLimit(usageLimits('generation.model-download-status-reads')))
     .input(getDownloadStatusSchema)
-    .query(({ input }) => getLiveResourceResidency(input.modelVersionIds)),
+    .query(({ input }) =>
+      getResidency(
+        { modelVersionIds: input.modelVersionIds, modelFileIds: input.fileIds },
+        { live: true }
+      )
+    ),
   getQueue: publicProcedure
     .use(isFlagProtected('resourceLoad'))
     .input(getResourceLoadQueueSchema)

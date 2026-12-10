@@ -20,6 +20,7 @@ import {
   coveredBy,
   boostRequiredFor,
   coveredForUser,
+  canPickGenerationFile,
   nextCoverageEnabled,
 } from '~/server/services/generation/coverage-source';
 import { Prisma } from '@prisma/client';
@@ -77,7 +78,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { getTrainingFileEpochNumberDetails } from '~/server/utils/model-helpers';
-import { getGenerationFile } from '~/server/utils/resource-air';
+import { resolveGenerationFile } from '~/server/utils/resource-air';
 import { withSpan } from '~/server/utils/otel-helpers';
 import {
   canAccessGenerationResource,
@@ -385,7 +386,7 @@ export const getGenerationData = async ({
       });
     case 'modelVersion':
       return await getModelVersionGenerationData({
-        versionIds: [{ id: query.id, epoch: query.epoch }],
+        versionIds: [{ id: query.id, epoch: query.epoch, fileId: query.fileId }],
         user,
         generation: query.generation,
         withPreview: query.withPreview,
@@ -738,7 +739,7 @@ const getModelVersionGenerationData = async ({
   browsingLevel,
   site,
 }: {
-  versionIds: { id: number; epoch?: number }[] | number[];
+  versionIds: { id: number; epoch?: number; fileId?: number }[] | number[];
   user?: SessionUser;
   generation: boolean;
   withPreview?: boolean;
@@ -752,7 +753,7 @@ const getModelVersionGenerationData = async ({
   const requested =
     typeof versionIds[0] === 'number'
       ? (versionIds as number[]).map((id) => ({ id }))
-      : (versionIds as { id: number; epoch?: number }[]);
+      : (versionIds as { id: number; epoch?: number; fileId?: number }[]);
 
   // Generation alias: opening a cover version loads its target version's
   // resource instead (1:1 redirect). Any per-alias strength is applied after
@@ -1559,7 +1560,7 @@ export async function getGateAudience(user?: {
 }
 
 export async function getResourceData(
-  versionIds: { id: number; epoch?: number }[] | number[],
+  versionIds: { id: number; epoch?: number; fileId?: number }[] | number[],
   {
     user = {},
     generation = false,
@@ -1580,11 +1581,18 @@ export async function getResourceData(
     /** See `coverageAudience`. Each admitted-by-boost resource comes back `boostRequired`. */
     acceptBoostRequired?: boolean;
   } = {}
-): Promise<(GenerationResource & { air: string; boostRequired?: boolean })[]> {
+): Promise<
+  (GenerationResource & {
+    air: string;
+    boostRequired?: boolean;
+    /** The requested file cannot be honoured: not one of the version's choices, or this user may not pick. */
+    fileRefused?: boolean;
+  })[]
+> {
   if (!versionIds.length) return [];
   const args = (
     typeof versionIds[0] === 'number' ? versionIds.map((id) => ({ id })) : versionIds
-  ) as { id: number; epoch?: number }[];
+  ) as { id: number; epoch?: number; fileId?: number }[];
 
   const { next, member, boostAdmits } = await coverageAudience(user, { acceptBoostRequired });
 
@@ -1611,6 +1619,7 @@ export async function getResourceData(
       boostAdmits,
     };
     const covered = coveredForUser(item, next, coverageAudienceFor);
+    const canPickFile = canPickGenerationFile(item, next, coverageAudienceFor);
     const boostRequired = boostRequiredFor(item, next, coverageAudienceFor);
     // 🔴 `getResourceCanGenerate` ALONE, deliberately — not the `isGenerationEligible` pair that
     // `resolveCanGenerateForVersions` uses. This path receives every resource in the request, and the
@@ -1680,6 +1689,7 @@ export async function getResourceData(
       ...(settings?.turbo && { turbo: true, recommendedSettings: settings.turbo }),
       hasAccess,
       canGenerate,
+      canPickFile,
       epochNumber,
       isOwnedByUser,
       isPrivate,
@@ -1750,9 +1760,18 @@ export async function getResourceData(
 
   function getModelFileProps(
     resource: ReturnType<typeof transformGenerationData>,
-    modelFiles: ModelFileCached[]
+    modelFiles: ModelFileCached[],
+    requestedFileId?: number
   ) {
-    const generationFile = getGenerationFile(modelFiles);
+    const epochDetails = getEpochDetails(resource, modelFiles);
+    const { generationFile, pinnedFileId, fileId, fileChoices, file, refused } =
+      resolveGenerationFile({
+        files: modelFiles,
+        modelType: resource.model.type,
+        // An epoch is an orchestrator-hosted artifact, not one of the version's files.
+        canPick: !epochDetails && resource.canPickFile,
+        requestedFileId,
+      });
     const fileSizeKB = generationFile?.sizeKB;
     const additionalResourceCost = !isAdditionalResourceFeeExempt({
       modelType: resource.model.type,
@@ -1761,33 +1780,47 @@ export async function getResourceData(
       fileSizeKB,
     });
 
-    const epochDetails = getEpochDetails(resource, modelFiles);
-
     return {
       fileSizeKB: fileSizeKB ? Math.round(fileSizeKB) : undefined,
       additionalResourceCost,
       epochDetails,
       generationFileType: generationFile?.type,
+      pinnedFileId,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused: refused || undefined,
     };
   }
 
   function bringItAllTogether(
     resource: ReturnType<typeof transformGenerationData>,
-    modelFiles: ModelFileCached[]
+    modelFiles: ModelFileCached[],
+    requestedFileId?: number
   ) {
-    const { fileSizeKB, additionalResourceCost, epochDetails, generationFileType } =
-      getModelFileProps(resource, modelFiles);
+    const {
+      fileSizeKB,
+      additionalResourceCost,
+      epochDetails,
+      generationFileType,
+      pinnedFileId,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused,
+    } = getModelFileProps(resource, modelFiles, requestedFileId);
     const air = stringifyAIR({
       baseModel: resource.baseModel,
       type: resource.model.type,
       modelId: epochDetails ? epochDetails.jobId : resource.model.id,
       id: epochDetails ? epochDetails.fileName : resource.id,
+      fileId: pinnedFileId,
       // Epoch resources are orchestrator-hosted; only a civitai source carries a file type.
       fileType: epochDetails ? undefined : generationFileType,
       source: epochDetails ? 'orchestrator' : 'civitai',
     });
 
-    const { flags, ...rest } = resource;
+    const { flags, canPickFile: _canPickFile, ...rest } = resource;
     return {
       ...rest,
       ...getPartnerDisclosure(flags),
@@ -1795,6 +1828,10 @@ export async function getResourceData(
       additionalResourceCost,
       epochDetails,
       air,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused,
     };
   }
 
@@ -1806,7 +1843,12 @@ export async function getResourceData(
     const substitute = substitutes.find((x) => x.hasAccess && x.model.id === resource.model.id);
     if (substitute) {
       const { model, ...rest } = bringItAllTogether(substitute, modelFiles);
-      return removeNulls({ ...rest, ...getModelFileProps(substitute, modelFiles) });
+      const { pinnedFileId: _pinnedFileId, ...fileProps } = getModelFileProps(
+        substitute,
+        modelFiles
+      );
+      // These describe the original version's files, which the substitute does not have.
+      return removeNulls({ ...rest, ...fileProps, fileChoices: undefined, file: undefined });
     }
   }
 
@@ -1834,7 +1876,7 @@ export async function getResourceData(
           .map((arg) => {
             const cached = resourceById.get(arg.id);
             if (!cached) return null;
-            return transformGenerationData(cached, arg.epoch);
+            return { ...transformGenerationData(cached, arg.epoch), requestedFileId: arg.fileId };
           })
           .filter(isDefined);
       })
@@ -1846,10 +1888,13 @@ export async function getResourceData(
 
         const modelFilesCached = await getModelFiles(allResources);
 
-        return resources.map((resource) => {
+        return resources.map(({ requestedFileId, ...resource }) => {
           const modelFiles = modelFilesCached[resource.id]?.files ?? [];
           const substitute = getSubstituteData(resource, substitutes, modelFiles);
-          return removeNulls({ ...bringItAllTogether(resource, modelFiles), substitute });
+          return removeNulls({
+            ...bringItAllTogether(resource, modelFiles, requestedFileId),
+            substitute,
+          });
         });
       })
   );

@@ -139,8 +139,8 @@ format under `GenerationCoverage`: 132 Diffusers, 21 Core ML, 2 ONNX.
 
 ⚠️ **Diffusers was ruled loadable (Justin, 2026-09-08) and then narrowed back out for CHECKPOINTS on
 2026-09-09.** The loader serves SafeTensor only, so the checkpoint half of the **staged** rule
-(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` in
-`resource-load.service.ts` refuses everything else with `unsupported-format`. Diffusers remains
+(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` (`resource-load.service.ts`, rule in
+`utils/loadable-weight-file.ts`) refuses everything else with `unsupported-format`. Diffusers remains
 accepted for **every other model type** under the staged rule; the live rule (`covered`) still
 excludes Diffusers for every type, which is the 155-version gap above. The Core ML / ONNX deny-list
 governs LoRA/TI/VAE/LoCon/DoRA/Upscaler under both.

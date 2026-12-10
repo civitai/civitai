@@ -9,9 +9,13 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   isFlipt: mockIsFlipt,
 }));
 
-const { boostRequiredFor, coverageAudience, coveredForUser, coveredForUserSql } = await import(
-  '~/server/services/generation/coverage-source'
-);
+const {
+  boostRequiredFor,
+  coverageAudience,
+  coveredForUser,
+  coveredForUserSql,
+  canPickGenerationFile,
+} = await import('~/server/services/generation/coverage-source');
 
 /**
  * Non-members generate from `covered` plus anything already resident; members also get the
@@ -326,5 +330,31 @@ describe('coverageFilter — the Meili form of the same rule', () => {
       'canGenerateNext = false'
     );
     expect(coverageFilter({ coverageNext: true, member: false })).toBe(null);
+  });
+});
+
+// Picking another file starts that file's download, so a non-member admitted only because the
+// default is warm may not pick (docs/features/paid-model-loading.md, "The user's pick").
+describe('canPickGenerationFile', () => {
+  const krea = { id: 3373630, baseModel: 'Krea 2' };
+
+  it('refuses a non-member an expansion checkpoint even when its default is ready', () => {
+    const ready = { ...krea, ...expansion({ generatorLoaded: true }) };
+    expect(coveredForUser(ready, true, { member: false, ...CKPT })).toBe(true);
+    expect(canPickGenerationFile(ready, true, { member: false, ...CKPT })).toBe(false);
+  });
+
+  it('allows a non-member a live-covered checkpoint, and a member the expansion', () => {
+    expect(canPickGenerationFile({ ...krea, ...live }, true, { member: false, ...CKPT })).toBe(
+      true
+    );
+    expect(
+      canPickGenerationFile({ ...krea, ...expansion() }, true, { member: true, ...CKPT })
+    ).toBe(true);
+  });
+
+  it('refuses everyone on an ecosystem whose handler would drop the pin', () => {
+    const seedream = { id: 1, baseModel: 'Seedream', ...live };
+    expect(canPickGenerationFile(seedream, true, { member: true, ...CKPT })).toBe(false);
   });
 });

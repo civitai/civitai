@@ -108,10 +108,14 @@ vi.mock('./ResourceItemContent', async (importOriginal) => {
       resource,
       actions,
     }: {
-      resource: { id: number; model: { name: string } };
+      resource: { id: number; model: { name: string }; fileId?: number };
       actions: React.ReactNode;
     }) => (
-      <div data-testid="resource-item" data-resource-id={resource.id}>
+      <div
+        data-testid="resource-item"
+        data-resource-id={resource.id}
+        data-file-id={resource.fileId ?? ''}
+      >
         <span data-testid="resource-name">{resource.model.name}</span>
         {actions}
       </div>
@@ -224,6 +228,36 @@ describe('ResourceSelectInput (required-context-backed)', () => {
     // ...the ResourceCardSkeleton uses Mantine <Skeleton> elements (no role/text,
     // so query the live DOM for the Mantine Skeleton class).
     await vi.waitFor(() => expect(document.querySelector('.mantine-Skeleton-root')).not.toBeNull());
+  });
+
+  test('the card carries the file the user picked, not the fetched default', async () => {
+    const choices = [
+      { id: 1, label: 'bf16', name: 'a.safetensors', sizeKB: 1, isDefault: true },
+      { id: 2, label: 'int8', name: 'b.safetensors', sizeKB: 1, isDefault: false },
+    ];
+    useResourceDataMock.mockReturnValue(
+      useResourceDataResult({ data: makeResource({ fileChoices: choices }) })
+    );
+    const onChange = vi.fn();
+
+    renderWithProviders(<ResourceSelectInput value={{ id: 555, fileId: 2 }} onChange={onChange} />);
+
+    await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('a saved pick the version no longer offers is dropped once its choices load', async () => {
+    const choices = [{ id: 1, label: 'bf16', name: 'a.safetensors', sizeKB: 1, isDefault: true }];
+    useResourceDataMock.mockReturnValue(
+      useResourceDataResult({ data: makeResource({ fileChoices: choices }) })
+    );
+    const onChange = vi.fn();
+
+    renderWithProviders(<ResourceSelectInput value={{ id: 555, fileId: 9 }} onChange={onChange} />);
+
+    await vi.waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ id: 555, fileId: undefined }))
+    );
   });
 
   test('remove (X) handler calls onChange(undefined)', async () => {

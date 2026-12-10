@@ -1,0 +1,61 @@
+import { hasFailedScan } from '~/server/utils/failed-scan';
+import type { ModelType, ScanResultCode } from '~/shared/utils/prisma/enums';
+import { ScanResultCode as ScanResult } from '~/shared/utils/prisma/enums';
+
+/**
+ * A file the cluster can serve as weights. Types mirror the coverage view minus its
+ * `trainingResults` disjunct — a training archive is not a weight.
+ */
+export const LOADABLE_FILE_TYPES = [
+  'Model',
+  'Pruned Model',
+  'Diffusion Model',
+  'UNet',
+  'Negative',
+  'VAE',
+];
+
+/**
+ * Format is an allow-list because `format` is free text and frequently unset; a deny-list cannot
+ * promise the loader only ever sees SafeTensor.
+ */
+const LOADABLE_FORMAT = 'SafeTensor';
+
+type ScannedFile = {
+  type: string;
+  pickleScanResult?: ScanResultCode | null;
+  virusScanResult?: ScanResultCode | null;
+};
+
+/**
+ * GenerationCoverage's file test, stricter than hasFailedScan: a scanner Error on a file the generator
+ * loads also uncovers the version. The migration that defines the view states the same rule in SQL.
+ */
+export function excludedFromCoverage(file: ScannedFile) {
+  return (
+    hasFailedScan(file) ||
+    (LOADABLE_FILE_TYPES.includes(file.type) &&
+      (file.pickleScanResult === ScanResult.Error || file.virusScanResult === ScanResult.Error))
+  );
+}
+
+type WeightFileCandidate = ScannedFile & {
+  scannedAt?: Date | null;
+  metadata?: { format?: string | null } | null;
+};
+
+/** A scanned weight file whose scan does not uncover the version, in any format. */
+export function isWeightFile(file: WeightFileCandidate) {
+  return !!file.scannedAt && LOADABLE_FILE_TYPES.includes(file.type) && !excludedFromCoverage(file);
+}
+
+/**
+ * A weight file the loader will serve for this model type. The format rule is scoped to
+ * checkpoints to match the coverage view's checkpoint disjunct: applying it to every type would
+ * refuse the PickleTensor embeddings and LoRAs the view deliberately keeps covered.
+ */
+export function isLoadableWeightFile(file: WeightFileCandidate, modelType: ModelType) {
+  return (
+    isWeightFile(file) && !(modelType === 'Checkpoint' && file.metadata?.format !== LOADABLE_FORMAT)
+  );
+}

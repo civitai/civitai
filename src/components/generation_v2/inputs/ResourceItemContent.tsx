@@ -28,6 +28,7 @@ import { isPreviewVisible } from '~/shared/utils/resource-preview';
 import { getModelUrl } from '~/utils/string-helpers';
 import { ExperimentalFlask } from '~/components/generation_v2/Experimental';
 import { ResourceResidencyStatus } from '~/components/ResourceLoad/ResourceResidency';
+import { GenerationFileSelect } from '~/components/generation_v2/inputs/GenerationFileSelect';
 import { PartnerDisclosureIcons } from '~/components/generation_v2/PartnerDisclosureIcons';
 
 // =============================================================================
@@ -51,6 +52,8 @@ export interface ResourceItemContentProps {
   showStrength?: boolean;
   /** Override whether the model name is rendered as a clickable link. Defaults to shouldShowModelLink(resource). */
   showLink?: boolean;
+  /** Called when the user picks one of `resource.fileChoices`; without it no file chip shows. */
+  onFileChange?: (fileId: number | undefined) => void;
 }
 
 export type ResourceStatus = 'compatible' | 'partial' | 'incompatible' | 'private' | 'unavailable';
@@ -166,6 +169,7 @@ export function ResourceItemContent({
   actions,
   showStrength = true,
   showLink: showLinkProp,
+  onFileChange,
 }: ResourceItemContentProps) {
   const { domain } = useAppContext();
   const browsingLevel = useViewerBrowsingLevelDebounced();
@@ -318,11 +322,22 @@ export function ResourceItemContent({
             )}
           </Group>
           {!isDisabled && (
-            <ResourceResidencyStatus
-              modelVersionId={resource.id}
-              className="w-fit shrink-0"
-              tooltipWidth={240}
-            />
+            <Group gap={6} wrap="nowrap">
+              {resource.fileChoices && onFileChange && (
+                <GenerationFileSelect
+                  choices={resource.fileChoices}
+                  fileId={resource.fileId}
+                  onChange={onFileChange}
+                  disabled={disabled}
+                />
+              )}
+              <ResourceResidencyStatus
+                modelVersionId={resource.id}
+                fileId={resource.fileId}
+                className="w-fit shrink-0"
+                tooltipWidth={240}
+              />
+            </Group>
           )}
         </div>
         {actions && (
