@@ -325,6 +325,24 @@ async function resolveSubscriptionChange({
 }
 
 /**
+ * The card a plan change bills: the customer's default source, else their first saved card (which
+ * `createSubscribeSession` makes the default before charging). `null` sends the member to add one.
+ */
+async function getCardOnFile({
+  stripe,
+  customer,
+  customerId,
+}: {
+  stripe: Stripe;
+  customer: { default_source?: unknown };
+  customerId: string;
+}) {
+  if (customer.default_source) return { setAsDefault: null };
+  const { data } = await stripe.paymentMethods.list({ customer: customerId, type: 'card' });
+  return data[0] ? { setAsDefault: data[0].id } : null;
+}
+
+/**
  * The billing terms of an in-place plan change, shared by the charge (`subscriptions.update`) and
  * its preview (`invoices.retrieveUpcoming`) so the amount shown is the amount charged. Upgrades
  * restart the cycle and bill the new price now; other changes take effect at the next renewal.
@@ -389,10 +407,7 @@ export const previewSubscriptionChange = async ({
     ...discount,
   });
 
-  // Mirrors createSubscribeSession, which sends a member with no card to add one before charging.
-  const needsPaymentMethod =
-    !customer.default_source &&
-    (await stripe.paymentMethods.list({ customer: customerId, type: 'card' })).data.length === 0;
+  const needsPaymentMethod = !(await getCardOnFile({ stripe, customer, customerId }));
 
   return {
     chargedNow: true as const,
@@ -446,27 +461,17 @@ export const createSubscribeSession = async ({
 
     const isActivePrice = subscriptionItem.price.id === price.id;
     if (!isActivePrice) {
-      // Confirm user has a default credit card:
-      if (!customer.default_source) {
-        // Attempt to get and set outselves:
-        const paymentMethods = await stripe.paymentMethods.list({
-          customer: customerId,
-          type: 'card',
+      const card = await getCardOnFile({ stripe, customer, customerId });
+      if (!card) {
+        return {
+          sessionId: null,
+          url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
+        };
+      }
+      if (card.setAsDefault) {
+        await stripe.customers.update(customerId, {
+          invoice_settings: { default_payment_method: card.setAsDefault },
         });
-
-        if (paymentMethods.data.length === 0) {
-          return {
-            sessionId: null,
-            url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
-          };
-        } else {
-          // Set the first card as the default:
-          await stripe.customers.update(customerId, {
-            invoice_settings: {
-              default_payment_method: paymentMethods.data[0].id,
-            },
-          });
-        }
       }
 
       const isFounder =

@@ -169,8 +169,9 @@ beforeEach(() => {
   mockCustomersRetrieve = vi.fn();
   mockPricesRetrieve = vi.fn();
   mockPricesList = vi.fn();
+  // Below AUD_SIBLING's list price, as tax or a discount would make it: the preview shows the invoice.
   mockInvoicesRetrieveUpcoming = vi.fn().mockResolvedValue({
-    amount_due: 8000,
+    amount_due: 7350,
     currency: 'aud',
   });
 
@@ -658,7 +659,7 @@ describe('previewSubscriptionChange — the amount shown before an upgrade is co
 
     await expect(preview()).resolves.toEqual({
       chargedNow: true,
-      amountDue: 8000,
+      amountDue: 7350,
       currency: 'aud',
       needsPaymentMethod: false,
     });
@@ -680,10 +681,9 @@ describe('previewSubscriptionChange — the amount shown before an upgrade is co
 
   it('previews without the armed gift month the upgrade removes, and leaves the gift armed', async () => {
     stubStripe({ customerCurrency: 'usd', withActiveBronzeSubscription: true });
-    dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue({
-      id: 'gift_fixture',
-      armedCouponId: 'gift_coupon_fixture',
-    });
+    const armedGift = { id: 'gift_fixture', armedCouponId: 'gift_coupon_fixture' };
+    dbMock.dbRead.membershipGift.findFirst.mockResolvedValue(armedGift);
+    dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue(armedGift);
 
     await preview();
     const stripe = await mockGetServerStripe();
@@ -707,9 +707,43 @@ describe('previewSubscriptionChange — the amount shown before an upgrade is co
     expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
   });
 
+  it('charges a member whose saved card is not yet their default, as the upgrade does', async () => {
+    stubStripe({ customerCurrency: 'usd', withActiveBronzeSubscription: true });
+    mockCustomersRetrieve.mockResolvedValue({ id: CUSTOMER_ID, currency: 'usd' });
+    const stripe = await mockGetServerStripe();
+    stripe.paymentMethods.list.mockResolvedValue({ data: [{ id: 'pm_saved_fixture' }] });
+
+    await expect(preview()).resolves.toMatchObject({ chargedNow: true, needsPaymentMethod: false });
+    await subscribe();
+
+    expect(stripe.customers.update).toHaveBeenCalledWith(CUSTOMER_ID, {
+      invoice_settings: { default_payment_method: 'pm_saved_fixture' },
+    });
+    expect(mockSubscriptionsUpdate).toHaveBeenCalled();
+  });
+
+  it('shows no charge for the plan the member already has', async () => {
+    stubStripe({ customerCurrency: 'usd', withActiveBronzeSubscription: true });
+    mockPricesRetrieve.mockResolvedValue({
+      id: BRONZE_PRICE_USD,
+      product: BRONZE_PRODUCT_ID,
+      currency: 'usd',
+      recurring: { interval: 'month', interval_count: 1 },
+    });
+
+    await expect(
+      previewSubscriptionChange({
+        priceId: BRONZE_PRICE_USD,
+        customerId: CUSTOMER_ID,
+        userId: USER.id,
+      })
+    ).resolves.toBeNull();
+    expect(mockInvoicesRetrieveUpcoming).not.toHaveBeenCalled();
+  });
+
   it('keeps existing discounts when no gift month is armed', async () => {
     stubStripe({ customerCurrency: 'usd', withActiveBronzeSubscription: true });
-    dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue(null);
+    dbMock.dbRead.membershipGift.findFirst.mockResolvedValue(null);
 
     await preview();
 

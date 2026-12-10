@@ -2,7 +2,7 @@ import type { Stripe } from 'stripe';
 import dayjs from '~/shared/utils/dayjs';
 import { NotificationCategory } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { membershipGiftReceivedEmail } from '~/server/email/templates/membershipGiftReceived.email';
 import { membershipGiftSentEmail } from '~/server/email/templates/membershipGiftSent.email';
 import { logToAxiom } from '~/server/logging/client';
@@ -701,7 +701,7 @@ const armedGiftWhere = (userId: number) => ({
 
 /** Whether a plan change would release an armed gift month (see `releaseArmedGiftMonth`). */
 export async function hasArmedGiftMonth({ userId }: { userId: number }) {
-  const gift = await dbWrite.membershipGift.findFirst({
+  const gift = await dbRead.membershipGift.findFirst({
     where: armedGiftWhere(userId),
     select: { id: true },
   });
