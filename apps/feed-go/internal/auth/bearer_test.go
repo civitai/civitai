@@ -41,6 +41,7 @@ func TestScopeConstantsAreTheAppsValues(t *testing.T) {
 		"CLIENT_CREDENTIALS_ONLY_SCOPES": {ScopeClientCredentialsOnly, 1342177280},
 		"RUNNER_ONLY_SCOPES":             {ScopeRunnerOnly, 8589934592},
 		"DELEGATE_ONLY_SCOPES":           {ScopeDelegateOnly, 34359738368},
+		"SESSION_EXCHANGE_ONLY_SCOPES":   {ScopeSessionExchangeOnly, 17179869184},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d", name, c.got, c.want)
