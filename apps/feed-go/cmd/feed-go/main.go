@@ -1233,6 +1233,10 @@ func run(log *slog.Logger) error {
 				ServeAvailability: mc.ServeAvailability,
 				ServeUser:         mc.ServeUser,
 				ServeTagname:      mc.ServeTagname,
+				// The price range, the Download Available filter and the owner view of a description (off: the old fallback).
+				ServePrice:            mc.ServePrice,
+				ServeDownloadable:     mc.ServeDownloadable,
+				ServeDescriptionOwner: mc.ServeDescriptionOwner,
 				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,

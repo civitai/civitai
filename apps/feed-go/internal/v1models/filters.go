@@ -48,6 +48,8 @@ var filterFallbacks = map[string]error{
 	"rating":          fallback.New("v1-models-rating"),
 	"fileFormats":     fallback.New("v1-models-fileFormats"),
 	"modelVersionIds": fallback.New("v1-models-modelVersionIds"),
+	"priceMin":        fallback.New("v1-models-priceMin"),
+	"priceMax":        fallback.New("v1-models-priceMax"),
 }
 
 // readFilter reads one of the filter keys into in (read: the key's switch is on).
@@ -124,6 +126,37 @@ func versionIDsParam(v []string) ([]int, bool) {
 		ids = append(ids, n)
 	}
 	return ids, true
+}
+
+// maxPriceFilter is MAX_PRICE_FILTER (src/server/schema/model.schema.ts), the price bounds' maximum.
+const maxPriceFilter = 10_000_000
+
+// plainPrice is a `priceMin` / `priceMax` this port reads: decimal digits, which Number() reads as the
+// integer they spell (leading zeros included), short enough to parse exactly.
+var plainPrice = regexp.MustCompile(`^[0-9]{1,15}$`)
+
+// priceParam reads `priceMin` / `priceMax` as modelsEndpointSchema reads req.query:
+// numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)), which Number()s a string ("" is 0).
+// Read here: one value, empty or decimal digits, at most maxPriceFilter. Anything else is the key's
+// `v1-models-<key>` fallback: a repeated key (an array: the schema's 400), a value above the maximum
+// (its 400), and every other spelling (whitespace, a sign, a fraction, an exponent, a hex literal,
+// words), which Number() may read as a number this parser does not.
+func priceParam(key string, v []string) (int, error) {
+	fb := filterFallbacks[key]
+	if len(v) != 1 {
+		return 0, fb
+	}
+	if v[0] == "" {
+		return 0, nil
+	}
+	if !plainPrice.MatchString(v[0]) {
+		return 0, fb
+	}
+	n, err := strconv.Atoi(v[0])
+	if err != nil || n > maxPriceFilter {
+		return 0, fb
+	}
+	return n, nil
 }
 
 // AvailabilityRefusedBody is getModelsRaw's throwAuthorizationError, as handleEndpointError writes it

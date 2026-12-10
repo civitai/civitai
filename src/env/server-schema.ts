@@ -160,6 +160,18 @@ export const serverSchema = z
     // nothing and makes no Redis call.
     API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
     API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
+    // The multi-account signal's window, in seconds: a whole number of minutes from one minute to one
+    // hour. Unset or empty keeps the shared one-hour window (client-address-window.ts).
+    API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: z.preprocess(
+      (value) => (value === '' || value === null ? undefined : value),
+      z.coerce
+        .number()
+        .int()
+        .min(60)
+        .max(3600)
+        .refine((seconds) => seconds % 60 === 0, 'a whole number of minutes')
+        .optional()
+    ),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),

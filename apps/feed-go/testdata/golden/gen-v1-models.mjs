@@ -1112,6 +1112,35 @@ for (const [name, query] of [
   tagModel(w);
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
 }
+// 17b. The price range (FEED_GO_V1_MODELS_SERVE_PRICE, civitai#11385) and the Download Available filter
+// (FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE, civitai#11689), as modelsEndpointSchema reads them off
+// req.query: `priceMin` / `priceMax` are numericString (Number(): "" is 0), `downloadable` booleanString.
+// getModelsRaw: `if (priceMin || priceMax != null)` (a minimum of 0 is none; an empty `priceMax` is a
+// maximum of 0), `if (downloadable)`; both hold their version to Public under hidePrivateModels, which
+// `user` turns off. The statement is what these pin: the world's rows answer it whatever it says.
+for (const [name, query, world] of [
+  ['list-filter-price-range', 'priceMin=100&priceMax=500&limit=5', tagModel],
+  ['list-filter-price-empty', 'priceMin=&priceMax=&limit=5', tagModel],
+  ['list-filter-price-user', 'user=Artist%20Two&priceMax=1000&limit=5', userModel],
+  ['list-filter-downloadable', 'downloadable=true&limit=5', tagModel],
+  ['list-filter-downloadable-user', 'user=Artist%20Two&downloadable=yes&limit=5', userModel],
+  ['list-filter-downloadable-false-price-zero', 'downloadable=false&priceMin=0&limit=5', tagModel],
+]) {
+  const w = baseWorld();
+  world(w);
+  w.usernames['Artist Two'] = 1002;
+  fx(name, list(query), w);
+}
+// A price spelling Number() reads but this port does not (an exponent), and one above
+// MAX_PRICE_FILTER (the schema's 400): each handed back.
+for (const [name, query, reason] of [
+  ['fallback-list-price-exponent', 'priceMin=1e2&limit=5', 'v1-models-priceMin'],
+  ['fallback-list-price-over-max', 'priceMax=10000001&limit=5', 'v1-models-priceMax'],
+]) {
+  const w = baseWorld();
+  tagModel(w);
+  fx(name, list(query), w, { expect: { fallback: reason } });
+}
 
 // 18. Description images, the reader filter on (`model-description-media-raw` off). The
 // `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).

@@ -504,6 +504,7 @@ import {
   router,
   type TRPCMeta,
 } from '~/server/trpc';
+import { requireAppBlocksAuthorCredential } from '~/server/trpc/app-blocks-author.middleware';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionUser } from '~/types/session';
 import { readOnBehalf, staffSubmissionOf } from '~/shared/utils/publish-request-on-behalf';
@@ -10581,6 +10582,8 @@ export const blocksRouter = router({
    * appBlocks flag, and the credential is write-on-their-own-repo-only.
    */
   getMyAppRepo: protectedProcedure
+    // A push credential files versions: never minted for a personal API key.
+    .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     .use(enforceAppBlocksFlag)
     .input(z.object({ appBlockId: z.string().min(1).max(64) }))
@@ -10772,6 +10775,8 @@ export const blocksRouter = router({
    * gets a stable publishRequestId back without depending on webhook delivery.
    */
   updateManifest: protectedProcedure
+    // Files a new version (a commit + pending publish request): never for a personal API key.
+    .use(requireAppBlocksAuthorCredential)
     .use(enforceAppBlocksFlag)
     .input(
       z.object({
@@ -11084,6 +11089,9 @@ export const blocksRouter = router({
    * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
+    // A push credential files versions: never minted for a personal API key (`civitai login`'s
+    // token and a session only).
+    .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base
     // procedures differ: that one is `appDeveloperProcedure` (author cohort), this one is
