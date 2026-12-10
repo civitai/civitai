@@ -2,17 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 
 /**
- * `paddle.processCompleteBuzzTransaction` is called from the purchase page with only a Paddle
- * transaction id. What it credits must come from the transaction Paddle returns for that id: it
- * must be paid, created for the caller, and priced at the Buzz it grants.
+ * `paddle.processCompleteBuzzTransaction` (via `completePaddleBuzzPurchase`) is called from the
+ * purchase page with only a Paddle transaction id. What it credits must come from the transaction
+ * Paddle returns for that id: it must be paid, created for the caller, and priced at the Buzz it
+ * grants.
  *
- * Paddle's `transactions.get` is faked with an in-memory store. The Buzz ledger is faked with its
+ * Paddle's `transactions.get` is passed in as an in-memory store. The Buzz ledger is faked with its
  * documented contract: an `externalTransactionId` it already holds is answered with the existing
- * transaction and moves nothing.
+ * transaction and moves nothing. The database is the shared mock (no rewards-bonus event).
  */
 
 import type * as BuzzClient from '@civitai/buzz';
-import type * as PaddleClient from '~/server/paddle/client';
 import type * as Caches from '~/server/redis/caches';
 
 const h = vi.hoisted(() => ({
@@ -21,16 +21,6 @@ const h = vi.hoisted(() => ({
   ledger: new Map<string, { amount: number; toAccountId: number }>(),
   createTransaction: vi.fn(),
   multipliersFetch: vi.fn(),
-}));
-
-vi.mock('~/server/paddle/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof PaddleClient>()),
-  getTransactionById: async (id: string) => {
-    h.getTransaction(id);
-    const tx = h.transactions.get(id);
-    if (!tx) throw new Error(`Paddle: transaction ${id} not found`);
-    return structuredClone(tx);
-  },
 }));
 
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
@@ -47,13 +37,15 @@ vi.mock('@civitai/buzz', async (importOriginal) => ({
   }),
 }));
 
-vi.mock('~/server/services/rewards-bonus-event.service', () => ({
-  getActiveRewardsBonusEvent: async () => null,
-}));
+import { completePaddleBuzzPurchase } from '~/server/services/paddle.service';
 
-vi.mock('~/server/services/cosmetic.service', () => ({ grantCosmetics: vi.fn() }));
-
-import { processCompleteBuzzTransactionHandler } from '~/server/controllers/paddle.controller';
+/** Paddle's `transactions.get`, answered from the seeded store. */
+const paddleGet = async (id: string) => {
+  h.getTransaction(id);
+  const tx = h.transactions.get(id);
+  if (!tx) throw new Error(`Paddle: transaction ${id} not found`);
+  return structuredClone(tx) as never;
+};
 
 const OWNER = 4101;
 const OTHER = 4202;
@@ -94,10 +86,7 @@ function seed(
 }
 
 function complete(id: string, userId = OWNER) {
-  return processCompleteBuzzTransactionHandler({
-    ctx: { user: { id: userId } } as never,
-    input: { id },
-  });
+  return completePaddleBuzzPurchase({ transactionId: id, userId }, paddleGet);
 }
 
 /** What the ledger holds: one entry per distinct externalTransactionId. */

@@ -196,16 +196,13 @@ export function paddleBuzzPurchaseRejection(
  * Credits a Buzz purchase the signed-in user just paid for. The transaction is read from Paddle,
  * never taken from the client, and must pass `paddleBuzzPurchaseRejection` for `userId`. The
  * credit is keyed on the Paddle transaction id, so this and the `transaction.completed` webhook
- * credit it once between them.
+ * credit it once between them. `getTransaction` is Paddle's `transactions.get`; tests pass a fake.
  */
-export async function completePaddleBuzzPurchase({
-  transactionId,
-  userId,
-}: {
-  transactionId: string;
-  userId: number;
-}) {
-  const transaction = await getTransactionById(transactionId);
+export async function completePaddleBuzzPurchase(
+  { transactionId, userId }: { transactionId: string; userId: number },
+  getTransaction: typeof getTransactionById = getTransactionById
+) {
+  const transaction = await getTransaction(transactionId);
   const rejection = paddleBuzzPurchaseRejection(transaction, userId);
   if (rejection) {
     logToAxiom(
