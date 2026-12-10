@@ -852,7 +852,9 @@ async function parseBountyInput<T extends z.ZodType>(schema: T, input: unknown) 
 }
 
 function assertBountyWindow({ startsAt, expiresAt }: { startsAt: Date; expiresAt: Date }) {
-  if (expiresAt <= startsAt) throw throwBadRequestError('Expiration date must come after the start date');
+  // At least a day later on the UTC calendar, as when both were stored as days.
+  if (dayjs.utc(expiresAt).startOf('day') <= dayjs.utc(startsAt).startOf('day'))
+    throw throwBadRequestError('Expiration date must come after the start date');
 }
 
 export const upsertBounty = async ({

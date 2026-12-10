@@ -43,7 +43,7 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
   const justExpiredBounties = await dbWrite.bounty.findMany({
     where: {
       complete: false,
-      // Ended in the last 24 hours (the job runs daily, so each bounty is picked up once)
+      // Daily cron: changing it would double-send or skip these emails (bountyEmailWindow).
       expiresAt: bountyEmailWindow('ended', new Date()),
       userId: { not: null },
       user: {
@@ -107,7 +107,6 @@ const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => 
   const needReminderBounties = await dbWrite.bounty.findMany({
     where: {
       complete: false,
-      // Ended 24 to 48 hours ago
       expiresAt: bountyEmailWindow('reminder', new Date()),
       entries: {
         some: {},

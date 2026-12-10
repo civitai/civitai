@@ -124,7 +124,12 @@ export const updateBountyInputSchema = createBountyInputSchema
     shownImageIds: shownImageIdsSchema,
     startsAt: z.coerce.date(),
     expiresAt: stringToDate(
-      z.date().refine((date) => date > new Date(), 'Expiration must be in the future')
+      z
+        .date()
+        .refine(
+          (date) => date >= dayjs.utc().add(1, 'day').startOf('day').toDate(),
+          'Expiration date must come after the start date'
+        )
     ),
     lockedProperties: z.string().array().optional(),
   });

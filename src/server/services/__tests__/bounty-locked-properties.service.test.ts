@@ -775,6 +775,21 @@ describe('upsertBounty — create path', () => {
     expect(mockBuzzTransaction).not.toHaveBeenCalled();
   });
 
+  it("refuses a deadline before tomorrow (UTC) and one on the start date's own day", async () => {
+    const hour = 60 * 60 * 1000;
+    const soon = create({
+      startsAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + hour).toISOString(),
+    });
+    const sameDay = create({
+      startsAt: new Date(Date.UTC(2031, 5, 1, 2)).toISOString(),
+      expiresAt: new Date(Date.UTC(2031, 5, 1, 23)).toISOString(),
+    });
+
+    await expect(soon).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(sameDay).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('judges the start date against the current day, not the day the module loaded', async () => {
     const loadedAt = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
