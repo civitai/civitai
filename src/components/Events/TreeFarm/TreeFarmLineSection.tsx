@@ -1,4 +1,4 @@
-import { Text } from '@mantine/core';
+import { Button, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
@@ -11,6 +11,7 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
+import { TreeFarmTreesPerHour } from './TreeFarmTreesPerHour';
 import { useNow, useTreeFarmLine } from './tree-farm.data';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
@@ -41,7 +42,18 @@ export function TreeFarmLineSection() {
         color="yellow"
         title="The line"
         subtitle="20 ornaments per tree. A full tree ships to the feed."
-      />
+      >
+        <Button
+          onClick={() =>
+            document.getElementById('shipped-trees')?.scrollIntoView({ behavior: 'smooth' })
+          }
+          variant="light"
+          radius="xl"
+          leftSection={<IconTruckDelivery size={16} />}
+        >
+          See shipped trees
+        </Button>
+      </EventSectionHeading>
       <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
           {trees.map((tree) => (
@@ -49,6 +61,7 @@ export function TreeFarmLineSection() {
           ))}
         </div>
       </StickerPlacementBatchProvider>
+      <TreeFarmTreesPerHour />
     </section>
   );
 }

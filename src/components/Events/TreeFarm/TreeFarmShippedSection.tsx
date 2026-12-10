@@ -19,7 +19,12 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   const imageIds = useMemo(() => data.map((t) => t.id), [data]);
   return (
-    <section ref={surfaceRef} className="flex flex-col gap-4" aria-label="Shipped trees">
+    <section
+      ref={surfaceRef}
+      id="shipped-trees"
+      className="flex scroll-mt-20 flex-col gap-4"
+      aria-label="Shipped trees"
+    >
       <EventSectionHeading
         icon={IconTruckDelivery}
         color="green"
