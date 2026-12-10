@@ -320,6 +320,9 @@ describe('Civitai cards in an article', () => {
   test('a card that links an older version shows that version, not the latest', async () => {
     renderArticle(article([link('model', 5, 50), link('model', 5)]));
 
+    // The block is a dynamic import: on a cold run the first card outlasts vi.waitFor's 1 s, so
+    // wait on it with the matcher that polls to the test's own budget.
+    await expect.element(page.getByTestId('model-card').first()).toBeInTheDocument();
     await vi.waitFor(() => expect(page.getByTestId('model-card').elements()).toHaveLength(2));
     await vi.waitFor(() => expect(host().textContent).toContain('Versioned model (old)'));
     const cards = page.getByTestId('model-card').elements();
