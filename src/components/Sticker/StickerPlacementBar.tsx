@@ -66,7 +66,7 @@ export function StickerPlacementBar({
   imageId: number;
   imageNsfwLevel: number;
   className?: string;
-  /** Open sticker history at the stage's bottom-right, beside the image rather than over it. */
+  /** Pin sticker history to the viewport's bottom-right; see StickerHistoryPanel `docked`. */
   historyDocked?: boolean;
 }) {
   const features = useFeatureFlags();
