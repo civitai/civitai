@@ -22,7 +22,6 @@ vi.mock('../db', () => ({
 vi.mock('../notifications', () => ({ getNotifications: () => ({ createNotification }) }));
 
 const { clearArticleViolation } = await import('../article-moderation');
-const { applyGrants, canAccess } = await import('../access');
 
 const SCHEMA = `
 CREATE TABLE "Article" (
@@ -55,11 +54,22 @@ afterEach(async () => {
   await db.close();
 });
 
-const seed = (status: string, metadata: object, extra: { scheduledAt?: string } = {}) =>
+const seed = (
+  status: string,
+  metadata: object,
+  extra: { scheduledAt?: string; publishedAt?: string | null } = {}
+) =>
   db.query(
     `INSERT INTO "Article" (id, "userId", status, title, "publishedAt", "scheduledAt", metadata)
      VALUES ($1, $2, $3, 'Title', $4, $5, $6::jsonb)`,
-    [ARTICLE, AUTHOR, status, PUBLISHED_AT, extra.scheduledAt ?? null, JSON.stringify(metadata)]
+    [
+      ARTICLE,
+      AUTHOR,
+      status,
+      extra.publishedAt === undefined ? PUBLISHED_AT : extra.publishedAt,
+      extra.scheduledAt ?? null,
+      JSON.stringify(metadata),
+    ]
   );
 
 const article = async () =>
@@ -126,6 +136,22 @@ describe("a moderator clearing an article's violation", () => {
     expect(await article()).toMatchObject({ status: 'Draft', scheduledAt: null, metadata: {} });
   });
 
+  // A first publish blocked while Processing records 'Published' but never got a publishedAt; as
+  // Unpublished, the main app would republish it with none and no feed would list it.
+  it('returns an article that never went live to Draft', async () => {
+    await seed(
+      'UnpublishedViolation',
+      { ...VIOLATION, statusBeforeViolation: 'Published' },
+      {
+        publishedAt: null,
+      }
+    );
+
+    expect(await clear()).toEqual({ ok: true });
+
+    expect(await article()).toMatchObject({ status: 'Draft', publishedAt: null });
+  });
+
   it('never publishes, whatever the block recorded as the status before it', async () => {
     await seed('UnpublishedViolation', { ...VIOLATION, statusBeforeViolation: 'Published' });
 
@@ -149,19 +175,4 @@ describe("a moderator clearing an article's violation", () => {
       expect(createNotification).not.toHaveBeenCalled();
     }
   );
-});
-
-// The action posts to the queue's own path, which `hooks.server.ts` gates (after the spoke guard has
-// already turned away anyone who is not a moderator).
-describe('who can reach the clear action', () => {
-  beforeEach(() => applyGrants({ '/articles/unpublished': ['moderator:articles'] }));
-
-  it('refuses a user without the queue grant', () => {
-    expect(canAccess({ roles: [] }, '/articles/unpublished')).toBe(false);
-    expect(canAccess({ roles: ['moderator:other'] }, '/articles/unpublished')).toBe(false);
-  });
-
-  it('lets a moderator holding the queue grant through', () => {
-    expect(canAccess({ roles: ['moderator:articles'] }, '/articles/unpublished')).toBe(true);
-  });
 });

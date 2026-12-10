@@ -63,11 +63,18 @@ export async function moderateArticle(
 
 export const CLEAR_VIOLATION_REASON_MAX = 1000;
 
+const VIOLATION_METADATA_KEYS = [
+  'unpublishedReason',
+  'customMessage',
+  'unpublishedBy',
+  'statusBeforeViolation',
+] as const;
+
 /**
- * Hands a violation back to its author to fix: UnpublishedViolation becomes Unpublished (Draft for a
- * draft that was blocked), which the author's own edit and publish path accepts, scans included.
- * Never publishes. Unlike a restore, the violation keys go too, so the queue's Restore stops
- * offering to publish it and the row reads as the author's to republish.
+ * Hands a violation back to its author to fix, through the author's own edit and publish path, scans
+ * included. Never publishes. Unpublished when it had been live; Draft when it was a blocked draft or
+ * never went live, since the main app republishes an Unpublished article with the publishedAt it has.
+ * Clearing `unpublishedBy` also keeps the queue's Restore from offering to publish it.
  */
 export async function clearArticleViolation(input: {
   articleId: number;
@@ -82,7 +89,7 @@ export async function clearArticleViolation(input: {
     cleared = await dbWrite.transaction().execute(async (trx) => {
       const article = await trx
         .selectFrom('Article')
-        .select(['status', 'metadata', 'userId', 'title'])
+        .select(['status', 'metadata', 'userId', 'title', 'publishedAt'])
         .where('id', '=', id)
         .forUpdate()
         .executeTakeFirst();
@@ -92,14 +99,11 @@ export async function clearArticleViolation(input: {
 
       const before = (article.metadata as ArticleMetadata) ?? {};
       const status =
-        before.statusBeforeViolation === ArticleStatus.Draft
+        before.statusBeforeViolation === ArticleStatus.Draft || !article.publishedAt
           ? ArticleStatus.Draft
           : ArticleStatus.Unpublished;
       const meta = { ...before } as Record<string, unknown>;
-      delete meta.unpublishedReason;
-      delete meta.customMessage;
-      delete meta.unpublishedBy;
-      delete meta.statusBeforeViolation;
+      for (const key of VIOLATION_METADATA_KEYS) delete meta[key];
 
       const result = await trx
         .updateTable('Article')
@@ -292,11 +296,8 @@ async function restoreArticle(id: number): Promise<void> {
       throw new Error('The author unpublished this article; only they can republish it.');
 
     const meta = { ...((article.metadata as ArticleMetadata) ?? {}) } as Record<string, unknown>;
-    delete meta.unpublishedReason;
-    delete meta.customMessage;
+    for (const key of VIOLATION_METADATA_KEYS) delete meta[key];
     delete meta.unpublishedAt;
-    delete meta.unpublishedBy;
-    delete meta.statusBeforeViolation;
     const status = restoreStatus(article.metadata as ArticleMetadata, article.publishedAt);
 
     await trx

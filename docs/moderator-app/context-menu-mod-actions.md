@@ -16,7 +16,7 @@ See also: the "Hard rules — spoke autonomy" section in
 | Action | Audience | Status | Notes |
 |---|---|---|---|
 | **Restore** | moderator | ✅ **Removed** 2026-07-01 | Covered by the spoke articles queue. Removed the whole orphaned chain: `article.restore` procedure, `restoreArticleHandler`, `restoreArticleById`, `restoreArticleSchema`/`RestoreArticleSchema`. |
-| **Clear violation** | moderator | Spoke only | Never in the context menu: built in the spoke's `/articles/unpublished` queue (`clearArticleViolation` in `apps/moderator/src/lib/server/article-moderation.ts`). Hands an `UnpublishedViolation` article back to its author to fix: `Unpublished` (`Draft` for a blocked draft), never published; the author republishes through the normal publish path. |
+| **Clear violation** | moderator | Spoke only | Never in the context menu: built in the spoke's `/articles/unpublished` queue (`clearArticleViolation` in `apps/moderator/src/lib/server/article-moderation.ts`). Hands an `UnpublishedViolation` article back to its author to fix: `Unpublished` (`Draft` for a blocked draft or one that never went live), never published; the author republishes through the normal publish path. |
 | **Unpublish as Violation** | moderator | ⏳ Pending | No spoke equivalent yet — it acts on a *published* article (the entry point into the unpublished queue). Relocate to the spoke as a reports-queue action or a published-article lookup, then remove. |
 | **Lock / Unlock Comments** | moderator | ⏳ Pending | No comment moderation in the spoke yet. Remove when that's built. |
 | Delete | owner + moderator | Kept | Authors delete their own articles; the item stays. (Mod delete also exists in the spoke.) |

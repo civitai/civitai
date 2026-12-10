@@ -54,7 +54,7 @@ export const actions: Actions = {
       userId: locals.user.id,
       reason: typeof reason === 'string' ? reason : null,
     });
-    if (!result.ok) return fail(502, { error: result.error });
+    if (!result.ok) return fail(409, { error: result.error });
     return { success: true };
   },
 };
