@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * `blocks.getActionsRepositoryLink` / `confirmActionsRepositoryLink` / `unlinkActionsRepository`
@@ -7,55 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * included. The owner checks behind it are pinned in `actions-repository-link.service.test.ts`.
  */
 
-const { mockIsAppBlocksEnabled } = vi.hoisted(() => ({ mockIsAppBlocksEnabled: vi.fn() }));
-
-vi.mock('~/server/services/app-blocks-flag', () => ({
-  isAppBlocksEnabled: mockIsAppBlocksEnabled,
+// Flipt is a process boundary: the App Blocks flag reads on for every evaluation here.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: vi.fn(async () => true),
 }));
-vi.mock('~/server/services/block-registry.service', () => ({
-  BlockRegistry: {
-    listForModel: vi.fn(),
-    listAvailable: vi.fn(),
-    getAppDetail: vi.fn(),
-    getFeaturedBlocks: vi.fn(),
-    installOnModel: vi.fn(),
-    updateSettings: vi.fn(),
-    toggleEnabled: vi.fn(),
-    uninstallFromModel: vi.fn(),
-    listUserSubscriptions: vi.fn(),
-    resolveBlockInstance: vi.fn(),
-  },
-}));
-vi.mock('~/server/middleware/block-scope.middleware', () => ({
-  verifyBlockToken: vi.fn(),
-  parseSubjectUserId: vi.fn(),
-}));
-vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
-  getOrchestratorToken: vi.fn(),
-}));
-vi.mock('~/server/services/orchestrator/orchestration-new.service', () => ({
-  buildGenerationContext: vi.fn(),
-  createWorkflowStepsFromGraphInput: vi.fn(),
-}));
-vi.mock('~/server/services/orchestrator/workflows', () => ({
-  submitWorkflow: vi.fn(),
-  getWorkflow: vi.fn(),
-  cancelWorkflow: vi.fn(),
-}));
-vi.mock('~/server/services/orchestrator/promptAuditing', () => ({
-  auditPromptServer: vi.fn(),
-}));
-vi.mock('~/server/services/user.service', () => ({ getUserById: vi.fn() }));
-vi.mock('~/server/rewards/active/dailyBoost.reward', () => ({
-  dailyBoostReward: { apply: vi.fn(), getUserRewardDetails: vi.fn() },
-}));
-vi.mock('~/server/services/buzz.service', () => ({
-  getUserBuzzAccounts: vi.fn(async () => ({ yellow: 0, blue: 0, green: 0 })),
-}));
-vi.mock('~/server/middleware.trpc', async () => {
-  const { middleware } = await import('~/server/trpc');
-  return { rateLimit: () => middleware(async ({ next }) => next()) };
-});
 
 import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -95,8 +52,6 @@ const CIVITAI_LOGIN_TOKEN = {
 };
 
 beforeEach(() => {
-  mockIsAppBlocksEnabled.mockReset();
-  mockIsAppBlocksEnabled.mockResolvedValue(true);
   dbMock.dbRead.appBlock.findUnique.mockReset();
   dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
     id: APP_BLOCK_ID,
