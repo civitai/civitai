@@ -124,6 +124,7 @@ describe('generatorMessageSchema link', () => {
     'data:text/html,<script>alert(1)</script>',
     '//evil.com',
     '/\\evil.com',
+    '/.//evil.com',
     'http://civitai.com/pricing',
     'https://evil.com',
     'https://civitai.com.evil.com',

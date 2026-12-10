@@ -9,6 +9,8 @@
 
 import { z } from 'zod';
 
+import { safeInternalPath } from '~/utils/url-helpers';
+
 /**
  * WHO sees the message. Multi-select, evaluated as a union; an empty list means
  * everyone. `members` / `nonMembers` are the coarse split, the tiers are for
@@ -37,12 +39,11 @@ const LINK_HOSTS = ['civitai.com', 'civitai.red'];
 
 /**
  * Where a mod-authored link may point: this site (root-relative) or an https page on
- * civitai.com / civitai.red (subdomains included). Everything else is rejected here, because
- * the URL renders as a live anchor. `//host` and `/\host` are rejected: browsers read both as
- * protocol-relative.
+ * civitai.com / civitai.red (subdomains included). The root-relative rule is `safeInternalPath`'s,
+ * so `//host`, `/\host` and `/.//host` stay refused.
  */
 export function isAllowedMessageLinkUrl(url: string): boolean {
-  if (url.startsWith('/')) return /^\/(?![/\\])[^\s\\\x00-\x1f]*$/.test(url);
+  if (url.startsWith('/')) return safeInternalPath(url, '') !== '';
   try {
     const parsed = new URL(url);
     return (
@@ -65,7 +66,6 @@ export const messageLinkSchema = z.object({
       isAllowedMessageLinkUrl,
       'Use a /path on this site or an https civitai.com / civitai.red URL'
     ),
-  /** Optional; the renderer falls back to {@link DEFAULT_MESSAGE_LINK_LABEL}. */
   label: z.string().trim().max(40).optional(),
 });
 export type MessageLink = z.infer<typeof messageLinkSchema>;
