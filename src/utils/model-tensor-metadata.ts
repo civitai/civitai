@@ -214,8 +214,9 @@ export const SUMMARISED_MODEL_TYPES: ModelType[] = ['Checkpoint', 'Upscaler'];
 
 /**
  * The files generation pricing reads from: safetensors with a checkpoint, diffusionmodel or unet
- * AIR (precision) or an upscaler AIR (architecture), and an upscaler's torch pickle (served to
- * pricing only while `upscaler-pickle-architecture` is on). Only these get a stored summary.
+ * AIR (precision) or an upscaler AIR (architecture), and an upscaler's torch pickle (the mini
+ * route hands that one to pricing only while `upscaler-pickle-architecture` is on). Only these get
+ * a stored summary.
  */
 export function storesTensorSummary({
   modelType,
