@@ -1,11 +1,8 @@
 import type { BlobArchiveOutput } from '@civitai/orchestration-client';
 import { getWorkflow as clientGetWorkflow } from '@civitai/orchestration-client';
-import * as z from 'zod';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
-import {
-  createBlobArchive,
-  MAX_BLOB_ARCHIVE_ENTRIES,
-} from '~/server/services/orchestrator/blobArchive';
+import type { StudioEpochArchiveInput } from '~/server/schema/training-studio-epoch-archive.schema';
+import { createBlobArchive } from '~/server/services/orchestrator/blobArchive';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
 import {
@@ -29,39 +26,6 @@ export const STUDIO_EPOCH_ARCHIVE_RATE_LIMIT = {
   key: 'training:getEpochArchive',
   rules: usageLimits('training.epoch-archive-reads'),
 } satisfies { key: string; rules: UsageLimitRef };
-
-const MAX_PARTS = 10;
-
-export const studioEpochArchiveSchema = z.object({
-  workflowId: z.string().min(1).max(64),
-  parts: z
-    .array(
-      z.object({
-        // The orchestrator strips path components from entry names; refuse them rather than rely on it.
-        archiveName: z
-          .string()
-          .min(1)
-          .max(200)
-          .regex(/^[^/\\]+\.zip$/),
-        entries: z
-          .array(
-            z.object({
-              blobId: z.string().min(1).max(200),
-              fileName: z
-                .string()
-                .min(1)
-                .max(200)
-                .regex(/^[^/\\]+$/),
-            })
-          )
-          .min(1)
-          .max(MAX_BLOB_ARCHIVE_ENTRIES),
-      })
-    )
-    .min(1)
-    .max(MAX_PARTS),
-});
-export type StudioEpochArchiveInput = z.infer<typeof studioEpochArchiveSchema>;
 
 type WorkflowLike = {
   tags?: string[] | null;

@@ -552,9 +552,8 @@ export interface EpochArchive {
   expiresAt?: string;
 }
 
-/** Builds the zips for a run's archive parts. The Studio server's is the main app's, which archives
- *  on the site's orchestrator credential so the user isn't charged; it throws `ArchiveRejectedError`
- *  for a refusal and `RunNotFoundError` when the run isn't the caller's. */
+/** Builds the zips for a run's archive parts. Throws `ArchiveRejectedError` for a refusal and
+ *  `RunNotFoundError` when the run isn't the caller's. */
 export type ArchiveParts = (
   workflowId: string,
   parts: ReturnType<typeof epochArchiveParts>

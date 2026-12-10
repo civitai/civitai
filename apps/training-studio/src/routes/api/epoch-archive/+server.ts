@@ -11,7 +11,7 @@ import { askerOf, assertNotWithheld, RunWithheldError } from '$lib/server/withhe
 import { mainAppEpochArchive } from '$lib/server/main-app-epoch-archive';
 import { textCheckCookie } from '$lib/server/text-check';
 
-// POST — it creates archive steps on the orchestrator, so it must not be a prefetchable GET.
+// POST — it builds archives, so it must not be a prefetchable GET.
 export const POST: RequestHandler = async ({ locals, request, url }) => {
   const id = url.searchParams.get('id');
   if (!id) error(400, 'Missing run id.');

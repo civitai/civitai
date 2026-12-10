@@ -1,8 +1,8 @@
 import {
   createStudioEpochArchive,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
-  studioEpochArchiveSchema,
 } from '~/server/services/training-studio-epoch-archive.service';
+import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {

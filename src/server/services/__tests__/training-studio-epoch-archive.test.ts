@@ -3,8 +3,8 @@ import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
   createStudioEpochArchive,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
-  studioEpochArchiveSchema,
 } from '~/server/services/training-studio-epoch-archive.service';
+import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 
 /**
  * The archive step runs on the site's orchestrator credential, which can archive any blob, so the
