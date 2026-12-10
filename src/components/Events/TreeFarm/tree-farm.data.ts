@@ -116,6 +116,19 @@ export function useTreeFarmGoal() {
     isLoading: query.isLoading,
   };
 }
+/**
+ * Trees shipped per UTC hour since the start. Line pushes bump the current hour between polls; the
+ * minute poll settles a bump the read already held, or one an older edge copy dropped.
+ */
+export function useTreeFarmTreesPerHour() {
+  const onScreen = useTreeFarmOnScreen();
+  const query = trpc.treeFarm.getTreesPerHour.useQuery(undefined, {
+    refetchInterval: onScreen ? 60_000 : false,
+    placeholderData: keepPreviousData,
+  });
+  useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
+  return query.data;
+}
 export function useTreeFarmMyMilestones() {
   const currentUser = useCurrentUser();
   const onScreen = useTreeFarmOnScreen();
@@ -181,7 +194,7 @@ export function useTreeFarmShipped() {
   useRefetchOnScreen(useCallback(() => refreshShippedList(queryClient), [queryClient]));
   const collectionId = shipped?.collectionId ?? undefined;
   const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
-    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
+    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.RecentlyAdded },
     { enabled: !!collectionId }
   );
   const imageIds = images.slice(0, TREE_FARM_SHIPPED_NUMBERS_MAX).map((image) => image.id);

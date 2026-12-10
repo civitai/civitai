@@ -56,9 +56,9 @@ describe('elementBackend paid helpers go through the Studio server', () => {
     },
     {
       name: 'epochArchive',
-      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'samples'),
+      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'weights'),
       reply: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
-      path: '/api/epoch-archive?id=wf+1&kind=samples',
+      path: '/api/epoch-archive?id=wf+1&kind=weights',
       body: {},
       result: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
     },
@@ -273,4 +273,33 @@ describe('elementBackend datasetBlob: unblurred dataset only on the yellow domai
       vi.unstubAllGlobals();
     }
   });
+});
+
+describe('elementBackend sampleBlob: always through the run', () => {
+  const runUrl = 'https://orchestrator.example/v2/consumer/blobs/S1.png?workflowId=wf-1';
+  const sample = 'https://orchestrator.example/v2/consumer/blobs/S1.png?sig=s&exp=x';
+
+  // Samples are generated output: a non-member's mature samples stay blurred on a Blue-paid run, even
+  // on the yellow domain where the user's own dataset reads unblurred.
+  it.each([['yellow' as const], ['green' as const]])(
+    'never reads a sample outside the run on a %s host',
+    async (buzzMode) => {
+      refreshBlob.mockClear();
+      const fetchMock = vi.fn(async () => new Response(new Blob(['placeholder'])));
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const blob = await elementBackend({
+          ...host(),
+          config: { orchestratorEndpoint: 'https://orchestrator.example', buzzMode },
+        }).sampleBlob(sample, 'wf-1');
+        expect(await blob.text()).toBe('placeholder');
+        expect(refreshBlob).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledWith(runUrl, {
+          headers: { Authorization: 'Bearer token' },
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });

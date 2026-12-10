@@ -79,7 +79,9 @@ Three boards rank crucible activity over the last 30 days, refreshed nightly:
 
 On the crucible page, other people's entries show no creator and open in a media-only viewer instead of the image detail (creator, prompt, resources) until the crucible is completed or cancelled. Entrants still see their own entries in full, and moderators see everything.
 
-Media entered from the submit dialog also stays off the entrant's profile, the public feeds and search while the crucible runs: its post is scheduled for the crucible's end, so only the entrant (under their scheduled posts) and moderators see it, and the crucible's own grid, judging and leaderboard still show the entry. It goes public at the end, or immediately when the crucible is cancelled or a moderator removes the entry. An entry the entrant withdraws returns its post to their drafts instead. Media entered from the library was already public and stays public. While its post is hidden, the same media can't be entered into a second crucible.
+Media entered from the submit dialog also stays off the entrant's profile, the public feeds and search while the crucible runs: its post is scheduled for the crucible's end, so only the entrant (under their scheduled posts) and moderators see it, and the crucible's own grid, judging and leaderboard still show the entry. It goes public at the end, or immediately when the crucible is cancelled or a moderator removes the entry. An entry the entrant withdraws returns its post to their drafts instead. Media entered from the library was already public and stays public, so anyone who finds its image page, the crucible's owner included, can see who made it: blind judging does not cover it. While its post is hidden, the same media can't be entered into a second crucible.
+
+The owner's notification of a new entry does not name the entrant, and the theme review judge is not told who entered.
 
 ## Rankings are hidden while a crucible runs
 
