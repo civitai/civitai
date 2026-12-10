@@ -157,6 +157,10 @@ export type ImageSelectModalProps = {
   selectSource?: ImageSelectSource;
   /** What the picked outputs are for; outputs that can't be used for it aren't listed. */
   outputUse?: OutputUse;
+  /** Pick exactly one item: a click replaces the selection, and there is no count or "Deselect All". */
+  single?: boolean;
+  /** The confirm button's text. Defaults to "Import". */
+  confirmLabel?: string;
 };
 
 export default function ImageSelectModal({
@@ -166,6 +170,8 @@ export default function ImageSelectModal({
   videoAllowed,
   selectSource = 'generation',
   outputUse = 'post',
+  single = false,
+  confirmLabel = 'Import',
 }: ImageSelectModalProps) {
   const dialog = useDialogContext();
   const currentUser = useCurrentUser();
@@ -324,12 +330,18 @@ export default function ImageSelectModal({
 
             <Group justify="space-between">
               <Group>
-                <Button onClick={handleSelect} disabled={!selectedCount}>{`Import${
-                  selectedCount > 0 ? ` (${selectedCount})` : ''
+                <Button onClick={handleSelect} disabled={!selectedCount}>{`${confirmLabel}${
+                  !single && selectedCount > 0 ? ` (${selectedCount})` : ''
                 }`}</Button>
-                <Button variant="light" onClick={selection.actions.clear} disabled={!selectedCount}>
-                  Deselect All
-                </Button>
+                {!single && (
+                  <Button
+                    variant="light"
+                    onClick={selection.actions.clear}
+                    disabled={!selectedCount}
+                  >
+                    Deselect All
+                  </Button>
+                )}
               </Group>
               {selectSource === 'generation' && (
                 <MarkerFiltersDropdown
@@ -367,6 +379,7 @@ export default function ImageSelectModal({
                 items={gridItems}
                 importedUrls={importedUrls}
                 isTraining={selectSource === 'training'}
+                single={single}
               />
               {hasNextPage && (
                 <InViewLoader
@@ -390,10 +403,12 @@ const ImageGrid = ({
   items,
   importedUrls,
   isTraining,
+  single,
 }: {
   items: GridItem[];
   importedUrls: string[];
   isTraining: boolean;
+  single: boolean;
 }) => {
   const isSelectable = (item: GridItem) => !importedUrls.includes(getItemKey(item));
 
@@ -435,6 +450,7 @@ const ImageGrid = ({
                 }
                 item={item}
                 selectable={isSelectable(item)}
+                single={single}
               />
             ))}
           </div>
@@ -444,15 +460,24 @@ const ImageGrid = ({
   );
 };
 
-const ImageGridMedia = ({ item, selectable }: { item: GridItem; selectable: boolean }) => {
+const ImageGridMedia = ({
+  item,
+  selectable,
+  single,
+}: {
+  item: GridItem;
+  selectable: boolean;
+  single: boolean;
+}) => {
   const { type, img } = item;
-  const { select } = useActions();
+  const { select, setSelected, clear } = useActions();
   const isSelected = useIsSelected(item);
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
 
   const onChange = (e: React.MouseEvent) => {
     if (!selectable) return;
+    if (single) return isSelected ? clear() : setSelected([item]);
     select(item, { shiftKey: e.shiftKey, checked: !isSelected });
   };
 
