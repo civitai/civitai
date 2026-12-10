@@ -31,7 +31,6 @@ export const GET: RequestHandler = async ({ params, locals, fetch }) => {
     ['/audit/training-data', '/audit/training-models'],
     'versionId'
   );
-  // The audit row is written here, before anything is resolved or fetched.
   if (!(await mayDownloadTrainingData(versionId, locals.user)))
     error(403, 'You do not have access to this training data.');
 

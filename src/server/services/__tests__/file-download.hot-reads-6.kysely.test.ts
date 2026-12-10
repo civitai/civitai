@@ -9,7 +9,7 @@ import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import type * as TrainingDataRestricted from '@civitai/db-queries/training-data-restricted';
 import type * as HotReads5Reads from '~/server/services/hot-reads-5.reads';
 import * as queries from '@civitai/db-queries/hot-reads-6';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { isFlipt } from '~/server/flipt/client';
 
 /**
@@ -486,6 +486,7 @@ describe('kept Training Data on the download path', () => {
       expect(served(await resolve({ fileId: KEPT_OLD, user: moderator }))).toBe('not-found');
       expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
       expect(audit).not.toHaveBeenCalled();
+      expect(restrictedMock).toHaveBeenCalledWith(kyselyWrite, VERSION, expect.any(Function));
     });
 
     it('is served to the grant holder, recorded before the url', async () => {

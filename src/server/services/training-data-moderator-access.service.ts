@@ -7,9 +7,9 @@ import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 
 /**
- * Whether a moderator may take this version's training data, on any path that serves it: a version
- * the shared check restricts needs the `csamReports` grant, and is recorded before anything is served.
- * A failed check or a failed record is a no.
+ * Whether a moderator may take this version's training data. A version the shared check restricts
+ * needs the `csamReports` grant, and the grant holder's access is recorded first. A failed check or a
+ * failed record is a no.
  */
 export async function moderatorMayTakeTrainingData(
   user: { id: number },
