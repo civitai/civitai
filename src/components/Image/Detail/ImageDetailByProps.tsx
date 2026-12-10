@@ -42,6 +42,7 @@ import type { ImageGuardConnect } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import type { ImageProps } from '~/components/ImageViewer/ImageViewer';
+import { imageDetailMediaProps } from '~/components/Image/DetailV2/image-detail-main-media';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { Metrics } from '~/components/Metrics';
@@ -412,13 +413,14 @@ export function ImageDetailCarousel({
                     <MediaHash {...image} />
                   ) : (
                     <EdgeMedia
-                      src={image.url}
-                      name={image.name ?? image.id.toString()}
+                      // Same URL-shaping props as the image page's carousel (`original` for video).
+                      {...imageDetailMediaProps(image)}
                       alt={image.name ?? undefined}
-                      type={image.type}
                       imageId={image.id}
                       style={{ maxHeight: '100%', maxWidth: '100%' }}
-                      anim
+                      // The bounty viewer has no custom player, so a video needs native controls
+                      // to be paused, seeked or unmuted.
+                      html5Controls={image.type === 'video'}
                     />
                   )}
                 </Center>
