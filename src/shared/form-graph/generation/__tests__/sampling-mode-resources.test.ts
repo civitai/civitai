@@ -85,7 +85,7 @@ describe('the sampling mode row', () => {
     expect(meta.active).toBeUndefined();
   });
 
-  it('offers nothing on a checkpoint whose base model has no sampling mode row', () => {
+  it('offers nothing on a checkpoint whose base model offers no sampling mode', () => {
     const sdxl = generationHub.createStore({ ext: EXT });
     sdxl.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'x' });
     const meta = sdxl.getField('resources')?.meta as {
@@ -95,7 +95,7 @@ describe('the sampling mode row', () => {
     expect(meta.options.excludeSamplingModes).toBeUndefined();
   });
 
-  it('hides sampling mode LoRAs from a checkpoint a mode takes its sliders from', () => {
+  it('hides sampling mode LoRAs from a checkpoint with no row for their mode', () => {
     const meta = animaStore('turbo').getField('resources')?.meta as {
       options: { excludeSamplingModes?: string[] };
     };
@@ -217,11 +217,11 @@ describe('the sampling mode row', () => {
     expect(bare.limit).toBe(EXT.limits.maxResources);
   });
 
-  it('Additional Resources offers no LoRA of a mode the row owns', () => {
+  it('Additional Resources offers no sampling mode LoRA where the row is mounted', () => {
     const options = (store: Store) =>
       (store.getField('resources')?.meta as { options: { excludeSamplingModes?: string[] } })
         .options;
-    expect(options(mossStore()).excludeSamplingModes).toEqual(['turbo']);
+    expect(options(mossStore()).excludeSamplingModes).toEqual([...samplingModes]);
     const sdxl = generationHub.createStore({ ext: EXT });
     sdxl.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'x' });
     expect(options(sdxl).excludeSamplingModes).toBeUndefined();

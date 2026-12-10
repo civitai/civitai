@@ -3,7 +3,6 @@ import {
   samplingModes,
   getSamplingModes,
   getAddonOptions,
-  isSamplingModeTarget,
   type SamplingMode,
 } from '@civitai/shared/basemodel2';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/shared/constants/generation.constants';
@@ -102,7 +101,7 @@ function samplingModeResourcesDef(opts: {
   const modeKeys = modes.map((m) => m.mode);
   const isModeLora = isSamplingModeOf(modeKeys);
   const loraOptions = samplingModeLoraOptions(baseModel, model);
-  const def = resourcesDef({ baseModel, limit });
+  const def = withoutSamplingModeLoras({ baseModel, limit });
   return {
     ...def,
     meta: (value: ResourceData[] | undefined) => {
@@ -111,7 +110,6 @@ function samplingModeResourcesDef(opts: {
       const active = activeSamplingMode(resources, modeKeys);
       return {
         ...base,
-        options: { ...base.options, excludeSamplingModes: modeKeys },
         samplingMode: {
           modes,
           full: !active && resources.length >= limit,
@@ -147,7 +145,12 @@ type ResourceBlockNeeds = {
   model?: unknown;
 };
 
-function samplingModeTargetResourcesDef(opts: { baseModel: string; limit: number }) {
+/**
+ * Hides every sampling mode LoRA from the plain picker: they apply only through the sampling mode
+ * row, and on a few-step build such as Anima Turbo one would distil twice. One brought in by a
+ * remix is not removed.
+ */
+function withoutSamplingModeLoras(opts: { baseModel: string; limit: number }) {
   const def = resourcesDef(opts);
   return {
     ...def,
@@ -162,9 +165,7 @@ export const samplingModeResources = ({ _ext }: { _ext: ResourceBlockNeeds }) =>
   const base = { baseModel: _ext.baseModel, limit: _ext.limits.maxResources };
   const modes = samplingModesFor(_ext.baseModel, _ext.model);
   if (modes.length) return samplingModeResourcesDef({ ...base, model: _ext.model, modes });
-  return isSamplingModeTarget(checkpointBaseModel(_ext.baseModel, _ext.model))
-    ? samplingModeTargetResourcesDef(base)
-    : resourcesDef(base);
+  return withoutSamplingModeLoras(base);
 };
 
 type SamplingModeSliderCtx = {
@@ -174,9 +175,8 @@ type SamplingModeSliderCtx = {
 
 /**
  * With a sampling mode LoRA on, the slider keeps the graph's range, widened to take in the mode's
- * band (the row's own, else its sliders base model's; catalogue) and never narrowed: bands are
- * advisory. It recommends the LoRA's own band, clamped to that range since it is uploader-supplied,
- * or else the mode's.
+ * band (catalogue) and never narrowed: bands are advisory. It recommends the LoRA's own band,
+ * clamped to that range since it is uploader-supplied, or else the mode's.
  */
 export const samplingModeSlider =
   (opts: SliderOpts, key: SamplingKey) => (ctx: SamplingModeSliderCtx) => {

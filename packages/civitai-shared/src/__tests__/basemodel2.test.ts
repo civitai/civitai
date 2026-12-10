@@ -345,25 +345,24 @@ describe('add-on options and defaults', () => {
     }
   });
 
-  // Anima differs by decision: its turbo LoRAs sample as the Anima Turbo checkpoint does, not as
-  // today's turbo preset; a LoRA whose owner set a band keeps it (design doc, decision 5).
-  // A base model that another base model's mode takes its sliders from (Fibo 2.0 Turbo, an edit build) takes none.
-  it('the turbo sampling mode samples as today’s turbo preset', () => {
-    const targets = new Set(
-      records.flatMap((b) => next.getSamplingModes(b.name).map((m) => m.slidersFrom))
-    );
-    for (const b of records.filter((r) => !targets.has(r.name))) {
+  // Anima and Fibo 2.0 differ by decision: their turbo LoRAs sample as their Turbo checkpoint does,
+  // not as today's turbo preset (design doc, decision 5). A Turbo build offers no mode, though it
+  // shares its ecosystem's preset today.
+  it('the turbo sampling mode samples as today’s turbo preset, or as the Turbo build where decided', () => {
+    for (const b of records) {
       const today = old.getEcosystemTurboSettings(b.ecosystemId);
       const derived = next.getSamplingModes(b.name).find((m) => m.mode === 'turbo');
-      if (!today) {
-        expect(derived).toBeUndefined();
-        continue;
-      }
-      if (b.name === 'Anima') {
-        expect(derived?.slidersFrom).toBe('Anima Turbo');
-        continue;
-      }
-      expect(derived?.sampling).toEqual({ cfgScale: today.cfgScale, steps: today.steps });
+      if (!today || b.name.endsWith(' Turbo')) expect(derived).toBeUndefined();
+      else if (b.name === 'Anima')
+        expect(derived?.sampling).toEqual(
+          next.catalogue.sampling(next.getBaseModel('Anima Turbo')!.id)
+        );
+      else if (b.name === 'Fibo 2.0')
+        expect(derived?.sampling).toEqual({
+          cfgScale: { min: 1, max: 5, default: 1, step: 0.5 },
+          steps: { min: 1, max: 12, default: 4, step: 1 },
+        });
+      else expect(derived?.sampling).toEqual({ cfgScale: today.cfgScale, steps: today.steps });
     }
   });
 });

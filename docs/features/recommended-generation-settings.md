@@ -12,16 +12,17 @@
 >   rows of the version's base model, not ecosystem opt-ins. A turbo block is still written
 >   beside it until the release settles.
 > - The generator offers one sampling mode option on the graphs that mount it (Anima base, Fibo 2.0 and
->   MOSS Image today), wherever the checkpoint's base model has a sampling mode row: named by the
+>   MOSS Image today), wherever the checkpoint's base model offers a sampling mode: named by the
 >   mode, with a mode choice where there are several. **No default LoRA**: switching it on opens
->   the picker, and it is on once a LoRA is chosen. On a checkpoint whose base model another
->   base model's mode takes its sliders from (Anima Turbo), the option is absent and the picker
->   hides sampling mode LoRAs. This release's generator ignores the checkpoint's
+>   the picker, and it is on once a LoRA is chosen. On those graphs Additional Resources' picker offers no
+>   sampling mode LoRA (one brought in by a remix stays). Once step 4 relabels the few-step builds,
+>   one such as Anima Turbo has neither the option nor the LoRAs to pick; until then the Anima Turbo
+>   checkpoint is labelled Anima and offers the Turbo option. This release's generator ignores the checkpoint's
 >   `settings.generation.turboLora`. A save keeps it only while it names a Turbo LoRA that loads on
 >   the checkpoint by the fit rows, and otherwise clears it; resource data still serves it, for a
 >   rollback. The MOSS graph's default LoRA is removed.
 > - With a sampling mode LoRA on, the sliders keep their range, widened where the mode's band
->   (Anima Turbo's, MOSS Image Turbo's; Fibo 2.0's row carries its own) reaches past it, and recommend the LoRA's own band or else the mode's. The ecosystem turbo presets no
+>   (its build's band: Anima Turbo's, MOSS Image Turbo's, Fibo 2.0 Turbo's) reaches past it, and recommend the LoRA's own band or else the mode's. The ecosystem turbo presets no
 >   longer apply.
 >
 > The rest of this page records the turbo design as it shipped; its code references (`turbo.ts`,

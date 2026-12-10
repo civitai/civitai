@@ -19,12 +19,12 @@ are no ecosystems or groups. **Support** rows say whether a base model generates
 auctioned, with which add-on types and settings. **Fit** rows say how add-ons cross from one base
 model to another, one row per direction; nothing is inferred. A **sampling mode** (Turbo,
 Lightning, Hyper, LCM) is what a LoRA of that mode switches a checkpoint of one base model to: it
-samples with another base model's sliders. A **surface** is a picker entry (or a family of them)
+samples with the mode's band. A **surface** is a picker entry (or a family of them)
 listing base models. A **version** is filed against a base model and may override its sampling.
 Few-step builds (Anima Turbo, ZImage Turbo, Flux.1 S) are base models of their own, with no
-sampling mode rows for them, so the generator offers no sampling mode option on them and no flag is
-needed. Where another base model's mode takes its sliders from the build (Anima Turbo for Anima),
-the picker also hides sampling mode LoRAs (`isSamplingModeTarget`, design doc decision 6).
+sampling mode row, so the generator offers no sampling mode option on them and no flag is
+needed. A sampling mode LoRA applies only through that option, so on the graphs that mount it the plain
+resource list's picker hides every one (one brought in by a remix stays), including on a build such as Anima Turbo that its fit rows reach (design doc decision 6).
 
 ## Release order (decided 2026-11-06)
 
@@ -119,13 +119,13 @@ settings.sampling?: Partial<Sampling> // optional; the LoRA's own band over the 
 
 `settings.accelerator` is the earlier name of `samplingMode`; it is still read.
 
-- The editor offers the modes that have a sampling mode row for the version's own base model:
+- The editor offers the modes the version's own base model offers (a build names it):
   nothing where there is none, a checkbox labelled "<mode> LoRA" where there is one, a select
   where there are several. The uploader picks a mode by the name they already use, never a
   base model.
-- The band inputs stay, optional, as the LoRA's own override. The base model the mode takes its
-  sliders from supplies any value left empty.
-- The server refuses a mode with no sampling mode row for the version's own base model.
+- The band inputs stay, optional, as the LoRA's own override. The mode's band supplies any value
+  left empty.
+- The server refuses a mode the version's own base model does not offer.
 
 **Data on prod (2026-11-06):** 97 Anima and 30 MOSS Image versions carry the turbo block
 (on 2026-10-22, 42 and 25 with 9 and 7 distinct bands, so uploaders' bands differ and must be
@@ -140,9 +140,10 @@ reads `samplingMode` and `accelerator`). So:
 - A save of settings that hold a mode, an `accelerator` key or a turbo block writes the mode as
   `samplingMode` (even null), moving an `accelerator` key to it. A save of a turbo LoRA,
   from the editor and on the server (`writeSamplingModeSettings`), also writes a full turbo block:
-  the LoRA's own band over the mode's catalogue band (the row's own where it has one, else its sliders base model's). For MOSS Image that equals the ecosystem preset the previous release filled in; for
-  Anima it does not (Anima Turbo's band is wider and defaults to 8 steps), so a previous-release
-  pod applies the catalogue band to an Anima turbo LoRA saved with blank bands. A previous-release server strips the new keys and keeps
+  the LoRA's own band over the mode's catalogue band. For MOSS Image that equals the ecosystem preset the previous release filled in; for
+  Anima and Fibo 2.0 it does not (Anima Turbo's band, steps 1–15 and CFG 1–2, differs from it; Fibo 2.0 Turbo's runs steps 1–12
+  with a default of 4), so a previous-release pod applies the catalogue band to an Anima or Fibo 2.0
+  turbo LoRA saved with blank bands. A previous-release server strips the new keys and keeps
   that block; a previous-release client's block is read as the turbo mode.
 - **Backfill** (`20261227120000_lora_sampling_mode_settings`, applied by hand, safe at any time):
   each version with no `samplingMode` gains one, from its `accelerator` key where it has one
@@ -174,35 +175,35 @@ mode (decided 2026-11-06).
   decided 2026-11-10), and the resource also carries `turbo: true` for a previous-release
   client, which the client reads back from one, including from form state the previous release saved
   in the browser (`turbo: true`, or the band in older state); a block alone still reads as mode turbo.
-- One option per mode with a sampling mode row for the checkpoint's base model, listing the
+- One option per mode the checkpoint's base model offers, listing the
   LoRAs of that mode the fit rows say load on it, labelled with the mode. A Lightning LoRA filed
   under SDXL 1.0 is offered on Pony through Pony's own Lightning row. On Anima and MOSS that is
   the existing Turbo toggle.
 - The LoRA pick is required while an option is on. **No default is stored**: this release's generator ignores
   the checkpoint setting `settings.generation.turboLora` (its server still serves it for the
   previous release), and the family default LoRA in `moss-image.graph.ts` is removed.
-- Sampling with a sampling mode LoRA applied is the mode's band (the row's own where it has one,
-  else the sliders base model's; `getSamplingModes`) under the LoRA's own override
+- Sampling with a sampling mode LoRA applied is the mode's band (`getSamplingModes`) under the
+  LoRA's own override
   (`samplingModeSlider`). This replaces the ecosystem turbo presets and the clamp in
   `turbo.ts`.
 
 **Built (2026-11-06)**, decided with Briant:
 
 - **One option, on the graphs that mount the sampling mode block (Anima, MOSS Image, Fibo 2.0),
-  wherever the checkpoint's base model has a sampling mode row.** A new row on another base model
+  wherever the checkpoint's base model offers a sampling mode.** A new build for another base model
   also needs its graph to mount the block. It is named by the mode where there is one ("Turbo"),
   and called "Sampling mode" with a mode choice where there are several. Anima base gains it. The MOSS toggle is the same option.
 - **Switching it on opens the picker**, pinned to the mode and to the base models the fit rows
   load on the checkpoint. It is on once a LoRA is chosen; cancelling leaves it off.
 - **Bands stay advisory.** With a sampling mode LoRA on, the slider keeps the graph's range,
-  widened (never narrowed) to take in the mode's band (the row's own where it has one, else the sliders base model's), so Anima base reaches Anima Turbo's
+  widened (never narrowed) to take in the mode's band, so Anima base reaches Anima Turbo's
   steps below 8. It recommends the LoRA's own band, clamped to that range since it is
   uploader-supplied, or else the mode's band from the catalogue.
 - `src/shared/form-graph/generation/sampling-mode.ts` replaces `turbo.ts`, and `SamplingModeRow`
   replaces `TurboRow`. The sampling mode LoRA lives only in `resources`, so the `turboLora` form
   field and its checkpoint-switch swap are gone.
 - **This release's generator ignores the checkpoint's `settings.generation.turboLora`.** Saves
-  keep it if the checkpoint's base model has a Turbo row and it is a Turbo LoRA that loads
+  keep it if the checkpoint's base model offers the turbo mode and it is a Turbo LoRA that loads
   on the checkpoint by the fit rows (the previous release
   checked the ecosystem and refused the save; this one drops the key instead), and resource data
   still serves it, so the previous release's MOSS Turbo toggle still starts on it. Release step 3 drops the key.
@@ -294,7 +295,8 @@ sampling from the catalogue (until then the two can drift). `catalogue-training-
 and `workflow-base-models.ts` are then edited by hand, starting from `addLike` and `supportLike`,
 under the data rules in `catalogue/explicit/__tests__/rules.test.ts`, which reads no constants:
 `supportProblems`, `baseModelProblems`, `tableProblems` (every id a row names exists; one fit row
-per direction and type; one sampling mode row per mode and base model, whose sliders base model has sampling;
+per direction and type; one sampling mode row per base model and mode, whose build has a band and takes its add-ons by a
+fit row;
 unique surface keys), and `familyDrift`. The licence guards (`base-model-license-parity.test.ts`,
 `restricted-base-models-parity.test.ts` and the per-licence tests) read the constants' licences and
 are re-pointed at the catalogue's `licence` rows, not deleted.
@@ -401,10 +403,12 @@ be fixed in today's constants first:
   empty list as unfiltered. `getAddonOptions` answers nothing for Ideogram 4.0, which does not
   generate, and only checkpoints for Ideogram 4.5, which takes no LoRAs, so that picker becomes
   unfiltered for images of either.
-- **A sampling mode samples with its sliders base model's band**, or the row's own where it has
-  one (Fibo 2.0) (design doc, decision 5). Anima's turbo LoRAs
-  move from today's preset (steps 8–16, CFG 1–1.4) to the Anima Turbo checkpoint's band (steps
-  1–15, CFG 1–2); a LoRA whose owner set its own band keeps it.
+- **A sampling mode samples with its build's band** (design doc, decision 5).
+  A turbo LoRA with no band of its own samples as Anima Turbo or Fibo 2.0 Turbo does, not as
+  today's preset. A LoRA saved before this release carries the band the previous editor filled in
+  (the preset, unless its uploader changed it) as its own, and keeps it. The
+  catalogue reads Fibo 2.0 Turbo's band from its graph at its Edit Turbo version, where it had
+  copied Fibo 2.0 Dev's.
 - **Each few-step build the graphs give their own version ids** (`FEW_STEP_BUILDS`) **names its
   first version as its default checkpoint**, so it is prefetched with the others.
 - Nothing takes an ecosystem key. Old functions that accept "base model name or ecosystem key"
@@ -713,7 +717,7 @@ that checkpoint's scope. Three pieces are missing:
   `feat/base-model-turbo-variant` branch, in the `turbo.ts` this branch replaced with
   `sampling-mode.ts`, so it is ported, not merged. The rest of that branch is superseded: few-step
   builds are catalogue base models, their bands are the base model's `settings.sampling`, and
-  sampling mode rows carry the turbo band.
+  the build a sampling mode names carries the turbo band.
 
 ## The day-one rule
 

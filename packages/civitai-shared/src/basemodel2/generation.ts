@@ -135,33 +135,17 @@ export function getGeneratingBaseModels(outputType: OutputType): string[] {
 }
 
 /**
- * The sampling modes a checkpoint of this base model can take, each with the sampling the
- * generation then uses: the row's own band where it has one, else that of the base model it takes
- * its sliders from, which a LoRA's own band overrides.
+ * The sampling modes a checkpoint of this base model can take, each with the band the generation
+ * then uses: its build's, which a LoRA's own band overrides.
  */
 export function getSamplingModes(
   checkpointKey: string
-): { mode: SamplingMode; slidersFrom: string; sampling: Sampling | null }[] {
+): { mode: SamplingMode; sampling: Sampling }[] {
   const c = getBaseModel(checkpointKey);
   if (!c) return [];
-  return data.samplingMode
-    .filter((m) => m.baseModelId === c.id)
-    .map((m) => ({
-      mode: m.mode,
-      slidersFrom: catalogue.baseModel(m.slidersFromBaseModelId).key,
-      sampling: m.sampling ?? catalogue.sampling(m.slidersFromBaseModelId),
-    }));
-}
-
-/**
- * Whether another base model's sampling mode takes its sliders from this one (Anima Turbo for
- * Anima), so a second mode would fight the first. A distilled base model no mode takes its sliders
- * from (ZImage Turbo, SDXL Lightning) answers false.
- */
-export function isSamplingModeTarget(checkpointKey: string): boolean {
-  const c = getBaseModel(checkpointKey);
-  return (
-    !!c &&
-    data.samplingMode.some((m) => m.slidersFromBaseModelId === c.id && m.baseModelId !== c.id)
-  );
+  return data.baseModelSamplingMode.flatMap((m) => {
+    const sampling =
+      m.baseModelId === c.id && data.baseModel.find((b) => b.id === m.buildId)?.settings.sampling;
+    return sampling ? [{ mode: m.mode, sampling }] : [];
+  });
 }

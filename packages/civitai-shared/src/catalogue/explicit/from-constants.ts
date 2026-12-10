@@ -20,12 +20,12 @@ import {
 import type { MediaType, ModelType } from '@civitai/db-schema/enums';
 import { fitUnreadable, type OutputType } from './model';
 import type {
-  SamplingModeRow,
   Sampling,
   BaseModelSettings,
   BaseModelSupportRow,
   LicenceRow,
   BaseModelRow,
+  BaseModelSamplingModeRow,
   FitRow,
   SurfaceRow,
   Tables,
@@ -173,8 +173,8 @@ export type DeclaredDefaults = ReadonlyMap<
 
 /**
  * Few-step builds filed under their full base model, whose versions the graphs give their own
- * sliders by version id. Each becomes its own base model. Anima Turbo is also the base model
- * Anima's turbo sampling mode takes its sliders from.
+ * sliders by version id. Each becomes its own base model. Anima's turbo sampling mode samples with
+ * Anima Turbo's band.
  */
 export const FEW_STEP_BUILDS: { name: string; source: string; versionIds: number[] }[] = [
   { name: 'Anima Turbo', source: 'Anima', versionIds: [3108589] },
@@ -287,29 +287,24 @@ export function tablesFromConstants(
     }
   }
 
-  // A hidden few-step sliders base model and a turbo sampling mode, per turbo preset.
-  const samplingMode: SamplingModeRow[] = [];
+  // Each turbo preset's base model gets a turbo row. A real "<source> Turbo" (Fibo 2.0 Turbo) is its
+  // build; otherwise a hidden one is made from the preset.
+  const baseModelSamplingMode: BaseModelSamplingModeRow[] = [];
+  const builds: { id: number; sourceId: number }[] = [];
   let nextBaseModelId = Math.max(...baseModelRecords.map((b) => b.id)) + 1;
   for (const s of ecosystemSettings) {
     const preset = s.defaults?.turbo?.settings;
     const source = baseModelRecords.find((b) => b.ecosystemId === s.ecosystemId);
     if (!preset || !source) continue;
     const sampling = { cfgScale: { ...preset.cfgScale }, steps: { ...preset.steps } };
-    // A real base model named "<source> Turbo" (Fibo 2.0 Turbo, an edit build) is the sliders base
-    // model itself. It keeps its own band, and the sampling mode carries the preset the toggle applied.
     const existing = baseModel.find((b) => b.key === `${source.name} Turbo`);
     if (existing) {
-      samplingMode.push({
-        id: samplingMode.length + 1,
-        mode: 'turbo',
-        baseModelId: source.id,
-        slidersFromBaseModelId: existing.id,
-        sampling,
-      });
+      baseModelSamplingMode.push({ baseModelId: source.id, mode: 'turbo', buildId: existing.id });
+      builds.push({ id: existing.id, sourceId: source.id });
       continue;
     }
     const id = nextBaseModelId++;
-    baseModel.push({
+    const build: BaseModelRow = {
       id,
       key: `${source.name} Turbo`,
       air: airToday(source.ecosystemId),
@@ -324,7 +319,10 @@ export function tablesFromConstants(
       }),
       hidden: true,
       disabled: false,
-    });
+    };
+    baseModel.push(build);
+    baseModelSamplingMode.push({ baseModelId: source.id, mode: 'turbo', buildId: id });
+    builds.push({ id, sourceId: source.id });
     add(
       source.id,
       id,
@@ -338,17 +336,10 @@ export function tablesFromConstants(
       ...generationRowsToday(id, `${source.name} Turbo`, source.ecosystemId, declaredDefaults),
       ...auctionRowsToday(id, source.name)
     );
-    samplingMode.push({
-      id: samplingMode.length + 1,
-      mode: 'turbo',
-      baseModelId: source.id,
-      slidersFromBaseModelId: id,
-    });
   }
 
-  // Every few-step build is listed: the hidden slider base model a turbo mode made is reused and
-  // shown, and the rest are created.
-  const builds: { id: number; sourceId: number }[] = [];
+  // Every few-step build is listed: a hidden build a turbo mode made is reused and shown, and the
+  // rest are created.
   for (const build of FEW_STEP_BUILDS) {
     const source = baseModelRecords.find((b) => b.name === build.source);
     if (!source) throw new Error(`unknown source base model ${build.source}`);
@@ -388,9 +379,9 @@ export function tablesFromConstants(
         );
     }
     row.hidden = false;
+    if (!builds.some((b) => b.id === row.id)) builds.push({ id: row.id, sourceId: source.id });
     const sampling = samplingToday[build.name] ?? row.settings.sampling;
     row.settings = { ...row.settings, ...(sampling && { sampling }) };
-    builds.push({ id: row.id, sourceId: source.id });
   }
 
   // Each entry opens on the base model in its default ecosystem holding the constants' default checkpoint,
@@ -448,11 +439,8 @@ export function tablesFromConstants(
     };
   });
   surface.push(...families);
-  // Few-step builds and turbo slider base models are listed with the base model they are built from.
-  for (const { id, sourceId } of [
-    ...builds,
-    ...samplingMode.map((m) => ({ id: m.slidersFromBaseModelId, sourceId: m.baseModelId })),
-  ]) {
+  // Few-step builds are listed with the base model they are built from.
+  for (const { id, sourceId } of builds) {
     const surfaceId = listedIn.get(sourceId);
     if (surfaceId && !listedIn.has(id)) listedIn.set(id, surfaceId);
   }
@@ -481,7 +469,7 @@ export function tablesFromConstants(
     baseModelSupport,
     licence,
     fit,
-    samplingMode,
+    baseModelSamplingMode,
     surface,
     version: [],
   };

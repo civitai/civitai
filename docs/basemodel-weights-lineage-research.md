@@ -175,8 +175,8 @@ same thing. Where they agree, the agreement is worth more than any one proposal 
   "Group" is still the overloaded ecosystem; split before the first schema applies, or the
   split is a second migration across the same tables.
 - Distilled is not a lineage and not an ecosystem. The catalogue models it as a sampling
-  mode (`turbo`, `lightning`, `hyper`, `lcm`) plus a `samplingMode` row saying which base model
-  the mode applies to and whose sliders it samples with; a few-step build is its own base model
+  mode (`turbo`, `lightning`, `hyper`, `lcm`) plus a `base_model_sampling_mode` row saying which
+  few-step build a base model's mode samples as; a few-step build is its own base model
   (`docs/basemodel-catalogue-design.md`, decisions 5 and 6).
 - Compatibility is seeded verbatim from today and improved only by reviewed data changes.
 - The uploader should confirm, not know. Architecture can be read from the safetensors
@@ -198,7 +198,7 @@ same thing. Where they agree, the agreement is worth more than any one proposal 
   as a review tool and removed; proposing rows for a new label is now `addLike` in
   `packages/civitai-shared/src/catalogue/explicit/authoring.ts`, which copies a sibling's rows.
 - _Label or version for the distilled flag._ Resolution: neither. A LoRA version names a
-  sampling mode, a `samplingMode` row gives the base model whose sliders it samples with, and a
+  sampling mode, a `base_model_sampling_mode` row names the build whose band it samples with, and a
   few-step checkpoint is its own base model (design doc, decisions 5 and 6). Anima Turbo is a base model.
 - _Pony and Illustrious._ The data modeller keeps them as lineages because their LoRAs do
   not transfer losslessly to SDXL; the survey calls that lineage, a declared parent pointer,

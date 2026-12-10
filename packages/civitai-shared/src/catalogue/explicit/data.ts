@@ -12,9 +12,9 @@
  * its children. A row nothing can read (a disabled base model, a type the source does not
  * generate, a target that does not generate) is left out.
  *
- * The generated turbo slider base models and the few-step builds are new base models, not parity:
- * the source's add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo"
- * base model keeps the rows it already has.
+ * The few-step builds the constants do not have are new base models, not parity: the source's
+ * add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo" base model
+ * keeps the rows it already has.
  *
  * To add a base model that shares a family's add-ons, use addLike in authoring.ts rather than
  * writing rows by hand; the family-drift test fails if a sibling's rows differ.
@@ -521,8 +521,8 @@ export const data: Tables = {
       surfaceId: 73,
       settings: {
         sampling: {
-          cfgScale: { min: 1, max: 10, default: 5, step: 0.5 },
-          steps: { min: 4, max: 60, default: 30, step: 1 },
+          cfgScale: { min: 1, max: 5, default: 1, step: 0.5 },
+          steps: { min: 1, max: 12, default: 4, step: 1 },
         },
         seoName: 'Fibo 2.0',
       },
@@ -7862,16 +7862,10 @@ export const data: Tables = {
     },
   ],
 
-  samplingMode: [
-    { id: 1, mode: 'turbo', baseModelId: BM.Anima, slidersFromBaseModelId: BM.AnimaTurbo },
-    {
-      id: 2,
-      mode: 'turbo',
-      baseModelId: BM.Fibo2,
-      slidersFromBaseModelId: BM.Fibo2Turbo,
-      sampling: { cfgScale: { min: 1, max: 1, default: 1 }, steps: { min: 4, max: 8, default: 8 } },
-    },
-    { id: 3, mode: 'turbo', baseModelId: BM.MossImage, slidersFromBaseModelId: BM.MossImageTurbo },
+  baseModelSamplingMode: [
+    { baseModelId: BM.Anima, mode: 'turbo', buildId: BM.AnimaTurbo },
+    { baseModelId: BM.Fibo2, mode: 'turbo', buildId: BM.Fibo2Turbo },
+    { baseModelId: BM.MossImage, mode: 'turbo', buildId: BM.MossImageTurbo },
   ],
 
   surface: [

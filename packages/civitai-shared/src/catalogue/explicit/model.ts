@@ -7,14 +7,14 @@
  *
  * - `base_model`: the label every version carries, by its key, with its AIR segment, media
  *   types and settings (sampling bands among them).
+ * - `base_model_sampling_mode`: a sampling mode (turbo, lightning, …) a base model offers, and its
+ *   few-step build: a LoRA of that mode switches the base model's checkpoints to the build's band.
  * - `base_model_support`: one row per base model and support type (generation, training,
  *   auction): whether it is on, for which add-on types, and settings of that type's own. A
  *   generation row's settings hold the default checkpoint, whether it is locked, API-only and
  *   experimental, and the output types the generator opens on it; a training row's, the AIR
  *   segments its LoRAs carry where they differ.
  * - `fit`: one direction of compatibility between two base models, for one add-on type.
- * - `sampling_mode`: a named mode (turbo, lightning, …) a LoRA switches one base model's
- *   checkpoints to, sampled with another base model's sliders.
  * - `surface`: navigation. The key is the per-user settings bucket; a base model names the
  *   entry it is listed in.
  * - `version`: the existing ModelVersion, joined by its `baseModel` string, the base model's key.
@@ -162,16 +162,12 @@ export type FitRow = {
 export const samplingModes = ['turbo', 'lightning', 'hyper', 'lcm'] as const;
 export type SamplingMode = (typeof samplingModes)[number];
 
-/** One mode for one base model; unique on (baseModelId, mode). */
-export type SamplingModeRow = {
-  id: number;
-  mode: SamplingMode;
-  baseModelId: number;
-  /** The base model whose sliders the mode samples with. */
-  slidersFromBaseModelId: number;
-  /** The band with it on, where it is not that base model's own (a real build that samples otherwise). */
-  sampling?: Sampling;
-};
+/**
+ * A sampling mode a base model offers: a LoRA of that mode on one of its checkpoints samples with
+ * the build's band (Anima's turbo, with Anima Turbo's). A base model with no row offers no mode.
+ * The primary key is (baseModelId, mode).
+ */
+export type BaseModelSamplingModeRow = { baseModelId: number; mode: SamplingMode; buildId: number };
 
 /** A picker entry; it starts on its default base model's default checkpoint. */
 export type SurfaceRow = {
@@ -187,7 +183,7 @@ export type SurfaceRow = {
   description: string | null;
 };
 
-/** A LoRA version names only the mode; the checkpoint's base model decides which row applies. */
+/** A LoRA version names only the mode; the checkpoint's base model decides which build applies. */
 export type VersionSettings = { sampling?: Partial<Sampling>; samplingMode?: SamplingMode };
 export type VersionRow = {
   id: number;
@@ -201,7 +197,7 @@ export type Tables = {
   baseModelSupport: BaseModelSupportRow[];
   licence: LicenceRow[];
   fit: FitRow[];
-  samplingMode: SamplingModeRow[];
+  baseModelSamplingMode: BaseModelSamplingModeRow[];
   surface: SurfaceRow[];
   version: VersionRow[];
 };
@@ -361,23 +357,19 @@ export class CatalogueReader {
 
   /**
    * The sampling for a checkpoint with these LoRAs applied. When a LoRA names a mode the checkpoint's
-   * base model has a row for (the first such LoRA, in the order given): the mode's band (the row's
-   * own, else its sliders base model's) under the LoRA's own band. Otherwise the checkpoint's own.
+   * base model offers (the first such LoRA, in the order given): that mode's build's band under the
+   * LoRA's own. Otherwise the checkpoint's own.
    */
   samplingFor(checkpointVersionId: number, loraVersionIds: number[] = []): Partial<Sampling> {
     const checkpoint = this.versionById.get(checkpointVersionId);
     if (!checkpoint) throw new Error(`unknown version ${checkpointVersionId}`);
     const from = this.baseModelIdByKey.get(checkpoint.baseModel);
     if (from === undefined) throw new Error(`no base model keyed ${checkpoint.baseModel}`);
-    const modes = this.t.samplingMode.filter((m) => m.baseModelId === from);
+    const modes = this.t.baseModelSamplingMode.filter((m) => m.baseModelId === from);
     for (const id of loraVersionIds) {
       const lora = this.versionById.get(id);
       const mode = modes.find((m) => m.mode === lora?.settings?.samplingMode);
-      if (mode)
-        return {
-          ...(mode.sampling ?? this.sampling(mode.slidersFromBaseModelId)),
-          ...lora?.settings?.sampling,
-        };
+      if (mode) return { ...this.sampling(mode.buildId), ...lora?.settings?.sampling };
     }
     return { ...this.sampling(from), ...checkpoint.settings?.sampling };
   }
@@ -483,9 +475,8 @@ export function fitUnreadable(t: Tables, f: FitRow): string | null {
 /**
  * What the database's keys and foreign keys would hold across tables: every id a row names
  * exists, and fit, sampling mode and surface rows are unique where their key says. Checked here
- * while the rows live in code. Also what no key can hold: where a sampling mode's sliders come from
- * another base model, a fit row (level not none) offers its add-ons there, and every fit row can be
- * read.
+ * while the rows live in code. Also what no key can hold: a sampling mode's build has a band and takes
+ * the base model's add-ons by a fit row, and every fit row can be read.
  */
 export function tableProblems(t: Tables): string[] {
   const problems: string[] = [];
@@ -514,24 +505,25 @@ export function tableProblems(t: Tables): string[] {
     if (unread) problems.push(`the fit row ${key} is never read: ${unread}`);
   }
   const modes = new Set<string>();
-  for (const m of t.samplingMode) {
-    for (const id of [m.baseModelId, m.slidersFromBaseModelId])
-      if (!baseModels.has(id)) missing(`sampling mode ${m.id}`, id);
+  for (const m of t.baseModelSamplingMode) {
+    for (const id of [m.baseModelId, m.buildId])
+      if (!baseModels.has(id)) missing(`a ${m.mode} row`, id);
     const key = `${m.mode} on ${name(m.baseModelId)}`;
-    if (modes.has(key)) problems.push(`two sampling mode rows for ${key}`);
+    if (modes.has(key)) problems.push(`two ${key} rows`);
     modes.add(key);
-    const sliders = m.slidersFromBaseModelId;
-    if (baseModels.has(sliders) && !baseModels.get(sliders)!.settings.sampling)
-      problems.push(`${key} samples as ${name(sliders)}, which has no sampling`);
-    // The mode only picks the sliders; whether the base model's add-ons work there is fit's.
+    const build = baseModels.get(m.buildId);
+    if (build && !build.settings.sampling)
+      problems.push(`${key} samples as ${name(m.buildId)}, which has no sampling`);
+    // The mode only picks the band; whether the base model's add-ons work on the build is fit's.
     if (
-      m.baseModelId !== sliders &&
       !t.fit.some(
         (f) =>
-          f.fromBaseModelId === m.baseModelId && f.toBaseModelId === sliders && f.level !== 'none'
+          f.fromBaseModelId === m.baseModelId && f.toBaseModelId === m.buildId && f.level !== 'none'
       )
     )
-      problems.push(`${key} samples as ${name(sliders)}, but no fit row offers its add-ons there`);
+      problems.push(
+        `${key} samples as ${name(m.buildId)}, but no fit row offers its add-ons there`
+      );
   }
   const surfaceKeys = new Set<string>();
   for (const s of t.surface) {

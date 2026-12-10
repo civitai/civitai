@@ -55,19 +55,18 @@ const t = tablesFromConstants(
   )
 );
 
-// Base models keep today's BM constant names; new ones (turbo slider base models, few-step builds)
-// get a name from their key.
+// Base models keep today's BM constant names; a build made for a turbo sampling mode is named after
+// its base, and the other few-step builds get a name from their key.
 const bmKey = new Map<number, string>(Object.entries(BM).map(([k, v]) => [v, k]));
-for (const m of t.samplingMode)
-  if (!bmKey.has(m.slidersFromBaseModelId))
-    bmKey.set(m.slidersFromBaseModelId, `${bmKey.get(m.baseModelId)}Turbo`);
+for (const m of t.baseModelSamplingMode)
+  if (!bmKey.has(m.buildId)) bmKey.set(m.buildId, `${bmKey.get(m.baseModelId)}Turbo`);
 for (const b of t.baseModel)
   if (!bmKey.has(b.id)) bmKey.set(b.id, b.key.replace(/[^A-Za-z0-9]/g, ''));
 
 // Rows are grouped under today's ecosystem, for review; new base models sit with their source.
 const ecosystemOf = new Map<number, number>(baseModelRecords.map((b) => [b.id, b.ecosystemId]));
-for (const m of t.samplingMode)
-  ecosystemOf.set(m.slidersFromBaseModelId, ecosystemOf.get(m.baseModelId)!);
+for (const m of t.baseModelSamplingMode)
+  ecosystemOf.set(m.buildId, ecosystemOf.get(m.baseModelId)!);
 for (const f of FEW_STEP_BUILDS) {
   const id = t.baseModel.find((b) => b.key === f.name)!.id;
   ecosystemOf.set(id, baseModelRecords.find((b) => b.name === f.source)!.ecosystemId);
@@ -162,9 +161,9 @@ const file = `/**
  * its children. A row nothing can read (a disabled base model, a type the source does not
  * generate, a target that does not generate) is left out.
  *
- * The generated turbo slider base models and the few-step builds are new base models, not parity:
- * the source's add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo"
- * base model keeps the rows it already has.
+ * The few-step builds the constants do not have are new base models, not parity: the source's
+ * add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo" base model
+ * keeps the rows it already has.
  *
  * To add a base model that shares a family's add-ons, use addLike in authoring.ts rather than
  * writing rows by hand; the family-drift test fails if a sibling's rows differ.
@@ -196,14 +195,12 @@ ${supportBlock}
 ${fitBlock}
   ],
 
-  samplingMode: [
+  baseModelSamplingMode: [
 ${rows(
-  t.samplingMode.map((m) => ({
-    id: m.id,
-    mode: m.mode,
+  t.baseModelSamplingMode.map((m) => ({
     baseModelId: B(m.baseModelId),
-    slidersFromBaseModelId: B(m.slidersFromBaseModelId),
-    ...(m.sampling && { sampling: m.sampling }),
+    mode: m.mode,
+    buildId: B(m.buildId),
   }))
 )}
   ],

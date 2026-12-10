@@ -119,25 +119,27 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    models that share add-ons fully but have different rows to anyone else. Two base models are
    family only when they are full both ways for every type both generate with, since `addLike`
    writes rows from that answer.
-5. **Sampling modes: a mode, and where it applies.** A sampling mode is what a LoRA switches a
-   checkpoint's sampling to (fewer steps, other CFG); it is not a sampler. The mode is a
-   database enum (`turbo`, `lightning`, `hyper`, `lcm`): it needs a name, not a table. A row
-   says which base model the mode applies to and whose sliders it samples with:
-   `sampling_mode { mode, baseModelId, slidersFromBaseModelId }`, unique on (mode, baseModelId).
-   A LoRA version names only the mode,
+5. **Sampling modes: a mode, and its build.** A sampling mode is what a LoRA
+   switches a checkpoint's sampling to (fewer steps, other CFG); it is not a sampler. The mode is a
+   database enum (`turbo`, `lightning`, `hyper`, `lcm`): it needs a name, not a table. A base
+   model offers a mode where a `base_model_sampling_mode` row names it and the few-step build it
+   samples as: (Anima, turbo, Anima Turbo) says "Anima's turbo samples as Anima Turbo", and the
+   build's own `settings.sampling` is the band (decided 2026-12-10). The primary key is (base model, mode), and a fit row
+   must offer the base model's add-ons on the build. A LoRA version names only the mode,
    `settings.samplingMode = 'lightning'` (`settings.accelerator` is the earlier key, still read),
-   wherever it is filed, so a Lightning LoRA filed under SDXL 1.0 samples as SDXL Lightning on a
-   Pony checkpoint through Pony's Lightning row (a later data edit: today only the three turbo rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a
-   source-specific row only worked on the base model it was filed under.) With a LoRA of that
-   mode applied, the generation uses the sliders base model's sampling, under the LoRA's own band
-   where its uploader set one. A row has no band of its own (decided 2026-10-28) unless the base
-   model it takes its sliders from samples differently from it (today only Fibo 2.0's turbo row,
-   since Fibo 2.0 Turbo is a separate edit build); otherwise that base model's band is the one its
-   checkpoints use, and a LoRA that needs other settings carries its own. So Anima's
-   turbo LoRAs sample as the Anima Turbo checkpoint does (steps 1–15, CFG 1–2), not as today's
-   turbo preset (steps 8–16, CFG 1–1.4). A new mode is an enum value (deploy the regenerated client before the
-   migration); a new base model for an existing mode is data. The display label comes from a
-   map in code (`samplingModeNames` in `src/shared/utils/lora-sampling-mode.ts`).
+   wherever it is filed, so a Lightning LoRA filed under SDXL 1.0 would sample as SDXL Lightning on
+   a Pony checkpoint through a Pony Lightning build (a later data edit: today only turbo
+   rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a
+   source-specific mode only worked on the base model it was filed under.) With a LoRA of that mode
+   applied, the generation uses the build's band, under the LoRA's own band where its uploader set
+   one. So an Anima turbo LoRA with no band of its own samples as the Anima Turbo checkpoint does
+   (steps 1–15, CFG 1–2), not as today's turbo preset (steps 8–16, CFG 1–1.4), and a Fibo 2.0 one as
+   Fibo 2.0 Turbo does (steps 1–12, CFG 1–5, not the preset's 4–8 and CFG 1; decided 2026-12-10). A
+   LoRA saved before this release carries the band the previous editor filled in (the preset, unless
+   its uploader changed it) as its own, and keeps it. A mode with no released build
+   gets a build base model made for it. A new mode is an enum value (deploy the regenerated client
+   before the migration); a new base model for an existing mode is a build. The display label comes
+   from a map in code (`samplingModeNames` in `src/shared/utils/lora-sampling-mode.ts`).
 6. **Few-step builds are base models.** Anima Turbo, MOSS Image Turbo, ZImage Turbo and
    Flux.1 S are base models with their own bands. Ernie Turbo, Boogu Turbo, Lens Turbo and MageFlow
    Turbo join them (decided 2026-10-23): today the graphs give those versions their own
@@ -145,7 +147,7 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    label by a relabel once the app knows it; Boogu's and MageFlow's edit turbos go with
    them. Differences that are not a few-step build (Boogu Edit, HiDream-O1 Full vs Dev, the
    Krea 2 API versions) are version overrides of `sampling`, not base models. A few-step checkpoint offers no sampling mode
-   because no sampling mode row applies to it, so no "distilled" flag is needed. The base's
+   because it has no sampling mode row, so no "distilled" flag is needed. The base's
    add-ons work on the few-step build partially, and nothing is offered back.
 
    **What "turbo" means** (decided 2026-12-09). The word had covered three things: distilled
@@ -162,9 +164,11 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
      under the normal base model and names its mode (`settings.samplingMode`, decision 5). Filing
      a LoRA under a turbo base model never makes it a sampling mode LoRA.
    - A sampling mode is offered only on a checkpoint that is not few-step already: two
-     distillations fight. No sampling mode row applies to a turbo base model, so none offers the
-     option; one another base model's mode takes its sliders from (Anima Turbo) also hides
-     sampling mode LoRAs from its picker (`isSamplingModeTarget`).
+     distillations fight. A turbo base model has no sampling mode row, so none offers the option. A sampling
+     mode LoRA applies only through the checkpoint's sampling mode option, so the plain resource
+     list's picker, on a graph that mounts the block, hides every one (one brought in by a remix
+     stays): on Anima the option holds the turbo LoRA, and on Anima Turbo, which fit rows
+     also reach, none is offered (decided 2026-12-10).
    - How add-ons cross between a turbo base model and its base is fit's, as for any pair.
 
 7. **Surfaces are navigation only.** A surface is a picker entry (key, name, default base

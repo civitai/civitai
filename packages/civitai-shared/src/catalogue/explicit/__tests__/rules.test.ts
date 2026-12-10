@@ -47,20 +47,25 @@ describe('data rules', () => {
     expect(tableProblems(data)).toEqual([]);
     const anima = byName('Anima');
     const [fit] = data.fit;
-    const [samplingMode] = data.samplingMode;
+    const [samplingMode] = data.baseModelSamplingMode;
     const [surface] = data.surface;
     const broken = {
       ...data,
       baseModel: data.baseModel.map((b) => (b.id === anima.id ? { ...b, licenceId: 9999 } : b)),
       fit: [...data.fit, fit],
-      samplingMode: [...data.samplingMode, { ...samplingMode, id: 9999 }],
+      baseModelSamplingMode: [
+        ...data.baseModelSamplingMode,
+        samplingMode,
+        { ...samplingMode, mode: 'lightning' as const, buildId: 7777 },
+      ],
       surface: [...data.surface, { ...surface, id: 9999, defaultBaseModelId: 8888 }],
     };
     expect(tableProblems(broken)).toEqual(
       expect.arrayContaining([
         'Anima names licence 9999, which does not exist',
         expect.stringMatching(/^two fit rows for /),
-        expect.stringMatching(/^two sampling mode rows for turbo on /),
+        'two turbo on Anima rows',
+        'a lightning row names base model 7777, which does not exist',
         `two surfaces keyed ${surface.key}`,
         `surface ${surface.key} names base model 8888, which does not exist`,
       ])
@@ -88,14 +93,18 @@ describe('data rules', () => {
     ]);
   });
 
-  it("a sampling mode's base model has a fit row to the one its sliders come from", () => {
+  it("a sampling mode's build has a band, and a fit row offers the base model's add-ons there", () => {
     const anima = byName('Anima').id;
-    const animaTurbo = byName('Anima Turbo').id;
+    const turbo = byName('Anima Turbo').id;
     const broken = {
       ...data,
-      fit: data.fit.filter((f) => !(f.fromBaseModelId === anima && f.toBaseModelId === animaTurbo)),
+      baseModel: data.baseModel.map((b) =>
+        b.id === turbo ? { ...b, settings: { ...b.settings, sampling: undefined } } : b
+      ),
+      fit: data.fit.filter((f) => !(f.fromBaseModelId === anima && f.toBaseModelId === turbo)),
     };
     expect(tableProblems(broken)).toEqual([
+      'turbo on Anima samples as Anima Turbo, which has no sampling',
       'turbo on Anima samples as Anima Turbo, but no fit row offers its add-ons there',
     ]);
   });
