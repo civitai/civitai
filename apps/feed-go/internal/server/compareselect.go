@@ -53,7 +53,7 @@ func CompareSelectionEndpoints() []string { return slices.Clone(compareSelection
 //   - model-associated: Compare, ClassifyArray (an array of cards keyed by id)
 //   - v1-images: CompareV1Images (modelVersionIds as a multiset), ClassifyJSON
 //   - v1-models: CompareJSON, ClassifyJSON
-//   - v1-models-id: CompareJSON, ClassifyV1ModelID
+//   - v1-models-id, v1-model-versions: CompareJSON, ClassifyV1ModelID
 //   - site-search (nothing compares it now: no shadow, no replay): CompareSearch, ClassifySearch (a
 //     shadow sample's call-and-answer documents; a
 //     serve-side parity replay's two answer bodies, from two backend calls)
@@ -68,7 +68,8 @@ func CompareSelection(endpoint string) Selection {
 		sel.Compare, sel.Classify = shadow.CompareV1Images, shadow.ClassifyJSON
 	case EndpointV1Models:
 		sel.Compare, sel.Classify = shadow.CompareJSON, shadow.ClassifyJSON
-	case EndpointV1ModelsID:
+	case EndpointV1ModelsID, EndpointV1ModelVersions:
+		// One object each: a differing body is `fields`, a not-found answer against a 200 `membership`.
 		sel.Compare, sel.Classify = shadow.CompareJSON, ClassifyV1ModelID
 	case EndpointSearch:
 		sel.Compare, sel.Classify = CompareSearch, ClassifySearch

@@ -194,7 +194,7 @@ export function useTreeFarmShipped() {
   useRefetchOnScreen(useCallback(() => refreshShippedList(queryClient), [queryClient]));
   const collectionId = shipped?.collectionId ?? undefined;
   const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
-    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
+    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.RecentlyAdded },
     { enabled: !!collectionId }
   );
   const imageIds = images.slice(0, TREE_FARM_SHIPPED_NUMBERS_MAX).map((image) => image.id);

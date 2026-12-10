@@ -48,6 +48,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Flipt (disabled is fine) before this deploys: a missing key evaluates false but logs an error
   // on every mini request.
   DOWNLOAD_HASH_URLS = 'download-hash-urls',
+  // On: mini serves an upscaler pickle's stored architecture and precision. Off or missing: null
+  // for both. Create the key (disabled) before this deploys: a missing key logs on every eval.
+  UPSCALER_PICKLE_ARCHITECTURE = 'upscaler-pickle-architecture',
   // On: "more like this" stops capping results at the anchor image's level. Off or missing, the cap
   // holds. Create the key in Flipt (disabled) before this deploys: a missing key logs on every eval.
   SEMANTIC_SIMILAR_ANCHOR_CAP_OFF = 'semantic-similar-anchor-cap-off',

@@ -1,4 +1,4 @@
-import { Text } from '@mantine/core';
+import { Button, Text } from '@mantine/core';
 import { IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
@@ -26,9 +26,9 @@ export function TreeFarmLineSection() {
   } = useTreeFarmLine();
   const surfaceRef = useTreeFarmLiveSurface<HTMLElement>();
   useRefreshAfterHang(trees);
-  const { mark, setOrnamentScale } = useTreeFarmImagesStore.getState();
+  const { syncLine, setOrnamentScale } = useTreeFarmImagesStore.getState();
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
-  useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
+  useEffect(() => syncLine(trees), [trees, syncLine]);
   useEffect(() => setOrnamentScale(ornamentScale), [ornamentScale, setOrnamentScale]);
   return (
     <section
@@ -42,7 +42,18 @@ export function TreeFarmLineSection() {
         color="yellow"
         title="The line"
         subtitle="20 ornaments per tree. A full tree ships to the feed."
-      />
+      >
+        <Button
+          onClick={() =>
+            document.getElementById('shipped-trees')?.scrollIntoView({ behavior: 'smooth' })
+          }
+          variant="light"
+          radius="xl"
+          leftSection={<IconTruckDelivery size={16} />}
+        >
+          See shipped trees
+        </Button>
+      </EventSectionHeading>
       <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
           {trees.map((tree) => (
