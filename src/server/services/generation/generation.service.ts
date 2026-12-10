@@ -106,10 +106,8 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
-import {
-  bustWeightsLockedStorageKeys,
-  weightsLockedSql,
-} from '~/server/services/weights-lock.service';
+import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,

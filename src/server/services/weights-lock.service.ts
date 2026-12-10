@@ -4,11 +4,9 @@ import { dbWrite } from '~/server/db/client';
 import { getDbWithoutLag, preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
-import {
-  isWeightsLocked,
-  ModelVersionFlag,
-} from '~/shared/constants/model-version-flags.constants';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { parseKey } from '~/utils/s3-utils';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { safeDecodeURIComponent } from '~/utils/delivery-worker';
 
 const GENERATION_KEY = `${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:generation` as const;
@@ -39,13 +37,6 @@ async function throughLockedCache<T>(name: string, read: () => Promise<T>): Prom
 }
 
 const getLockedStorageKeys = () => throughLockedCache('', readLockedStorageKeys);
-
-/**
- * The version is weights-locked, in SQL. A literal, not a bind parameter, so the planner can match
- * the partial index "ModelVersion_weightsLocked_idx", whose predicate is this expression exactly.
- */
-export const weightsLockedSql = (alias: 'lv' | 'mv') =>
-  Prisma.raw(`(${alias}.flags & ${ModelVersionFlag.WeightsLocked}) <> 0`);
 
 async function readLockedTrainingWorkflowIds(): Promise<string[]> {
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');

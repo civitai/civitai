@@ -18,7 +18,7 @@
  * Delete this disable once the caches below are lazy — the rule then guards them.
  */
 import { Prisma } from '@prisma/client';
-import { weightsLockedSql } from '~/server/services/weights-lock.service';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
