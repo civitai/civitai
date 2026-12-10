@@ -100,7 +100,7 @@ let lastContentImages: Array<{ url: string; needsReview: string | null }> = [];
 
 let lastModeratorImages: Array<{ id: number; url: string | null; ingestion: string }> | undefined;
 
-async function getById(user?: unknown) {
+async function getById(user?: unknown, features: Record<string, boolean> = {}) {
   dbMock.dbRead.article.findFirst.mockResolvedValue({
     id: 7,
     userId: OWNER_ID,
@@ -149,7 +149,7 @@ async function getById(user?: unknown) {
     req: { headers: {} } as never,
     res: { setHeader: () => undefined } as never,
     cache: null,
-    features: {} as never,
+    features: features as never,
     track: undefined,
   };
   const article = await articleRouter.createCaller(ctx as never).getById({ id: 7 });
@@ -233,15 +233,22 @@ describe('article.getById body media', () => {
     for (const id of [UNLINKED, 'legacy-key', OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 
-  it('a moderator gets an id list where csam-marked media has no url, and a normal image does (control)', async () => {
-    await getById(moderator);
+  it('a moderator with the csamReports grant gets csam-marked media by id with no url, and a normal image with one (control)', async () => {
+    await getById(moderator, { csamReports: true });
 
     const byId = new Map(lastModeratorImages!.map((image) => [image.id, image]));
-    // Held for csam review (6), blocked for csam among other reasons (12), listed on a report (13).
     for (const id of [6, 12, 13]) expect(byId.get(id)).toMatchObject({ id, url: null });
     expect(byId.get(1)).toMatchObject({ url: SERVABLE, ingestion: 'Scanned' });
-    // Blocked, but not for csam: a moderator may see it under the existing rules.
     expect(byId.get(4)?.url).toBe(BLOCKED);
+  });
+
+  it('a moderator without the grant gets no row for a report-listed image, and the rest as before (control)', async () => {
+    await getById(moderator);
+
+    const ids = lastModeratorImages!.map((image) => image.id);
+    expect(ids).not.toContain(13);
+    expect(ids).toEqual(expect.arrayContaining([1, 6, 12]));
+    expect(lastModeratorImages!.find((image) => image.id === 6)?.url).toBeNull();
   });
 
   it.each([

@@ -5,7 +5,6 @@ import { ModeratorLookupIcon } from '~/components/Moderation/ModeratorLookupMenu
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { moderatorImageLookupPath } from '~/shared/constants/moderator-app';
 
-/** The image id as a link to its page, with the moderator lookup beside it. */
 export function ModeratorImageIdLinks({ id }: { id: number }) {
   return (
     <Group gap={4} wrap="nowrap">
