@@ -19,12 +19,16 @@ import {
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { STICKER_EDITOR_ATTR } from '~/components/EmblaCarousel/watchTouchDrag';
 import type { Gesture, StartGesture } from '~/components/Sticker/draft-gesture';
 import { KNOB_OFFSET, knobBelowFor, rotate } from '~/components/Sticker/draft-gesture';
-import { placeButtonPosition } from '~/components/Sticker/place-button-position';
+import {
+  besideChromePosition,
+  placeButtonPosition,
+} from '~/components/Sticker/place-button-position';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
 import {
   FREE_REVIEW_CAVEAT,
@@ -191,6 +195,7 @@ export function DraftSticker({
   liftOverTray,
   knobFlips,
   compactChrome = false,
+  chromeBeside = false,
 }: {
   draft: StickerDraft;
   /** The sticker's artwork; or pass `artwork` to draw something else in its place. */
@@ -242,6 +247,11 @@ export function DraftSticker({
   knobFlips?: boolean;
   /** Smaller, translucent resize and rotate dots, for small art (a Tree Farm ornament). */
   compactChrome?: boolean;
+  /**
+   * The controls sit beside the sticker, portalled out of the clipping card, rather than
+   * under it (a Tree Farm ornament: under it they covered the tree and the card cut them off).
+   */
+  chromeBeside?: boolean;
 }) {
   const useStore = useDraftStoreHook();
   const markPurchased = useStore((state) => state.markPurchased);
@@ -409,6 +419,13 @@ export function DraftSticker({
     knobBelow: false,
   });
   const trayElement = useStore((state) => state.tray);
+  // Starts hidden: until the first measure there is no position, and a fixed box at 0,0 flashes.
+  const [beside, setBeside] = useState({
+    left: 0,
+    top: 0,
+    side: 'right' as 'left' | 'right',
+    hidden: true,
+  });
 
   // `measure` is what the ResizeObserver and the window listener are bound to,
   // so it has to keep its identity across a drag — otherwise re-binding them is
@@ -434,6 +451,29 @@ export function DraftSticker({
     const { flipped, lift, liftOverTray, knobFlips, rotation } = frame.current;
     const { tray, interaction } = useStore.getState();
     const clipBox = clip.current?.getBoundingClientRect() ?? null;
+    if (chromeBeside) {
+      setBeside((current) => {
+        const next = besideChromePosition({
+          sticker: element.getBoundingClientRect(),
+          cluster: { width: button.offsetWidth, height: button.offsetHeight },
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          clip: clipBox,
+          tray: tray?.getBoundingClientRect() ?? null,
+          rotation,
+          knobOffset: KNOB_OFFSET,
+          outset: HANDLE_OUTSET,
+          gap: BUY_BUTTON_GAP,
+          side: current.side,
+        });
+        return current.left === next.left &&
+          current.top === next.top &&
+          current.side === next.side &&
+          current.hidden === next.hidden
+          ? current
+          : next;
+      });
+      return;
+    }
     // Decided here, with the standoffs that depend on it, and held still through a rotate drag:
     // the drag reads the side it started on, so a swap mid-turn would spin the sticker half a turn.
     let knobBelow = false;
@@ -489,7 +529,7 @@ export function DraftSticker({
         ? current
         : { ...next, knobBelow }
     );
-  }, [useStore]);
+  }, [useStore, chromeBeside]);
 
   const remeasure = useCallback(() => {
     clip.current = rootRef.current ? nearestClipElement(rootRef.current) : null;
@@ -529,16 +569,19 @@ export function DraftSticker({
     if (buttonRef.current) observer.observe(buttonRef.current);
     if (trayElement) observer.observe(trayElement);
     window.addEventListener('resize', remeasure);
+    // A fixed cluster has to follow the sticker through any scroll, the page's or a container's.
+    if (chromeBeside) window.addEventListener('scroll', measure, { capture: true, passive: true });
     remeasure();
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', remeasure);
+      window.removeEventListener('scroll', measure, { capture: true });
     };
     // No `selected` here: it decides z-order and nothing this measures. The
     // component only exists while its draft does, so the element is committed
     // before this first runs. `measure` and `remeasure` are both permanently
     // stable, so this still binds once.
-  }, [measure, remeasure, trayElement]);
+  }, [measure, remeasure, trayElement, chromeBeside]);
 
   // The cheap half, and the only one a gesture reaches: rect and offset reads,
   // no style recalc. Which ancestor clips is a property of the tree, not of the
@@ -851,6 +894,8 @@ export function DraftSticker({
       />
     ));
 
+  const outOfCard = (node: ReactNode) => (chromeBeside ? createPortal(node, document.body) : node);
+
   return (
     /**
      * 🔴 THE ROTATION LIVES ON THE INNER ELEMENT, AND THAT IS THE WHOLE FIX.
@@ -962,36 +1007,45 @@ export function DraftSticker({
         </div>
       </div>
 
-      <div
-        ref={buttonRef}
-        // `w-max` and the floor together: an absolutely positioned child is
-        // shrink-to-fit against its containing block, which here is the sticker
-        // itself — so a small sticker was squeezing the button until its label
-        // clipped and its currency badge lost its padding. The button's size
-        // must not be a function of the sticker's.
-        // `items-center` rather than text alignment: the caption can be wider
-        // than the button, and a `w-max` box sized by whichever is longer leaves
-        // the other one off-centre.
-        className={clsx(
-          'pointer-events-auto absolute left-1/2 flex w-max -translate-x-1/2 cursor-auto flex-col items-center gap-1 whitespace-nowrap',
-          flipped ? 'bottom-full' : 'top-full'
-        )}
-        style={{
-          ...(previewing ? HIDDEN : null),
-          minWidth: BUY_BUTTON_MIN_WIDTH,
-          // The standoff from the sticker's own box out to the rotated artwork,
-          // the knob and the handles. Derived — see `chromeClearance` — because
-          // no constant is right at both ends of the scale range or at both ends
-          // of the rotation range. Set from the same state as the class above,
-          // never written to the node separately.
-          ...(flipped ? { marginBottom: above - lift } : { marginTop: below - lift }),
-        }}
-        // Outside the rotated body but still inside the draft, and the layer
-        // starts a move from a press anywhere on it, so without this every press
-        // on the toolbar would also start a drag.
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        {/* Every control, in one bar, always underneath — the arrangement Justin
+      {outOfCard(
+        <div
+          ref={buttonRef}
+          // `w-max` and the floor together: an absolutely positioned child is
+          // shrink-to-fit against its containing block, which here is the sticker
+          // itself — so a small sticker was squeezing the button until its label
+          // clipped and its currency badge lost its padding. The button's size
+          // must not be a function of the sticker's.
+          // `items-center` rather than text alignment: the caption can be wider
+          // than the button, and a `w-max` box sized by whichever is longer leaves
+          // the other one off-centre.
+          className={clsx(
+            'pointer-events-auto flex w-max cursor-auto flex-col items-center gap-1 whitespace-nowrap',
+            chromeBeside
+              ? 'fixed'
+              : ['absolute left-1/2 -translate-x-1/2', flipped ? 'bottom-full' : 'top-full']
+          )}
+          // Portalled, so the carousel's touch guard no longer finds the draft's own marker above it.
+          {...(chromeBeside ? { [STICKER_EDITOR_ATTR]: '' } : null)}
+          style={{
+            ...(previewing || (chromeBeside && beside.hidden) ? HIDDEN : null),
+            minWidth: BUY_BUTTON_MIN_WIDTH,
+            // The standoff from the sticker's own box out to the rotated artwork,
+            // the knob and the handles. Derived — see `chromeClearance` — because
+            // no constant is right at both ends of the scale range or at both ends
+            // of the rotation range. Set from the same state as the class above,
+            // never written to the node separately.
+            ...(chromeBeside
+              ? { left: beside.left, top: beside.top, zIndex: 'var(--mantine-z-index-popover)' }
+              : flipped
+              ? { marginBottom: above - lift }
+              : { marginTop: below - lift }),
+          }}
+          // Outside the rotated body but still inside the draft, and the layer
+          // starts a move from a press anywhere on it, so without this every press
+          // on the toolbar would also start a drag.
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {/* Every control, in one bar, always underneath — the arrangement Justin
             asked for on 2026-09-02, replacing two pills bracketing the sticker's
             top corners.
 
@@ -1005,80 +1059,86 @@ export function DraftSticker({
 
             Sits closest to the sticker in the cluster, so it stays under the
             thing it acts on. */}
-        <div
-          className="flex items-center gap-0.5 rounded-full bg-dark-7 px-1 py-0.5"
-          onPointerDown={pressPanel}
-        >
-          {duplicateControl}
-          {flipControl}
-          {!opaque && opacityControl}
-          {removeControl}
-        </div>
+          <div
+            className="flex items-center gap-0.5 rounded-full bg-dark-7 px-1 py-0.5"
+            onPointerDown={pressPanel}
+          >
+            {duplicateControl}
+            {flipControl}
+            {!opaque && opacityControl}
+            {removeControl}
+          </div>
 
-        {commit ?? (
-          <>
-            {/* Optional, and folded away until asked for: a field on every draft
+          {commit ?? (
+            <>
+              {/* Optional, and folded away until asked for: a field on every draft
             would sit over the artwork through the whole arrangement, which is
             the one thing this overlay is trying not to do. */}
-            {writingNote ? (
-              <Textarea
-                autoFocus
-                size="xs"
-                autosize
-                minRows={2}
-                maxRows={4}
-                w={NOTE_WIDTH}
-                className="whitespace-normal"
-                placeholder="Say something with it (optional)"
-                maxLength={STICKER_COMMENT_MAX_LENGTH}
-                value={note}
-                onChange={(event) => setNote(event.currentTarget.value)}
-              />
-            ) : (
-              <UnstyledButton
-                className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5 text-xs text-white"
-                onClick={() => setWritingNote(true)}
-              >
-                <IconMessage size={12} />
-                Add a note
-              </UnstyledButton>
-            )}
+              {writingNote ? (
+                <Textarea
+                  autoFocus
+                  size="xs"
+                  autosize
+                  minRows={2}
+                  maxRows={4}
+                  w={NOTE_WIDTH}
+                  className="whitespace-normal"
+                  placeholder="Say something with it (optional)"
+                  maxLength={STICKER_COMMENT_MAX_LENGTH}
+                  value={note}
+                  onChange={(event) => setNote(event.currentTarget.value)}
+                />
+              ) : (
+                <UnstyledButton
+                  className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5 text-xs text-white"
+                  onClick={() => setWritingNote(true)}
+                >
+                  <IconMessage size={12} />
+                  Add a note
+                </UnstyledButton>
+              )}
 
-            {/* Above the button in both states: this is who the press underneath it
+              {/* Above the button in both states: this is who the press underneath it
             pays, so it reads as a label on the button rather than a footnote
             after the decision. Capped and truncated because the cluster is
             `w-max`, and its width feeds the overlap test that decides whether
             the button flips above the sticker. */}
-            {payout && (
-              <div className="max-w-[240px] truncate rounded-full bg-black/80 px-2 py-0.5 text-center">
-                <Text size="xs" fw={500} c="yellow.4" className="leading-tight" title={payout.name}>
-                  {payout.lead}
-                  {payout.name ? ' ' : ''}
-                  {payout.name && <span className="font-bold">{payout.name}</span>}
-                </Text>
-              </div>
-            )}
+              {payout && (
+                <div className="max-w-[240px] truncate rounded-full bg-black/80 px-2 py-0.5 text-center">
+                  <Text
+                    size="xs"
+                    fw={500}
+                    c="yellow.4"
+                    className="leading-tight"
+                    title={payout.name}
+                  >
+                    {payout.lead}
+                    {payout.name ? ' ' : ''}
+                    {payout.name && <span className="font-bold">{payout.name}</span>}
+                  </Text>
+                </div>
+              )}
 
-            {/* Both ways to pay for a spent sticker, where both are open. One use is
+              {/* Both ways to pay for a spent sticker, where both are open. One use is
             what placing this draft actually costs; the pack is the listing's own
             price, offered only while it is genuinely on sale. */}
-            {offersBoth && (
-              <SegmentedControl
-                size="xs"
-                radius="xl"
-                value={buyMode}
-                onChange={(value) => setBuyMode(value as 'use' | 'pack')}
-                data={[
-                  { label: '1 use', value: 'use' },
-                  {
-                    label: packUses == null ? 'Pack' : `${numberWithCommas(packUses)} uses`,
-                    value: 'pack',
-                  },
-                ]}
-              />
-            )}
+              {offersBoth && (
+                <SegmentedControl
+                  size="xs"
+                  radius="xl"
+                  value={buyMode}
+                  onChange={(value) => setBuyMode(value as 'use' | 'pack')}
+                  data={[
+                    { label: '1 use', value: 'use' },
+                    {
+                      label: packUses == null ? 'Pack' : `${numberWithCommas(packUses)} uses`,
+                      value: 'pack',
+                    },
+                  ]}
+                />
+              )}
 
-            {/* The other two-way choice, and deliberately the same control as the
+              {/* The other two-way choice, and deliberately the same control as the
             one above it: this is the same kind of decision — which of two
             offers you are taking — made a step later, so giving it a different
             shape would make them read as unrelated. They never coexist; the one
@@ -1088,114 +1148,115 @@ export function DraftSticker({
             deliberately does not. This is the last moment the placer can change
             their mind, and it is what makes auto-accept and review read as two
             different offers rather than a setting nobody can see. */}
-            {!purchase && freeOffer && (
-              <SegmentedControl
-                size="xs"
-                radius="xl"
-                value={payMode}
-                onChange={(value) => setPayChoice(value as 'free' | 'paid')}
-                data={[
-                  { label: freeOptionLabel(), value: 'free' },
-                  { label: `${numberWithCommas(price)} Buzz`, value: 'paid' },
-                ]}
-              />
-            )}
+              {!purchase && freeOffer && (
+                <SegmentedControl
+                  size="xs"
+                  radius="xl"
+                  value={payMode}
+                  onChange={(value) => setPayChoice(value as 'free' | 'paid')}
+                  data={[
+                    { label: freeOptionLabel(), value: 'free' },
+                    { label: `${numberWithCommas(price)} Buzz`, value: 'paid' },
+                  ]}
+                />
+              )}
 
-            {purchase && effectiveMode === 'pack' && purchase.pack ? (
-              <BuzzTransactionButton
-                size="sm"
-                style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
-                buzzAmount={purchase.pack.unitAmount}
-                accountTypes={purchase.pack.acceptsBlue ? ['blue', ...spendTypes] : spendTypes}
-                label={purchase.refill ? 'Buy another pack' : 'Purchase sticker'}
-                data-draft-primary={draft.id}
-                loading={purchasingShopItem}
-                onPerformTransaction={buySticker}
-              />
-            ) : purchase ? (
-              // Owned, and out of uses. One use, because one is what placing this
-              // draft spends.
-              <BuzzTransactionButton
-                size="sm"
-                style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
-                buzzAmount={purchase.perUse ?? 0}
-                accountTypes={spendTypes}
-                label="Buy a use"
-                data-draft-primary={draft.id}
-                loading={buyUses.isPending}
-                // A sticker sold before per-use pricing existed has no price to
-                // charge, and the listing price is not a stand-in for one. Says so
-                // rather than offering a button that cannot work.
-                error={
-                  purchase.perUse == null
-                    ? 'This sticker sells no extra uses, and it is not on sale right now'
-                    : undefined
-                }
-                onPerformTransaction={buyOneUse}
-              />
-            ) : placingFree ? (
-              // Not a `BuzzTransactionButton`. That control exists to show a price
-              // and check a balance against it, and a free placement has neither —
-              // rendering it at zero would put a currency badge on something nobody
-              // is paying for, and its account picker would ask which Buzz to spend.
-              // The use it does spend is shown by the tray's own count, and refused
-              // by the server independently.
-              <Button
-                size="sm"
-                radius="xl"
-                color="yellow"
-                style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
-                loading={place.isPending}
-                disabled={motionRefused || placingAll}
-                onClick={() => place.mutate(placementInput())}
-                data-draft-primary={draft.id}
-              >
-                Place free
-              </Button>
-            ) : (
-              <BuzzTransactionButton
-                size="sm"
-                style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
-                buzzAmount={price}
-                accountTypes={spendTypes}
-                label="Place"
-                data-draft-primary={draft.id}
-                loading={place.isPending}
-                disabled={motionRefused || placingAll}
-                onPerformTransaction={() => place.mutate(placementInput())}
-              />
-            )}
+              {purchase && effectiveMode === 'pack' && purchase.pack ? (
+                <BuzzTransactionButton
+                  size="sm"
+                  style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
+                  buzzAmount={purchase.pack.unitAmount}
+                  accountTypes={purchase.pack.acceptsBlue ? ['blue', ...spendTypes] : spendTypes}
+                  label={purchase.refill ? 'Buy another pack' : 'Purchase sticker'}
+                  data-draft-primary={draft.id}
+                  loading={purchasingShopItem}
+                  onPerformTransaction={buySticker}
+                />
+              ) : purchase ? (
+                // Owned, and out of uses. One use, because one is what placing this
+                // draft spends.
+                <BuzzTransactionButton
+                  size="sm"
+                  style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
+                  buzzAmount={purchase.perUse ?? 0}
+                  accountTypes={spendTypes}
+                  label="Buy a use"
+                  data-draft-primary={draft.id}
+                  loading={buyUses.isPending}
+                  // A sticker sold before per-use pricing existed has no price to
+                  // charge, and the listing price is not a stand-in for one. Says so
+                  // rather than offering a button that cannot work.
+                  error={
+                    purchase.perUse == null
+                      ? 'This sticker sells no extra uses, and it is not on sale right now'
+                      : undefined
+                  }
+                  onPerformTransaction={buyOneUse}
+                />
+              ) : placingFree ? (
+                // Not a `BuzzTransactionButton`. That control exists to show a price
+                // and check a balance against it, and a free placement has neither —
+                // rendering it at zero would put a currency badge on something nobody
+                // is paying for, and its account picker would ask which Buzz to spend.
+                // The use it does spend is shown by the tray's own count, and refused
+                // by the server independently.
+                <Button
+                  size="sm"
+                  radius="xl"
+                  color="yellow"
+                  style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
+                  loading={place.isPending}
+                  disabled={motionRefused || placingAll}
+                  onClick={() => place.mutate(placementInput())}
+                  data-draft-primary={draft.id}
+                >
+                  Place free
+                </Button>
+              ) : (
+                <BuzzTransactionButton
+                  size="sm"
+                  style={{ minWidth: BUY_BUTTON_MIN_WIDTH }}
+                  buzzAmount={price}
+                  accountTypes={spendTypes}
+                  label="Place"
+                  data-draft-primary={draft.id}
+                  loading={place.isPending}
+                  disabled={motionRefused || placingAll}
+                  onPerformTransaction={() => place.mutate(placementInput())}
+                />
+              )}
 
-            {/* Under the button, not above it: it is a consequence of pressing, and
+              {/* Under the button, not above it: it is a consequence of pressing, and
             above the control it read as a description of the option. Same chip
             shape and same triangle as the second-payment warning below, because
             they are the same kind of thing — a cost you meet by pressing.
 
             Only where it is true. On an auto-accept space the placement is live
             the moment it is made, so there is no decline to warn about. */}
-            {placingFree && freeOffer && !freeOffer.instant && (
-              <div className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5">
-                <IconAlertTriangleFilled size={12} className="shrink-0 text-yellow-4" />
-                <Text size="xs" c="gray.3" className="leading-tight">
-                  {FREE_REVIEW_CAVEAT}
-                </Text>
-              </div>
-            )}
+              {placingFree && freeOffer && !freeOffer.instant && (
+                <div className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5">
+                  <IconAlertTriangleFilled size={12} className="shrink-0 text-yellow-4" />
+                  <Text size="xs" c="gray.3" className="leading-tight">
+                    {FREE_REVIEW_CAVEAT}
+                  </Text>
+                </div>
+              )}
 
-            {/* The second payment, said before the first one is made. Someone who
+              {/* The second payment, said before the first one is made. Someone who
             buys a sticker to put it here and then meets another price has been
             surprised with their own money. */}
-            {purchase && (
-              <div className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5">
-                <IconAlertTriangleFilled size={12} className="shrink-0 text-yellow-4" />
-                <Text size="xs" c="gray.3" className="leading-tight">
-                  Then {numberWithCommas(price)} Buzz to place it
-                </Text>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+              {purchase && (
+                <div className="flex items-center gap-1 rounded-full bg-black/80 px-2 py-0.5">
+                  <IconAlertTriangleFilled size={12} className="shrink-0 text-yellow-4" />
+                  <Text size="xs" c="gray.3" className="leading-tight">
+                    Then {numberWithCommas(price)} Buzz to place it
+                  </Text>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
