@@ -15,6 +15,7 @@ import {
 import { SearchBrowsingScope } from '~/components/Search/SearchBrowsingScope';
 import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import { SimilarImagesGrid } from '~/components/Image/SimilarImagesHoverCard';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -48,6 +49,7 @@ export function ImageExploreCard(props: ExploreCardProps) {
 function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
   const sendSidebarEvent = useImageSidebarEvent();
   const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
   const browsingLevel = useViewerBrowsingLevelDebounced();
   const { data } = trpc.collection.getPublicByImage.useQuery({ imageId, browsingLevel });
   // Drops a row for its level, a hidden owner, or a cover that is hidden, POI or minor; a cover
@@ -82,7 +84,12 @@ function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
           label: 'Similar',
           // Only on a click: the search never runs on page load.
           remember: false,
-          hidden: !(features.imageDetailSimilar && isMoreLikeThisAnchor(anchor)),
+          // Moderators only until the search owner signs off on its load (as image.getSimilar).
+          hidden: !(
+            features.imageDetailSidebarV2 &&
+            currentUser?.isModerator &&
+            isMoreLikeThisAnchor(anchor)
+          ),
           content: (
             <SimilarTab
               imageId={imageId}

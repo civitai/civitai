@@ -93,7 +93,8 @@ missed it), `ls src/server/clickhouse/migrations`, `docs/features/README.md`
   value is a fresh object on every provider render, and its accessor throws outside the provider;
   subscribing every tag chip to it would re-render them on each detail-state change. The new
   provider's value is memoized on `imageId`.
-- **No feature flag.** No UI changes, and the closest telemetry precedent (`UserMenu_Click`) ships
+- **No feature flag**, and not behind the sidebar rework's flag (`imageDetailSidebarV2`): everyone
+  is tracked, so the old sidebar's baseline is measured. No UI changes, and the closest telemetry precedent (`UserMenu_Click`) ships
   unflagged. Every event comes from a click or key press, never an effect, so a render loop cannot
   emit; no client-side dedupe (two quick toggles are two real toggles).
 - **Table:** `MergeTree`, `PARTITION BY toYYYYMM(time)`, `ORDER BY (card, action, time)`,

@@ -1126,12 +1126,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                       ) : (
                         <ImageSidebarEventsProvider
                           imageId={image.id}
-                          howMade={!!features.imageDetailHowMade}
+                          howMade={!!features.imageDetailSidebarV2}
                         >
-                          {features.imageDetailPostCard && image.postId && (
+                          {features.imageDetailSidebarV2 && image.postId && (
                             <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
                           )}
-                          {!features.imageDetailCompactTags && (
+                          {!features.imageDetailSidebarV2 && (
                             <VotableTags
                               entityType="image"
                               entityId={image.id}
@@ -1141,8 +1141,8 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               mediaType={image.type}
                             />
                           )}
-                          {!features.imageDetailPostCard && <ImageDetailPostCard post={post} />}
-                          {features.imageDetailHowMade ? (
+                          {!features.imageDetailSidebarV2 && <ImageDetailPostCard post={post} />}
+                          {features.imageDetailSidebarV2 ? (
                             <ImageHowMadeCard imageId={image.id} />
                           ) : (
                             <>
@@ -1151,13 +1151,13 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             </>
                           )}
                           {/* Its copy and its entries are for images and videos. */}
-                          {!features.imageDetailExplore && !isSong && (
+                          {!features.imageDetailSidebarV2 && !isSong && (
                             <RemixGalleryCard imageId={image.id} />
                           )}
-                          {!features.imageDetailHowMade && (
+                          {!features.imageDetailSidebarV2 && (
                             <ImageGenerationData imageId={image.id} collapsible />
                           )}
-                          {features.imageDetailExplore && (
+                          {features.imageDetailSidebarV2 && (
                             <ImageExploreCard
                               key={image.id}
                               imageId={image.id}
@@ -1172,7 +1172,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               userId={image.user.id}
                               song={isSong ? image : undefined}
                               linkedTo={linkedTo}
-                              likedBy={!!features.imageDetailLikedBy && isOwner}
+                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
                             />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
@@ -1184,7 +1184,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                          {features.imageDetailCompactTags && (
+                          {features.imageDetailSidebarV2 && (
                             <VotableTags
                               entityType="image"
                               entityId={image.id}

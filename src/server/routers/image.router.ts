@@ -142,6 +142,12 @@ import {
   updateImageToolsSchema,
 } from './../schema/image.schema';
 
+// The Similar tab's search, held to moderators (with moderator rights on this credential).
+const similarModeratorsOnly = middleware(({ ctx, next }) => {
+  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
+
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   if (!ctx.user) throw throwAuthorizationError();
 
@@ -181,7 +187,9 @@ export const imageRouter = router({
   // No `track.search` row: a tab open is not a search someone typed.
   getSimilar: publicProcedure
     .use(timeSemanticSearch('image-similar'))
-    .use(isFlagProtected('imageDetailSimilar'))
+    .use(isFlagProtected('imageDetailSidebarV2'))
+    // Moderators only until the search owner signs off on its load; remove this check then.
+    .use(similarModeratorsOnly)
     .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(getSimilarImagesSchema)
     .query(({ input, ctx }) =>

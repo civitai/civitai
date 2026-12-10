@@ -77,6 +77,7 @@ function render({
   width = 450,
   flags = {} as Record<string, boolean>,
   anchor = IMAGE_ANCHOR,
+  isModerator = false,
 } = {}) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
@@ -108,7 +109,7 @@ function render({
     {
       user: {
         id: VIEWER,
-        isModerator: false,
+        isModerator,
         settings: { showNsfw: true, browsingLevel: ALL_LEVELS, blurNsfw: blur } as never,
       },
     }
@@ -230,12 +231,12 @@ describe('"More like this" on an image', () => {
 });
 
 describe('the Similar tab', () => {
-  const SIMILAR = { imageDetailSimilar: true };
+  const SIMILAR = { imageDetailSidebarV2: true };
   const similarReads = () => calls.filter((call) => call.path === 'image.getSimilar');
   const tiles = () => [...document.querySelectorAll<HTMLAnchorElement>('a[href^="/images/"]')];
 
   test('is listed first and sends nothing until clicked; In collections opens', async () => {
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await expect.element(tab('Similar')).toBeVisible();
     await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
     expect(
@@ -250,7 +251,7 @@ describe('the Similar tab', () => {
 
   test('with nothing else to show, no panel opens and nothing is sent', async () => {
     collections = [];
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await expect.element(tab('Similar')).toBeVisible();
     await settle();
     expect(tab('Similar').element().getAttribute('aria-selected')).toBe('false');
@@ -259,14 +260,14 @@ describe('the Similar tab', () => {
 
   test('while the other reads are pending, nothing is sent', async () => {
     collections = undefined;
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await expect.element(tab('Similar')).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(similarReads()).toHaveLength(0);
   });
 
   test("a click reads 8 similar images at the viewer's level and links each tile", async () => {
-    render({ flags: { ...SIMILAR, imageSearch: true, moreLikeThis: true } });
+    render({ flags: { ...SIMILAR, imageSearch: true, moreLikeThis: true }, isModerator: true });
     await tab('Similar').click();
     await expect.poll(() => tiles().length).toBe(3);
     expect(similarReads()).toHaveLength(1);
@@ -283,23 +284,30 @@ describe('the Similar tab', () => {
   });
 
   test('no "Search all similar" without image search', async () => {
-    render({ flags: { ...SIMILAR, moreLikeThis: true } });
+    render({ flags: { ...SIMILAR, moreLikeThis: true }, isModerator: true });
     await tab('Similar').click();
     await expect.poll(() => tiles().length).toBe(3);
     expect(page.getByRole('link', { name: 'Search all similar' }).query()).toBeNull();
   });
 
   test('a pick is not remembered: the next card opens on In collections, with no read', async () => {
-    const first = await render({ flags: SIMILAR });
+    const first = await render({ flags: SIMILAR, isModerator: true });
     await tab('Similar').click();
     await expect.poll(() => similarReads().length).toBe(1);
     await first.unmount();
     calls = [];
 
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await expect.element(tab('In collections')).toHaveAttribute('aria-selected', 'true');
     await settle();
     expect(similarReads()).toHaveLength(0);
+  });
+
+  // Moderators only until the search owner signs off on its load.
+  test('is absent for a viewer who is not a moderator', async () => {
+    render({ flags: SIMILAR });
+    await expect.element(tab('In collections')).toBeVisible();
+    expect(tab('Similar').query()).toBeNull();
   });
 
   test.each([
@@ -309,14 +317,14 @@ describe('the Similar tab', () => {
     ['it is a minor-flagged image', SIMILAR, { ...IMAGE_ANCHOR, minor: true }],
     ['it is not scanned', SIMILAR, { ...IMAGE_ANCHOR, ingestion: 'Pending' }],
   ])('is absent when %s', async (_, flags, anchor) => {
-    render({ flags, anchor });
+    render({ flags, anchor, isModerator: true });
     await expect.element(tab('In collections')).toBeVisible();
     expect(tab('Similar').query()).toBeNull();
   });
 
   test('a failed read shows the error with "Try again"', async () => {
     similar = new Error('INTERNAL_SERVER_ERROR');
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await tab('Similar').click();
     await expect.element(page.getByText('Similar images are unavailable.')).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
@@ -330,7 +338,7 @@ describe('the Similar tab', () => {
         data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
       },
     });
-    render({ flags: SIMILAR });
+    render({ flags: SIMILAR, isModerator: true });
     await tab('Similar').click();
     await expect.element(page.getByText(/Too many searches just now/)).toBeVisible();
     expect(page.getByText('Similar images are unavailable.').query()).toBeNull();

@@ -3,19 +3,45 @@
 **Status:** In progress — tasks 2 and 3 planned (v2: two plan-review rounds, five lanes, all thumbs up; the scale lane was skipped because neither adds a query) and built; task 4 planned (v3: a redesign after round 1, then two rounds, six lanes, all thumbs up) and built; task 5 planned (v3: three rounds, six lanes, all thumbs up); task 6 planned (v3: three rounds, five lanes, all thumbs up); task 7 planned (v2: a redesign to the spec's wrapper after round 1, six lanes, all thumbs up); later tasks are added as sections when they are
 planned. The interaction events (task 1) are in `docs/image-sidebar-events-plan.md`.
 
-The rework ships as one PR. Each task is its own section, behind its own Flipt flag, mods first,
-with today's card unchanged while its flag is off. Every section below the ad stays inside
+The rework ships as one PR. Each task is its own section. Every section below the ad stays inside
 `ClientOnlySection name="image-detail-sidebar"` in `ImageDetail2.tsx`.
 
-Flags follow the existing mods-first form, `{ availability: ['mod'], fliptKey: '…' }`
-(`src/server/services/feature-flags.service.ts`, e.g. `masonryLandscapeSpan`): mods see it while
-Flipt is unreachable or the flag does not exist yet; Flipt decides once the flag exists. Creating
-each flag in Flipt is production config, done by an owner.
+## One flag for the whole rework
+
+Luis's decision (Dec 10): one flag turns on the whole new sidebar,
+`imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' }`
+(`src/server/services/feature-flags.service.ts`). It replaces the per-card flags the task sections
+below were first built with; where a section names its own flag, read this one.
+- Every client gate and every server gate reads it. That covers `collection.getPublicByImage`
+  (task 5) and `image.getSimilar` (task 7), both via `isFlagProtected`.
+- With the flag off, the sidebar is today's, exactly: each task keeps its flag-off branch.
+- The sidebar interaction events (task 1) are not behind it. Everyone is tracked, so the old
+  sidebar's baseline is measured too.
+- **Similar (task 7) stays moderators only** until the search owner signs off on its load. This is
+  one extra check on top of the flag, not a second flag:
+  - on the server, the `similarModeratorsOnly` middleware on `image.getSimilar`;
+  - on the client, `currentUser.isModerator` in the Similar tab's `hidden`.
+
+  Both carry a comment naming the sign-off as the condition to remove them.
+
+Mods-first works as before: mods see the new sidebar while Flipt is unreachable or the flag does not
+exist yet; Flipt decides once it exists. Creating it is production config, done by an owner.
+
+**Brake (owner item, Luis or whoever he names).** Before the release tag, create
+`image-detail-sidebar-v2` in Flipt: a boolean, `enabled` false, with one rule that turns it on for
+mods. `enabled` is only the answer when no rule matches.
+- **To turn the new sidebar off for everyone, mods included:** disable or delete the mod rule and
+  leave `enabled` false. The server gates refuse at once; the page shows today's sidebar on the
+  viewer's next load.
+- **Deleting the flag, or a Flipt outage,** falls back to `['mod']` and leaves it on for mods.
+
+**Removal:** a follow-up removes the flag, its flag-off branches, and Similar's moderator check once
+the search owner has signed off. Its closing condition: none of them remain, checked by the
+reviewer of the removal PR.
 
 ## Task 2 · Tags as a plain line, at the bottom
 
-Flag: `imageDetailCompactTags` (`image-detail-compact-tags`), the flag this task already registered.
-It is kept rather than renamed, so no second Flipt key is needed.
+Flag: the rework's one flag (above). Built first behind its own `imageDetailCompactTags`.
 
 **Revised December 8th on Justin's pick (spec v5).** This replaces the first build of the task, which
 showed compact chips in two rows near the top with a ⋯ menu for every viewer. The median image
@@ -76,12 +102,7 @@ the follow-up whose closing condition is "flag at 100% and the flag-off branch d
 the reviewer of the flag-removal PR. That is the same condition tasks 4 and 5 use, filed as one
 task for the rework's flags.
 
-**Brake (owner item).** `availability: ['mod']` with no Flipt flag turns the line on for every mod
-at deploy. Before the release tag, Luis (or whoever he names) creates `image-detail-compact-tags` in
-Flipt with a mod-only rule. In Flipt, `enabled` is only the default when no rule matches. Deleting the
-flag, or a Flipt outage, falls back to `availability: ['mod']` and leaves the line on for mods. To
-stop it for everyone, disable or delete the mod rule and leave `enabled` false. Off restores today's
-card, and nothing else holds state.
+**Brake:** the rework's one flag (above). Off restores today's card; nothing else holds state.
 
 **Read-back after deploy (owner item: Luis or whoever he names).** As a mod, open an image with 32
 or more tags and check that:
@@ -128,7 +149,7 @@ moderators change.
 
 ## Task 3 · "How it was made"
 
-Flag: `imageDetailHowMade` (`image-detail-how-made`).
+Flag: the rework's one flag (above). Built first behind its own `imageDetailHowMade`.
 
 Process, Remixed from and Generation data describe the same thing and already share one query.
 One card with tabs replaces the three.
@@ -190,7 +211,7 @@ Searches: `grep -rn "<Tabs" src/components` (Mantine `Tabs` in `Apps/ReportTabs.
 
 ## Task 4 · Post card on every image
 
-Flag: `imageDetailPostCard` (`image-detail-post-card`).
+Flag: the rework's one flag (above). Built first behind its own `imageDetailPostCard`.
 
 33% of posts have a title and 49% more than one image, but the post card loads from the contest
 query, so it shows only on contest entries. Show it whenever the image is in a published post,
@@ -296,7 +317,7 @@ until answered: this plan.
 
 ## Task 5 · "More like this": In collections + Remixes
 
-Flag: `imageDetailExplore` (`image-detail-explore`, the spec's name).
+Flag: the rework's one flag (above). Built first behind its own `imageDetailExplore` (the spec's name).
 
 The panel has no discovery surface. A tabbed card after "How it was made": **In collections**
 (public collections that hold this image), **Remixes** (today's remix gallery, moved in), and a
@@ -330,7 +351,7 @@ Searches: `grep -rn "CollectionItem" src/server/services/collection.service.ts`,
 ### Design
 
 - **`collection.getPublicByImage({ imageId, browsingLevel })`**, `publicProcedure` behind
-  `isFlagProtected('imageDetailExplore')`, limit 5 (fixed). Steps:
+  `isFlagProtected` on the rework's flag, limit 5 (fixed). Steps:
   1. **Per-image cache first** (viewer-independent, 10 min): up to 50 rows for collections holding
      the image as an accepted item, matching the shared rule plus `availability = 'Public'`, not
      Contest or Folder mode, ordered by AllTime item count desc then newest. Each row: id, name,
@@ -409,8 +430,7 @@ the read replica for the most-collected image (top `ImageMetric.collectedCount`)
 
 ## Task 6 · Liked by tab on Discussion
 
-Flag: `imageDetailLikedBy` (`image-detail-liked-by`). The spec names no flag, but its rule is that
-every new card or tab ships behind one, mods first.
+Flag: the rework's one flag (above). Built first behind its own `imageDetailLikedBy`.
 
 Owners can already see who reacted, in a hover card or popover on the reactions bar. This task adds
 the same list as a **Liked by** tab on the Discussion card, for the image's owner only. Everyone
@@ -442,7 +462,7 @@ Searches run:
 
 - **New component.** `ImageDiscussionCard({ imageId, userId, song, linkedTo, likedBy })` holds both
   branches, so `ImageDetail2` shows one element. `likedBy` is
-  `features.imageDetailLikedBy && isOwner`.
+  `features.imageDetailSidebarV2 && isOwner`.
 - **`likedBy` false:** today's `CollapsibleCard` and comments, unchanged.
 - **`likedBy` true:** two tabs.
   - **Comments** (`comments`): `ImageDetailComments`, `keepMounted`. It is the initial tab on every
@@ -464,18 +484,9 @@ Searches run:
 It ships inside the one PR, behind its flag, mods first. There is no server change and no
 migration.
 
-**Temporary code:** the flag-off branch. It is removed by image_sidebar_remove_c5mc ("Image sidebar:
-remove the rework's flags…", which lists `image-detail-liked-by`). Its closing condition is that
-none of the rework's flags or their flag-off branches remain, checked by the reviewer of each
-removal PR.
+**Temporary code:** the flag-off branch. It is removed by the flag-removal follow-up (above).
 
-**Brake (owner item).** Luis, or whoever he names, creates `image-detail-liked-by` in Flipt before
-the release tag: a boolean, default off, with one rule that turns it on for mods. A boolean's
-`enabled` is only the answer when no rule matches. The declaration is
-`imageDetailLikedBy: { availability: ['mod'], fliptKey: 'image-detail-liked-by' }`. A missing Flipt
-key or a Flipt outage falls back to that availability, so deleting the flag leaves the tab on for
-mods. To stop it for everyone, mods included, disable or delete the mod rule and leave `enabled`
-false. The change applies on each viewer's next page load. Off restores today's card. The open state uses the same
+**Brake:** the rework's one flag (above). Off restores today's card; the open state uses the same
 localStorage key.
 
 **Read-back after deploy (owner item, the same person).** While the flag is mods only, a mod can
@@ -509,7 +520,8 @@ sheet.
 
 ## Task 7 · Similar tab
 
-Flag: `imageDetailSimilar` (`image-detail-similar`, the spec's name), mods first.
+Flag: the rework's one flag (above), plus moderators only until the search owner's sign-off. Built
+first behind its own `imageDetailSimilar` (the spec's name).
 
 "More like this" gets a **Similar** tab, first in tab order. When a viewer picks the tab it shows 8
 images that look like this one, with a footer link to the full similar-images search.
@@ -528,7 +540,7 @@ Searches run:
 | --- | --- | --- |
 | The similar search itself | `searchSemanticImages({ input: { imageId, limit, browsingLevel }, user, … })` (`semantic-image-search.service.ts`). The anchor must be visible to the viewer and not refused (`isMoreLikeThisRefused`), else NOT_FOUND. The level is capped to the anchor's rating. CSAM-flagged results are dropped. Hydration runs through the image feed's own fetch (`getAllImages`), so publish state, privacy, blocks, moderation, level, hidden users, tags and images, and POI/minor addons all hold per viewer | Reused unchanged: the new procedure calls this function, so there is no second search path |
 | Per-image cache | `withCandidateCache` (`semantic-candidate-cache.ts`), applied inside that function. It caches the candidate id block in Redis, keyed by the anchor id, the level gate and the viewer class (mod/user), never a user. So it is per image and shared by viewers, filtered per viewer after (hydration), behind single-flight and a concurrency bulkhead. Blocks are aligned, so the hover card's 6 and the tab's 8 share one block | Reused, TTL as is (`CacheTTL.md`, 10 minutes). **Departure from the spec's "24 hours":** the spec's goal (an id list cached per image, filtered per viewer after) is already met by this cache. A 24-hour TTL would mean a second cache of the same ids, or changing the shared one. The 24-hour cache would raise only the search-service hit rate, not the Postgres hydration each request still does. Told to the spec author |
-| The procedure | `semanticImageSearch.search` adds, in its router: the `timeSemanticSearch('images')` timer, the `search.semantic` rate limit, a `track.search` analytics row, and the gates. The gates are `imageSearch` or `feedSearch` (`imageSearchOrOwnImages`) and `moreLikeThis` for `imageId` (`refuseUnflaggedFilters`) | **New `image.getSimilar({ imageId, browsingLevel })`**, the spec's wrapper, with a fixed limit of 8. It owns, scoped to this caller: (1) its own access check, `isFlagProtected('imageDetailSimilar')` on the server, so the tab widens on one flag and pulling the flag refuses calls at once; (2) its own rate limit, the same `search.semantic` / `search.semantic-signed-out` limit definitions, counted per procedure, so it does not spend the search page's budget; (3) its own timer, `timeSemanticSearch('image-similar')`; (4) no `track.search` row, so tab opens never read as user "more like this" searches in search analytics. The service's own `semanticSearchAudit` row (index `images`) is still written for each first-page search, as for every similar search; that table is an audit of what the search returned, not usage analytics. It does not inherit the `moreLikeThis` and `imageSearch`/`feedSearch` gates: that is the spec's choice of one flag for this tab, and is stated as a rule change below |
+| The procedure | `semanticImageSearch.search` adds, in its router: the `timeSemanticSearch('images')` timer, the `search.semantic` rate limit, a `track.search` analytics row, and the gates. The gates are `imageSearch` or `feedSearch` (`imageSearchOrOwnImages`) and `moreLikeThis` for `imageId` (`refuseUnflaggedFilters`) | **New `image.getSimilar({ imageId, browsingLevel })`**, the spec's wrapper, with a fixed limit of 8. It owns, scoped to this caller: (1) its own access check, `isFlagProtected` on the rework's flag on the server, plus moderators only until the search owner's sign-off, so pulling the flag refuses calls at once; (2) its own rate limit, the same `search.semantic` / `search.semantic-signed-out` limit definitions, counted per procedure, so it does not spend the search page's budget; (3) its own timer, `timeSemanticSearch('image-similar')`; (4) no `track.search` row, so tab opens never read as user "more like this" searches in search analytics. The service's own `semanticSearchAudit` row (index `images`) is still written for each first-page search, as for every similar search; that table is an audit of what the search returned, not usage analytics. It does not inherit the `moreLikeThis` and `imageSearch`/`feedSearch` gates: that is the spec's choice of one flag for this tab, and is stated as a rule change below |
 | Cache hit rate | `semanticSearchCandidateCache` counts hits and misses per `index`, inside `withCandidateCache` | `searchSemanticImages` gains an optional `metricIndex` (default the collection) that `withCandidateCache` uses as the counter's `index` label. The new procedure passes `'image-similar'`, so this tab's hit rate is its own series. Nothing else changes for existing callers |
 | A small "similar images" grid | `SimilarImagesPreview` (`Image/SimilarImagesHoverCard.tsx`): the query, then the heading, a 3-column grid of `ImageGuard2` tiles linking to `/images/{id}`, and loading, error with "Try again", and empty states | The grid and its states move into `SimilarImagesGrid({ items, isPending, isError, refetch, heading, columns })` in the same file. `SimilarImagesPreview` keeps its query and renders the grid unchanged. The tab renders the grid over `image.getSimilar` with `columns={4}` (8 tiles as 4/4) and no heading. Its level is `useFeedBrowsingLevel(includePG13)`, as the hover card computes it. The card sits in `SearchBrowsingScope`, so this is the viewer's level with the green-domain feed cap (#11939), and the cache key matches the hover card's. No `browsingLevel` prop |
 | "Search all similar" | `isMoreLikeThisVisible(features, image)` and `moreLikeThisHref` (`MoreLikeThisButton.tsx`), already used on the detail page | Per the spec: the semantic search page, `/search/images?similarTo={id}`, shown only to viewers with `imageSearch`. It also requires `isMoreLikeThisVisible`, so it never links a viewer to a page that would refuse them (that page needs `moreLikeThis`) |
@@ -542,7 +554,7 @@ Searches run:
 - `isMoreLikeThisVisible`.
 
 `image.getSimilar` bypasses all three, for this tab only and for 8 results of one image, on
-`imageDetailSimilar` alone. That is the spec's one-flag design for this tab. The other three
+the rework's flag and, for now, the moderator check. That is the spec's one-flag design for this tab. The other three
 deciders are unchanged, and the footer link still follows them.
 
 ### Design
@@ -552,7 +564,7 @@ deciders are unchanged, and the footer link still follows them.
   `searchSemanticImages({ input: { imageId, limit: 8, browsingLevel }, user, ...credentialViews(ctx), domain, metricIndex: 'image-similar' })`
   and returns its `items`. Nothing per viewer is cached: per-viewer filtering is hydration, after
   the cache.
-- **Client tab:** `hidden: !(features.imageDetailSimilar && isMoreLikeThisAnchor(image))`. `isMoreLikeThisAnchor` (an image, not a video, and not refused) is pulled out of `isMoreLikeThisVisible`, which then calls it, so both share one anchor rule.
+- **Client tab:** `hidden: !(features.imageDetailSidebarV2 && currentUser.isModerator && isMoreLikeThisAnchor(image))`. `isMoreLikeThisAnchor` (an image, not a video, and not refused) is pulled out of `isMoreLikeThisVisible`, which then calls it, so both share one anchor rule.
   The image is the detail image, which carries `type`, `minor`, `poi`, `ingestion` and
   `blockedFor`; `ingestion` presence is checked in the build. If it were missing, the server's
   anchor check still refuses: the tab would show its error state, and nothing leaks.
@@ -565,13 +577,11 @@ deciders are unchanged, and the footer link still follows them.
 It ships inside the one PR, behind its flag, mods first. There is no migration. The server changes
 are the new procedure and the optional `metricIndex` passed through to `withCandidateCache`.
 
-**Temporary code:** the flag-off branch, removed by image_sidebar_remove_c5mc, which lists
-`image-detail-similar`.
+**Temporary code:** the flag-off branch and the moderator check, removed by the flag-removal
+follow-up (above).
 
-**Brake (owner item, Luis or whoever he names):** in Flipt, disable or delete the mod rule on
-`image-detail-similar` and leave `enabled` false. The server checks the flag on every call, so calls
-are refused at once. The tab itself disappears on the viewer's next page load, since the client's
-flags are fixed for the session. Deleting the flag, or a Flipt outage, falls back to `['mod']`.
+**Brake:** the rework's one flag (above); `image.getSimilar` checks it on every call, so calls are
+refused at once.
 
 **Read-back after deploy (same owner):**
 - As a mod, open an image and check the network tab: no `image.getSimilar` request before Similar
@@ -598,7 +608,7 @@ flags are fixed for the session. Deleting the flag, or a Flipt outage, falls bac
   then fails with TOO_MANY_REQUESTS. The client does not retry. Requests per day and the 10- and
   60-minute peaks could not be measured from here (ClickHouse and the replica were unreachable),
   so they come with the sign-off request.
-- Creating `image-detail-similar` in Flipt with a mod rule before the release tag.
+- Lifting the moderator check (server and client) once the search owner signs off.
 
 ### Tests
 

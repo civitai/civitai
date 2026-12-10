@@ -246,6 +246,9 @@ const { ClientOnlySectionsProvider } = await import(
   '~/components/ClientOnlySection/ClientOnlySection'
 );
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { HiddenPreferencesProvider } = await import(
+  '~/components/HiddenPreferences/HiddenPreferencesProvider'
+);
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -293,7 +296,10 @@ function Tree({ client, enabled }: { client: QueryClient; enabled: boolean }) {
           <div style={{ width: 1280, height: 900 }}>
             <ContainerProvider containerName="main">
               <ClientOnlySectionsProvider enabled={enabled}>
-                <ImageDetail2 />
+                {/* The new sidebar's cards read hidden preferences. */}
+                <HiddenPreferencesProvider>
+                  <ImageDetail2 />
+                </HiddenPreferencesProvider>
               </ClientOnlySectionsProvider>
             </ContainerProvider>
           </div>
@@ -359,7 +365,7 @@ describe('image detail sidebar — ssr-client-only-sections', () => {
   });
 
   test("tags as a line: the last thing in the sidebar, after External data; today's card goes", async () => {
-    flags.current = { imageDetailCompactTags: true };
+    flags.current = { imageDetailSidebarV2: true };
     const { container } = await serverThenHydrate(true);
     const ids = [...container.querySelectorAll('[data-testid]')].map((el) =>
       el.getAttribute('data-testid')

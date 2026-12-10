@@ -207,6 +207,7 @@ vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
 }));
 
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ImageDetail2 } from '~/components/Image/DetailV2/ImageDetail2';
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -219,7 +220,10 @@ function renderDetail(inset: number, viewer?: { id: number; username: string }) 
     <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
       <div style={PHONE}>
         <ContainerProvider containerName="main">
-          <ImageDetail2 />
+          {/* The new sidebar's cards read hidden preferences. */}
+          <HiddenPreferencesProvider>
+            <ImageDetail2 />
+          </HiddenPreferencesProvider>
         </ContainerProvider>
       </div>
     </MantineProvider>,
@@ -280,7 +284,7 @@ describe('image detail on a phone', () => {
     ['another viewer', { id: 77, username: 'other' }, false],
   ])('Discussion in the sheet, for %s', async (_, viewer, tabs) => {
     ctx.active = true;
-    ctx.flags = { imageDetailLikedBy: true };
+    ctx.flags = { imageDetailSidebarV2: true };
     renderDetail(0, viewer);
     await vi.waitFor(() => expect(sheet()).not.toBeNull());
     const discussion = await vi.waitFor(() => {

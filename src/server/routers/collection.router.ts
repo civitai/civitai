@@ -108,7 +108,7 @@ export const collectionRouter = router({
   getPublicByImage: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getPublicCollectionsByImageSchema)
-    .use(isFlagProtected('imageDetailExplore'))
+    .use(isFlagProtected('imageDetailSidebarV2'))
     .query(({ input, ctx }) => getPublicCollectionsByImage({ ...input, ctx })),
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
