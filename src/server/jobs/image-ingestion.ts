@@ -187,7 +187,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // Fetch full image data by IDs (fast primary key lookup).
   // `isBackfill` flags images connected to already-Published Articles via
   // ImageConnection — these come from the legacy-article-content migration and
-  // should scan via the low-priority orchestrator lane. EXISTS uses the
+  // should scan via the low-priority orchestrator lane (model description images
+  // join them after the SELECT). EXISTS uses the
   // ImageConnection composite PK (imageId, entityType, entityId) for an
   // index-only seek per image.
   const loadedImages =

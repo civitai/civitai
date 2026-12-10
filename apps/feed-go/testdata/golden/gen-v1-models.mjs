@@ -1121,7 +1121,8 @@ for (const [name, query] of [
 // blocked, a violation, minor and mature, rated Blocked). A site link to an unlinked image keeps its
 // text, not its href, on any site host (wasabi, the S3 bucket). An `img` inside an `iframe` (which a
 // save keeps), self-closed or not, is filtered too. Model 5992 (PG with a mature description image) is served at the
-// request's level: its PG image stays, its R one leaves.
+// request's level: its PG image stays, its R one leaves. With nsfw=true, a minor model (5993) withholds its
+// R image and serves its PG one; the same R image on a non-minor model (5994) is served.
 {
   const w = baseWorld();
   const cdn = (n, rest = 'original=true') =>
@@ -1155,6 +1156,21 @@ for (const [name, query] of [
     [version(6992)],
     { files: { 6992: [file(7992, 6992)] } }
   );
+  // Models 5993 and 5994: the statement answers 5993's rows with a minor model (`modelMinor`), whose
+  // flag counts as its images' own.
+  for (const id of [5993, 5994])
+    addModel(
+      w,
+      modelRow(id, {
+        description: `<p><img src="${cdn(id * 10 - 50000 + 1)}" /></p><p><img src="${cdn(
+          id * 10 - 50000 + 2
+        )}" /></p>`,
+        nsfwLevel: 5,
+        cursorId: `1|1|${id}`,
+      }),
+      [version(id + 1000)],
+      { files: { [id + 1000]: [file(id + 2000, id + 1000)] } }
+    );
   const row = (id, o = {}) => ({
     entityId: 5991,
     entityType: 'Model',
@@ -1184,8 +1200,14 @@ for (const [name, query] of [
     row(9912, { nsfwLevel: 32 }),
     row(9921, { entityId: 5992 }),
     row(9922, { entityId: 5992, nsfwLevel: 4 }),
+    row(9931, { entityId: 5993, modelMinor: true }),
+    row(9932, { entityId: 5993, nsfwLevel: 4, modelMinor: true }),
+    row(9941, { entityId: 5994, modelMinor: false }),
+    row(9942, { entityId: 5994, nsfwLevel: 4, modelMinor: false }),
   ];
   fx('list-description-images', list('limit=5'), w);
+  // A mature reader (nsfw=true): 5993's R image is withheld, its PG one and 5994's R one are served.
+  fx('list-description-images-nsfw', list('limit=5&nsfw=true'), w);
 }
 
 /** The world's cache values under their real keys, as the Node app writes them. */

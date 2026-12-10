@@ -276,21 +276,31 @@ export async function servedModelDescriptions(
     return served;
 
   const rows = await dbRead.$queryRaw<
-    (ServedBodyImage & { entityId: number; entityType: string; visible: boolean })[]
+    (ServedBodyImage & {
+      entityId: number;
+      entityType: string;
+      visible: boolean;
+      modelMinor: boolean;
+    })[]
   >`
     SELECT ic."entityId", ic."entityType", i.id, i.url, i."userId", i.ingestion, i."nsfwLevel",
       i."needsReview", i."blockedFor", i."tosViolation", i."modelRestricted", i.minor,
-      ${reportListedImageSql(viewer.reportListed)} AS visible
+      ${reportListedImageSql(viewer.reportListed)} AS visible,
+      COALESCE(m.minor, FALSE) AS "modelMinor"
     FROM "ImageConnection" ic
     JOIN "Image" i ON i.id = ic."imageId"
+    LEFT JOIN "Model" m ON m.id = ic."entityId"
     WHERE ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
       AND ic."entityId" IN (${Prisma.join([...new Set(pending.map((item) => item.id))])})
   `;
   for (const item of pending) {
-    const bodyImages = rows.filter(
-      (row) =>
-        row.entityId === item.id && row.entityType === MODEL_DESCRIPTION_CONNECTION[item.field]
-    );
+    // A minor model's flag counts as its images' own, as the gallery's sync applies it to post images.
+    const bodyImages = rows
+      .filter(
+        (row) =>
+          row.entityId === item.id && row.entityType === MODEL_DESCRIPTION_CONNECTION[item.field]
+      )
+      .map((row) => (row.modelMinor ? { ...row, minor: true } : row));
     served[item.index] = servedBody(item.text!, {
       bodyImages,
       listedHidden: new Set(bodyImages.filter((row) => !row.visible).map((row) => row.id)),

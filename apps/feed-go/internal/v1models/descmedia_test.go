@@ -27,7 +27,7 @@ func cdn(key string) string {
 }
 
 var descImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",
-	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible"}
+	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible", "modelMinor"}
 
 func descImageRow(id int, key, ingestion string) map[string]any {
 	return map[string]any{"entityId": int64(descModel), "entityType": "Model", "id": int64(id), "url": key,
@@ -343,5 +343,28 @@ func TestDescriptionNonASCIIHostLinks(t *testing.T) {
 	plain := `<a href="https://example.test/acct_1/` + unlinkedKey + `/x.jpeg">x</a>`
 	if got := served(t, d, descItem(plain), allLevels); got != plain {
 		t.Errorf("off-site ASCII host: served %s", got)
+	}
+}
+
+// A minor model's flag counts as its description images' own: its mature image is withheld from a
+// mature reader, its PG image and a non-minor model's mature image are served.
+func TestDescriptionMinorModel(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		modelMinor bool
+		nsfwLevel  int64
+		shown      bool
+	}{
+		{"minor model, R image", true, 4, false},
+		{"non-minor model, R image", false, 4, true},
+		{"minor model, PG image", true, 1, true},
+	} {
+		row := descImageRow(1, keptKey, "Scanned")
+		row["nsfwLevel"], row["modelMinor"], row["modelRestricted"] = c.nsfwLevel, c.modelMinor, false
+		d, _ := descDepsRows(false, row)
+		got := served(t, d, descItem(`<img src="`+cdn(keptKey)+`" />`), allLevels)
+		if strings.Contains(got, keptKey) != c.shown {
+			t.Errorf("%s: served %q", c.name, got)
+		}
 	}
 }

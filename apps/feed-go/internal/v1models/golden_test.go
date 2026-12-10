@@ -310,7 +310,7 @@ var trainingDataColumns = []string{"id", "virusScanResult", "nsfwLevel", "fullyR
 
 // descriptionImageColumns are descriptionImagesSQL's columns, in its order.
 var descriptionImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",
-	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible"}
+	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible", "modelMinor"}
 
 func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	t.Helper()

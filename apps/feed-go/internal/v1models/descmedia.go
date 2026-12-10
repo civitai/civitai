@@ -113,7 +113,7 @@ type descriptionImage struct {
 	modelID, imageID, userID, nsfwLevel int
 	entityType, url, ingestion          string
 	needsReview, blockedFor             *string
-	tosViolation, visible               bool
+	tosViolation, visible, modelMinor   bool
 	modelRestricted, minor              any
 }
 
@@ -121,9 +121,11 @@ type descriptionImage struct {
 // report-listed images (reportListedImageSql with seesReportListed false).
 const descriptionImagesSQL = `SELECT ic."entityId", ic."entityType", i.id, i.url, i."userId", i.ingestion::text AS ingestion,
   i."nsfwLevel", i."needsReview", i."blockedFor", i."tosViolation", i."modelRestricted", i.minor,
-  NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) AS visible
+  NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) AS visible,
+  COALESCE(m.minor, FALSE) AS "modelMinor"
 FROM "ImageConnection" ic
 JOIN "Image" i ON i.id = ic."imageId"
+LEFT JOIN "Model" m ON m.id = ic."entityId"
 WHERE ic."entityType" IN ('Model', 'ModelSfw') AND ic."entityId" = ANY($1::int[])`
 
 // servable ports isServableBodyImage (src/server/utils/article-body-media.ts); keep the two in step.
@@ -138,7 +140,12 @@ func (img descriptionImage) servable() bool {
 	if img.nsfwLevel&mature != 0 && img.modelRestricted != false {
 		return false
 	}
-	return !hydrate.IsMinorMatureImage(img.minor, img.nsfwLevel)
+	// A minor model's flag counts as its images' own, as Node's servedModelDescriptions applies it.
+	minor := img.minor
+	if img.modelMinor {
+		minor = true
+	}
+	return !hydrate.IsMinorMatureImage(minor, img.nsfwLevel)
 }
 
 // servedDescription is where an item's served description lives, the connection type that links
@@ -189,6 +196,7 @@ func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerI
 		img.nsfwLevel, _ = intOf(m["nsfwLevel"])
 		img.tosViolation, _ = m["tosViolation"].(bool)
 		img.visible, _ = m["visible"].(bool)
+		img.modelMinor, _ = m["modelMinor"].(bool)
 		byModel[img.modelID] = append(byModel[img.modelID], img)
 	}
 	for _, r := range items {

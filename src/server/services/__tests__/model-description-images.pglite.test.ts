@@ -78,6 +78,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "ImageConnection" ("imageId" int NOT NULL, "entityId" int NOT NULL, "entityType" text NOT NULL,
       PRIMARY KEY ("imageId", "entityType", "entityId"));
+    CREATE TABLE "Model" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 0, minor boolean NOT NULL DEFAULT false);
   `);
   await h.pg.exec(imageUseTablesSql);
   await applyCsamReportListing((sql) => h.pg.exec(sql));
@@ -121,7 +122,7 @@ beforeEach(async () => {
     })) as never);
   clickhouseQuery.mockClear();
   await h.pg.exec(`
-    TRUNCATE "Image", "ImageConnection", "ServiceDealFile";
+    TRUNCATE "Image", "ImageConnection", "ServiceDealFile", "Model";
     DELETE FROM "CsamReport";
     INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "needsReview") VALUES
       (1, '${OWN_ROW}', ${OWNER}, 'Scanned', 1, NULL),
@@ -536,11 +537,7 @@ describe("the reader's rating cap", () => {
   it('withholds an image above the cap when the level recompute after its link never ran', async () => {
     // The model's stored level is PG and stays PG after the link, as when the recompute that would
     // raise it threw: the cap must come from the image's rating, not the model's level.
-    await h.pg.exec(`
-      CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL);
-      DELETE FROM "Model";
-      INSERT INTO "Model" (id, "nsfwLevel") VALUES (${MODEL}, 1);
-    `);
+    await h.pg.exec(`INSERT INTO "Model" (id, "nsfwLevel") VALUES (${MODEL}, 1)`);
     await linkModelDescriptionImages({
       modelId: MODEL,
       ownerId: OWNER,
@@ -551,5 +548,17 @@ describe("the reader's rating cap", () => {
     const served = await serve('description', img(PG) + img(R_STALE), sfwBrowsingLevelsFlag, OTHER);
     expect(served).toContain(PG);
     expect(served).not.toContain(R_STALE);
+  });
+
+  // The model's minor flag reaches its description images at serve time, as the gallery's sync
+  // reaches its post images: a row scanned before the flag, or reused, has minor = false.
+  it.each([
+    ['a minor model withholds its mature image', true, R, false],
+    ['a non-minor model serves it', false, R, true],
+    ['a minor model serves its PG image', true, PG, true],
+  ])('%s from a mature reader', async (_, minor, image, shown) => {
+    await h.pg.exec(`INSERT INTO "Model" (id, "nsfwLevel", minor) VALUES (${MODEL}, 5, ${minor})`);
+    const served = await serve('description', img(image), allBrowsingLevelsFlag, OTHER);
+    expect(served.includes(image)).toBe(shown);
   });
 });
