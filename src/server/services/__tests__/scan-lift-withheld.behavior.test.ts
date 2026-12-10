@@ -528,7 +528,7 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
   });
 });
 
-// Decision (scan-age-verdict rollout): a scan only ever sets "minor"; only a moderator clears it.
+// Decision (civitai/civitai#12225, scan-age-verdict rollout): a scan only ever sets "minor"; only a moderator clears it.
 // Each write below is `"minor" = "minor" OR <scan>`. If one becomes a plain assignment, a clean
 // rescan quietly unmarks a minor.
 describe('a clean scan never clears a stored minor flag', () => {

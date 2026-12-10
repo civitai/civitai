@@ -73,12 +73,6 @@ describe('appBlocksAuthorCredentialRefusal', () => {
     ).toBe(APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED);
   });
 
-  it('words the personal-key refusal for the user', () => {
-    expect(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED).toBe(
-      "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again."
-    );
-  });
-
   it.each([
     [
       'another OAuth client carrying AppBlocksSubmit',

@@ -198,6 +198,14 @@ describe('POST /api/held-media/[imageId]/opened', () => {
     expect(await rows()).toHaveLength(written);
   });
 
+  it('gives a held song the played-media window, not the image one', async () => {
+    getHeldMedia.mockResolvedValue({ url: 'key', type: 'audio', mimeType: 'audio/mpeg' });
+    await served(7, { ago: '2 hours 59 minutes' });
+
+    expect(await post('7')).toBe(204);
+    expect(await rows()).toHaveLength(1);
+  });
+
   it('refuses a bad image id, and writes nothing', async () => {
     expect(await post('x')).toBe(400);
     expect(await rows()).toEqual([]);
