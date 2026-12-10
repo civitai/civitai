@@ -8,6 +8,8 @@ import {
   RunNotFoundError,
 } from '$lib/orchestrator-core';
 import { askerOf, assertNotWithheld, RunWithheldError } from '$lib/server/withheld';
+import { mainAppEpochArchive } from '$lib/server/main-app-epoch-archive';
+import { textCheckCookie } from '$lib/server/text-check';
 
 // POST — it creates archive steps on the orchestrator, so it must not be a prefetchable GET.
 export const POST: RequestHandler = async ({ locals, request, url }) => {
@@ -16,9 +18,11 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
   const kind = url.searchParams.get('kind') ?? 'weights';
   if (kind !== 'weights') error(400, 'Unknown archive kind.');
   const token = await requireToken(locals, 'Archive downloads are unavailable right now.');
+  const archive = mainAppEpochArchive(textCheckCookie(locals, request));
+  if (!archive) error(503, 'Archive downloads are unavailable right now.');
   try {
     await assertNotWithheld(askerOf({ locals, request }), id);
-    return json(await createEpochArchive(token, id, kind));
+    return json(await createEpochArchive(token, id, kind, archive));
   } catch (err) {
     if (err instanceof RunNotFoundError) error(404, 'Training not found.');
     if (err instanceof RunWithheldError) error(403, err.message);

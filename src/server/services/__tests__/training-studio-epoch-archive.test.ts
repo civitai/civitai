@@ -1,0 +1,128 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createStudioEpochArchive,
+  studioEpochArchiveSchema,
+} from '~/server/services/training-studio-epoch-archive.service';
+
+/**
+ * The archive step runs on the site's orchestrator credential, which can archive any blob, so the
+ * only limit is here: the caller's own training run, and only the checkpoints it produced.
+ */
+
+const epoch = (n: number, id: string, available = true) => ({
+  epochNumber: n,
+  model: { id, available },
+  samples: [{ id: `sample-${n}.jpeg`, available: true }],
+});
+const trainingRun = {
+  tags: ['civitai', 'training'],
+  steps: [
+    {
+      $type: 'training',
+      output: { epochs: [epoch(1, 'ckpt-1.safetensors'), epoch(2, 'ckpt-2.safetensors')] },
+    },
+  ],
+};
+const part = (...blobIds: string[]) => ({
+  archiveName: 'run-checkpoints.zip',
+  entries: blobIds.map((blobId) => ({ blobId, fileName: `${blobId}` })),
+});
+
+function setup(workflow: object | undefined) {
+  const archive = vi.fn(async ({ archiveName }: { archiveName?: string }) => ({
+    url: `https://orchestration/${archiveName}`,
+    entryCount: 1,
+  }));
+  const readWorkflow = vi.fn(async () => workflow);
+  const run = (parts: ReturnType<typeof part>[]) =>
+    createStudioEpochArchive(
+      { userId: 7, workflowId: 'wf-1', parts },
+      { readWorkflow, archive: archive as never }
+    );
+  return { archive, readWorkflow, run };
+}
+
+describe('createStudioEpochArchive', () => {
+  it("zips the caller's own run's checkpoints, read with the caller's token", async () => {
+    const { archive, readWorkflow, run } = setup(trainingRun);
+    const result = await run([part('ckpt-1.safetensors', 'ckpt-2.safetensors')]);
+
+    expect(readWorkflow).toHaveBeenCalledWith(7, 'wf-1');
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(archive).toHaveBeenCalledWith({
+      archiveName: 'run-checkpoints.zip',
+      entries: [
+        { blobId: 'ckpt-1.safetensors', fileName: 'ckpt-1.safetensors' },
+        { blobId: 'ckpt-2.safetensors', fileName: 'ckpt-2.safetensors' },
+      ],
+    });
+    expect(result).toEqual([
+      {
+        url: 'https://orchestration/run-checkpoints.zip',
+        entryCount: 1,
+        archiveName: 'run-checkpoints.zip',
+      },
+    ]);
+  });
+
+  it('answers a run the caller does not own as missing, before any archive', async () => {
+    const { archive, run } = setup(undefined);
+    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(archive).not.toHaveBeenCalled();
+  });
+
+  it('refuses a workflow that is not a training run', async () => {
+    // Same output shape, so only the training check can refuse it.
+    const { archive, run } = setup({ ...trainingRun, tags: ['civitai', 'gen'] });
+    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const notTrainingStep = setup({
+      tags: ['training'],
+      steps: [{ ...trainingRun.steps[0], $type: 'textToImage' }],
+    });
+    await expect(notTrainingStep.run([part('ckpt-1.safetensors')])).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(archive).not.toHaveBeenCalled();
+    expect(notTrainingStep.archive).not.toHaveBeenCalled();
+  });
+
+  it('refuses any blob the run did not produce as a checkpoint', async () => {
+    const run = { ...trainingRun };
+    run.steps = [
+      {
+        $type: 'training',
+        output: {
+          epochs: [epoch(1, 'ckpt-1.safetensors'), epoch(2, 'ckpt-2.safetensors', false)],
+        },
+      },
+    ];
+    for (const foreign of ['someone-elses.safetensors', 'sample-1.jpeg', 'ckpt-2.safetensors']) {
+      const { archive, run: archiveRun } = setup(run);
+      await expect(
+        archiveRun([part('ckpt-1.safetensors'), part(foreign)]),
+        foreign
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      // Refused before the first part is built, not partway through.
+      expect(archive, foreign).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('studioEpochArchiveSchema', () => {
+  it('takes a run and archive parts, never a step or another credential', () => {
+    const parsed = studioEpochArchiveSchema.parse({
+      workflowId: 'wf-1',
+      parts: [part('ckpt-1.safetensors')],
+      steps: [{ $type: 'textToImage' }],
+      token: 'x',
+    });
+    expect(Object.keys(parsed).sort()).toEqual(['parts', 'workflowId']);
+    expect(
+      studioEpochArchiveSchema.safeParse({
+        workflowId: 'wf-1',
+        parts: [{ archiveName: 'a.zip', entries: [{ blobId: 'b', fileName: '../b' }] }],
+      }).success
+    ).toBe(false);
+  });
+});
