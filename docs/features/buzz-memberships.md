@@ -322,5 +322,11 @@ not through Checkout, so it charges the saved card at once. What is charged:
 The upgrade and downgrade modals show the amount from `stripe.previewSubscriptionChange`, Stripe's
 invoice preview of the same update (`buildPlanChange` builds both). The mutation requires that
 amount back (`confirmedAmountDue`, `confirmedCurrency`), re-previews under a per-member lock, and
-refuses with a "refresh" message when it is missing or no longer matches. The
+refuses with a "refresh" message when it is missing or no longer matches. A `SubscribeButton`
+that sent no amount (the upsell card, a plan card's fallthrough) answers that refusal by opening
+`PlanChangeConfirmModal`, which shows the same preview and resends with the amount. The
 `membership-plan-change-confirm-bypass` Flipt key (off by default) lifts that requirement.
+
+If the charging `subscriptions.update` errors (it has no client timeout and retries with the SDK's
+idempotency key), the subscription is read back before anything is undone: a change Stripe applied
+is reported as done, and a released gift month is re-armed only when the plan is still the old one.

@@ -1,4 +1,16 @@
-import { Alert, Anchor, Center, Divider, Group, Loader, Stack, Text } from '@mantine/core';
+import {
+  Alert,
+  Anchor,
+  Button,
+  Center,
+  Divider,
+  Group,
+  Loader,
+  Modal,
+  Stack,
+  Text,
+} from '@mantine/core';
+import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import type { PlanChangePreview } from '~/server/services/stripe.service';
 import { formatDate } from '~/utils/date-helpers';
 import { getStripeCurrencyDisplay } from '~/utils/string-helpers';
@@ -130,5 +142,48 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
         {value}
       </Text>
     </Group>
+  );
+}
+
+/**
+ * The confirm step for a plan change started from a button that did not show the amount, opened
+ * when the server refuses that change for want of a confirmed amount.
+ */
+export function PlanChangeConfirmModal({
+  priceId,
+  onConfirm,
+}: {
+  priceId: string;
+  onConfirm: (confirmation: PlanChangeConfirmation) => void;
+}) {
+  const dialog = useDialogContext();
+  const { query, confirmation } = usePlanChangePreview(priceId);
+
+  return (
+    <Modal {...dialog} size="md" title="Confirm your plan change" radius="md">
+      <Stack>
+        <PlanChangeCharge query={query} />
+        <Group grow>
+          {(query.isLoading || confirmation) && (
+            <Button
+              radius="xl"
+              disabled={!confirmation}
+              onClick={() => {
+                if (!confirmation) return;
+                onConfirm(confirmation);
+                dialog.onClose();
+              }}
+            >
+              {confirmation && confirmation.amountDue > 0
+                ? `Pay ${confirmation.display} and change plan`
+                : 'Change plan'}
+            </Button>
+          )}
+          <Button color="gray" radius="xl" onClick={dialog.onClose}>
+            Don&rsquo;t change plan
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   );
 }

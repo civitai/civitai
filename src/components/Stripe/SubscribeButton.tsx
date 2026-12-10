@@ -1,6 +1,8 @@
 import { useIsMutating } from '@tanstack/react-query';
 import { cloneElement, useCallback, useEffect } from 'react';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { LoginPopover } from '~/components/LoginPopover/LoginPopover';
+import type { PlanChangeConfirmation } from '~/components/Stripe/PlanChangeCharge';
 import { getClientStripe } from '~/utils/get-client-stripe';
 import { trpc } from '~/utils/trpc';
 import Router from 'next/router';
@@ -39,7 +41,25 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirm
           await stripe.redirectToCheckout({ sessionId });
         }
       },
-      async onError(error) {
+      async onError(error, variables) {
+        // An in-place plan change from a button that never showed the amount is refused with a
+        // CONFLICT: show the amount and let the member confirm it, instead of a dead end.
+        if (error.data?.code === 'CONFLICT' && variables.confirmedAmountDue === undefined) {
+          openDialog(
+            () => import('~/components/Stripe/PlanChangeCharge'),
+            'PlanChangeConfirmModal',
+            {
+              priceId: variables.priceId,
+              onConfirm: (confirmation: PlanChangeConfirmation) =>
+                stripeCreateSubscriptionSession({
+                  ...variables,
+                  confirmedAmountDue: confirmation.amountDue,
+                  confirmedCurrency: confirmation.currency,
+                }),
+            }
+          );
+          return;
+        }
         showErrorNotification({
           title: 'Sorry, there was an error while trying to subscribe. Please try again later',
           error: new Error(error.message),

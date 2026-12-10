@@ -267,6 +267,8 @@ export const PLAN_CHANGE_MESSAGES = {
   refresh:
     'The amount due for this plan change could not be confirmed. Please refresh the page to see the current price. You have not been charged.',
   inProgress: 'A plan change is already in progress. Please wait a moment and refresh.',
+  outcomeUnknown:
+    'We could not confirm whether your plan change went through. Please check your membership page in a few minutes before trying again.',
 } as const;
 
 type PlanChangeRefusal = 'interval' | 'paused' | 'pending' | 'missing' | 'mismatch' | 'in-progress';
@@ -498,6 +500,39 @@ async function previewPlanChange({
   };
 }
 
+/**
+ * After the charging update threw: did Stripe apply it anyway? Applied means the item now has the
+ * new price, or the update is held as `pending_update` on its invoice. Unknown when the read fails.
+ */
+async function readPlanChangeOutcome({
+  stripe,
+  subscriptionId,
+  priceId,
+}: {
+  stripe: Stripe;
+  subscriptionId: string;
+  priceId: string;
+}): Promise<
+  | { kind: 'applied'; subscription: Stripe.Subscription }
+  | { kind: 'not-applied' }
+  | { kind: 'unknown' }
+> {
+  try {
+    const subscription = await stripe.subscriptions.retrieve(
+      subscriptionId,
+      { expand: ['latest_invoice'] },
+      { ...PLAN_CHANGE_STRIPE_OPTIONS, maxNetworkRetries: 2 }
+    );
+    const applied =
+      subscription.items.data.some((item) => item.price.id === priceId) ||
+      !!subscription.pending_update?.subscription_items?.some((item) => item.price?.id === priceId);
+    return applied ? { kind: 'applied', subscription } : { kind: 'not-applied' };
+  } catch (error) {
+    handleLogError(error as Error);
+    return { kind: 'unknown' };
+  }
+}
+
 type PendingPlanChange = { kind: 'pending'; invoiceUrl: string | null };
 
 /** A held upgrade (declined or 3DS card) waiting on its invoice: pay that before another change. */
@@ -672,7 +707,8 @@ async function changePlanInPlace({
   const { plan, preview } = planned;
 
   // Required for every in-place change, including a downgrade that charges nothing today: an old
-  // tab or another entry point that never showed the amount is refused, never charged.
+  // tab or another entry point that never showed the amount is refused, never charged, unless the
+  // confirm-bypass flag is on, which lets it through.
   const confirmFailure =
     confirmedAmountDue === undefined || !confirmedCurrency
       ? ('missing' as const)
@@ -737,17 +773,42 @@ async function changePlanInPlace({
 
   let updated: Stripe.Subscription;
   try {
+    // The one call that charges: no 10 s give-up, which could abandon an update Stripe then
+    // applies. Retries reuse the SDK's idempotency key, so they cannot charge twice.
     updated = await stripe.subscriptions.update(
       activeSubscription.id,
       {
         ...plan.updateParams,
         ...(Object.keys(upgradeMetadata).length > 0 ? { metadata: upgradeMetadata } : {}),
       },
-      PLAN_CHANGE_STRIPE_OPTIONS
+      { maxNetworkRetries: 2 }
     );
   } catch (error) {
-    if (releasedGiftMonth) await restoreArmedGiftMonth(releasedGiftMonth);
-    throw error;
+    // The error alone does not say whether Stripe applied the change, so read it back.
+    const outcome = await readPlanChangeOutcome({
+      stripe,
+      subscriptionId: activeSubscription.id,
+      priceId: price.id,
+    });
+    if (outcome.kind === 'not-applied') {
+      if (releasedGiftMonth) await restoreArmedGiftMonth(releasedGiftMonth);
+      throw error;
+    }
+    if (outcome.kind === 'unknown') {
+      logToAxiom({
+        type: 'error',
+        name: 'membership-plan-change-outcome-unknown',
+        userId: user.id,
+        payload: {
+          subscriptionId: activeSubscription.id,
+          priceId: price.id,
+          releasedGiftMonth: !!releasedGiftMonth,
+          error: (error as Error)?.message,
+        },
+      });
+      throw throwConflictError(PLAN_CHANGE_MESSAGES.outcomeUnknown, error);
+    }
+    updated = outcome.subscription;
   }
 
   // Compared with the invoice the update itself created; a same-interval downgrade creates none,

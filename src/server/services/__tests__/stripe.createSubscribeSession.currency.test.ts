@@ -201,6 +201,8 @@ beforeEach(() => {
     subscriptions: {
       list: mockSubscriptionsList,
       update: mockSubscriptionsUpdate,
+      // Read back after a failed update: the subscription as listed, so the change did not apply.
+      retrieve: vi.fn(async () => (await mockSubscriptionsList())?.data?.[0]),
       resume: vi.fn(),
     },
     customers: { retrieve: mockCustomersRetrieve, update: vi.fn() },
@@ -765,6 +767,7 @@ describe('plan change confirmation', () => {
             amount_due: PREVIEW_DUE,
           },
         }),
+        retrieve: vi.fn(),
         resume: vi.fn(),
       },
       customers: {
@@ -825,10 +828,9 @@ describe('plan change confirmation', () => {
     });
 
     it('refuses a confirmed amount in another currency', async () => {
-      await change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'eur' }).catch(
-        () => undefined
-      );
-
+      await expect(
+        change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'eur' })
+      ).rejects.toThrow(PLAN_CHANGE_MESSAGES.refresh);
       expectNoWrites();
     });
 
@@ -923,6 +925,103 @@ describe('plan change confirmation', () => {
 
       expect(error.message).toBe(PLAN_CHANGE_MESSAGES.inProgress);
       expectNoWrites();
+    });
+  });
+
+  describe('createSubscribeSession — the charging update errors', () => {
+    const ARMED_GIFT = { id: 'gift_fixture', armedCouponId: 'gift_coupon_fixture' };
+    const confirmed = { amount: PREVIEW_DUE, currency: 'usd' };
+    const giftReArmed = () =>
+      dbMock.dbWrite.membershipGift.update.mock.calls.some(
+        ([args]: [{ data?: { armedCouponId?: string | null } }]) =>
+          args?.data?.armedCouponId === ARMED_GIFT.armedCouponId
+      );
+
+    beforeEach(() => {
+      dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue(ARMED_GIFT);
+      stripeFake.subscriptions.update.mockRejectedValue(new Error('Request timed out'));
+    });
+
+    it('does not give up on the charging call after 10 s, and retries it idempotently', async () => {
+      stripeFake.subscriptions.update.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: null,
+        latest_invoice: {
+          id: 'invoice_new',
+          billing_reason: 'subscription_update',
+          amount_due: PREVIEW_DUE,
+        },
+      });
+
+      await change(PRICES.goldMonth, confirmed);
+
+      const options = stripeFake.subscriptions.update.mock.calls[0][2];
+      expect(options).not.toHaveProperty('timeout');
+      expect(options.maxNetworkRetries).toBeGreaterThan(0);
+    });
+
+    it('shows the upgrade as done and keeps the gift released when Stripe applied it anyway', async () => {
+      stripeFake.subscriptions.retrieve.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: null,
+        items: { data: [{ id: ITEM_ID, price: asStripePrice(PRICES.goldMonth) }] },
+        latest_invoice: {
+          id: 'invoice_new',
+          billing_reason: 'subscription_update',
+          amount_due: PREVIEW_DUE,
+        },
+      });
+
+      await expect(change(PRICES.goldMonth, confirmed)).resolves.toEqual({
+        sessionId: null,
+        url: `/payment/success?cid=${CUSTOMER_ID.slice(-8)}`,
+      });
+      expect(giftReArmed()).toBe(false);
+      expect(mismatchLogs()).toHaveLength(0);
+    });
+
+    it('sends the member to the invoice when Stripe applied it as a held upgrade', async () => {
+      stripeFake.subscriptions.retrieve.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: {
+          expires_at: 1,
+          subscription_items: [{ price: asStripePrice(PRICES.goldMonth) }],
+        },
+        items: { data: [{ id: ITEM_ID, price: asStripePrice(PRICES.bronzeMonth) }] },
+        latest_invoice: {
+          id: 'invoice_new',
+          billing_reason: 'subscription_update',
+          amount_due: PREVIEW_DUE,
+          hosted_invoice_url: 'https://invoice.example.test/held',
+        },
+      });
+
+      await expect(change(PRICES.goldMonth, confirmed)).resolves.toEqual({
+        sessionId: null,
+        url: 'https://invoice.example.test/held',
+      });
+      expect(giftReArmed()).toBe(false);
+    });
+
+    it('re-arms the gift and passes the error on when the plan is still the old one', async () => {
+      stripeFake.subscriptions.retrieve.mockResolvedValue({
+        id: SUBSCRIPTION_ID,
+        pending_update: null,
+        items: { data: [{ id: ITEM_ID, price: asStripePrice(PRICES.bronzeMonth) }] },
+        latest_invoice: OLD_INVOICE,
+      });
+
+      await expect(change(PRICES.goldMonth, confirmed)).rejects.toThrow('Request timed out');
+      expect(giftReArmed()).toBe(true);
+    });
+
+    it('re-arms nothing and says it cannot confirm when the read-back fails too', async () => {
+      stripeFake.subscriptions.retrieve.mockRejectedValue(new Error('Stripe unreachable'));
+
+      await expect(change(PRICES.goldMonth, confirmed)).rejects.toThrow(
+        PLAN_CHANGE_MESSAGES.outcomeUnknown
+      );
+      expect(giftReArmed()).toBe(false);
     });
   });
 
