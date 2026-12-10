@@ -171,10 +171,11 @@ export async function linkModelDescriptionInTx(
 /**
  * After a model description write: links each written field's images. A url this save added with
  * no row gets a Pending row owned by the model's owner when its key was issued to the owner or the
- * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up per field); any other url with no row stays unlinked,
- * and hidden from readers, until the backfill or a later save links it. Returns the Pending rows to
- * ingest and whether the model's level may have changed. A failure is logged, never thrown: the
- * save stands.
+ * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up per field). Any other url with no row
+ * stays unlinked, and hidden from readers, until the backfill links it: a later save looks up only
+ * the urls it adds, so one whose lookup failed or was past the cap waits for the backfill. Returns
+ * the Pending rows to ingest and whether the model's level may have changed. A failure is logged,
+ * never thrown: the save stands.
  */
 export async function linkModelDescriptionImages({
   modelId,
