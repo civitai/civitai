@@ -251,6 +251,26 @@ describe('fillTensorSummaries', () => {
     expect(writes()).toEqual([{ id: 1, tensorSummary: Prisma.DbNull }]);
     expect(replaced()).toEqual([due]);
   });
+
+  it("reads an upscaler's torch pickle marked due, and stores its summary", async () => {
+    const due = { version: 1, error: 'not read yet', retryable: true, attempts: 0, retryAt: 'x' };
+    const read: TensorSummaryReader = async () => SUMMARY;
+
+    await fillTensorSummaries(
+      [
+        file(1, {
+          name: '4x.pt',
+          modelType: 'Upscaler',
+          metadata: { format: 'PickleTensor' },
+          tensorSummary: due,
+        }),
+      ],
+      read
+    );
+
+    expect(writes()).toEqual([{ id: 1, tensorSummary: { ...SUMMARY, version: 1 } }]);
+    expect(replaced()).toEqual([due]);
+  });
 });
 
 describe('fillTensorSummary', () => {
@@ -270,6 +290,19 @@ describe('fillTensorSummary', () => {
       { id: 1, tensorSummary: { error: 'file no longer stored', version: 1 } },
     ]);
     expect(replaced()).toEqual([Prisma.DbNull, writes()[0].tensorSummary]);
+  });
+
+  it("leaves an upscaler's torch pickle due for the fill job instead of reading it", async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      await fillTensorSummary(
+        file(1, { name: '4x.pt', modelType: 'Upscaler', metadata: { format: 'PickleTensor' } })
+      );
+      expect(writes()).toEqual([{ id: 1, tensorSummary: retryMarker('not read yet', 0) }]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('leaves a file already filled, or changed since, alone', async () => {

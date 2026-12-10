@@ -2,6 +2,7 @@ import { BOUNTIES_SEARCH_INDEX } from '~/server/common/constants';
 import { NotificationCategory, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { userBountyCountCache } from '~/server/redis/caches';
 import { SearchIndexUpdate } from '~/server/search-index/SearchIndexUpdate';
 import { createNotification } from '~/server/services/notification.service';
 import { resolveEntityAppeal } from '~/server/services/report.service';
@@ -108,7 +109,7 @@ export async function resolveBountyPoiAppeal({
 }) {
   const bounty = await dbWrite.bounty.findUnique({
     where: { id: bountyId },
-    select: { poi: true, meta: true },
+    select: { poi: true, meta: true, userId: true },
   });
 
   if (uphold) {
@@ -152,6 +153,10 @@ export async function resolveBountyPoiAppeal({
       WHERE b.id = ${bountyId} AND b.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' IS NOT NULL
     `;
     if (restored) await queueBountyIndex(bountyId, SearchIndexUpdateQueueAction.Update);
+    // Back from Private, so it counts on the owner's profile again (possibly off a cached 0).
+    // Best-effort: a missed refresh only leaves the count stale until its TTL.
+    if (restored && bounty?.userId)
+      await userBountyCountCache.refresh(bounty.userId).catch(() => undefined);
   }
 
   await resolveEntityAppeal({

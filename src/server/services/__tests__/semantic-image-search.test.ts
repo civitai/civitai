@@ -1724,16 +1724,21 @@ describe('search by uploaded image', () => {
     expect(calls[0].query).toEqual({ imageUrl: IMAGE_URL });
     expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
     expect(page.items.map((i) => i.id)).toEqual([101, 102]);
+    expect(page).toMatchObject({ refused: false });
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'served', resultIds: [101, 102] })
     );
   });
 
-  it('returns nothing for an upload above the viewer, without asking the index', async () => {
-    const { page, calls } = await run(R, PG | 2);
+  it.each([
+    ['a viewer', VIEWER],
+    ['a moderator', { id: 501, isModerator: true } as SessionUser],
+  ])('refuses an upload above the level, without asking the index, for %s', async (_, user) => {
+    const { page, calls } = await run(R, PG | 2, user);
     expect(page.items).toEqual([]);
-    // A level refusal of the upload, not of any words: not marked refused.
-    expect(page).toMatchObject({ refused: false });
+    // Marked refused, so the chip shows the refusal; no word check refused it, so none is named.
+    expect(page).toMatchObject({ refused: true });
+    expect(page).not.toHaveProperty('refusedBy');
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })

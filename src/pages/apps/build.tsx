@@ -7,7 +7,8 @@ import { AppLayout, useCollapseSubnavWhenHidden } from '~/components/AppLayout/A
 import { Page } from '~/components/AppLayout/Page';
 import { AppAssistantWorkspaceSkeleton } from '~/components/Apps/AppAssistant/AppAssistantWorkspaceSkeleton';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
-import { AppsBuildBody, AppsBuildRequestView } from '~/components/Apps/AppsBuildBody';
+import { AppsBuildBody } from '~/components/Apps/AppsBuildBody';
+import { AppsBuildRequestLayout } from '~/components/Apps/AppsBuildRequestLayout';
 import { resolveBuildPageAccess } from '~/components/Apps/resolveBuildPageAccess';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -144,9 +145,7 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
     return (
       <>
         <Meta title="Build on Civitai" deIndex />
-        <AppsPageLayout title="Build">
-          <AppsBuildRequestView />
-        </AppsPageLayout>
+        <AppsBuildRequestLayout />
       </>
     );
   }
@@ -205,7 +204,8 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
         deIndex={isAuthor}
       />
       {/*
-        NO `measure` — `/apps/build` takes the FULL container, and it is listed in
+        NO `measure` in this mode (the `request` mode above takes the pitch measure, centred) —
+        `/apps/build` takes the FULL container, and it is listed in
         `APPS_FULL_MEASURE_PAGES` for that reason. Two states need it: the workbench renders
         `MyAppsBody`'s table against a measured `SUBMISSIONS_TABLE_MIN_WIDTH` scroll floor of
         1424px (above `APPS_READABLE_MEASURE`'s 1368 ceiling), and the assistant puts a live

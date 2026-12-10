@@ -51,6 +51,7 @@ import {
   withCuratedShowcases,
 } from '~/server/services/version-showcase.service';
 import { showcaseSiteForBrowsingLevel } from '~/shared/constants/version-showcase.constants';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import {
   getShowcaseImageFilterByImageLevel,
   resolveShowcaseExclusions,
@@ -119,6 +120,7 @@ async function handler(
         mv."uploadType",
         mv."usageControl",
         mv."availability",
+        mv.flags,
         COALESCE(
           (
             SELECT json_agg(
@@ -284,8 +286,17 @@ export async function prepareModelVersionResponse(
   // `getServedModelNames` for both faces, read once by a caller shaping many versions.
   servedNames?: { served: ServedModelNames; fileServed: ServedModelNames }
 ) {
-  // `availability` and the owner only decide visibility; they are not part of the response.
-  const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
+  // `availability` and the owner only decide visibility, and `flags` (mod-only, as on the site)
+  // only the weights lock; none of them is part of the response.
+  const {
+    files,
+    model: modelRow,
+    metrics,
+    vaeId,
+    availability,
+    flags,
+    ...storedVersion
+  } = modelVersion;
   const {
     availability: modelAvailability,
     userId: ownerId,
@@ -344,7 +355,7 @@ export async function prepareModelVersionResponse(
     paidAccess = toPublicPaidAccessDto(
       (await getPaidAccess('ModelVersion', [version.id]))[version.id]
     );
-  const includeDownloadUrl = model.mode !== ModelModifier.Archived;
+  const includeDownloadUrl = model.mode !== ModelModifier.Archived && !isWeightsLocked(flags);
   const includeImages = !isModelWithheld(model);
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 

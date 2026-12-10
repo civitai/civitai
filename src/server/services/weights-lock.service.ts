@@ -4,11 +4,9 @@ import { dbWrite } from '~/server/db/client';
 import { getDbWithoutLag, preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
-import {
-  isWeightsLocked,
-  ModelVersionFlag,
-} from '~/shared/constants/model-version-flags.constants';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { parseKey } from '~/utils/s3-utils';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { safeDecodeURIComponent } from '~/utils/delivery-worker';
 
 const GENERATION_KEY = `${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:generation` as const;
@@ -40,11 +38,6 @@ async function throughLockedCache<T>(name: string, read: () => Promise<T>): Prom
 
 const getLockedStorageKeys = () => throughLockedCache('', readLockedStorageKeys);
 
-// A literal, not a bind parameter, so the planner can match the partial index
-// "ModelVersion_weightsLocked_idx", whose predicate is this expression exactly.
-const lockedVersion = (alias: 'lv' | 'mv') =>
-  Prisma.raw(`(${alias}.flags & ${ModelVersionFlag.WeightsLocked}) <> 0`);
-
 async function readLockedTrainingWorkflowIds(): Promise<string[]> {
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');
   // Every link a training run has to a locked version, whoever owns the model now. A Model.meta link
@@ -53,18 +46,18 @@ async function readLockedTrainingWorkflowIds(): Promise<string[]> {
         SELECT DISTINCT w."workflowId" FROM (
           SELECT m.meta->>'trainingStudioWorkflowId' AS "workflowId"
           FROM "ModelVersion" lv JOIN "Model" m ON m.id = lv."modelId"
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingWorkflowId' FROM "ModelVersion" lv
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingStudioWorkflowId' FROM "ModelVersion" lv
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
           UNION ALL
           SELECT mf.metadata->'trainingResults'->>'workflowId'
           FROM "ModelVersion" lv
           JOIN "ModelFile" mf ON mf."modelVersionId" = lv.id AND mf.type = 'Training Data'
-          WHERE ${lockedVersion('lv')}
+          WHERE ${weightsLockedSql('lv')}
         ) w
         WHERE w."workflowId" IS NOT NULL
       `);
@@ -81,6 +74,17 @@ export async function lockedTrainingWorkflowIds(workflowIds: string[]): Promise<
   return workflowIds.filter((id) => locked.has(id));
 }
 
+async function readLockedVersionIds(): Promise<number[]> {
+  const db = await getDbWithoutLag('weightsLockedKeys', 'all');
+  const rows = await db.$queryRaw<{ id: number }[]>(
+    Prisma.sql`SELECT lv.id FROM "ModelVersion" lv WHERE ${weightsLockedSql('lv')}`
+  );
+  return rows.map(({ id }) => id);
+}
+
+/** For filters Prisma can't express on `flags`. */
+export const getLockedVersionIds = () => throughLockedCache('versions:', readLockedVersionIds);
+
 async function readLockedStorageKeys(): Promise<string[]> {
   // Right after a lock changes, read the primary: a lagging replica would cache the old set.
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');
@@ -88,7 +92,7 @@ async function readLockedStorageKeys(): Promise<string[]> {
         SELECT mf.url
         FROM "ModelFile" mf
         JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-        WHERE ${lockedVersion('mv')}
+        WHERE ${weightsLockedSql('mv')}
       `);
   return rows.map(({ url }) => parseKey(url).key);
 }

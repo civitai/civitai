@@ -276,7 +276,8 @@ on:
           Run only this suite. all = every suite but typecheck (default). typecheck,
           typecheck-tests (test files only), unit (all 6 shards), unit-1 .. unit-6
           (one shard), packages, geometry, component, related (the PR tier's
-          related + smoke tests, for the branch head's last commit).
+          related + smoke tests, for the branch head's last commit), unit-clock
+          (all 6 unit shards with the clock moved 14 days ahead; never the main batch).
           App suites: dispatch apps.yml.
         type: choice
         default: all
@@ -295,6 +296,7 @@ on:
           - geometry
           - component
           - related
+          - unit-clock
       # dc sends this run's civitai-dc jobs to civitai-dc even while the CIVITAI_DC_OFF kill
       # switch is on: one run to check the runners without turning them back on for everyone.
       # Only a dispatch can set it, and only someone with write access can dispatch.
@@ -1128,6 +1130,10 @@ jobs:
         # The [mem] line also goes into this step's log, which streams live: a runner killed for
         # memory never reaches the upload step below (observed 2026-11-18), but its log keeps
         # every line up to the kill.
+        # `only: unit-clock` (clock-shift-nightly.yml) runs the suite 14 days in the future
+        # (src/__tests__/clock-shift.ts); empty, the clock is real.
+        env:
+          VITEST_CLOCK_SHIFT_DAYS: ${{ inputs.only == 'unit-clock' && '14' || '' }}
         run: |
           nohup bash -c 'while true; do echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '"'"'/^Mem:/{print "used=" $3 " avail=" $7} /^Swap:/{print "swap=" $3}'"'"' | tr "\n" " ")"; sleep 5; done' &
           MEM_SAMPLER=$!; trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
@@ -1215,6 +1221,79 @@ jobs:
         with:
           path: node_modules/.vite
           key: vite-unit-${{ runner.os }}-${{ runner.arch }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+  # ── THE UNIT SUITE 14 DAYS AHEAD: A DATED CONSTANT FAILS BEFORE ITS DATE, NOT ON IT ────────────
+  #
+  # clock-shift-nightly.yml dispatches this workflow nightly on `main` with `only: unit-clock`: the
+  # six `unit` shards run with VITEST_CLOCK_SHIFT_DAYS=14 (src/__tests__/clock-shift.ts moves Date
+  # 14 days ahead), and this job posts the verdict. On 2026-12-09 three tests crossed real cutover
+  # dates at once and every branch's unit shards went red (#12100); a run two weeks ahead would
+  # have named them two weeks earlier. Not part of the main batch: `only` is not `unit`, so no
+  # `(main batch)` status, bisect or component shard comes with it.
+  #
+  # The verdict goes two places: a `Unit tests +14d clock (nightly)` commit status on the commit
+  # it tested, and ONE open issue titled CLOCK_ISSUE_TITLE, opened (or commented on) on a red and
+  # closed by the next green run, so a red stays visible until the clock bomb is defused.
+  unit-clock-verdict:
+    name: Unit tests +14d clock verdict
+    runs-on: ubuntu-latest
+    needs: unit
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.only == 'unit-clock' }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      statuses: write
+    steps:
+      - name: Post the verdict and open or close the issue
+        id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UNIT: ${{ needs.unit.result }}
+          REF: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CLOCK_ISSUE_TITLE: Unit tests fail with the clock 14 days ahead
+        run: |
+          case "$UNIT" in
+            success) state=success; description="Passes 14 days from now" ;;
+            failure) state=failure; description="A unit test fails 14 days from now: a dated constant is about to break it" ;;
+            *) state=error; description="No verdict: the unit shards ended $UNIT" ;;
+          esac
+          gh api -X POST "repos/$REPO/statuses/$GITHUB_SHA" -f "state=$state" \
+            -f "context=Unit tests +14d clock (nightly)" -f "description=$description" \
+            -f "target_url=$RUN_URL" >/dev/null
+          open=$(gh issue list -R "$REPO" --state open --search "\"$CLOCK_ISSUE_TITLE\" in:title" \
+            --json number,title --jq "map(select(.title == env.CLOCK_ISSUE_TITLE)) | .[0].number // empty")
+          if [ "$state" = failure ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" -R "$REPO" --body "Still red on \`$REF\` at ${GITHUB_SHA:0:10}: $RUN_URL"
+              echo "Commented on #$open"
+            else
+              body=$(printf '%s\n' \
+                "The unit suite run with the clock moved 14 days ahead failed on \`$REF\` at ${GITHUB_SHA:0:10}: $RUN_URL" \
+                "" \
+                "A test that fails there passes today only because a dated constant (a launch, a cutover, an expiry) has not been reached yet; on that date it goes red on every branch. Open the failed shards in the run above for the test names. Fix the test, not the constant: pin its clock to the time the case means (\`vi.setSystemTime\`) and seed what the post-date code needs." \
+                "" \
+                "**Closes when:** the next nightly run (clock-shift-nightly.yml) passes; its verdict job closes this issue itself. To check sooner, dispatch it: \`gh workflow run clock-shift-nightly.yml -R $REPO\`.")
+              gh issue create -R "$REPO" --title "$CLOCK_ISSUE_TITLE" --body "$body"
+            fi
+          elif [ "$state" = success ] && [ -n "$open" ]; then
+            gh issue close "$open" -R "$REPO" --comment "Green on \`$REF\` at ${GITHUB_SHA:0:10}: $RUN_URL"
+            echo "Closed #$open"
+          fi
+          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
+          echo "Posted Unit tests +14d clock (nightly): $state on $GITHUB_SHA"
+
+      # A release cut reads check-run conclusions, not commit statuses: red unless the verdict is success.
+      - name: Fail unless the suite passed
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=Unit tests +14d clock not green::${STATE:-no verdict (the verdict step crashed)}"
+            exit 1
+          fi
 
   # ── THE PER-PR UNIT TIER: RELATED TESTS + THE SMOKE SET ─────────────────────────────────────
   #

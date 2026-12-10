@@ -80,6 +80,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -1047,6 +1048,23 @@ export const getArticleById = async ({
       const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
       return withoutMinorFlag(viewed);
     });
+    let moderatorContentImages: { id: number; url: string | null; ingestion: string }[] | undefined;
+    if (isModerator) {
+      const reportListed = await getReportListedHiddenImageIds(
+        bodyImages.map((image) => image.id),
+        SIGNED_OUT_REPORT_LISTED
+      );
+      moderatorContentImages = bodyImages
+        // Without the csamReports grant a report-listed image is not shown at all, id included.
+        .filter((image) => reportListedViewer.seesReportListed || !reportListed.has(image.id))
+        .map((image) => {
+          const csamMarked =
+            isCsamHeldBodyImage(image) ||
+            blockedForNamesCsam(image.blockedFor) ||
+            reportListed.has(image.id);
+          return { id: image.id, url: csamMarked ? null : image.url, ingestion: image.ingestion };
+        });
+    }
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
@@ -1103,6 +1121,7 @@ export const getArticleById = async ({
       content,
       contentJson,
       contentImages,
+      moderatorContentImages,
       metadata: (article.metadata as ArticleMetadata) ?? null,
     };
   } catch (error) {
@@ -2720,16 +2739,18 @@ export async function linkArticleContentImages({
 }): Promise<void> {
   const contentImages = getContentMedia(content);
 
-  // A url whose key's issuer is unknown or someone else gets no row; the article is held instead.
+  // A url whose key's issuer is unknown or someone else gets no row and holds the article; once
+  // unrecorded keys are refused on save, one with no record at all gets no row and no hold.
   let hold: ContentLinkHold | null = null;
   let previousHold: ContentLinkHold | null = null;
+  let unrecordedUrls: string[] = [];
   if (!cleanupOnly) {
     previousHold = await getContentLinkHold(dbWrite, articleId);
     const unlinked = await contentUrlsWithoutRows(content);
     if (unlinked.length) {
       // A deferral for a missing upload never ends in a refusal. A deferred bare key is probed
       // whatever its issue record says and stays deferred until it is proved present, or, past the
-      // backstop, proved absent: then it is classified as never held unless its key is recorded.
+      // backstop, proved absent: then it is classified afresh.
       // A deferred url with no answer this run (store unreadable, past the cap) stays deferred.
       const wasRefused = new Set(previousHold?.refused ?? []);
       const wasDeferred = new Set(previousHold?.deferred ?? []);
@@ -2738,7 +2759,7 @@ export async function linkArticleContentImages({
       );
       const deferredCandidates = candidates.filter((url) => wasDeferred.has(url));
       // A new key is probed only when the current upload path issued it to the owner or editor;
-      // any other key links as before. Past one lookup's worth, the rest link as before too.
+      // any other key, and any past one lookup's worth, is not probed but classified as usual.
       const { recorded } = await recordedKeys(
         [...deferredCandidates, ...candidates.filter((url) => !wasDeferred.has(url))].slice(
           0,
@@ -2751,7 +2772,7 @@ export async function linkArticleContentImages({
         ...candidates.filter((url) => !wasDeferred.has(url) && recorded.has(url)),
       ];
       const { absent, present } = await probeContentUploads(probeable);
-      // Past the backstop a still-absent url is classified and linked as on main.
+      // Past the backstop a still-absent url is no longer deferred; it is classified afresh.
       const pastBackstop =
         !!previousHold?.deferredSince &&
         now.getTime() - previousHold.deferredSince.getTime() >= CONTENT_LINK_DEFERRAL_BACKSTOP_MS;
@@ -2763,24 +2784,26 @@ export async function linkArticleContentImages({
           !released.has(url) && (absent.has(url) || (wasDeferred.has(url) && !present.has(url)))
       );
       const unsettled = new Set(stillDeferred);
-      const classified = await classifyUnlinkedContentUrls({
+      const { refused, deferred, unrecorded } = await classifyUnlinkedContentUrls({
         urls: unlinked.filter((url) => !unsettled.has(url)),
         ownerId,
         editorId: userId,
-        // Held, an unrecorded key is refused; a released one with no record is not.
-        wasHeld: new Set(
-          [...wasDeferred, ...wasRefused].filter((url) => !released.has(url) || recorded.has(url))
-        ),
+        wasRefused,
         now,
       });
+      unrecordedUrls = unrecorded;
       hold = nextContentLinkHold(
         previousHold,
-        { ...classified, deferred: [...classified.deferred, ...stillDeferred], editorId: userId },
+        { refused, deferred: [...deferred, ...stillDeferred], editorId: userId },
         now
       );
     }
   }
-  const held = new Set([...(hold?.deferred ?? []), ...(hold?.refused ?? [])]);
+  const getsNoRow = new Set([
+    ...(hold?.deferred ?? []),
+    ...(hold?.refused ?? []),
+    ...unrecordedUrls,
+  ]);
   const holdChanged = !cleanupOnly && !sameContentLinkHold(previousHold, hold);
 
   const { imagesToIngest, holdWritten } = await dbWrite.$transaction(async (tx) => {
@@ -2827,7 +2850,9 @@ export async function linkArticleContentImages({
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
         (media) =>
-          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
+          !urlsWithRows.has(media.url) &&
+          !getsNoRow.has(media.url) &&
+          !isUnfinishedUploadUrl(media.url)
       );
       const newlyCreatedImages: { id: number; url: string }[] = [];
 

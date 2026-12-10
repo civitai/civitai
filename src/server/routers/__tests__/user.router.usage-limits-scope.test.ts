@@ -65,7 +65,9 @@ describe('user.getUsageLimits token scope', () => {
     const session = await caller(TokenScope.Full, MODERATOR).getUsageLimits();
     const allowances = <T extends { id: string }>(limits: T[]) =>
       limits.filter((l) => /^(posts|comments)\.(hourly|daily)$/.test(l.id));
-    expect(session.limits.every((l) => l.limit === null)).toBe(true);
+    // `challenges.active` is counted by its own service, which limits moderators too.
+    const fromBuckets = session.limits.filter((l) => l.id !== 'challenges.active');
+    expect(fromBuckets.every((l) => l.limit === null)).toBe(true);
     expect(allowances(session.limits).map((l) => [l.id, l.limit])).toEqual([
       ['posts.daily', null],
       ['comments.hourly', null],
