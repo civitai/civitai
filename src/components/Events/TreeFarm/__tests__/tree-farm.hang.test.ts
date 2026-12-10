@@ -44,6 +44,11 @@ describe('startHang', () => {
     startHang(tree(0), 1);
     // Never above the ceiling, even when a hand-edited row says otherwise.
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.1);
+
+    // The ceiling shrinks with the art too: a tall ornament stops at max / contentScale.
+    useStickerPlacementDraftStore.getState().close();
+    startHang(tree(0), 1, 1.5);
+    expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBeCloseTo(0.1 / 1.5);
   });
 
   it('keeps the last ornament size when the line comes back without one', () => {
