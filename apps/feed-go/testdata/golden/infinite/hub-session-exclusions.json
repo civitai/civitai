@@ -185,9 +185,10 @@
         "username": "viewer_three",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLA"
+      "packed": "3gAGomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLAqHNob3dOc2Z3ww=="
     },
     "model:gallery-settings:5004": {
       "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":31,\"pinnedPosts\":{\"6301\":[7101]},\"creatorHiddenUserIds\":[],\"sfwHeld\":false}"

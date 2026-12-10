@@ -3,6 +3,7 @@ import type * as AppAccessRequestService from '~/server/services/app-access-requ
 import { OnboardingSteps } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { APP_ACCESS_WHAT_TO_BUILD_TOO_LONG } from '~/server/schema/app-access-request.schema';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 /**
  * `appAccessRequest.*` through the REAL router and middleware: who may call what, and what the
@@ -219,8 +220,7 @@ describe('submit refuses a personal API key', () => {
         asBearer(personalKey(scope)).submit({ whatToBuild: IDEA })
       ).rejects.toMatchObject({
         code: 'FORBIDDEN',
-        message:
-          "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+        message: APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
       });
       expect(service.submit).not.toHaveBeenCalled();
     }

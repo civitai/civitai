@@ -33,7 +33,10 @@ const SortHot = "Hot"
 
 // Input is the parsed getInfiniteImagesSchema for the supported subset.
 type Input struct {
-	Limit int
+	// SortByRegion is set by the server when the sort served (browsing.ResolveFeedSort) depends on the
+	// viewer's region, which the edge cache does not key on: such an answer is never edge-cached.
+	SortByRegion bool
+	Limit        int
 	// Cursor is the cursor's numeric value: a number, or a string of digits (0 = none or not numeric).
 	Cursor int
 	// CursorText is the cursor as sent when it was a non-empty string: the feed service's
