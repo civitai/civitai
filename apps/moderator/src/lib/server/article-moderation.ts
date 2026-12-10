@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { sql } from '@civitai/db/kysely';
+import { NotificationCategory } from '@civitai/notifications';
 import { REDIS_KEYS } from '@civitai/redis';
 import { articleModerationFloorText } from '@civitai/shared/rated-entity-sql';
 import { dbWrite } from './db';
@@ -7,6 +9,8 @@ import { getClickhouse } from './clickhouse';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { syncSearchIndex } from './search-index';
+import { insertModActivity } from './mod-activity';
+import { getNotifications } from './notifications';
 import {
   ArticleStatus,
   canRestoreArticle,
@@ -55,6 +59,107 @@ export async function moderateArticle(
     void recordArticleEvent('Unpublish', input.articleId, input.userId);
 
   return { ok: true };
+}
+
+export const CLEAR_VIOLATION_REASON_MAX = 1000;
+
+/**
+ * Hands a violation back to its author to fix: UnpublishedViolation becomes Unpublished (Draft for a
+ * draft that was blocked), which the author's own edit and publish path accepts, scans included.
+ * Never publishes. Unlike a restore, the violation keys go too, so the queue's Restore stops
+ * offering to publish it and the row reads as the author's to republish.
+ */
+export async function clearArticleViolation(input: {
+  articleId: number;
+  userId: number;
+  /** Internal: recorded in the mod activity, never shown to the author. */
+  reason: string | null;
+}): Promise<ModerateResult> {
+  const { articleId: id, userId: moderatorId } = input;
+  const reason = input.reason?.trim().slice(0, CLEAR_VIOLATION_REASON_MAX) || null;
+  let cleared: { ownerId: number; title: string | null; status: ArticleStatus };
+  try {
+    cleared = await dbWrite.transaction().execute(async (trx) => {
+      const article = await trx
+        .selectFrom('Article')
+        .select(['status', 'metadata', 'userId', 'title'])
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!article) throw new Error(`No article with id ${id}`);
+      if (article.status !== ArticleStatus.UnpublishedViolation)
+        throw new Error('Article is not unpublished as a violation');
+
+      const before = (article.metadata as ArticleMetadata) ?? {};
+      const status =
+        before.statusBeforeViolation === ArticleStatus.Draft
+          ? ArticleStatus.Draft
+          : ArticleStatus.Unpublished;
+      const meta = { ...before } as Record<string, unknown>;
+      delete meta.unpublishedReason;
+      delete meta.customMessage;
+      delete meta.unpublishedBy;
+      delete meta.statusBeforeViolation;
+
+      const result = await trx
+        .updateTable('Article')
+        .set({
+          status,
+          metadata: sql`${JSON.stringify(meta)}::jsonb`,
+          // The author schedules it again: a lapsed schedule would publish it with no new publish.
+          ...(status === ArticleStatus.Draft ? { scheduledAt: null } : {}),
+        })
+        .where('id', '=', id)
+        .where('status', '=', ArticleStatus.UnpublishedViolation)
+        .executeTakeFirst();
+      if (!result.numUpdatedRows) throw new Error('Article is not unpublished as a violation');
+
+      // In the transaction: the clear does not happen without its record.
+      await insertModActivity(
+        {
+          userId: moderatorId,
+          entityType: 'article',
+          entityId: id,
+          activity: 'clearViolation',
+          details: {
+            to: status,
+            unpublishedReason: before.unpublishedReason ?? null,
+            unpublishedBy: before.unpublishedBy ?? null,
+            ...(reason ? { reason } : {}),
+          },
+        },
+        trx
+      );
+      return { ownerId: article.userId, title: article.title, status };
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  void notifyViolationCleared(id, cleared);
+  return { ok: true };
+}
+
+async function notifyViolationCleared(
+  id: number,
+  { ownerId, title }: { ownerId: number; title: string | null }
+): Promise<void> {
+  try {
+    await getNotifications().createNotification({
+      userId: ownerId,
+      category: NotificationCategory.System,
+      type: 'system-message',
+      key: `article-violation-cleared:${id}:${randomUUID()}`,
+      details: {
+        message: `Your article${
+          title ? ` "${title}"` : ''
+        } is no longer removed. It is unpublished: edit it and publish it again when it is ready.`,
+        url: `/articles/${id}/edit`,
+      },
+    });
+  } catch {
+    // The client already logged the failure.
+  }
 }
 
 async function recordArticleEvent(

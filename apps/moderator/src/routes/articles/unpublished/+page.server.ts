@@ -2,7 +2,7 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { getModeratorArticles } from '$lib/server/articles.service';
-import { moderateArticle } from '$lib/server/article-moderation';
+import { clearArticleViolation, moderateArticle } from '$lib/server/article-moderation';
 import { ArticleStatus } from '$lib/articles';
 import { parseQuery } from '$lib/server/query';
 
@@ -43,4 +43,18 @@ async function runAction(action: 'restore' | 'delete', request: Request, userId:
 export const actions: Actions = {
   restore: ({ request, locals }) => runAction('restore', request, locals.user.id),
   delete: ({ request, locals }) => runAction('delete', request, locals.user.id),
+  clearViolation: async ({ request, locals }) => {
+    const form = await request.formData();
+    const articleId = Number(form.get('id'));
+    if (!articleId) return fail(400, { error: 'Missing article id' });
+    const reason = form.get('reason');
+
+    const result = await clearArticleViolation({
+      articleId,
+      userId: locals.user.id,
+      reason: typeof reason === 'string' ? reason : null,
+    });
+    if (!result.ok) return fail(502, { error: result.error });
+    return { success: true };
+  },
 };
