@@ -172,10 +172,9 @@ export const imageStorageDeletes = createJob(
 );
 
 /**
- * Whether the client upload key a deleted row was copied from may go: no store read it at the
- * run's start, no block hold keeps it, and it still holds the bytes that were copied. A key that changed since, or whose copy this
- * row did not make, is left to the upload-source sweep, which scans changed bytes first. A failure
- * stays on this row, which keeps the key and these checks for the retry.
+ * Whether the client upload key a deleted row was copied from may go. A key that changed since, or
+ * whose copy this row did not make, is left to the upload-source sweep, which scans changed bytes
+ * first. A failure stays on this row, which keeps the key and these checks for the retry.
  */
 async function checkSourceKey(
   id: number,

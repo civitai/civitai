@@ -109,7 +109,7 @@ export type UrlAccessFacts = {
   deletes: ModeratorDeleteFacts[];
   /** `heldUrlSql` for the url; true when it could not be read. Adds to the rows' own `held`. */
   sqlHeld?: boolean;
-  /** A client upload key listed in `UploadSourceHeld` (sweep cap) or `UploadSourceBlockHold` (a Blocked row copied or ingested from it): at least `deny`. */
+  /** A client upload key the sweep or a moderation decision holds: at least `deny`. */
   heldUploadSource?: boolean;
 };
 

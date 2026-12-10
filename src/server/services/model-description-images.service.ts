@@ -162,7 +162,7 @@ export async function linkModelDescriptionInTx(
         SELECT ic."imageId" FROM "ImageConnection" ic
         JOIN "Image" i ON i.id = ic."imageId"
         WHERE ic."entityType" = ${entityType} AND ic."entityId" = ${modelId}
-          AND i.url IN (${Prisma.join(urls)})
+          AND (i.url IN (${Prisma.join(urls)}) OR i."sourceKey" IN (${Prisma.join(urls)}))
       `
     : [];
   const orphaned = await orphanedConnectionImageIds(tx, entityType, modelId, [

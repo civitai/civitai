@@ -2724,9 +2724,13 @@ export async function linkArticleContentImages({
       imagesToIngest = [...linked.created, ...linked.pendingExisting];
     } else {
       // In cleanupOnly mode, we still need to know which images are in the current content
-      // so we can detect orphans. Query by URL to get their IDs.
+      // so we can detect orphans. A copy is named by its url or the upload key it was made from.
+      const contentUrls = contentImages.map((img) => img.url);
       const existingImages = await tx.image.findMany({
-        where: { url: { in: contentImages.map((img) => img.url) }, userId: ownerId },
+        where: {
+          OR: [{ url: { in: contentUrls } }, { sourceKey: { in: contentUrls } }],
+          userId: ownerId,
+        },
         select: { id: true },
       });
       contentImageIds = existingImages.map((img) => img.id);

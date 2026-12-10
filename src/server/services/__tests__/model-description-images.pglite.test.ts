@@ -618,6 +618,21 @@ describe("the reader's rating cap", () => {
     expect(rows.rows.map((r) => (r as { imageId: number }).imageId)).toEqual(kept);
   });
 
+  it("after a transfer, keeps a link to the previous owner's copy the text names by its upload key", async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, url, "sourceKey", "userId", ingestion, "nsfwLevel")
+      VALUES (50, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', ${OWNER}, 'Scanned', 1)`);
+    await connect([50]);
+    const named = img('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    await linkModelDescriptionImages({
+      modelId: MODEL,
+      ownerId: OTHER,
+      editorId: OTHER,
+      written: { description: named },
+      stored: { description: named },
+    });
+    expect(await connectedIds()).toContain(50);
+  });
+
   // The model's minor flag reaches its description images at serve time, as the gallery's sync
   // reaches its post images: a row scanned before the flag, or reused, has minor = false.
   it.each([
