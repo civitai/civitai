@@ -100,7 +100,10 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
           <CheerSortTabs sort={sort} onChange={setSort} />
           <ShowcaseHatButton event={TREE_FARM_EVENT} />
         </CelebrationHero>
-        <CheerList sort={sort} />
+        {/* The frosted cards need the blue behind them, as on the event page. */}
+        <div className={CARD}>
+          <CheerList sort={sort} />
+        </div>
       </CelebrationOptInGate>
     </div>
   );
