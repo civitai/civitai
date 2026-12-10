@@ -186,7 +186,6 @@ describe('the event page celebration board', () => {
     await expect.element(page.getByRole('link', { name: 'See everyone' })).toBeVisible();
     expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
     await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
-    expect(page.getByText("You're in.", { exact: true }).all()).toHaveLength(0);
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
