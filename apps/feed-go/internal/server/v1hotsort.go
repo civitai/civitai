@@ -62,6 +62,12 @@ func (s *Server) restFlagSubject(r *http.Request, user *auth.SessionUser, full b
 // static evaluation of a dark flag is off): answered. On: `v1-sort`, as before the port. Anything
 // else: ReasonV1HotSortFlag.
 //
+// A key Flipt does not have is answered only on the read that learns it: fliptuser.UserFlag caches no
+// failure, and a not-found starts its Backoff, during which every uncached read is ErrBackoff and so
+// handed back (ReasonV1HotSortFlag). So create the flag in Flipt (off) before turning the switch on;
+// until then most such requests are handed back, which is safe, and the reason's volume reads like a
+// Flipt outage.
+//
 // The evaluation is the Flipt server's, cached per viewer for a TTL (fliptuser.UserFlag), not the
 // engine Node runs: on a flip, or on a rollout rule the two evaluate differently, a viewer can be
 // answered Most Reactions here where Node, reading the flag on, would serve the Hot order. Off here

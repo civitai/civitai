@@ -523,7 +523,9 @@ type Config struct {
 	// `GET /api/v1/images` `sort=Hot` as Most Reactions and answer it while the Node app's
 	// `imageHotSort` flag is off for the caller (read per viewer from FLIPT_URL), as the app's handler
 	// searches it then (withHotSortGate). The flag on is the `v1-sort` fallback (the Hot order is not
-	// ported); unread, or no FLIPT_URL, `v1-sort-hot-flag`. Off, every `sort=Hot` is `v1-sort`, as before.
+	// ported); unread, or no FLIPT_URL, `v1-sort-hot-flag`. The legacy path (`ids`, `imageId`, a model
+	// without a version) reads no flag: Node reads Hot as Most Reactions there whatever it says. Off,
+	// every `sort=Hot` is `v1-sort`, as before.
 	V1ImagesServeHotAsReactions bool
 	// V1ImagesAnswerRepeatedKey, V1ImagesAnswerInputBool, V1ImagesAnswerSort and
 	// V1ImagesAnswerBaseModels are FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL,

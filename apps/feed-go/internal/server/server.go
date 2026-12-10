@@ -1484,8 +1484,10 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		return nil, fallback.New("v1-host")
 	}
 	// imageHotSort: a `sort=Hot` read as Most Reactions is answered only while the flag is known off for
-	// this caller (withHotSortGate); otherwise handed back, before the meta window is read.
-	if in.HotAsReactions {
+	// this caller (withHotSortGate); otherwise handed back, before the meta window is read. The legacy
+	// path reads Hot as Most Reactions whatever the flag (runImageSearch's `useLegacyMethod ?
+	// withoutHotSort(data)`), so it reads no flag.
+	if in.HotAsReactions && !in.Legacy() {
 		if err := s.v1HotAsReactions(ctx, r, user, full); err != nil {
 			return nil, err
 		}

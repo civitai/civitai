@@ -2628,7 +2628,6 @@ function runV1(spec) {
   // The handler passes runImageSearch `withHotSortGate(data, getFeatureFlags({ user, req }))`: the
   // fixture's `imageHotSort` is that evaluation. Nothing else reads the sort (nextPage reads req.query).
   const data = withHotSortGate(input, { imageHotSort: spec.imageHotSort === 'on' });
-  if (data.sort === 'Hot') throw new Error(`${spec.name}: the Hot order is not modelled`);
   const usingPaging = page && !cursor;
   if (usingPaging && page * limit > 1000) throw new NodeError(429, 'paging');
   const skip = usingPaging ? (page - 1) * limit : undefined;
@@ -2648,8 +2647,11 @@ function runV1(spec) {
     (Array.isArray(data.ids) && data.ids.length > 0) || data.imageId ? true : !!data.modelId && !data.modelVersionId;
   if (!useLegacyMethod && cursor !== undefined && cursor !== '' && !parseFeedCursor(cursor) && !/^(-?\d+)(?:\|[^|]*)?$/.test(cursor))
     throw new NodeError(400, 'cursor');
+  // runImageSearch: the legacy (Postgres) path has no Hot order, so it reads Hot as Most Reactions
+  // whatever the flag (`...(useLegacyMethod ? withoutHotSort(data) : data)`, image-search.service.ts).
+  if (!useLegacyMethod && data.sort === 'Hot') throw new Error(`${spec.name}: the Hot order is not modelled`);
   const include = ['tagIds', 'profilePictures'];
-  const dbQuery = { ...data, types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, user, disableMinor: true, disablePoi: true, includeBaseModel: true };
+  const dbQuery = { ...(useLegacyMethod ? withoutHotSort(data) : data), types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, user, disableMinor: true, disablePoi: true, includeBaseModel: true };
   const searchQuery = { ...data, types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, currentUserId: user?.id, isModerator: user?.isModerator, disableMinor: true, disablePoi: true };
   let result;
   if (useLegacyMethod) result = getAllImages(dbQuery);
@@ -3451,7 +3453,8 @@ const V1 = [
   // `sort=Hot` while `imageHotSort` is off (withHotSortGate): served as Most Reactions with
   // FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS on. `imageHotSort` is the flag as getFeatureFlags evaluates
   // it for the request (the mirror's gate) and as feed-go reads it (its config): 'off', 'on', or
-  // 'error' (feed-go's read failed; a fallback, so the mirror never runs).
+  // 'error' (feed-go's read failed: Node's own evaluation is then taken as off, which only a legacy-path
+  // fixture serves, since that path reads no flag).
   {
     name: 'sort-hot-as-reactions',
     description: '`sort=Hot` with `imageHotSort` off: the feed is asked for Most Reactions (sort=reactions), and nextPage echoes the request’s own `sort=Hot` (getNextPage reads req.query, not the gated input).',
@@ -3474,6 +3477,20 @@ const V1 = [
     description: '`ids` with `sort=Hot` and `imageHotSort` off: the legacy path (getAllImages) ordered as Most Reactions, a numeric nextCursor, nextPage keeping `sort=Hot`.',
     query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
     imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'sort-hot-ids-flag-on',
+    description: '`ids` with `sort=Hot` and `imageHotSort` ON: runImageSearch reads Hot as Most Reactions on the legacy path whatever the flag, so feed-go answers it without reading the flag.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'on',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'sort-hot-ids-flag-unknown',
+    description: '`ids` with `sort=Hot` and feed-go’s read of `imageHotSort` failed: the legacy path never reads the flag, so it is still answered as Most Reactions.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'error',
     goConfig: { serveV1HotAsReactions: true },
   },
   {

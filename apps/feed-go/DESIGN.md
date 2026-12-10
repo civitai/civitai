@@ -2157,14 +2157,16 @@ banned session is signed out, `whenBanned: 'anonymous'`), context `buildFliptCon
 
 | The flag for the caller                                                                        | Here                                                                     |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| off, or a key Flipt does not have (Node's static evaluation of a dark flag is off)             | answered as Most Reactions, `nextPage` keeping `sort=Hot`                |
+| off, or a key Flipt does not have (Node's static evaluation of a dark flag is off)             | answered as Most Reactions, `nextPage` keeping `sort=Hot` (a missing key only on the read that learns it: `fliptuser.UserFlag` caches no failure and backs off 5 s, handing the rest back, so create the flag off before turning the switch on) |
 | on                                                                                             | `v1-sort`, as before: the Hot order is not ported                        |
 | unread (no `FLIPT_URL`, a failed read), or a context not reproduced (a session property of an unknown type, a moderator on a scoped key) | `v1-sort-hot-flag`: Node reads the flag itself                           |
 
 The Flipt server evaluates the flag, not the engine Node runs, and an answer is cached per viewer: on
 a flip (or a rollout rule the two evaluate differently) a viewer can be answered Most Reactions here
 for up to the cache TTL where Node already serves the Hot order. The other direction only hands a
-request back. Switch off, every `sort=Hot` is `v1-sort`, as before the port.
+request back. Switch off, every `sort=Hot` is `v1-sort`, as before the port. The legacy path (`ids`,
+`imageId`, a model without a version) reads no flag: runImageSearch reads Hot as Most Reactions there
+whatever the flag (`useLegacyMethod ? withoutHotSort(data)`), so it is always answered.
 
 ### 13.2.1 The legacy path (`ids`, `imageId`, a model without a version)
 
