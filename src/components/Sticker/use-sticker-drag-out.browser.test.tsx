@@ -6,8 +6,8 @@ import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.s
 
 const COSMETIC_ID = 5;
 
-function Shelf({ defaultScale }: { defaultScale?: number }) {
-  const { grab, shelfRef } = useStickerDragOut(0.5, defaultScale);
+function Shelf({ defaultScale, once }: { defaultScale?: number; once?: boolean }) {
+  const { grab, shelfRef } = useStickerDragOut(0.5, defaultScale, once);
   return (
     <div ref={shelfRef}>
       <button type="button" data-testid="tile" onPointerDown={grab(COSMETIC_ID)}>
@@ -55,8 +55,8 @@ const press = (type: string, pointerType: string, x: number, y: number, target: 
   return event;
 };
 
-const tile = async (defaultScale?: number) => {
-  await renderWithProviders(<Shelf defaultScale={defaultScale} />);
+const tile = async (defaultScale?: number, once?: boolean) => {
+  await renderWithProviders(<Shelf defaultScale={defaultScale} once={once} />);
   return document.querySelector('[data-testid="tile"]') as HTMLElement;
 };
 
@@ -87,6 +87,26 @@ describe('picking a sticker off the shelf', () => {
 
     expect(drafts()).toHaveLength(1);
     expect(drafts()[0]).toMatchObject({ cosmeticId: COSMETIC_ID, x: 0.5, y: 0.5 });
+  });
+
+  const tapTwice = (button: HTMLElement) => {
+    for (let i = 0; i < 2; i++) {
+      press('pointerdown', 'touch', 150, 400, button);
+      press('pointerup', 'touch', 150, 400, window);
+    }
+  };
+
+  test('tapping a sticker twice drafts it twice', async () => {
+    tapTwice(await tile());
+    expect(drafts()).toHaveLength(2);
+  });
+
+  // An ornament hangs once a day. Two stacked drafts of one showed two Place buttons with the note
+  // in only one, and the placement went out without it.
+  test('tapping an ornament already drafted selects that draft instead of adding a second', async () => {
+    tapTwice(await tile(undefined, true));
+    expect(drafts()).toHaveLength(1);
+    expect(useStickerPlacementDraftStore.getState().selectedDraftId).toBe(drafts()[0].id);
   });
 
   test('a swipe adds nothing', async () => {

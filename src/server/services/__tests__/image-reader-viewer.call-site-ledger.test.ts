@@ -433,10 +433,10 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'imageForViewer',
   },
-  'src/server/services/image.service.ts#getImage': {
+  'src/server/services/image.service.ts#getImageStatement': {
     decision: 'viewer-applied',
     sites: 2,
-    evidence: 'getImageHandler: imageForViewer',
+    evidence: "getImage's statement; getImageHandler: imageForViewer",
   },
   'src/server/services/image.service.ts#getImagesByEntity': {
     decision: 'viewer-applied',

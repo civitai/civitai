@@ -1,5 +1,6 @@
 import type { NextApiRequest } from 'next';
-import { calendarWindow, usageLimitCounters } from '~/server/services/usage-limit-counters';
+import { usageLimitCounters } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 import {
   resolveUsageLimit,
   resolveUsageLimitDisplay,
@@ -41,8 +42,8 @@ const USAGE_LIMIT_BUCKETS = [...idsByBucket].map(([sharedKey, ids]) => ({ shared
 
 const labelOf = (id: string) => getUsageLimitDef(id).label;
 
-/** A row's window. A `standing` allowance (app storage) is never listed through here. */
-export type UsageLimitWindow = Exclude<UsageLimitDef['window']['type'], 'standing'>;
+/** A row's window. A `standing` limit counts what is running now. */
+export type UsageLimitWindow = UsageLimitDef['window']['type'];
 
 export type UsageLimit = {
   id: string;
@@ -65,9 +66,6 @@ export type UsageLimit = {
 
 /** A row before its display is resolved. */
 type UsageLimitRow = Omit<UsageLimit, 'display'>;
-
-const rowWindow = (type: UsageLimitDef['window']['type']): UsageLimitWindow | null =>
-  type === 'standing' ? null : type;
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
@@ -114,7 +112,7 @@ export async function getUsageLimits({
           used,
           remaining,
           windowSeconds: rule.period,
-          window: rowWindow(getUsageLimitDef(id).window.type),
+          window: getUsageLimitDef(id).window.type,
           nextAt: remaining > 0 ? null : iso(nextAt),
           resetAt: iso(resetAt),
         };
@@ -150,8 +148,8 @@ export async function getUsageLimits({
 }
 
 /**
- * Calendar-window product limits counted by their own service (`usageLimitCounters`). Moderators
- * get real counts here: the enforcing service, not `rateLimit()`, decides who is exempt.
+ * Calendar-window and standing product limits counted by their own service (`usageLimitCounters`).
+ * Moderators get real counts here: the enforcing service, not `rateLimit()`, decides who is exempt.
  */
 async function countedLimits(
   user: SessionUser,
@@ -159,19 +157,28 @@ async function countedLimits(
   wanted: Set<string> | undefined
 ): Promise<UsageLimitRow[]> {
   const now = Date.now();
-  const rows = await Promise.all(
+  // Each counter settles on its own, as each bucket does: one failed read drops its row only.
+  const rows = await Promise.allSettled(
     usageLimitDefs.map(async (def): Promise<UsageLimitRow | null> => {
       const counter = usageLimitCounters[def.id];
       const window = def.window;
       if (!counter || def.kind !== 'product') return null;
-      if (window.type === 'rolling' || window.type === 'standing') return null;
+      if (window.type === 'rolling') return null;
       if (wanted && !wanted.has(def.id)) return null;
-      const { limit, applies } = await resolveUsageLimit(def.id, user);
-      if (!applies) return null;
-      const { start, end } = calendarWindow(window.type, now);
-      const used = await counter({ user, req, start, end });
-      if (used === null) return null;
+      const resolved = await resolveUsageLimit(def.id, user);
+      if (!resolved.applies) return null;
+      // A standing limit counts what is running now, however old; it frees when one ends, so it
+      // has no reset time.
+      const standing = window.type === 'standing';
+      const { start, end } = standing
+        ? { start: new Date(0), end: new Date(now) }
+        : calendarWindow(window.type, now);
+      const count = await counter({ user, req, start, end });
+      if (count === null) return null;
+      const { used, limit } =
+        typeof count === 'number' ? { used: count, limit: resolved.limit } : count;
       const remaining = Math.max(0, limit - used);
+      const resetAt = standing ? null : end.toISOString();
       return {
         id: def.id,
         area: def.area,
@@ -181,12 +188,23 @@ async function countedLimits(
         remaining,
         windowSeconds: null,
         window: window.type,
-        nextAt: remaining > 0 ? null : end.toISOString(),
-        resetAt: end.toISOString(),
+        nextAt: remaining > 0 ? null : resetAt,
+        resetAt,
       };
     })
   );
-  return rows.filter((row): row is UsageLimitRow => row !== null);
+  rows.forEach((result, i) => {
+    if (result.status === 'rejected')
+      logToAxiom({
+        type: 'error',
+        name: 'usage-limits-row-read-failed',
+        payload: { counter: usageLimitDefs[i].id },
+        message: (result.reason as Error)?.message,
+      });
+  });
+  return rows.flatMap((result) =>
+    result.status === 'fulfilled' && result.value ? [result.value] : []
+  );
 }
 
 function unlimited(id: string): UsageLimitRow {

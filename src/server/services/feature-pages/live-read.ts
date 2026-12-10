@@ -175,20 +175,32 @@ export async function verifyConnEntity(
     throw new FpLiveReadError('refused', 'seq_age');
 }
 
+// The fields civitai reads, as the data platform's comment@v1 schema defines them. `text` is absent
+// once a comment is retracted.
 const commentBody = z.object({
   subject: z.string(),
-  author: z.object({ h1: z.string().max(128) }),
-  authorName: z.string().max(64),
-  text: z.string().max(FEATURE_PAGES_TEXT_MAX_LENGTH),
-  at: z.string().max(64),
+  author: z.string().regex(/^h1:[0-9a-f]{64}$/),
+  authorName: z.string().min(1).max(60),
+  text: z.string().min(1).max(FEATURE_PAGES_TEXT_MAX_LENGTH).optional(),
+  at: z.string().max(40),
 });
+/** A failed parse as `path: code` pairs, never the values. */
+const issuesOf = (error: z.ZodError) =>
+  [...new Set(error.issues.map((i) => `${i.path.join('.') || '(body)'}: ${i.code}`))].join(', ');
 const countBody = z.object({ subject: z.string(), count: z.number().int().nonnegative() });
 
 function log(
-  type: 'info' | 'error',
+  type: 'info' | 'warning' | 'error',
   step: string,
   started: number,
-  extra: { code?: string; reason?: string; entities?: number; dropped?: number },
+  extra: {
+    code?: string;
+    reason?: string;
+    entities?: number;
+    dropped?: number;
+    issues?: string;
+    commentIds?: number[];
+  },
   error?: unknown
 ) {
   logToAxiom({
@@ -228,19 +240,22 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
   );
   const now = Date.now();
   const ids: number[] = [];
+  // Verified but not the shape civitai reads: dropped, not refused, by comment id.
+  const misshaped = new Map<number, string>();
   for (const entity of entities) {
     await verifyConnEntity(entity, config.keys, CONN_SCHEMAS.comment, now);
     const id = Number(COMMENT_URN.exec(entity.urn)?.[1]);
     if (!Number.isInteger(id) || id < 1 || id > INT4_MAX)
       throw new FpLiveReadError('refused', 'comment_urn');
     const body = commentBody.safeParse(entity.body);
-    if (!body.success) throw new FpLiveReadError('refused', 'comment_body');
-    if (body.data.subject !== input.subject) throw new FpLiveReadError('refused', 'subject');
+    if (body.success && body.data.subject !== input.subject)
+      throw new FpLiveReadError('refused', 'subject');
+    if (!body.success) misshaped.set(id, issuesOf(body.error));
     ids.push(id);
   }
   const after = (entities.at(-1)?.meta as { after?: unknown } | undefined)?.after;
   const next = typeof after === 'string' && featurePageLiveCursorRegex.test(after) ? after : null;
-  return { entities, ids, next };
+  return { entities, ids, misshaped, next };
 }
 
 type LivePage = Awaited<ReturnType<typeof fetchLivePage>>;
@@ -258,13 +273,16 @@ async function moderate(page: LivePage) {
   const authors: number[] = [];
   page.ids.forEach((id, i) => {
     const row = byId.get(id);
+    if (page.misshaped.has(id)) return;
     if (!row || fpRowState(row) !== 'visible' || !row.authorInStanding) return;
     entities.push(page.entities[i]);
     authors.push(row.userId);
   });
   const topicId = facts.find((row) => row.topicId !== null)?.topicId ?? null;
-  const missing = page.ids.filter((id) => !byId.has(id)).length;
-  return { entities, authors, topicId, next: page.next, missing };
+  const missing = page.ids.filter((id) => !byId.has(id) && !page.misshaped.has(id)).length;
+  // A misshaped comment civitai holds is one it would otherwise show: contract drift.
+  const drifted = [...page.misshaped.keys()].filter((id) => byId.has(id));
+  return { entities, authors, topicId, next: page.next, missing, drifted };
 }
 
 const isKnownSubject = (subject: string) =>
@@ -300,6 +318,13 @@ export async function listLiveComments(
         dropped: fetched.entities.length - moderated.entities.length,
         ...(moderated.missing ? { reason: `no_mirror_row ${moderated.missing}` } : {}),
       });
+      if (fetched.misshaped.size)
+        log(moderated.drifted.length ? 'error' : 'warning', 'list', started, {
+          reason: 'comment_body',
+          dropped: fetched.misshaped.size,
+          issues: [...new Set(fetched.misshaped.values())].join('; '),
+          ...(moderated.drifted.length ? { commentIds: moderated.drifted } : {}),
+        });
       return moderated;
     });
     if (input.viewerId === undefined || page.topicId === null)

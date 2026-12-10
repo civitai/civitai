@@ -5,7 +5,8 @@ import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
-import { Text } from '@mantine/core';
+import { Button, Text } from '@mantine/core';
+import { IconShoppingBag } from '@tabler/icons-react';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmHangHint } from './TreeFarmHangHint';
@@ -93,6 +94,18 @@ export function TreeFarmEventPage() {
                 moves the community goal.
               </Text>
               <TreeFarmGoalCard goal={goal} />
+              <Button
+                onClick={() =>
+                  document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' })
+                }
+                variant="light"
+                color="red"
+                radius="xl"
+                leftSection={<IconShoppingBag size={16} />}
+                className="self-start"
+              >
+                Visit the shop
+              </Button>
             </div>
           </header>
           {ownsOrnament && (

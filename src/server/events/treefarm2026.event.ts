@@ -30,7 +30,7 @@ export const treefarm2026 = createEvent(name, {
   badgePrefix: 'Tree Farm 2026',
   banner: {
     image: '0095fcab-db78-467b-b047-b3cd833f3cbb',
-    accent: 'Hang an ornament.',
+    accent: 'Add your ornament.',
     text: `Fill the trees together, ${dates}.`,
     cta: 'Hang yours',
     background: '#14183a',

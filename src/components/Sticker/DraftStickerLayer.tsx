@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
 import { DraftSticker } from '~/components/Sticker/DraftSticker';
 import { StickerMotionGuides } from '~/components/Sticker/StickerMotionGuides';
 import { useDraftGestures } from '~/components/Sticker/useDraftGestures';
@@ -55,6 +56,8 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
   );
   const { sticker: shopArt } = useStickerCosmetics(unownedIds);
   const { space } = useImagePlacementSpace(targetImageId ?? undefined);
+  // Each ornament hangs once a day, so a tree offers no copy (button or alt-drag).
+  const onTree = useIsTreeFarmImage(targetImageId ?? undefined);
   // Resolved once for the layer rather than per draft: `useStickerTreatment`
   // reads the user's settings and the router, so a subscription per sticker is
   // N context consumers re-rendering on every routed dialog. `isPending` is
@@ -131,7 +134,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             ownerShare={space?.ownerShare}
             ownerUsername={space?.ownerUsername}
             onGesture={onGesture}
-            onDuplicate={onDuplicate}
+            onDuplicate={onTree ? undefined : onDuplicate}
             // The sticker-not-owned-yet gate belongs to the draft; the
             // is-there-a-use-left gate belongs to the set and is decided above.
             purchase={

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment } from 'react';
+import { act, createElement, Fragment, memo, useState } from 'react';
 import type { ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
@@ -96,9 +96,12 @@ function stubFetch() {
 }
 
 const seen = new Map<number, { count: number; placementIds: number[] }>();
+const renders = new Map<number, number>();
 let forget: ((placementId: number) => Promise<void>) | undefined;
 
-function Card({ imageId }: { imageId: number }) {
+// Memoised like the feed's cards, so a render here comes from the batch hook and not the parent.
+const Card = memo(function Card({ imageId }: { imageId: number }) {
+  renders.set(imageId, (renders.get(imageId) ?? 0) + 1);
   const batch = useStickerPlacementBatch(imageId);
   if (batch)
     seen.set(imageId, {
@@ -106,7 +109,7 @@ function Card({ imageId }: { imageId: number }) {
       placementIds: batch.placements.map((placement) => placement.id),
     });
   return null;
-}
+});
 
 function Forgetter() {
   forget = useForgetStickerPlacement();
@@ -115,17 +118,26 @@ function Forgetter() {
 
 // Its `children` prop is required by type, and lint forbids passing it as a prop — so the
 // provider is reached through a props type that leaves it to `createElement`'s third argument.
-const Provider = StickerPlacementBatchProvider as unknown as ComponentType<{ imageIds: number[] }>;
+const Provider = StickerPlacementBatchProvider as unknown as ComponentType<{
+  imageIds: number[];
+  alwaysFetchIds?: number[];
+}>;
+/** The surface's shipped trees, whose ornaments every viewer is shown. */
+let alwaysFetchIds: number[] | undefined;
+
+let setSurfaceIds: ((ids: number[]) => void) | undefined;
 
 function Surface() {
+  const [ids, setIds] = useState(IDS);
+  setSurfaceIds = setIds;
   return createElement(
     Provider,
-    { imageIds: IDS },
+    { imageIds: ids, alwaysFetchIds },
     createElement(
       Fragment,
       null,
       createElement(Forgetter),
-      ...IDS.map((imageId) => createElement(Card, { imageId, key: imageId }))
+      ...ids.map((imageId) => createElement(Card, { imageId, key: imageId }))
     )
   );
 }
@@ -158,7 +170,9 @@ const byPath = () =>
 
 beforeEach(() => {
   seen.clear();
+  renders.clear();
   hold = undefined;
+  alwaysFetchIds = undefined;
   session.user = null;
   useStickerRevealStore.setState({ revealed: false, forced: 0, forcedDismissed: false });
   stubFetch();
@@ -267,5 +281,54 @@ describe('removing a placement', () => {
         .slice(callsBefore)
         .filter((request) => request.path !== 'placement.getStickerPlacementDetail')
     ).toEqual([]);
+  });
+});
+
+describe('a page landing', () => {
+  it('re-renders only the cards whose placements it changed', async () => {
+    session.user = { id: 7 };
+    await renderSurface();
+    const before = new Map(renders);
+
+    // The next page: the second chunk fills to 100 (refetched under a new key) and a third starts.
+    const next = Array.from({ length: 100 }, (_, index) => 1150 + index);
+    await act(async () => {
+      setSurfaceIds?.([...IDS, ...next]);
+    });
+    await settle();
+
+    expect(byPath()['placement.getStickerPlacementsAndCounts']).toBe(4);
+    expect(seen.get(1249)).toEqual({ count: countOf(1249), placementIds: [placementOf(1249).id] });
+    // Cards from both earlier chunks, including the refetched one, did not draw again.
+    const redrawn = IDS.filter((imageId) => renders.get(imageId) !== before.get(imageId));
+    expect(redrawn).toEqual([]);
+  });
+});
+
+describe('shipped trees on an anonymous surface with stickers hidden', () => {
+  const TREES = [IDS[3], IDS[120]];
+
+  it('fetches placements for the trees alone; every other card keeps the counts-only call', async () => {
+    alwaysFetchIds = TREES;
+    await renderSurface();
+
+    expect(byPath()).toEqual({
+      'placement.getStickerPlacementCounts': 2,
+      'placement.getStickerPlacementsAndCounts': 1,
+    });
+    const combined = requests.find((r) => r.path === 'placement.getStickerPlacementsAndCounts');
+    expect(combined?.imageIds).toEqual(TREES);
+    expect(seen.get(IDS[3])).toEqual({ count: countOf(IDS[3]), placementIds: [IDS[3] * 10 + 3] });
+    expect(seen.get(IDS[120])?.placementIds).toEqual([IDS[120] * 10 + 3]);
+    expect(seen.get(IDS[4])).toEqual({ count: countOf(IDS[4]), placementIds: [] });
+  });
+
+  it('adds no call for a signed-in viewer, whose combined call already carries them', async () => {
+    session.user = { id: 7 };
+    alwaysFetchIds = TREES;
+    await renderSurface();
+
+    expect(byPath()).toEqual({ 'placement.getStickerPlacementsAndCounts': 2 });
+    expect(seen.get(IDS[3])?.placementIds).toEqual([IDS[3] * 10 + 3]);
   });
 });

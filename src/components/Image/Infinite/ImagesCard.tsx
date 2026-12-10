@@ -39,6 +39,9 @@ import { CollectionItemStatus, ImageIngestionStatus, MediaType } from '~/shared/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
+import { useTreeCard } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { TreeCardFooter } from '~/components/Events/TreeFarm/TreeCardFooter';
+import { TREE_CARD_FRAME } from '~/shared/constants/treefarm2026.constants';
 import { useRemixCardData } from '~/components/RemixGallery/use-remix-card-data';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
@@ -143,7 +146,9 @@ function ImagesCardContent({
   // The hook is called first and unconditionally — inside the `??` it sits after
   // a short-circuit, which is a conditional hook call.
   const remix = useRemixCardData(image.id);
-  const cosmetic = image.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined);
+  const tree = useTreeCard(image.id);
+  const cosmetic =
+    image.cosmetic?.data ?? (tree ? TREE_CARD_FRAME : remix.any ? REMIX_FRAME : undefined);
 
   const twCardStyle = useMemo(() => {
     return !cosmetic ? { height } : undefined;
@@ -214,7 +219,7 @@ function ImagesCardContent({
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
-                    revealStickers={contextProps.revealStickers}
+                    revealStickers={contextProps.revealStickers || !!tree}
                   />
                 )}
                 {safe && <HatTurfLayer imageId={image.id} />}
@@ -415,7 +420,8 @@ function ImagesCardContent({
                 )}
                 {onSite && <OnsiteIndicator isRemix={isRemix} />}
               </div>
-              {!contextProps.hideReactions && (
+              {!contextProps.hideReactions && tree && <TreeCardFooter tree={tree} width={width} />}
+              {!contextProps.hideReactions && !tree && (
                 <ImageReactions
                   width={width}
                   image={image}

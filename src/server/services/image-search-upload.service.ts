@@ -47,7 +47,6 @@ export const SEARCH_UPLOAD_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 export const SEARCH_UPLOAD_GLOBAL_DAILY_CAP = 5000;
 /** Site-wide upload search pages per day: each is an embed and a vector query. */
 export const SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP = 10_000;
-/** Per user per day, moderators included: generous for case work, a ceiling on scan and embed spend. */
 /** Each viewer's daily uploads and search pages, by action. */
 export const SEARCH_UPLOAD_USER_DAILY_LIMITS = {
   prepare: usageLimits('search.image-uploads-user-daily'),

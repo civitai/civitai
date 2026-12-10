@@ -15,6 +15,7 @@ import {
   blobAir,
   clamInspectedBlob,
   clamReadWholeBlob,
+  clamSignatures,
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -461,6 +462,7 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     (step) => step?.$type === 'modelClamScan'
   );
   const summary = clam?.output?.output;
+  if (clamSignatures(summary).length) return false;
   return typeof raw.size === 'number'
     ? clamReadWholeBlob(summary, raw.size)
     : clamInspectedBlob(summary);

@@ -185,6 +185,7 @@ import {
 } from '~/server/services/image.service';
 import {
   refreshHasReceivedReviews,
+  refreshHasReceivedReviewsForModels,
   refreshOwnedStickerCache,
   userContentOverviewCache,
   userModelCountCache,
@@ -3960,6 +3961,13 @@ export async function toggleReview({
         },
       });
       await bustRatingTotalsCache({ modelId, modelVersionId }).catch(() => undefined);
+      // Can be the owner's first review received (cached as "none" while
+      // USER_CONTENT_COUNT_CACHE_NEGATIVE is on). Best-effort, like the bust above.
+      try {
+        await refreshHasReceivedReviewsForModels([modelId]);
+      } catch {
+        // a missed refresh only leaves the flag stale until its TTL
+      }
     }
   }
 

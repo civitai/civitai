@@ -144,7 +144,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy(procedures) };
 });
 
-const { default: ModelPage } = await import('~/pages/models/[id]/[[...slug]]');
+const { default: ModelPage, ModelDetailsV2 } = await import('~/pages/models/[id]/[[...slug]]');
+const { ShellBootstrapProvider } = await import('~/components/Shell/ShellBootstrapProvider');
 const { getFeatureFlags } = await import('~/server/services/feature-flags.service');
 const { ThemeProvider } = await import('~/providers/ThemeProvider');
 const { AppProvider } = await import('~/providers/AppProvider');
@@ -168,8 +169,19 @@ const ANON_FLAGS = { ...getFeatureFlags({ host: 'civitai.com' }) } as Record<str
 
 type Layer = [unknown, Record<string, unknown> | null];
 
-/** Server-render the page; returns the body HTML and the `next/head` markup it emitted. */
-function renderPage(flags: Record<string, boolean>, pageProps: { deferredSsr?: boolean } = {}) {
+/**
+ * Server-render the page; returns the body HTML and the `next/head` markup it emitted. `Component`
+ * is the route's default export unless a test names another; `shellStatus` mounts the shell boot's
+ * status context, as `_app` does for an app that booted on a static shell.
+ */
+function renderPage(
+  flags: Record<string, boolean>,
+  pageProps: { deferredSsr?: boolean } = {},
+  {
+    Component = ModelPage as unknown,
+    shellStatus,
+  }: { Component?: unknown; shellStatus?: 'pending' | 'ready' | 'failed' } = {}
+) {
   m.flags = flags;
   let headElements: ReactNode = null;
   const headManager = {
@@ -202,10 +214,11 @@ function renderPage(flags: Record<string, boolean>, pageProps: { deferredSsr?: b
     [BrowserRouterProvider, null],
     [ContainerProvider, { containerName: 'main', id: 'main' }],
     [IntersectionObserverProvider, null],
+    ...(shellStatus ? [[ShellBootstrapProvider, { status: shellStatus }] as Layer] : []),
   ];
   const tree = layers.reduceRight<ReactElement>(
     (child, [Component, props]) => createElement(Component as never, props, child),
-    createElement(ModelPage as never, { id: F.MODEL_ID, ...pageProps })
+    createElement(Component as never, { id: F.MODEL_ID, ...pageProps })
   );
   const html = renderToString(tree);
   const head = renderToStaticMarkup(createElement('head', null, headElements));
@@ -604,5 +617,76 @@ describe('model page server render — deferredSsr (ssrSignedInSkipPrefetch skip
 
     expect(html).toMatch(MODEL_H1);
     expect(html).toContain(F.MODEL_DESCRIPTION_MARKER);
+  });
+});
+
+/**
+ * The route's default export wraps `ModelDetailsV2` for the `shellModels` static shell (dark).
+ * Outside a shell boot — every render while that flag is off — it must add nothing: the same HTML
+ * and the same `<head>` as `ModelDetailsV2` itself, in every arm the page renders today. The last
+ * case is the control: inside a shell boot that has not adopted its page data, the same comparison
+ * DOES differ, so equality above is not a harness that cannot see the wrapper.
+ */
+describe('model page route wrapper — outside a static shell boot (shellModels dark)', () => {
+  const both = (
+    flags: Record<string, boolean>,
+    pageProps: { deferredSsr?: boolean } = {},
+    shellStatus?: 'pending' | 'ready'
+  ) => ({
+    route: renderPage(flags, pageProps, { shellStatus }),
+    inner: renderPage(flags, pageProps, { Component: ModelDetailsV2, shellStatus }),
+  });
+
+  it.each<[string, () => void, { deferredSsr?: boolean }, Record<string, boolean>]>([
+    ['anonymous', () => undefined, {}, ANON_FLAGS],
+    ['signed in, full arm', () => (m.user = VIEWER), { deferredSsr: false }, ANON_FLAGS],
+    [
+      'signed in, skip arm',
+      () => {
+        m.user = VIEWER;
+        m.skipArm = true;
+      },
+      { deferredSsr: true },
+      ANON_FLAGS,
+    ],
+    [
+      'design-system markup on',
+      () => undefined,
+      {},
+      { ...ANON_FLAGS, modelPageDesignSystemMarkup: true },
+    ],
+  ])('%s: byte-identical to ModelDetailsV2', (_, arrange, pageProps, flags) => {
+    arrange();
+    const { route, inner } = both(flags, pageProps);
+    // Positive control on the render itself: the page content (or the skip arm's loader) is there.
+    expect(route.html.length).toBeGreaterThan(1000);
+    expect(route.html).toBe(inner.html);
+    expect(route.head).toBe(inner.head);
+    expect(route.html).not.toContain('model-detail-shell-skeleton');
+  });
+
+  it('a shell boot that has adopted its page data renders the page too', () => {
+    const { route, inner } = both(ANON_FLAGS, {}, 'ready');
+    expect(route.html).toBe(inner.html);
+  });
+
+  it('a shell boot has no page props: the page renders from the route id', () => {
+    // The shell's pageProps carry no `id`; the restored route query does (`id: '4201'`).
+    const route = renderPage(ANON_FLAGS, { id: undefined } as never, { shellStatus: 'ready' });
+    const inner = renderPage(ANON_FLAGS, { deferredSsr: false, initialMobile: false } as never, {
+      Component: ModelDetailsV2,
+    });
+    expect(route.html).toMatch(MODEL_H1);
+    expect(route.html).toBe(inner.html);
+  });
+
+  it('control: a shell boot still waiting for its page data renders only the noindex skeleton', () => {
+    const { route, inner } = both(ANON_FLAGS, {}, 'pending');
+    expect(route.html).not.toBe(inner.html);
+    expect(count(route.html, 'data-testid="model-detail-shell-skeleton"')).toBe(1);
+    expect(count(route.html, PAGE_LOADER)).toBe(1);
+    expect(route.html).not.toMatch(MODEL_H1);
+    expect(route.head).toContain('<meta name="robots" content="noindex,nofollow"/>');
+    expect(inner.html).toMatch(MODEL_H1);
   });
 });
