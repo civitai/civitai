@@ -5,11 +5,14 @@
   import type { AppealCoverImage } from '$lib/server/minor-hash.service';
 
   let { image }: { image: AppealCoverImage } = $props();
+  const label = $derived(
+    image.unavailable ? "Couldn't load this image. Reload." : WITHHELD_REFUSED
+  );
 </script>
 
 {#if image.restricted}
-  <div class="grid size-full place-items-center text-dark-2" title={WITHHELD_REFUSED}>
-    <IconPhotoOff size={18} aria-label={WITHHELD_REFUSED} />
+  <div class="grid size-full place-items-center text-dark-2" title={label}>
+    <IconPhotoOff size={18} aria-label={label} />
   </div>
 {:else}
   <CdnOrRetractedMedia
