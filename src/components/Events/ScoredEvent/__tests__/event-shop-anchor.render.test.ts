@@ -16,11 +16,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof Trpc>()),
   trpc: makeTrpcProxy({}),
 }));
-vi.mock('~/components/NextLink/NextLink', () => ({
-  NextLink: React.forwardRef<HTMLAnchorElement, { href: string }>(function NextLink(props, ref) {
-    return React.createElement('a', { ...props, ref });
-  }),
-}));
 
 import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
 

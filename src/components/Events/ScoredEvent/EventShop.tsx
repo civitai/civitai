@@ -36,7 +36,7 @@ export function EventShop({
 }) {
   const boxes = useEventMysteryBoxes(event);
   // Event pages render client-side behind an access check, so the browser's own jump to `#id` on
-  // load finds nothing. Content that loads above later is held by scroll anchoring, where supported.
+  // load finds nothing.
   useEffect(() => {
     if (id && window.location.hash === `#${id}`) document.getElementById(id)?.scrollIntoView();
   }, [id]);
