@@ -197,6 +197,11 @@ type goldenFixture struct {
 		// UserHubs is what the `user-hubs` flag reads for the fixture's viewer (Server.UserHubs): "on",
 		// "off" or "error" (a failed read); absent: no flag reader configured.
 		UserHubs string `json:"userHubs"`
+		// ServeV1HotAsReactions is FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS (v1-images/ fixtures; absent:
+		// off, a `sort=Hot` falls back `v1-sort`). ImageHotSort is what the `image-hot-sort` flag reads
+		// for the fixture's caller (Server.ImageHotSort): "on", "off" or "error"; absent: no reader.
+		ServeV1HotAsReactions bool   `json:"serveV1HotAsReactions"`
+		ImageHotSort          string `json:"imageHotSort"`
 	} `json:"config"`
 	Request struct {
 		Input   string            `json:"input"`
@@ -696,6 +701,16 @@ type goldenUserHubs string
 func (g goldenUserHubs) Enabled(context.Context, string, map[string]string) (bool, error) {
 	if g == "error" {
 		return false, errors.New("golden: the user-hubs flag read failed")
+	}
+	return g == "on", nil
+}
+
+// goldenImageHotSort is the `image-hot-sort` flag as a fixture's config states it (nil: no reader).
+type goldenImageHotSort string
+
+func (g goldenImageHotSort) Enabled(context.Context, string, map[string]string) (bool, error) {
+	if g == "error" {
+		return false, errors.New("golden: the image-hot-sort flag read failed")
 	}
 	return g == "on", nil
 }
@@ -2139,7 +2154,8 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		ImageLocation:  fx.Config.ImageLocation,
 		NodeProduction: true,
 		Now:            nowFn,
-		Ports:          feed.V1Ports{ImageID: fx.Config.ServeV1ImageID, ModelOnly: fx.Config.ServeV1ModelOnly},
+		Ports: feed.V1Ports{ImageID: fx.Config.ServeV1ImageID, ModelOnly: fx.Config.ServeV1ModelOnly,
+			HotAsReactions: fx.Config.ServeV1HotAsReactions},
 	}
 	if fx.Config.ServeGallerySettingsMiss {
 		// As main with FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS on.
@@ -2162,6 +2178,9 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}
 	if fx.Config.UserHubs != "" {
 		s.UserHubs = goldenUserHubs(fx.Config.UserHubs)
+	}
+	if fx.Config.ImageHotSort != "" {
+		s.ImageHotSort = goldenImageHotSort(fx.Config.ImageHotSort)
 	}
 
 	headers := map[string]string{}
