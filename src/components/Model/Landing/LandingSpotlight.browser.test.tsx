@@ -32,6 +32,7 @@ function makeItem(id: number, overrides: Partial<LandingSpotlightItem> = {}): La
       width: 512,
       height: 512,
       hash: null,
+      metadata: null,
     },
     ...overrides,
   };
