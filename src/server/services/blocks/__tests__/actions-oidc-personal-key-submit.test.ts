@@ -51,6 +51,12 @@ const LINKED = {
   repositoryId: '730041127',
   repositoryOwnerId: '5518820',
 };
+/** Another repository of the SAME owner: only the repository id differs from LINKED. */
+const SIBLING_REPO = {
+  repository: 'reef-works/tidepool-scratch',
+  repositoryId: '730041555',
+  repositoryOwnerId: LINKED.repositoryOwnerId,
+};
 const OTHER_REPO = {
   repository: 'mallory-x/tidepool-fork',
   repositoryId: '730041999',
@@ -196,6 +202,12 @@ describe('personal API key + GitHub Actions OIDC token on submit', () => {
       expect.stringContaining(`"repositoryId":"${OTHER_REPO.repositoryId}"`),
       { EX: 7 * 24 * 60 * 60 }
     );
+  });
+
+  it("another repository of the linked repository's owner (same owner id, different repository id): refused", async () => {
+    const err = await rejection(decide(await sign(claims(SIBLING_REPO)), LINKED));
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_MISMATCH);
   });
 
   it('the linked repository id under a different OWNER id (a transferred repository): refused', async () => {
