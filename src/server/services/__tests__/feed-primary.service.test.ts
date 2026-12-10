@@ -281,7 +281,7 @@ describe('topUpFeedPage', () => {
       fetchFeed: async (query: string) => {
         const at = new URLSearchParams(query).get('cursor') ?? '';
         asked.push(at);
-        return feed[at] ?? answer([]);
+        return feed[at] ?? answer([], { status: 503 });
       },
       hydrate: async (ids: number[]) => rows(ids.filter((id) => id < 30)),
       topUp: true as const,
@@ -310,6 +310,17 @@ describe('topUpFeedPage', () => {
     expect(result).toMatchObject({
       ok: true,
       page: { data: rows([12, 11]), nextCursor: 'feed:1700000000000:33' },
+    });
+  });
+
+  it('keeps an emptied page a hydrate:empty when the top-up after it fails', async () => {
+    const failing = { '': answer([30], { nextCursor: '1700000000000|30' }) };
+    const { result, asked } = await run(2, failing);
+    expect(asked).toEqual(['', '1700000000000|30']);
+    expect(result).toEqual({
+      ok: false,
+      reason: 'hydrate:empty',
+      nextCursor: 'feed:1700000000000:30',
     });
   });
 

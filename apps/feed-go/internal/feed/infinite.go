@@ -1716,12 +1716,27 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	limit = min(limit, 200)
 	items := []any{}
 	at := ""
+	// hydrateEmpty is Node's hydrate:empty answer: the empty page that keeps the feed's cursor.
+	hydrateEmpty := func(emptiedIDs int, cursor string) (*InfiniteAnswer, error) {
+		NoteEmptyHydrate(ctx, emptiedIDs)
+		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
+		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01).
+		if d.ServeFeedHydrateEmpty {
+			return page([]any{}, cursor, true), nil
+		}
+		return nil, fallback.New("feed-hydrate-empty")
+	}
+	lastEmptied := 0
 	for calls := 1; ; calls++ {
 		got, next, emptiedIDs, err := feedPageItems(ctx, d, fq, q, viewer, now, in, hub)
 		if err != nil || got == nil {
-			// A failed top-up answers what was gathered, with the failed call's cursor.
+			// A failed top-up answers what the calls before it gave, on its own cursor; calls that only
+			// emptied pages stay the hydrate:empty they were.
 			if calls > 1 && len(items) > 0 {
 				return page(items, at, false), nil
+			}
+			if calls > 1 && lastEmptied > 0 {
+				return hydrateEmpty(lastEmptied, at)
 			}
 			if err != nil {
 				return nil, err
@@ -1729,6 +1744,9 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 			return page([]any{}, "", true), nil
 		}
 		items = append(items, got...)
+		if emptiedIDs > 0 {
+			lastEmptied = emptiedIDs
+		}
 		if !topUp || len(items) >= limit || next == "" || calls >= followedTreeTopUpCalls {
 			if len(items) > 0 {
 				return page(items, next, false), nil
@@ -1736,14 +1754,7 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 			if emptiedIDs == 0 {
 				return page([]any{}, next, true), nil
 			}
-			NoteEmptyHydrate(ctx, emptiedIDs)
-			// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
-			// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
-			// answers hydrate:empty with the empty page that keeps the feed's cursor.
-			if d.ServeFeedHydrateEmpty {
-				return page([]any{}, next, true), nil
-			}
-			return nil, fallback.New("feed-hydrate-empty")
+			return hydrateEmpty(emptiedIDs, next)
 		}
 		at = next
 		fq.CursorText, fq.CursorNum = next, 0

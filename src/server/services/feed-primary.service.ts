@@ -412,7 +412,6 @@ export async function topUpFeedPage<T, C>(
   route: FeedPrimaryRoute = 'website'
 ): Promise<FeedPrimaryResult<T>> {
   let result = await serve(cursor);
-  if (result.ok && (result.page.stale || result.page.servedSort)) return result;
   const data: T[] = [];
   let feedMs = 0;
   let pageRoute: string | undefined;
@@ -428,9 +427,14 @@ export async function topUpFeedPage<T, C>(
       next = result.nextCursor;
     } else {
       // A failure, or a page in another sort or from the last good copy: not this scroll's rows.
-      if (!data.length) return result;
-      next = typeof at === 'string' ? at : undefined;
-      return { ok: true, page: { data, nextCursor: next, feedMs, route: pageRoute } };
+      // A top-up answers what the calls before it gave, on its own cursor; calls that only emptied
+      // pages stay the hydrate:empty they were rather than becoming this failure.
+      if (calls === 1) return result;
+      const resume = at as string;
+      if (data.length)
+        return { ok: true, page: { data, nextCursor: resume, feedMs, route: pageRoute } };
+      countFeedPrimary('error', 'hydrate:empty', route);
+      return { ok: false, reason: 'hydrate:empty', nextCursor: resume };
     }
     if (data.length >= limit || !next || calls >= maxCalls) {
       if (data.length)
