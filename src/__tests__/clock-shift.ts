@@ -10,6 +10,8 @@
 //
 // Installed once per process: a worker runs many test files and this file runs before each, so
 // the real Date is kept under a global key and a second install would otherwise shift it again.
+export {};
+
 const INSTALLED = Symbol.for('civitai.clockShift.realDate');
 const g = globalThis as typeof globalThis & { [INSTALLED]?: DateConstructor };
 
