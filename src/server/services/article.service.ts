@@ -31,7 +31,7 @@ import {
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
 import { getDbWithoutLag, preventReplicationLag } from '~/server/db/db-lag-helpers';
-import { CSAM_HELD_REVIEW } from '~/server/utils/article-body-media';
+import { CSAM_HELD_REVIEW, isCsamHeldBodyImage } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
 import { getServableProfilePictures } from '~/server/services/profile-picture.sql';
@@ -63,6 +63,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -1004,6 +1005,23 @@ export const getArticleById = async ({
     const coverImageWithheld = isOwner && coverHidden;
     const bannerImageWithheld = isOwner && bannerHidden;
 
+    let moderatorContentImages: { id: number; url: string | null; ingestion: string }[] | undefined;
+    if (isModerator) {
+      const reportListed = await getReportListedHiddenImageIds(
+        bodyImages.map((image) => image.id),
+        SIGNED_OUT_REPORT_LISTED
+      );
+      moderatorContentImages = bodyImages
+        // Without the csamReports grant a report-listed image is not shown at all, id included.
+        .filter((image) => reportListedViewer.seesReportListed || !reportListed.has(image.id))
+        .map((image) => {
+          const csamMarked =
+            isCsamHeldBodyImage(image) ||
+            blockedForNamesCsam(image.blockedFor) ||
+            reportListed.has(image.id);
+          return { id: image.id, url: csamMarked ? null : image.url, ingestion: image.ingestion };
+        });
+    }
     // Report-listed media, and media nobody but its owner and moderators may get, leave the body;
     // csam-held media, and media whose block refuses its owner (`ownerMediaAllowed`), leave it for
     // the owner too. The owner's edit form keeps site media the article has no link to, so a save
@@ -1061,6 +1079,7 @@ export const getArticleById = async ({
       content,
       contentJson,
       contentImages,
+      moderatorContentImages,
       metadata: (article.metadata as ArticleMetadata) ?? null,
     };
   } catch (error) {
