@@ -1120,7 +1120,7 @@ for (const [name, query] of [
 // report-listed one (`visible` false), and each state isServableBodyImage refuses (held for review,
 // blocked, a violation, minor and mature, rated Blocked). A site link to an unlinked image keeps its
 // text, not its href, on any site host (wasabi, the S3 bucket). An `img` inside an `iframe` (which a
-// save keeps) is filtered too. Model 5992 (PG with a mature description image) is served at the
+// save keeps), self-closed or not, is filtered too. Model 5992 (PG with a mature description image) is served at the
 // request's level: its PG image stays, its R one leaves.
 {
   const w = baseWorld();
@@ -1140,6 +1140,8 @@ for (const [name, query] of [
     )}">full size</a> and <a target="_blank" rel="ugc" href="https://elsewhere.example.test/page">elsewhere</a></p>`,
     ...[9908, 9909, 9910, 9911, 9912].map((n) => `<p><img src="${cdn(n)}" /></p>`),
     `<iframe><img src="${cdn(9902)}" /></iframe>`,
+    `<iframe/><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
+    `<iframe /><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
     `<p><a href="https://s3.us-east-1.wasabisys.com/bucket-a/${uuid(9914)}/x.jpeg">wasabi</a>`,
     ` <a href="https://civitai-prod.s3.amazonaws.com/${uuid(9915)}/x.jpeg">s3</a></p>`,
   ].join('');

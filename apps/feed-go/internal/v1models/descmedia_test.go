@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -295,5 +296,52 @@ func TestSiteHostsAreNodes(t *testing.T) {
 		if strings.Join(node, ",") != strings.Join(c.got, ",") {
 			t.Errorf("%s: Node %v, Go %v", c.file, node, c.got)
 		}
+	}
+}
+
+// Deep raw-text nesting is filtered within a bounded cost, and media below the depth cap is withheld.
+func TestDescriptionRawTextDeepNesting(t *testing.T) {
+	const depth = 5000
+	text := strings.Repeat("<iframe>", depth) + `<img src="` + cdn(pendingKey) + `" />` + strings.Repeat("</iframe>", depth)
+	d, _ := descDeps(false)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := served(t, d, descItem(text), allLevels)
+	runtime.ReadMemStats(&after)
+	if strings.Contains(got, pendingKey) {
+		t.Errorf("withheld image served at depth %d", depth)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(64*len(text)) {
+		t.Errorf("allocated %d bytes for a %d-byte description", alloc, len(text))
+	}
+}
+
+// A self-closed raw-text element still reads its following text as raw text: that text is filtered.
+func TestDescriptionSelfClosedRawTextElement(t *testing.T) {
+	for _, tag := range []string{"iframe", "xmp", "plaintext"} {
+		text := `<` + tag + `/><img src="` + cdn(pendingKey) + `" /><img src="` + cdn(keptKey) + `" />`
+		want := `<` + tag + `><img src="` + cdn(keptKey) + `" />`
+		d, _ := descDeps(false)
+		if got := served(t, d, descItem(text), allLevels); got != want {
+			t.Errorf("%s: served\n got %s\nwant %s", tag, got, want)
+		}
+	}
+}
+
+// A non-ASCII or punycode host is treated as a site host, so a link naming an unlinked image there
+// loses its href (Node's URL parser maps a fullwidth host to ASCII).
+func TestDescriptionNonASCIIHostLinks(t *testing.T) {
+	for _, host := range []string{"ｉｍａｇｅ.ｃｉｖｉｔａｉ.ｃｏｍ", "xn--image-xyz.example.test"} {
+		text := `<a href="https://` + host + `/acct_1/` + unlinkedKey + `/x.jpeg">x</a>`
+		d, _ := descDeps(false)
+		if got := served(t, d, descItem(text), allLevels); got != `<a>x</a>` {
+			t.Errorf("%s: served %s", host, got)
+		}
+	}
+	d, _ := descDeps(false)
+	plain := `<a href="https://example.test/acct_1/` + unlinkedKey + `/x.jpeg">x</a>`
+	if got := served(t, d, descItem(plain), allLevels); got != plain {
+		t.Errorf("off-site ASCII host: served %s", got)
 	}
 }

@@ -58,6 +58,10 @@ var rawTextElements = map[string]bool{
 	"textarea": true, "xmp": true,
 }
 
+// maxRawTextDepth bounds the re-filtering of nested raw-text elements; the text below it is dropped.
+// Each level re-tokenizes its element's text, so without a bound nesting costs quadratic time.
+const maxRawTextDepth = 8
+
 // sfwLevels is sfwBrowsingLevelsFlag (PG | PG-13): the cap of the .com face's description.
 const sfwLevels = 1 | 2
 
@@ -274,11 +278,14 @@ func readerDescription(text string, linked []descriptionImage, ownerID, browsing
 		}
 		return isSiteURL(href, imageHost) && !allKept(uuids)
 	}
-	var filter func(string) string
-	filter = func(text string) string {
-		return filterMarkup(text, mediumKept, stripHref, filter)
+	var filter func(text string, depth int) string
+	filter = func(text string, depth int) string {
+		if depth > maxRawTextDepth {
+			return ""
+		}
+		return filterMarkup(text, mediumKept, stripHref, func(raw string) string { return filter(raw, depth+1) })
 	}
-	return filter(text)
+	return filter(text, 0)
 }
 
 // filterMarkup drops each img and edge-media mediumKept refuses, and each href stripHref names. The
@@ -319,7 +326,13 @@ func filterMarkup(text string, mediumKept, stripHref func(string) bool, rawText 
 		}
 		raw = append([]byte(nil), raw...)
 		tok := z.Token()
-		inRawText = tt == xhtml.StartTagToken && rawTextElements[tok.Data]
+		// A self-closed one ("<iframe/>") also makes the tokenizer read what follows as raw text.
+		inRawText = rawTextElements[tok.Data]
+		if inRawText && tt == xhtml.SelfClosingTagToken {
+			// Node's parser opens the element and writes it as a start tag.
+			tok.Type = xhtml.StartTagToken
+			raw = []byte(tok.String())
+		}
 		switch tok.Data {
 		case "img":
 			if !mediumKept(attr(tok, "src")) {
@@ -402,6 +415,10 @@ func isSiteURL(href, imageHost string) bool {
 		return true
 	}
 	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+	// Node's URL parser maps these to another (ASCII) host, which may be a site host.
+	if !isASCII(host) || strings.HasPrefix(host, "xn--") || strings.Contains(host, ".xn--") {
+		return true
+	}
 	if imageHost != "" && host == imageHost {
 		return true
 	}
@@ -413,4 +430,13 @@ func isSiteURL(href, imageHost string) bool {
 		}
 	}
 	return false
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
