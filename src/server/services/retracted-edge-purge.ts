@@ -55,7 +55,8 @@ export async function purgeRetractedEdge(imageKey: string, urls: string[], by: P
  * Resends queued edge purges, at most `limit` a run, one at a time, and none after any failure, so the
  * retry never adds to a rate limit. Rows are claimed for
  * `CLAIM_MINUTES` first, so an overlapping run sends none of them again. A failure backs off; a row
- * past `RETRY_FOR_HOURS` is dropped with one error log.
+ * past `RETRY_FOR_HOURS` is dropped with one error log, but only after at least one resend: a row
+ * queued while the job was off gets a real attempt before it can be given up.
  */
 export async function retryRetractedEdgePurges({
   limit = env.CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN,
@@ -73,7 +74,10 @@ export async function retryRetractedEdgePurges({
       FOR UPDATE SKIP LOCKED
     )
     RETURNING id, "imageKey", urls, "by",
-      "createdAt" <= now() - interval '${Prisma.raw(String(RETRY_FOR_HOURS))} hours' AS expired
+      attempts >= 1
+        AND "createdAt" <= now() - interval '${Prisma.raw(
+          String(RETRY_FOR_HOURS)
+        )} hours' AS expired
   `;
   const totals = { due: due.length, purged: 0, failed: 0, held: 0, gaveUp: 0 };
   let stopped = false;

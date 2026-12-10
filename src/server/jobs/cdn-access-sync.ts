@@ -13,6 +13,23 @@ import { createJob } from './job';
 // triggers keep queueing and the queue drains once the flag is turned on.
 export const cdnAccessSync = createJob('cdn-access-sync', '* * * * *', async () => {
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.CDN_ACCESS_SYNC))) return { reason: 'flag-off' };
+  // The edge purge drain runs even when a step before it throws; that throw still fails the run.
+  const [steps] = await Promise.allSettled([syncAndRetract()]);
+  // Its own failure, a missing table included, never costs the run above its stats.
+  const edgePurgeRetries = await retryRetractedEdgePurges().catch((error: unknown) => {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-edge-purge-retry-failed',
+      message: 'the edge purge retry failed this run',
+      error: safeError(error),
+    });
+    return 'failed' as const;
+  });
+  if (steps.status === 'rejected') throw steps.reason;
+  return { ...steps.value, edgePurgeRetries };
+});
+
+async function syncAndRetract() {
   const sync = await syncCdnAccess();
   const persistRetries = await retryTakedownPersists();
   // After every takedown, and not while the image server is shedding load.
@@ -30,18 +47,8 @@ export const cdnAccessSync = createJob('cdn-access-sync', '* * * * *', async () 
       message: 'hard-delete retractions skipped: takedown retractions were deferred this run',
       deferred: sync.deferred,
     });
-  // Its own failure, a missing table included, never costs the run above its stats.
-  const edgePurgeRetries = await retryRetractedEdgePurges().catch((error: unknown) => {
-    logToAxiom({
-      type: 'error',
-      name: 'cdn-access-edge-purge-retry-failed',
-      message: 'the edge purge retry failed this run',
-      error: safeError(error),
-    });
-    return 'failed' as const;
-  });
-  return { ...sync, persistRetries, hardDeletes, edgePurgeRetries };
-});
+  return { ...sync, persistRetries, hardDeletes };
+}
 
 export const cdnAccessReconcile = createJob('cdn-access-reconcile', '40 4 * * *', async () => {
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.CDN_ACCESS_SYNC))) return { reason: 'flag-off' };

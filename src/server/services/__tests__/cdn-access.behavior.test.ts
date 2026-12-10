@@ -58,7 +58,7 @@ const HARD_DELETE_MIGRATION = path.join(
 );
 const EDGE_PURGE_RETRY_MIGRATION = path.join(
   MIGRATIONS,
-  '20280115120000_retracted_edge_purge_retry/migration.sql'
+  '20280115173000_retracted_edge_purge_retry/migration.sql'
 );
 
 const CACHER = 'http://image-cacher.test';
@@ -4550,11 +4550,47 @@ describe('edge purge retry', () => {
   // Moderation lead's design GO: a failed purge is retried for RETRY_FOR_HOURS, then given up
   // with one error log.
   it('gives up on a purge past its retry window, with one error log', async () => {
-    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt")
-              VALUES ('a', ARRAY['/a'], 'hard-delete', now() - interval '49 hours')`;
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts, "createdAt")
+              VALUES ('a', ARRAY['/a'], 'hard-delete', 1, now() - interval '49 hours')`;
     expect(await retryRetractedEdgePurges()).toMatchObject({ gaveUp: 1 });
     expect(purgeUrlsOrThrow).not.toHaveBeenCalled();
     expect(errorLogs('cdn-access-hard-delete-edge-purge-gave-up')).toHaveLength(1);
+    expect(await queued()).toEqual([]);
+  });
+
+  // Moderation lead's ruling: a row queued while the job was off (flag, Flipt or job outage) is
+  // never dropped before one real resend. Do not give up on age alone.
+  it('resends a purge past its window that was never retried, instead of dropping it', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt")
+              VALUES ('a', ARRAY['/a'], 'takedown', now() - interval '49 hours')`;
+    expect(await retryRetractedEdgePurges()).toMatchObject({ purged: 1, gaveUp: 0 });
+    expect(purged).toEqual([['/a']]);
+    expect(await queued()).toEqual([]);
+  });
+
+  it('gives up on a never-retried purge past its window only after its one resend fails', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt")
+              VALUES ('a', ARRAY['/a'], 'takedown', now() - interval '49 hours')`;
+    purgeFails = 1;
+    expect(await retryRetractedEdgePurges()).toMatchObject({ failed: 1, gaveUp: 0 });
+    expect((await queued()).map((r) => r.attempts)).toEqual([1]);
+
+    await sql`UPDATE "RetractedEdgePurgeRetry" SET "nextAttemptAt" = now()`;
+    expect(await retryRetractedEdgePurges()).toMatchObject({ gaveUp: 1 });
+    expect(purgeUrlsOrThrow).toHaveBeenCalledTimes(1);
+    expect(errorLogs('cdn-access-takedown-edge-purge-gave-up')).toHaveLength(1);
+  });
+
+  it('drains even when an earlier step of the job throws, and the run still fails', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('a', ARRAY['/a'], 'takedown')`;
+    await sql`ALTER TABLE "JobQueue" RENAME TO "JobQueueGone"`;
+    try {
+      await expect(cdnAccessSync.run({}).result).rejects.toThrow();
+    } finally {
+      await sql`ALTER TABLE "JobQueueGone" RENAME TO "JobQueue"`;
+    }
+    expect(purged).toEqual([['/a']]);
     expect(await queued()).toEqual([]);
   });
 });
