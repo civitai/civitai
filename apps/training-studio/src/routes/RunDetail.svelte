@@ -54,6 +54,8 @@
   import ReviewStatusPanel from '$lib/components/ReviewStatusPanel.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
+  import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
+  import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -61,12 +63,19 @@
     namedDownloadUrl,
     overallProgressPct,
     runFileStem,
+    settingsFileName,
     type ArchiveKind,
     type TrainingDetail,
     type TrainingDetailEpoch,
   } from '$lib/data/trainingRows';
   import { mediaCount } from '$lib/data/trainingModels';
-  import { directDatasetUrl, handoffReuse, isPairDataset, toReuseItems } from '$lib/reuse';
+  import {
+    directDatasetUrl,
+    fetchRunBlob,
+    handoffReuse,
+    isPairDataset,
+    toReuseItems,
+  } from '$lib/reuse';
   import { extOfAir } from '$lib/media';
   import { buildDatasetZip, runZipTrigger, saveBlob } from '$lib/dataset-zip';
   import { plural } from './trainingFlow';
@@ -88,6 +97,7 @@
     onRefresh: () => void | Promise<void>;
   } = $props();
   const d = $derived(detail);
+  const signed = provideSignedUrls(() => d);
 
   // Overall, monotonic training progress. The orchestrator's estimatedProgressRate is PER-EPOCH — it runs
   // 0→1 for the current epoch's job and restarts each epoch — so folding it into the count of finished
@@ -305,13 +315,6 @@
     const fromAir = extOfAir(air);
     return fromAir && fromAir.length <= 4 ? fromAir : undefined;
   }
-  async function fetchDatasetBlob(air: string): Promise<Blob> {
-    const direct = directDatasetUrl(air);
-    if (!direct) return (await backend().datasetBlob(air, d.workflowId)).blob;
-    const res = await fetch(direct);
-    if (!res.ok) throw new Error(String(res.status));
-    return res.blob();
-  }
 
   const pairDataset = $derived(isPairDataset(d.dataset));
   const pairCount = $derived(editPairCount(d.dataset));
@@ -330,7 +333,7 @@
           base: item.path?.replace(/\.[^./]+$/, '') ?? String(i + 1).padStart(pad, '0'),
           ext: (item.path && extOfAir(item.path)) || airExt(item.air),
           caption: item.caption,
-          load: () => fetchDatasetBlob(item.air),
+          load: () => fetchRunBlob(item.air, d.workflowId),
         })),
         runZipTrigger(d.settings.training)
       );
@@ -354,9 +357,7 @@
   // A blob KEY, not a URL: a legacy run's epochs download one by one from signed URLs but name no
   // blob the archive could include.
   const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
-  const hasSamples = $derived(
-    archivableEpochs > 0 && d.epochs.some((e) => e.samples.some((s) => s !== null))
-  );
+  const samples = samplesZip(() => d);
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -390,13 +391,16 @@
   const maxEpoch = $derived(Math.max(0, ...d.epochs.map((e) => e.number)));
   const weightsHref = (e: TrainingDetailEpoch) =>
     e.modelUrl
-      ? namedDownloadUrl(e.modelUrl, epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey))
+      ? namedDownloadUrl(
+          signed.fresh(e.modelUrl),
+          epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey)
+        )
       : undefined;
 
   function downloadSettings() {
     saveBlob(
       new Blob([JSON.stringify(d.settings, null, 2)], { type: 'application/json' }),
-      `${slugify(d.name, 'training')}-training-settings.json`
+      settingsFileName(d.name, d.base)
     );
   }
 
@@ -813,12 +817,12 @@
             : `All ${archivableEpochs} checkpoint${archivableEpochs === 1 ? '' : 's'} (.zip)`}
         </Button>
       {/if}
-      {#if hasSamples}
-        <Button size="sm" variant="ghost" disabled={archiving !== null}
-          onclick={() => downloadArchive('samples')}
-          title="Every checkpoint's sample images">
+      {#if samples.available}
+        <Button size="sm" variant="ghost" disabled={samples.zipping}
+          onclick={() => samples.run()}
+          title="Every checkpoint's sample images, each with its prompt as a .txt">
           <IconPhoto size={14} stroke={2} />
-          {archiving === 'samples' ? 'Building archive…' : 'Samples (.zip)'}
+          {samples.zipping ? 'Zipping…' : 'Samples (.zip)'}
         </Button>
       {/if}
       <Button size="sm" variant="ghost" onclick={downloadSettings} title="The run's effective training configuration as JSON">
@@ -826,6 +830,9 @@
       </Button>
       {#if archiveError}
         <span class="font-mono text-xs text-red-400">{archiveError}</span>
+      {/if}
+      {#if samples.error}
+        <span class="font-mono text-xs text-red-400">{samples.error}</span>
       {/if}
       {#if archiveParts.length}
         <span class="basis-full font-mono text-xs text-dark-2">
@@ -837,6 +844,7 @@
           {/each}
         </span>
       {/if}
+      <EpochDownloadLinks epochs={oldestFirst} href={weightsHref} />
     </div>
   </header>
 

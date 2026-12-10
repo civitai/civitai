@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { modelVersionPricingSignals } from '@civitai/buzz';
 import type { RecommendedSettingsSchema } from '~/server/schema/model-version.schema';
 import type { modelSearchIndexSelect } from '~/server/selectors/model.selector';
-import { getVersionAccelerator } from '~/server/search-index/version-accelerator';
+import { getVersionSamplingMode } from '~/server/search-index/version-sampling-mode';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import type { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
@@ -88,7 +88,7 @@ export function toIndexedVersions(
       generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
       // A turbo block on the version is what makes it a turbo variant; the picker filters on this.
       turbo: !!(settings as RecommendedSettingsSchema | null)?.turbo,
-      accelerator: getVersionAccelerator(settings),
+      samplingMode: getVersionSamplingMode(settings),
       pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
       metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
       hashes: hashes.map((hash) => hash.hash),

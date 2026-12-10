@@ -285,7 +285,7 @@ describe('ProfileSidebar art follows the picture', () => {
     const avatarSize = Math.round(
       (PHONE * constants.profile.sidebarAvatarSize) / constants.profile.sidebarWidth
     );
-    const top = avatarHatOverhang(user.showcaseHat, avatarSize) + 4;
+    const top = Math.max(0, avatarHatOverhang(user.showcaseHat, avatarSize) + 4 - baseTop);
     expect(top).toBeGreaterThan(0);
     await vi.waitFor(() => expect(parseFloat(art.style.top)).toBe(top));
     expect(parseFloat(getComputedStyle(rootStack(view)).paddingTop)).toBe(baseTop + top);

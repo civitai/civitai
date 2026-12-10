@@ -61,10 +61,13 @@ export function StickerPlacementBar({
   imageId,
   imageNsfwLevel,
   className,
+  historyDocked,
 }: {
   imageId: number;
   imageNsfwLevel: number;
   className?: string;
+  /** Pin sticker history to the viewport's bottom-right; see StickerHistoryPanel `docked`. */
+  historyDocked?: boolean;
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -224,7 +227,11 @@ export function StickerPlacementBar({
             invitation to place the first one, and a history button beside it
             opens onto nothing. */}
         {total > 0 && (
-          <StickerHistoryButton imageId={imageId} buttonProps={buttonStyling?.('AddReaction')} />
+          <StickerHistoryButton
+            imageId={imageId}
+            buttonProps={buttonStyling?.('AddReaction')}
+            docked={historyDocked}
+          />
         )}
 
         {canPlace && (

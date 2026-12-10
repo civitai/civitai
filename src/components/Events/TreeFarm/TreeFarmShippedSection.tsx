@@ -8,8 +8,10 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import { VirtualGrid } from '~/components/VirtualGrid/VirtualGrid';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
+import { useInView } from '~/hooks/useInView';
 import { TREE_FARM_ART } from './tree-farm.types';
 import { useTreeFarmLiveSurface } from './tree-farm-live';
 
@@ -19,7 +21,12 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   const imageIds = useMemo(() => data.map((t) => t.id), [data]);
   return (
-    <section ref={surfaceRef} className="flex flex-col gap-4" aria-label="Shipped trees">
+    <section
+      ref={surfaceRef}
+      id="shipped-trees"
+      className="flex scroll-mt-20 flex-col gap-4"
+      aria-label="Shipped trees"
+    >
       <EventSectionHeading
         icon={IconTruckDelivery}
         color="green"
@@ -64,11 +71,18 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
         )
       ) : (
         <StickerPlacementBatchProvider imageIds={imageIds} alwaysFetch>
-          <div className="grid grid-cols-2 gap-3 @sm:grid-cols-3 @md:grid-cols-4">
-            {data.map((t) => (
-              <ShippedTreeCard key={t.id} id={t.id} url={t.url} href={t.href} number={t.number} />
-            ))}
-          </div>
+          {/* Six rows of overscan so rows mount well before they reach the screen; with less, each
+              row mounts as it scrolls in and the scroll drops frames. */}
+          <VirtualGrid
+            items={data}
+            render={ShippedTreeCell}
+            getKey={(t) => t.id}
+            columnWidth={150}
+            maxColumnCount={4}
+            gap={12}
+            estimateRowHeight={(width) => Math.round(width * 1.5) + 44}
+            overscan={6}
+          />
           {hasNextPage && (
             <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetchingNextPage}>
               <div className="flex justify-center py-4">
@@ -88,6 +102,12 @@ export const TreeFarmShippedSection = memo(function TreeFarmShippedSection() {
  */
 const ORNAMENT_ARTWORK_WIDTH = 80;
 
+type ShippedTree = ReturnType<typeof useTreeFarmShipped>['data'][number];
+
+function ShippedTreeCell({ data: t }: { data: ShippedTree }) {
+  return <ShippedTreeCard id={t.id} url={t.url} href={t.href} number={t.number} />;
+}
+
 // Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
 // object would defeat memo). Their sticker overlays still redraw when the placement batch changes.
 const ShippedTreeCard = memo(function ShippedTreeCard({
@@ -101,8 +121,14 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
   href: string;
   number: number | null;
 }) {
+  // The virtualizer mounts a row inside the scroll frame (a flushSync render); the ornaments
+  // arrive later, from the observer's callback, so that frame only pays for the tree image.
+  const { ref, inView } = useInView();
   return (
-    <div className={clsx(styles.surface, 'flex flex-col gap-2 rounded-xl p-2')}>
+    <div
+      ref={ref}
+      className={clsx(styles.surface, 'flex min-w-0 flex-1 flex-col gap-2 rounded-xl p-2')}
+    >
       <div className="relative overflow-hidden rounded-lg">
         <NextLink href={href} className="block">
           <EdgeMedia
@@ -112,7 +138,9 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
             className="block aspect-[2/3] w-full object-cover"
           />
         </NextLink>
-        <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+        {inView && (
+          <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+        )}
       </div>
       {!!number && (
         <Text size="sm" fw={700} className="px-1">
