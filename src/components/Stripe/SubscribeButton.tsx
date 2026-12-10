@@ -89,7 +89,6 @@ function StripeSubscribeButton({
   };
 
   const handleClick = () => {
-    // The purchase acknowledgement is about buying; a downgrade is confirmed in its own modal.
     if (featureFlags.isGreen && !isDowngrade) {
       openGreenPurchaseAcknowledgement(proceedWithSubscription, 'membership');
     } else {
