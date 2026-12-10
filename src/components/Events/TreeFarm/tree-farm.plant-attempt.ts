@@ -16,38 +16,41 @@ function localStore(): KeyStore | null {
   }
 }
 
-/** The stored key for this user and colour set, or a new one, stored. */
+/** The stored key for this user and colour set (`resumed`), or a new one, stored. */
 export function loadPlantAttemptId(
   userId: number,
   colours: readonly string[],
   store: KeyStore | null = localStore()
-): string {
+): { attemptId: string; resumed: boolean } {
   const key = storageKey(userId, colours);
   try {
     const stored = store?.getItem(key);
-    if (stored) return stored;
+    if (stored) return { attemptId: stored, resumed: true };
   } catch {}
   const attemptId = crypto.randomUUID();
   try {
     store?.setItem(key, attemptId);
   } catch {}
-  return attemptId;
+  return { attemptId, resumed: false };
 }
 
+/** Drops the stored key only while it is still `attemptId`: another tab's newer key is left alone. */
 export function clearPlantAttemptId(
   userId: number,
   colours: readonly string[],
+  attemptId: string,
   store: KeyStore | null = localStore()
 ) {
+  const key = storageKey(userId, colours);
   try {
-    store?.removeItem(storageKey(userId, colours));
+    if (store?.getItem(key) === attemptId) store.removeItem(key);
   } catch {}
 }
 
 /**
- * Whether a failed plant settled with no charge standing. Only a BAD_REQUEST does: a refusal before
- * the charge, a declined charge, or a claim that failed and was refunded. Anything else (a 5xx "may
- * have gone through", a timeout, a rate limit, a dropped connection) keeps the key, so the retry
- * finds the charge instead of making a second one.
+ * Whether a failed plant settled with no charge standing. Only a BAD_REQUEST does: the server
+ * refunds anything held under the key before it answers one (`plantPrivateTree`). Anything else (a
+ * 5xx "may have gone through", a timeout, a rate limit, a dropped connection) keeps the key, so the
+ * retry finds the charge instead of making a second one.
  */
 export const plantErrorSettled = (code: string | undefined) => code === 'BAD_REQUEST';

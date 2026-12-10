@@ -23,20 +23,18 @@ const PLANT_COLOURS: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 export default function TreeFarmPlantDialog() {
   const dialog = useDialogContext();
   const currentUser = useCurrentUserRequired();
-  const [attemptId, setAttemptId] = useState(() =>
-    loadPlantAttemptId(currentUser.id, PLANT_COLOURS)
-  );
-  const settle = () => clearPlantAttemptId(currentUser.id, PLANT_COLOURS);
+  const [attempt, setAttempt] = useState(() => loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
   const plant = trpc.treeFarm.plantPrivate.useMutation({
-    onSuccess: settle,
+    onSuccess: () => clearPlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId),
     onError: (error) => {
       if (plantErrorSettled(error.data?.code)) {
-        settle();
-        setAttemptId(loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
-      }
+        clearPlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId);
+        setAttempt(loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
+      } else setAttempt((current) => ({ ...current, resumed: true }));
       showErrorNotification({ title: 'Could not plant a tree', error });
     },
   });
+  const submit = () => plant.mutate({ attemptId: attempt.attemptId });
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
 
@@ -67,15 +65,29 @@ export default function TreeFarmPlantDialog() {
             Pay with Blue, Green or Yellow Buzz, in any mix. If the tree fails moderation or has not
             shipped when the event ends, you get the Buzz back.
           </Text>
-          <BuzzTransactionButton
-            buzzAmount={PRIVATE_TREE_PRICE}
-            exactAccountTypes={PLANT_COLOURS}
-            label={`Plant for ${numberWithCommas(PRIVATE_TREE_PRICE)}`}
-            loading={plant.isPending}
-            onPerformTransaction={() => plant.mutate({ attemptId })}
-            radius="xl"
-            data-testid="tree-farm-plant"
-          />
+          {attempt.resumed ? (
+            // An earlier plant may have charged and not finished. Its charge may have spent the
+            // balance, so the button's balance check would block the retry that continues from it.
+            <Button
+              onClick={submit}
+              loading={plant.isPending}
+              radius="xl"
+              color="green"
+              data-testid="tree-farm-plant-resume"
+            >
+              {`Finish planting: ${numberWithCommas(PRIVATE_TREE_PRICE)} Buzz, never charged twice`}
+            </Button>
+          ) : (
+            <BuzzTransactionButton
+              buzzAmount={PRIVATE_TREE_PRICE}
+              exactAccountTypes={PLANT_COLOURS}
+              label={`Plant for ${numberWithCommas(PRIVATE_TREE_PRICE)}`}
+              loading={plant.isPending}
+              onPerformTransaction={submit}
+              radius="xl"
+              data-testid="tree-farm-plant"
+            />
+          )}
         </Stack>
       )}
     </Modal>

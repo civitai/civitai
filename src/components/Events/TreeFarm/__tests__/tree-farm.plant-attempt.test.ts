@@ -30,21 +30,31 @@ describe('plant attempt key', () => {
   it('survives a reload until cleared, so a retry reuses the charge key', () => {
     const store = memoryStore();
     const first = loadPlantAttemptId(1, COLOURS, store);
-    expect(loadPlantAttemptId(1, COLOURS, store)).toBe(first);
-    clearPlantAttemptId(1, COLOURS, store);
-    expect(loadPlantAttemptId(1, COLOURS, store)).not.toBe(first);
+    expect(first.resumed).toBe(false);
+    expect(loadPlantAttemptId(1, COLOURS, store)).toEqual({ ...first, resumed: true });
+    clearPlantAttemptId(1, COLOURS, first.attemptId, store);
+    expect(loadPlantAttemptId(1, COLOURS, store).attemptId).not.toBe(first.attemptId);
+  });
+
+  it("leaves another tab's newer key in place", () => {
+    const store = memoryStore();
+    const old = loadPlantAttemptId(1, COLOURS, store).attemptId;
+    clearPlantAttemptId(1, COLOURS, old, store);
+    const newer = loadPlantAttemptId(1, COLOURS, store).attemptId;
+    clearPlantAttemptId(1, COLOURS, old, store);
+    expect(loadPlantAttemptId(1, COLOURS, store).attemptId).toBe(newer);
   });
 
   it('is kept per user and colour set', () => {
     const store = memoryStore();
-    const first = loadPlantAttemptId(1, COLOURS, store);
-    expect(loadPlantAttemptId(2, COLOURS, store)).not.toBe(first);
-    expect(loadPlantAttemptId(1, ['yellow'], store)).not.toBe(first);
+    const first = loadPlantAttemptId(1, COLOURS, store).attemptId;
+    expect(loadPlantAttemptId(2, COLOURS, store).attemptId).not.toBe(first);
+    expect(loadPlantAttemptId(1, ['yellow'], store).attemptId).not.toBe(first);
   });
 
   it('still answers a key when storage throws', () => {
-    expect(loadPlantAttemptId(1, COLOURS, throwingStore)).toMatch(/^[0-9a-f-]{36}$/);
-    expect(() => clearPlantAttemptId(1, COLOURS, throwingStore)).not.toThrow();
+    expect(loadPlantAttemptId(1, COLOURS, throwingStore).attemptId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(() => clearPlantAttemptId(1, COLOURS, 'x', throwingStore)).not.toThrow();
   });
 });
 

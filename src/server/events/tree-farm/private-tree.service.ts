@@ -7,6 +7,7 @@ import {
   CHARGE_LOCKED_REFUND,
   ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   recordKeyedCharge,
+  refundUnlessRecorded,
 } from '~/server/services/buzz-charge-lock';
 import {
   chargeByPrefix,
@@ -82,6 +83,9 @@ async function assertCanPlant(userId: number) {
  * Plants a private tree: charges PRIVATE_TREE_PRICE under the client's attempt key, then claims a
  * ready tree of the current band for the player. A retry with the same key charges nothing and
  * answers with the tree the first request planted; a claim that fails refunds the charge.
+ *
+ * Every BAD_REQUEST it answers leaves nothing charged under the key (`settleRefusal`): the client
+ * drops its key on one, so a charge still held then would be paid again by the next plant.
  */
 export async function plantPrivateTree({
   userId,
@@ -92,7 +96,6 @@ export async function plantPrivateTree({
   isModerator?: boolean;
   attemptId: string;
 }): Promise<PlantedTree> {
-  await assertCanPlayTreeFarm(userId, isModerator);
   const prefix = plantChargePrefix(userId, attemptId);
   const context = { userId, amount: PRIVATE_TREE_PRICE };
 
@@ -102,62 +105,83 @@ export async function plantPrivateTree({
     `;
     return tree ?? null;
   };
+  // Every leg, not any: a plant split across colours can be part refunded.
+  const isRefunded = async () =>
+    (await readPrefixRefundState(prefix, context, CHARGE_LOCKED_READ)).missing.length === 0;
+  const refund = () =>
+    refundAllLegsByPrefix(
+      { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
+      { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
+    );
+  // A refusal can meet a charge an earlier request left under the key (its record failed, or its
+  // refund stopped partway). Refunds what is left, or answers the tree a concurrent request planted
+  // on it. A refund that fails is "may have gone through", so the client keeps the key.
+  const settleRefusal = async (refusal: unknown): Promise<PlantedTree> => {
+    if (!(refusal instanceof TRPCError && refusal.code === 'BAD_REQUEST')) throw refusal;
+    const outcome = await refundUnlessRecorded(prefix, context, {
+      isRecorded: async (tx) => (await findPlanted(tx)) != null,
+      isRefunded,
+      refund,
+    });
+    const planted = outcome === 'recorded-elsewhere' ? await findPlanted(dbWrite) : null;
+    if (planted) return planted;
+    throw refusal;
+  };
+
   const earlier = await findPlanted(dbWrite);
   if (earlier) return earlier;
-
-  await chargeByPrefix(prefix, context, {
-    reusable: true,
-    expected: {
-      amount: PRIVATE_TREE_PRICE,
-      fromAccountId: userId,
-      fromAccountTypes: PLANT_ACCOUNT_TYPES,
-      toAccountId: 0,
-      type: TransactionType.Purchase,
-    },
-    beforeCharging: () => assertCanPlant(userId),
-    charge: () =>
-      createMultiAccountBuzzTransaction({
+  try {
+    await assertCanPlayTreeFarm(userId, isModerator);
+    await chargeByPrefix(prefix, context, {
+      reusable: true,
+      expected: {
         amount: PRIVATE_TREE_PRICE,
         fromAccountId: userId,
         fromAccountTypes: PLANT_ACCOUNT_TYPES,
         toAccountId: 0,
-        externalTransactionIdPrefix: prefix,
-        description: 'Tree Farm: planted a private tree',
         type: TransactionType.Purchase,
-      }),
-    declined: () =>
-      new TRPCError({ code: 'BAD_REQUEST', message: 'Unable to charge for the tree' }),
-  });
+      },
+      beforeCharging: () => assertCanPlant(userId),
+      charge: () =>
+        createMultiAccountBuzzTransaction({
+          amount: PRIVATE_TREE_PRICE,
+          fromAccountId: userId,
+          fromAccountTypes: PLANT_ACCOUNT_TYPES,
+          toAccountId: 0,
+          externalTransactionIdPrefix: prefix,
+          description: 'Tree Farm: planted a private tree',
+          type: TransactionType.Purchase,
+        }),
+      declined: () =>
+        new TRPCError({ code: 'BAD_REQUEST', message: 'Unable to charge for the tree' }),
+    });
 
-  const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
-  try {
+    const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
     return await recordKeyedCharge(prefix, context, {
       findRecorded: findPlanted,
-      // Every leg, not any: a plant split across colours can be part refunded.
-      isRefunded: async () =>
-        (await readPrefixRefundState(prefix, context, CHARGE_LOCKED_READ)).missing.length === 0,
+      isRefunded,
       record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
-      refund: () =>
-        refundAllLegsByPrefix(
-          { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
-          { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
-        ),
-      // A refused claim is routine (the reserve ran out between the check and the claim), and a retry
-      // is refused before it reaches the charge, so the refund gets its retries here.
+      refund,
+      // A refused claim is routine (the reserve ran out between the check and the claim), and a
+      // retry is refused before it reaches the charge, so the refund gets its retries here.
       refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
     });
   } catch (error) {
-    // The charge may stand with no tree, and there is no reconciler: this line is how one is found.
-    // The client keeps its attemptId, so the player's retry continues from the charge.
-    if (error instanceof TRPCError && error.message === PAYMENT_OUTCOME_UNKNOWN_MESSAGE)
-      logToAxiom({
-        name: 'tree-farm-plant-charge-with-no-tree',
-        type: 'warning',
-        message: 'charge with no tree',
-        userId,
-        externalTransactionIdPrefix: prefix,
-      });
-    throw error;
+    try {
+      return await settleRefusal(error);
+    } catch (answer) {
+      // The charge may stand with no tree, and there is no reconciler: this line is how one is
+      // found. Also fires for a same-key request still in progress, which usually plants.
+      if (answer instanceof TRPCError && answer.message === PAYMENT_OUTCOME_UNKNOWN_MESSAGE)
+        logToAxiom({
+          name: 'tree-farm-plant-charge-with-no-tree',
+          type: 'warning',
+          message: 'charge with no tree',
+          userId,
+          externalTransactionIdPrefix: prefix,
+        });
+      throw answer;
+    }
   }
 }
 

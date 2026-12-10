@@ -161,9 +161,11 @@ const { PRIVATE_PLANT_RESERVE, plantPrivateTree, refundPrivatePlants } = await i
 );
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
-const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
-  '~/shared/constants/treefarm2026.constants'
-);
+const {
+  PRIVATE_TREE_PRICE,
+  TREE_CAPACITY,
+  TREE_FARM_2026_EVENT: EVENT,
+} = await import('~/shared/constants/treefarm2026.constants');
 
 const MIGRATIONS = path.resolve(
   __dirname,
@@ -426,6 +428,56 @@ describe('planting (checks 2 and 3)', () => {
     );
     expect(owed).toEqual([]);
     expect(ledger.refunds).toBe(2);
+  });
+
+  // The client drops its attempt key on any BAD_REQUEST (plantErrorSettled), so a refusal must
+  // leave nothing charged under the key. These cases fail if a refusal skips settleRefusal.
+  describe('a refusal leaves nothing charged under the key', () => {
+    /** Two legs held under the key with no tree: an earlier request charged and never recorded. */
+    const holdCharge = (attemptId: string) => {
+      const prefix = `treeFarmPlant:${SPONSOR}:${attemptId}`;
+      const blue = Math.floor(PRIVATE_TREE_PRICE / 4);
+      for (const [colour, amount] of [
+        ['blue', blue],
+        ['yellow', PRIVATE_TREE_PRICE - blue],
+      ] as const) {
+        const tx = {
+          transactionId: `tx-${ledger.txs.size + 1}`,
+          externalTransactionId: `${prefix}:${colour}`,
+          from: SPONSOR,
+          amount,
+        };
+        ledger.txs.set(tx.externalTransactionId, tx);
+      }
+      return [...ledger.txs.values()].filter((t) => t.externalTransactionId.startsWith(prefix));
+    };
+    const owed = () =>
+      [...ledger.txs.values()].filter(
+        (t) =>
+          t.externalTransactionId.startsWith('treeFarmPlant:') &&
+          !ledger.txs.has(`refund-${t.transactionId}`)
+      );
+
+    it('refunds the rest of a part-refunded held charge before refusing', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      const [blue] = holdCharge('k');
+      const { buzzService } = await import('~/server/services/buzz-client');
+      await buzzService.refundTransaction(blue.transactionId, {});
+
+      await expect(plant('k')).rejects.toThrow('refunded');
+      expect(owed()).toEqual([]);
+      expect(ledger.charges).toBe(0);
+    });
+
+    it('refunds a held charge when the player is no longer eligible', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      holdCharge('k');
+      await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${SPONSOR}`);
+
+      await expect(plant('k')).rejects.toThrow("can't hang ornaments");
+      expect(owed()).toEqual([]);
+      expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+    });
   });
 });
 
