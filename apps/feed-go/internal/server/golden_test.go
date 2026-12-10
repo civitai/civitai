@@ -49,7 +49,7 @@ const (
 	// The fixture counts gen.mjs writes: a glob that matches fewer fails, so a moved directory or a
 	// renamed extension cannot pass as zero fixtures.
 	goldenMinAsPosts  = 37
-	goldenMinV1       = 55
+	goldenMinV1       = 61
 	goldenMinInfinite = 177
 	goldenMinModels   = 91
 	goldenIssuer      = "https://auth.example.test"

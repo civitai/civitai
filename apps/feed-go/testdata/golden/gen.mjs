@@ -2543,6 +2543,13 @@ function nextQuery(search) {
 const DEPRECATED = { None: 1, Soft: 3, Mature: 7, X: 31, Blocked: 32 };
 const REVERSE_DEPRECATED = { 1: 'None', 2: 'Soft', 4: 'Mature', 8: 'X', 16: 'X', 32: 'Blocked' };
 const booleanString = (v) => ['true', '1', 'yes', 'on', 'y', 'enabled'].includes(String(v).toLowerCase());
+// withHotSortGate / withoutHotSort (src/server/utils/image-hot-sort.ts): with `imageHotSort` off, a
+// `sort: 'Hot'` input is the same input with `sort: 'Most Reactions'`; anything else passes untouched.
+function withoutHotSort(input) {
+  if (!input || typeof input !== 'object' || input.sort !== 'Hot') return input;
+  return { ...input, sort: 'Most Reactions' };
+}
+const withHotSortGate = (input, features) => (features.imageHotSort ? input : withoutHotSort(input));
 
 function getEdgeUrl(src, { type, anim, transcode, original, optimized, skip } = {}) {
   if (!src || src.startsWith('http') || src.startsWith('blob')) return src;
@@ -2616,8 +2623,12 @@ function runV1(spec) {
     requiringMeta: query.requiringMeta === undefined ? undefined : booleanString(query.requiringMeta),
     flatMeta: query.flatMeta === undefined ? undefined : booleanString(query.flatMeta),
   };
-  const { limit, page, cursor, nsfw, browsingLevel, type, withMeta, flatMeta, ...data } = p;
-  for (const k of Object.keys(data)) if (data[k] === undefined) delete data[k];
+  const { limit, page, cursor, nsfw, browsingLevel, type, withMeta, flatMeta, ...input } = p;
+  for (const k of Object.keys(input)) if (input[k] === undefined) delete input[k];
+  // The handler passes runImageSearch `withHotSortGate(data, getFeatureFlags({ user, req }))`: the
+  // fixture's `imageHotSort` is that evaluation. Nothing else reads the sort (nextPage reads req.query).
+  const data = withHotSortGate(input, { imageHotSort: spec.imageHotSort === 'on' });
+  if (data.sort === 'Hot') throw new Error(`${spec.name}: the Hot order is not modelled`);
   const usingPaging = page && !cursor;
   if (usingPaging && page * limit > 1000) throw new NodeError(429, 'paging');
   const skip = usingPaging ? (page - 1) * limit : undefined;
@@ -3436,6 +3447,57 @@ const V1 = [
     description: '`ids` with `requiringMeta`, signed in as the posts’ creator: only the image blocked as AiNotVerified (its owner keeps it), not the unblocked one, nor the CSAM-blocked one (refused to its owner too).',
     query: 'ids=8041,8042,8043&requiringMeta=true',
     viewer: 1002,
+  },
+  // `sort=Hot` while `imageHotSort` is off (withHotSortGate): served as Most Reactions with
+  // FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS on. `imageHotSort` is the flag as getFeatureFlags evaluates
+  // it for the request (the mirror's gate) and as feed-go reads it (its config): 'off', 'on', or
+  // 'error' (feed-go's read failed; a fallback, so the mirror never runs).
+  {
+    name: 'sort-hot-as-reactions',
+    description: '`sort=Hot` with `imageHotSort` off: the feed is asked for Most Reactions (sort=reactions), and nextPage echoes the request’s own `sort=Hot` (getNextPage reads req.query, not the gated input).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+    replies: { 'levels=1&excludedTags=9901&excludeMinor=1&excludePoi=1&sort=reactions&limit=3': { body: { items: [8001, 8003, 8006], ...fc('1718000000000', '8006') } } },
+  },
+  {
+    name: 'sort-hot-as-reactions-page-signed-in',
+    description: '`sort=Hot` with `page=2`, signed in, `imageHotSort` off for the viewer: Most Reactions; currentPage and pageSize, nextPage with page=3 and `sort=Hot` kept.',
+    query: 'sort=Hot&page=2&limit=2',
+    viewer: 1003,
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+    replies: { 'levels=1&excludedTags=9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=reactions&limit=2': { body: { items: [8006, 8007], ...fc('1717900000000', '8007') } } },
+  },
+  {
+    name: 'sort-hot-as-reactions-ids',
+    description: '`ids` with `sort=Hot` and `imageHotSort` off: the legacy path (getAllImages) ordered as Most Reactions, a numeric nextCursor, nextPage keeping `sort=Hot`.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'fallback-sort-hot-flag-on',
+    description: '`sort=Hot` with `imageHotSort` on: Node serves the Hot order, which feed-go does not; handed back as before (`v1-sort`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'on',
+    goConfig: { serveV1HotAsReactions: true },
+    fallback: 'v1-sort',
+  },
+  {
+    name: 'fallback-sort-hot-flag-unknown',
+    description: '`sort=Hot` with feed-go’s read of `imageHotSort` failed: never served without knowing the flag is off (`v1-sort-hot-flag`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'error',
+    goConfig: { serveV1HotAsReactions: true },
+    fallback: 'v1-sort-hot-flag',
+  },
+  {
+    name: 'fallback-sort-hot-switch-off',
+    description: '`sort=Hot` with `imageHotSort` off but FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS off: handed back as before the port (`v1-sort`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'off',
+    fallback: 'v1-sort',
   },
   // Fallbacks.
   { name: 'fallback-image-id', description: '`imageId` with FEED_GO_V1_IMAGES_SERVE_IMAGE_ID off: the shape falls back as before its port.', query: 'imageId=8001', fallback: 'v1-image-id' },
@@ -5360,7 +5422,7 @@ function emitV1() {
       name: spec.name,
       description: spec.description,
       now: NOW.toISOString(),
-      config: { imageLocation: IMAGE_LOCATION, ...(spec.goConfig ?? {}) },
+      config: { imageLocation: IMAGE_LOCATION, ...(spec.goConfig ?? {}), ...(spec.imageHotSort ? { imageHotSort: spec.imageHotSort } : {}) },
       request: {
         query: spec.query,
         path: '/api/v1/images',
