@@ -2091,13 +2091,14 @@ export async function retractHardDeletes({
               SET "nextAttemptAt" = now() + ${REFUSAL_REVISIT[step]}::interval
               WHERE "imageId" = ANY(${ids}::int[]) AND "retractedAt" IS NULL`;
           if (step === 'retract') {
-            const { urls = [], ...counts } = retraction ?? {};
+            const urls = retraction?.urls ?? [];
             logToAxiom({
               type: 'info',
               name: 'cdn-access-retraction',
               message: 'retracted the public copies of a hard-deleted image',
               imageKey: url,
-              payload: { requestedBy: 'hard-delete', ...(retraction ? counts : {}) },
+              // The blob urls are logged so a deletion can be read back at the edge.
+              payload: { requestedBy: 'hard-delete', ...(retraction ?? {}) },
             });
             await warnIfLiveRowTookKey(url);
             if (!(await purgeHardDeleteEdge(url, ids, urls))) totals.purgeFailed++;
