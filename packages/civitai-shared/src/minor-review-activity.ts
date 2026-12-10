@@ -147,7 +147,7 @@ export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
     AND NOT EXISTS (
       SELECT 1 FROM "ModActivity" k
       WHERE k."entityType" = 'image' AND k."entityId" = r."entityId"
-        AND k."createdAt" > r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
+        AND k."createdAt" >= r."createdAt" AND (${minorKeptSql('k')} OR ${ownerFlaggedSql('k')})
     )
 )`;
 
