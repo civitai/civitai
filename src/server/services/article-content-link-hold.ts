@@ -160,6 +160,24 @@ export async function probeContentUploads(
 }
 
 /**
+ * Whom a new hold settles against: the saver only when it holds a url their save added. A url
+ * already stored must not settle against whoever happened to save next.
+ */
+export function newHoldEditorId({
+  held,
+  addedUrls,
+  userId,
+  ownerId,
+}: {
+  held: string[];
+  addedUrls: ReadonlySet<string>;
+  userId: number;
+  ownerId: number;
+}) {
+  return held.some((url) => addedUrls.has(url)) ? userId : ownerId;
+}
+
+/**
  * The hold to store after linking found `refused` and `deferred`, carrying over what still applies.
  * It settles against the editor whose save first held the article, whoever saves after.
  */

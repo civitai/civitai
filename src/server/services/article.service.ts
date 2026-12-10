@@ -168,6 +168,7 @@ import {
   type ContentLinkHold,
   getContentLinkHold,
   nextContentLinkHold,
+  newHoldEditorId,
   probeContentUploads,
   sameContentLinkHold,
   writeContentLinkHold,
@@ -1520,13 +1521,14 @@ export const upsertArticle = async ({
 
       // Link content images for new article (creates Image entities and ImageConnections)
       if (result.content && scanContent) {
+        const addedUrls = addedContentUrls(result.content);
         try {
           await linkArticleContentImages({
             articleId: result.id,
             content: result.content,
             userId,
             ownerId: result.userId,
-            addedUrls: addedContentUrls(result.content),
+            addedUrls,
             coverId: result.coverId,
             bannerId: result.bannerId,
           });
@@ -1542,7 +1544,9 @@ export const upsertArticle = async ({
           await keepOffPublicAfterLinkFailure({
             articleId: result.id,
             content: result.content,
-            editorId: userId,
+            userId,
+            ownerId: result.userId,
+            addedUrls,
             ingestion: ArticleIngestionStatus.Pending,
           });
           logToAxiom({
@@ -2043,13 +2047,14 @@ export async function applyArticleContentChange({
     const hasContentChanged = previousContent !== content;
 
     if (hasContentChanged) {
+      const addedUrls = addedContentUrls(content, previousContent);
       try {
         await linkArticleContentImages({
           articleId: id,
           content,
           userId,
           ownerId,
-          addedUrls: addedContentUrls(content, previousContent),
+          addedUrls,
           coverId,
           bannerId,
           cleanupOnly: !scanContent,
@@ -2070,7 +2075,9 @@ export async function applyArticleContentChange({
           await keepOffPublicAfterLinkFailure({
             articleId: id,
             content,
-            editorId: userId,
+            userId,
+            ownerId,
+            addedUrls,
             ingestion: ArticleIngestionStatus.Rescan,
           });
         logToAxiom({
@@ -2424,13 +2431,17 @@ export async function unpublishArticleById({
 export async function keepOffPublicAfterLinkFailure({
   articleId,
   content,
-  editorId,
+  userId,
+  ownerId,
+  addedUrls,
   ingestion,
   now = new Date(),
 }: {
   articleId: number;
   content: string;
-  editorId: number;
+  userId: number;
+  ownerId: number;
+  addedUrls: ReadonlySet<string>;
   ingestion: ArticleIngestionStatus;
   now?: Date;
 }) {
@@ -2445,7 +2456,15 @@ export async function keepOffPublicAfterLinkFailure({
       await writeContentLinkHold(dbWrite, {
         articleId,
         content,
-        hold: nextContentLinkHold(previous, { deferred, refused, editorId }, now),
+        hold: nextContentLinkHold(
+          previous,
+          {
+            deferred,
+            refused,
+            editorId: newHoldEditorId({ held: unlinked, addedUrls, userId, ownerId }),
+          },
+          now
+        ),
       });
     }
   } catch (error) {
@@ -2624,10 +2643,7 @@ async function assertNoShopArtworkInContent(
   storedContent: string | null | undefined
 ) {
   if (!content) return;
-  const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
-  const added = getContentMedia(content)
-    .map((media) => media.url)
-    .filter((url) => !stored.has(url));
+  const added = [...addedContentUrls(content, storedContent)];
   if (!added.length) return;
   const shopUrls = await shopArtworkUrls(added);
   if (shopUrls.size) throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
@@ -2819,9 +2835,14 @@ export async function linkArticleContentImages({
         deferred.push(...classified.deferred);
         unrecordedUrls.push(...classified.unrecorded);
       }
+      const held = [...refused, ...deferred, ...stillDeferred];
       hold = nextContentLinkHold(
         previousHold,
-        { refused, deferred: [...deferred, ...stillDeferred], editorId: userId },
+        {
+          refused,
+          deferred: [...deferred, ...stillDeferred],
+          editorId: newHoldEditorId({ held, addedUrls, userId, ownerId }),
+        },
         now
       );
     }

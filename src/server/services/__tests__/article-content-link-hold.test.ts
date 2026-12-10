@@ -46,6 +46,7 @@ const createReport = vi.hoisted(() => vi.fn(async () => null));
 vi.mock('~/server/services/report.service', () => ({ createReport }));
 
 const {
+  applyArticleContentChange,
   assertArticleContentUrlsUsable,
   keepOffPublicAfterLinkFailure,
   linkArticleContentImages,
@@ -854,6 +855,63 @@ describe("a held url and a later editor's save", () => {
     expect(await save(EDITOR)).toBe('accepted');
   });
 
+  it("🔴 settles a stored url a moderator's save could not prove against the owner, not the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    lookupsDown();
+    // A failed lookup proves nothing either way: the save goes on, and linking defers the url.
+    expect(await save(EDITOR)).toBe('accepted');
+    await link({ userId: EDITOR, added: [] });
+    expect(await hold()).toMatchObject({ deferred: [KEY] });
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("🔴 holds a stored url against the owner when a moderator's save fails to link", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    const failed = (userId: number, addedUrls: string[]) =>
+      keepOffPublicAfterLinkFailure({
+        articleId: ARTICLE_ID,
+        content: CONTENT,
+        userId,
+        ownerId: AUTHOR,
+        addedUrls: new Set(addedUrls),
+        ingestion: 'Rescan' as never,
+        now: T0,
+      });
+    await failed(EDITOR, []);
+    expect(await editorOf()).toBe(AUTHOR);
+    // A hold already taken keeps its editor through a later failure.
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await failed(EDITOR, [KEY]);
+    expect(await editorOf()).toBe(EDITOR);
+    await failed(OTHER, [KEY]);
+    expect(await editorOf()).toBe(EDITOR);
+  });
+
+  it("🔴 a moderator's edit through the save path adopts only the url it adds", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1, status = 'Draft'`, [both]);
+    await applyArticleContentChange({
+      id: ARTICLE_ID,
+      userId: EDITOR,
+      content: both,
+      context: {
+        ownerId: AUTHOR,
+        title: 'A title',
+        previousContent: CONTENT,
+        coverId: null,
+        bannerId: null,
+        publication: { status: 'Draft' as never, scheduledAt: null },
+      },
+    });
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
   it("refuses the owner's re-save of an owner-held url issued to someone else, and adopts nothing", async () => {
     expect(await save(AUTHOR)).toBe('BAD_REQUEST');
     await link({ added: [] });
@@ -1058,7 +1116,9 @@ describe('a failed link', () => {
     await keepOffPublicAfterLinkFailure({
       articleId: ARTICLE_ID,
       content: CONTENT,
-      editorId: AUTHOR,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+      addedUrls: new Set([KEY]),
       ingestion: 'Rescan' as never,
       now: T0,
     });
@@ -1073,7 +1133,9 @@ describe('a failed link', () => {
     keepOffPublicAfterLinkFailure({
       articleId: ARTICLE_ID,
       content: CONTENT,
-      editorId: AUTHOR,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+      addedUrls: new Set([KEY]),
       ingestion: 'Rescan' as never,
       now,
     });
