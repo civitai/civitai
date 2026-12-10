@@ -250,6 +250,49 @@ describe('model description backfill rollback', () => {
     expect(await level()).toBe(1 | 4 | 8);
   });
 
+  it("removes only the connections it made, keeps a save's, and clears its meta", async () => {
+    await backfillAndScan(4);
+    // A save links one more image to the model after the backfill.
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES (900, '${OTHERS_KEY}', ${OWNER}, 'Scanned', 1)`
+    );
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "ImageConnection" ("imageId", "entityType", "entityId") VALUES (900, 'Model', 1)`
+    );
+
+    const result = await rollbackModels({ start: 0, end: 10, dryRun: false });
+
+    expect(result).toMatchObject({ connections: 2, connectionsDeleted: 2 });
+    expect(await connections()).toEqual([OTHERS_KEY]);
+    const [{ meta }] = await sql<{ meta: Record<string, unknown> | null }>(
+      `SELECT meta FROM "Model" WHERE id = 1`
+    );
+    expect(meta ?? {}).not.toHaveProperty('descriptionImagesBackfill');
+  });
+
+  it('works through the range in batches', async () => {
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "Model" (id, "userId", "nsfwLevel", description) VALUES (3, ${OWNER}, 1, '${img(
+        MAPPED
+      )}')`
+    );
+    await backfillAndScan(4);
+    const marked = async () =>
+      (
+        await sql<{ id: number }>(
+          `SELECT id FROM "Model" WHERE meta ? 'descriptionImagesBackfill' ORDER BY id`
+        )
+      ).map((r) => r.id);
+    expect((await marked()).length).toBeGreaterThan(1);
+    const backfilled = (await marked()).length;
+
+    const result = await rollbackModels({ start: 0, end: 10, dryRun: false, batchSize: 1 });
+
+    expect(result).toMatchObject({ models: backfilled, connections: 3, connectionsDeleted: 3 });
+    expect(await marked()).toEqual([]);
+    expect(await level()).toBe(1);
+  });
+
   it('recomputes a model with a Published version', async () => {
     await h.prisma.$executeRawUnsafe(`INSERT INTO "ModelVersion" VALUES (1, 1, 1, 'Published')`);
     await backfillAndScan(4);

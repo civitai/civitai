@@ -1,6 +1,11 @@
 import { ModelStatus, Prisma } from '@prisma/client';
+import { chunk } from 'lodash-es';
 import * as z from 'zod';
-import { ImageConnectionType, NsfwLevel } from '~/server/common/enums';
+import {
+  ImageConnectionType,
+  MODEL_DESCRIPTION_CONNECTION_TYPES,
+  NsfwLevel,
+} from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { dataProcessor } from '~/server/db/db-helpers';
 import { pgDbRead } from '~/server/db/pgDb';
@@ -207,12 +212,19 @@ export async function backfillModels(
         WHERE id IN (${Prisma.join(modelIds)})
           AND NOT (${asJsonbObjectSql('meta')} ? 'descriptionImagesBackfill')
       `;
-      const before = await tx.imageConnection.count({
-        where: {
-          entityId: { in: modelIds },
-          entityType: { in: [ImageConnectionType.Model, ImageConnectionType.ModelSfw] },
-        },
-      });
+      const connected = async () =>
+        new Set(
+          (
+            await tx.imageConnection.findMany({
+              where: {
+                entityId: { in: modelIds },
+                entityType: { in: [...MODEL_DESCRIPTION_CONNECTION_TYPES] },
+              },
+              select: { imageId: true, entityType: true, entityId: true },
+            })
+          ).map((c) => `${c.entityId}:${c.entityType}:${c.imageId}`)
+        );
+      const before = await connected();
       for (const model of models) {
         for (const field of FIELDS) {
           const text = model[field];
@@ -229,13 +241,27 @@ export async function backfillModels(
             stats[issuers.has(row.url) ? 'issuerRows' : 'mapRows']++;
         }
       }
-      const after = await tx.imageConnection.count({
-        where: {
-          entityId: { in: modelIds },
-          entityType: { in: [ImageConnectionType.Model, ImageConnectionType.ModelSfw] },
-        },
-      });
-      stats.connectionsCreated += Math.max(after - before, 0);
+      // Each connection this run made is recorded on its model, so a rollback removes only those.
+      const made = new Map<number, [number, string][]>();
+      for (const key of await connected()) {
+        if (before.has(key)) continue;
+        const [entityId, entityType, imageId] = key.split(':');
+        const list = made.get(Number(entityId)) ?? [];
+        list.push([Number(imageId), entityType]);
+        made.set(Number(entityId), list);
+        stats.connectionsCreated++;
+      }
+      for (const [modelId, connections] of made)
+        await tx.$executeRaw`
+          UPDATE "Model"
+          SET meta = jsonb_set(
+            meta,
+            '{descriptionImagesBackfill,connections}',
+            COALESCE(meta->'descriptionImagesBackfill'->'connections', '[]'::jsonb)
+              || ${JSON.stringify(connections)}::jsonb
+          )
+          WHERE id = ${modelId}
+        `;
     },
     { timeout: 60_000, maxWait: 10_000 }
   );
@@ -306,31 +332,82 @@ export async function runBackfill(
 }
 
 /**
- * Removes the range's description connections. A model with a Published version is recomputed; one
- * without gets its prior level back when its level is still what the backfill made it (the prior
- * level with the mature levels of its scanned description images, as `updateModelNsfwLevels` adds
- * them), so a later rise is kept.
+ * Undoes the backfill for the range's backfilled models, `batchSize` models at a time: removes the
+ * connections the backfill recorded making (never one a save made) and its meta. A model with a
+ * Published version is recomputed; one without gets its prior level back when its level is still
+ * what the backfill made it (the prior level with the mature levels of its scanned description
+ * images, as `updateModelNsfwLevels` adds them), so a later rise is kept.
  */
 export async function rollbackModels({
   start,
   end,
   dryRun,
+  batchSize = 1000,
 }: {
   start: number;
   end: number;
   dryRun: boolean;
+  batchSize?: number;
 }) {
+  const result = { models: 0, levelsRestored: 0, connections: 0, connectionsDeleted: 0 };
+  for (let after = start - 1; ; ) {
+    const models = await rollbackBatch(after, end, batchSize);
+    if (!models.length) return result;
+    after = models[models.length - 1].id;
+    const restore = models.filter(
+      (m) =>
+        !m.published &&
+        m.priorNsfwLevel !== null &&
+        m.nsfwLevel !== m.priorNsfwLevel &&
+        m.nsfwLevel === (m.priorNsfwLevel | m.descriptionLevel)
+    );
+    const connections = models.flatMap((m) =>
+      (m.connections ?? []).map(([imageId, entityType]) => ({
+        imageId,
+        entityType,
+        entityId: m.id,
+      }))
+    );
+    result.models += models.length;
+    result.levelsRestored += restore.length;
+    result.connections += connections.length;
+    if (dryRun) continue;
+
+    for (const part of chunk(connections, batchSize))
+      result.connectionsDeleted += await dbWrite.$executeRaw`
+        DELETE FROM "ImageConnection"
+        WHERE ("imageId", "entityType", "entityId") IN (${Prisma.join(
+          part.map((c) => Prisma.sql`(${c.imageId}, ${c.entityType}, ${c.entityId})`)
+        )})
+      `;
+    for (const m of restore)
+      await dbWrite.$executeRaw`
+        UPDATE "Model" SET "nsfwLevel" = ${m.priorNsfwLevel}
+        WHERE id = ${m.id} AND "nsfwLevel" = ${m.nsfwLevel}
+      `;
+    await dbWrite.$executeRaw`
+      UPDATE "Model" SET meta = meta - 'descriptionImagesBackfill'
+      WHERE id IN (${Prisma.join(models.map((m) => m.id))})
+    `;
+    await updateModelNsfwLevels(models.filter((m) => m.published).map((m) => m.id));
+  }
+}
+
+/** The next `batchSize` backfilled models after `after`, up to `end`, with what a rollback reads. */
+function rollbackBatch(after: number, end: number, batchSize: number) {
   // primary: the levels and connections it restores and removes are written on the primary.
-  const models = await dbWrite.$queryRaw<
+  return dbWrite.$queryRaw<
     {
       id: number;
       published: boolean;
       nsfwLevel: number;
       priorNsfwLevel: number | null;
       descriptionLevel: number;
+      connections: [number, string][] | null;
     }[]
   >`
     SELECT m.id, m."nsfwLevel",
+      m.meta->'descriptionImagesBackfill'->'connections' AS connections,
       (m.meta->'descriptionImagesBackfill'->>'priorNsfwLevel')::int AS "priorNsfwLevel",
       EXISTS (
         SELECT 1 FROM "ModelVersion" mv WHERE mv."modelId" = m.id AND mv.status = 'Published'
@@ -345,38 +422,11 @@ export async function rollbackModels({
           AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
       ), 0) & ${nsfwBrowsingLevelsFlag} AS "descriptionLevel"
     FROM "Model" m
-    WHERE m.id >= ${start} AND m.id <= ${end}
-      AND EXISTS (
-        SELECT 1 FROM "ImageConnection" ic
-        WHERE ic."entityId" = m.id
-          AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
-      )
+    WHERE m.id > ${after} AND m.id <= ${end}
+      AND m.meta ? 'descriptionImagesBackfill'
+    ORDER BY m.id
+    LIMIT ${batchSize}
   `;
-  const restore = models.filter(
-    (m) =>
-      !m.published &&
-      m.priorNsfwLevel !== null &&
-      m.nsfwLevel !== m.priorNsfwLevel &&
-      m.nsfwLevel === (m.priorNsfwLevel | m.descriptionLevel)
-  );
-  const result = { models: models.length, levelsRestored: restore.length, connectionsDeleted: 0 };
-  if (dryRun || !models.length) return result;
-
-  const ids = models.map((m) => m.id);
-  const deleted = await dbWrite.imageConnection.deleteMany({
-    where: {
-      entityId: { in: ids },
-      entityType: { in: [ImageConnectionType.Model, ImageConnectionType.ModelSfw] },
-    },
-  });
-  result.connectionsDeleted = deleted.count;
-  for (const m of restore)
-    await dbWrite.$executeRaw`
-      UPDATE "Model" SET "nsfwLevel" = ${m.priorNsfwLevel}
-      WHERE id = ${m.id} AND "nsfwLevel" = ${m.nsfwLevel}
-    `;
-  await updateModelNsfwLevels(models.filter((m) => m.published).map((m) => m.id));
-  return result;
 }
 
 export default WebhookEndpoint(async (req, res) => {
@@ -395,6 +445,7 @@ export default WebhookEndpoint(async (req, res) => {
         start: params.start,
         end: params.end,
         dryRun: params.dryRun,
+        batchSize: params.batchSize,
       });
       return res.status(200).json({ ok: true, mode: 'rollback', dryRun: params.dryRun, result });
     }
