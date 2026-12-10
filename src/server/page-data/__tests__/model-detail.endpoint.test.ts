@@ -175,29 +175,36 @@ describe('shell-models on', () => {
   it.each<[string, unknown, number]>([
     ['a 404 page', { notFound: true }, 404],
     ['a slug redirect', { redirect: { destination: '/models/4201/x', permanent: true } }, 409],
-  ])('%s is a %i, private, with no page data', async (_, result, status) => {
+  ])('%s is a %i, private, with no page data and no seed read', async (_, result, status) => {
     h.resolver.mockImplementation(async () => result);
     const { res, body, headers } = await call();
     expect(res.statusCode).toBe(status);
     expect(body).not.toHaveProperty('trpcState');
+    expect(body).not.toHaveProperty('session');
     expect(headers['cache-control']).toBe('private, no-store');
+    // The bootstrap seeds are read only for a page that renders.
+    expect(h.seeds).not.toHaveBeenCalled();
   });
 
   it('a failure is a 500, private', async () => {
     h.resolver.mockImplementation(async () => {
       throw new Error('db down');
     });
-    const { res, headers } = await call();
+    const { res, body, headers } = await call();
     expect(res.statusCode).toBe(500);
     expect(headers['cache-control']).toBe('private, no-store');
+    expect(body).not.toHaveProperty('session');
+    expect(body).not.toHaveProperty('trpcState');
   });
 
   it('a failed bootstrap is a 500, not a body without it', async () => {
     h.seeds.mockImplementation(async () => {
       throw new Error('seeds failed');
     });
-    const { res } = await call();
+    const { res, body } = await call();
     expect(res.statusCode).toBe(500);
+    expect(body).not.toHaveProperty('session');
+    expect(body).not.toHaveProperty('trpcState');
   });
 
   it('a non-GET is a 405 before anything is read', async () => {

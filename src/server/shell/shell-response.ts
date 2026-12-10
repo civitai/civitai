@@ -85,7 +85,6 @@ export function applyShellEdgeHeaders(
   url: string | undefined
 ) {
   applyShellPrivateHeaders(res);
-  // Not storable (`shellEdgeCacheable`): an explicit `no-store`, whatever an edge rule says.
   res.setHeader(
     SHELL_CDN_CACHE_CONTROL_HEADER,
     shellEdgeCacheable(route, url) ? SHELL_CDN_CACHE_CONTROL : SHELL_BOUNCE_CDN_CACHE_CONTROL

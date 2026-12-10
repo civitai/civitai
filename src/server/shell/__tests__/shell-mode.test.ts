@@ -192,6 +192,9 @@ describe('shellRefusal on the model page', () => {
     expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBeNull();
     expect(await refusal(model('/models/123/lantern-glow?modelVersionId=9'), MODELS)).toBeNull();
     expect(await resolveShellMode(model('/models/9/a-1') as never, MODELS)).toBe('models');
+    // The bounds themselves: a 16-digit id and a 300-character slug are eligible.
+    expect(await refusal(model(`/models/${'9'.repeat(16)}/a`), MODELS)).toBeNull();
+    expect(await refusal(model(`/models/1/${'a'.repeat(300)}`), MODELS)).toBeNull();
   });
 
   it.each([
@@ -202,6 +205,8 @@ describe('shellRefusal on the model page', () => {
     ['an uppercase slug', '/models/123/Lantern-Glow'],
     ['an encoded slug', '/models/123/lantern%20glow'],
     ['a non-numeric id', '/models/abc/lantern-glow'],
+    ['a 17-digit id', `/models/${'9'.repeat(17)}/lantern-glow`],
+    ['a 301-character slug', `/models/1/${'a'.repeat(301)}`],
   ])('refuses %s with page-path, before any cookie or flag is read', async (_, url) => {
     flipt.on = new Set(['shell-master', 'shell-models-master']);
     flipt.entities = [];

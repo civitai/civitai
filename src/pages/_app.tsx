@@ -615,9 +615,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       pageProps: {
         ...pageProps,
         shell: true,
-        // The canonical path's colour-scheme check reads this SAME jar value through the same
-        // function, so the cache key it verifies and the scheme rendered here cannot differ.
-        // (`getCookie` decodes once more than `getCookies`: `%256Cight` would read `light` there.)
+        // The `getCookies` jar, as `shellRefusal` reads it: `getCookie` decodes once more.
         colorScheme: shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]),
         cookies: parseCookies({}),
         canIndex,
