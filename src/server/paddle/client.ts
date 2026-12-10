@@ -53,11 +53,6 @@ export const createOneTimeProductPurchaseTransaction = async ({
   });
 };
 
-export const getTransactionById = async (transactionId: string) => {
-  const transaction = await getPaddle().transactions.get(transactionId);
-  return transaction;
-};
-
 export const updateTransaction = ({
   transactionId,
   metadata,
@@ -93,21 +88,6 @@ export const updatePaddleSubscription = ({
   subscriptionId: string;
 } & UpdateSubscriptionRequestBody) => {
   return paddle?.subscriptions.update(subscriptionId, data);
-};
-
-export const getCustomerLatestTransaction = async ({ customerId }: { customerId: string }) => {
-  const paddle = getPaddle();
-  const collection = await paddle.transactions.list({
-    customerId: [customerId],
-  });
-
-  const data = await collection.next();
-
-  if (data.length === 0) {
-    return null;
-  }
-
-  return data[0];
 };
 
 export const cancelPaddleSubscription = (
