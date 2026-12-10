@@ -136,7 +136,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
   const sizeOpts = mapSize[legacyMobile ? 'mobile' : 'desktop'];
-  // The block's full width, padding included: `contentWidth` only re-renders on a resize.
+  // The art spans the padding, which `contentWidth` (the content box) excludes; `contentWidth` only
+  // holds the read until the first measure and re-renders on a resize.
   const phoneWidth =
     (phoneRedesign && contentWidth && sizeRef.current?.offsetWidth) ||
     constants.profile.sidebarWidth;
@@ -203,7 +204,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       <Popover
         key={award.id}
         withArrow
-        withinPortal
+        // The phone badge row scrolls sideways, which would clip an in-place dropdown.
+        withinPortal={phoneRedesign}
         width={200}
         position="top"
         onChange={(opened) =>

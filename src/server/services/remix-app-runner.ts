@@ -7,12 +7,15 @@ import {
   type HookRunnerConfig,
 } from '~/server/services/apps/doc-store-hook';
 import { logToAxiom } from '~/server/logging/client';
-import type { RemixAppSource, RemixWorkflowRequest } from '~/shared/remix-apps/define';
+import type { RemixAppSource, RemixImage, RemixWorkflowRequest } from '~/shared/remix-apps/define';
 import { firstAnswer } from '~/shared/remix-apps/mock-host';
 import { remixAskTextRefusal } from '~/server/services/remix-app-literals';
 import {
   checkRemixReplay,
+  REMIX_IMAGE_STAND_IN,
   RemixReplayError,
+  remixImageHandle,
+  mapRemixRequestImages,
   remixImageHandleOrdinal,
   type RemixLogEntry,
   type RemixReferences,
@@ -148,6 +151,40 @@ export function remixRunnerOutcome(
   return checkRemixReplay(slug, source, log, result, options);
 }
 
+/**
+ * What a user app is handed for the source's url, as for a reference (`remixImageHandle`): it can
+ * write any string into a prompt, which reaches the post's public metadata, and the source may be
+ * one only its viewer can see. The stand-in's ordinal, which no reference takes.
+ */
+export const REMIX_SOURCE_HANDLE = remixImageHandle(REMIX_IMAGE_STAND_IN);
+
+const handed = (source: RemixAppSource): RemixAppSource => ({
+  ...source,
+  url: REMIX_SOURCE_HANDLE,
+});
+
+const atUrl = (url: string) => (image: RemixImage) =>
+  image.url === REMIX_SOURCE_HANDLE ? { ...image, url } : image;
+
+/** `request` with the source's handle swapped back for its url. */
+const withSourceUrl = (request: RemixWorkflowRequest, url: string) =>
+  mapRemixRequestImages(request, atUrl(url));
+
+/** `outcome` as the host reads it: every image the app named by the source's handle, at its url. */
+function withSourceUrls(outcome: RemixReplayOutcome, url: string): RemixReplayOutcome {
+  if (outcome.status === 'done') return outcome;
+  const { effect } = outcome;
+  if (effect.type === 'workflow')
+    return { ...outcome, effect: { ...effect, request: withSourceUrl(effect.request, url) } };
+  const swap = atUrl(url);
+  const { spec } = effect;
+  if (spec.kind === 'pick')
+    return { ...outcome, effect: { ...effect, spec: { ...spec, images: spec.images.map(swap) } } };
+  if (spec.kind === 'choice' && spec.image)
+    return { ...outcome, effect: { ...effect, spec: { ...spec, image: swap(spec.image) } } };
+  return outcome;
+}
+
 /** The replayer of a user app: its approved source, run in the sandbox, checked here. */
 export function userRemixReplayer(
   slug: string,
@@ -158,7 +195,7 @@ export function userRemixReplayer(
   return async (source, log, references): Promise<RemixReplayOutcome> => {
     const code = await loadSource();
     const [result] = await callRemixRunner(
-      { appId, source: code, image: { ...source }, base: log, references },
+      { appId, source: code, image: handed(source), base: log, references },
       opts
     );
     return checkedOutcome(slug, code, source, log, result, references);
@@ -173,14 +210,14 @@ async function checkedOutcome(
   result: RunnerResult,
   references: RemixReferences | undefined
 ) {
-  const { outcome } = remixRunnerOutcome(slug, source, log, result, { references });
+  const { outcome } = remixRunnerOutcome(slug, handed(source), log, result, { references });
   // What a viewer is shown must be what the reviewer read.
   const refusal =
     outcome.status === 'effect' && outcome.effect.type === 'ask'
       ? await remixAskTextRefusal(code, outcome.effect.spec)
       : undefined;
   if (refusal) throw new RemixReplayError(`${slug} asked with ${refusal}`);
-  return outcome;
+  return withSourceUrls(outcome, source.url);
 }
 
 /** `userRemixReplayer` over several logs in one runner call: a mod's dry run, a choice's prices. */
@@ -193,7 +230,7 @@ export function userRemixBranchReplayer(
   return async (source, base, branches, references) => {
     const code = await loadSource();
     const results = await callRemixRunner(
-      { appId, source: code, image: { ...source }, base, branches, references },
+      { appId, source: code, image: handed(source), base, branches, references },
       opts
     );
     return Promise.all(
@@ -226,12 +263,14 @@ export function userRemixFirstRequest(
 ) {
   return async (source: RemixAppSource): Promise<RemixWorkflowRequest | null> => {
     const [result] = await callRemixRunner(
-      { appId, source: await loadSource(), image: { ...source }, base: [], autoAnswer: true },
+      { appId, source: await loadSource(), image: handed(source), base: [], autoAnswer: true },
       opts
     );
-    const { outcome } = remixRunnerOutcome(slug, source, [], result, { autoAnswer: firstAnswer });
+    const { outcome } = remixRunnerOutcome(slug, handed(source), [], result, {
+      autoAnswer: firstAnswer,
+    });
     return outcome.status === 'effect' && outcome.effect.type === 'workflow'
-      ? outcome.effect.request
+      ? withSourceUrl(outcome.effect.request, source.url)
       : null;
   };
 }
@@ -266,7 +305,7 @@ export function userRemixAuthorPrompt(
     const code = await loadSource();
     // Which asks are text asks: their specs, from the log as recorded.
     const [recorded] = await callRemixRunner(
-      { appId, source: code, image: { ...source }, base: log, references },
+      { appId, source: code, image: handed(source), base: log, references },
       opts
     );
     if ('cause' in recorded) return null;
@@ -288,12 +327,12 @@ export function userRemixAuthorPrompt(
       return { type: 'ask' as const, answer: placeholder };
     });
     const [result] = await callRemixRunner(
-      { appId, source: code, image: { ...source }, base: masked, references },
+      { appId, source: code, image: handed(source), base: masked, references },
       opts
     );
     let outcome: RemixReplayOutcome;
     try {
-      ({ outcome } = remixRunnerOutcome(slug, source, masked, result, { references }));
+      ({ outcome } = remixRunnerOutcome(slug, handed(source), masked, result, { references }));
     } catch (error) {
       if (error instanceof RemixReplayError) return null;
       throw error;

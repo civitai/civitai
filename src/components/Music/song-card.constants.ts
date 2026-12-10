@@ -1,7 +1,7 @@
 export const UNTITLED_SONG = 'Untitled song';
 
-// Pencil `AECSM`.
-export const SONG_COVER_RATIO = 200 / 213;
+/** Height over width. */
+export const SONG_COVER_RATIO = 1;
 /**
  * The Song Card's height below the cover; the feed adds it to the cover height. Its four rows
  * (20 + 16 + 15 + 15), three 6px gaps and 12px padding above and below.

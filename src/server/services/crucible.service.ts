@@ -1884,7 +1884,7 @@ export type CrucibleDetailEntry = Omit<
 > & {
   score: number | null;
   position: number | null;
-  /** Null on another viewer's entry while judging is blind, unless `seesEntrants`. */
+  /** Null on another viewer's entry while judging is blind, unless the viewer is a moderator. */
   userId: number | null;
   user: CrucibleEntryRow['user'] | null;
 };
@@ -2147,14 +2147,11 @@ export const getCrucibleEntries = async ({
   browsingLevel,
   isGreen = false,
   isModerator = false,
-  seesEntrants = false,
   blockedCreatorIds,
 }: GetCrucibleEntriesSchema & {
   userId?: number;
   isGreen?: boolean;
   isModerator?: boolean;
-  /** Who entered stays visible while judging is blind. */
-  seesEntrants?: boolean;
   blockedCreatorIds?: number[];
 }) => {
   const crucible = await dbRead.crucible.findUnique({
@@ -2206,7 +2203,7 @@ export const getCrucibleEntries = async ({
     const blind = { ...entry, score: null, position: null };
     const shown = canSeeCrucibleEntryDetails({
       status: crucible.status,
-      isModerator: seesEntrants,
+      isModerator,
       isOwnEntry: entry.userId === userId,
     });
     return shown ? blind : { ...blind, userId: null, user: null };
@@ -3348,7 +3345,6 @@ export const submitEntry = async ({
           details: {
             crucibleId,
             crucibleName: getCruciblePublishableName(crucible),
-            entrantUsername: entry.user.username ?? 'Anonymous',
           },
         });
       }
@@ -5801,7 +5797,6 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         ...actor,
         buzzTransactionId: entry.buzzTransactionId,
       });
-      // A queue Remove keeps its claim once the refund is attempted, so it is finished later.
       throw throwBadRequestError(
         fromQueue
           ? "The entry fee couldn't be refunded yet. The removal will finish shortly."

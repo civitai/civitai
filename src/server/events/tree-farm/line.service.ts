@@ -28,6 +28,7 @@ import { isTreeFarmPreview, openRungsIfReached, treesShippedSql } from './boards
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
+import { countShippedTree } from './trees-per-hour';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
   bandsNearest,
@@ -377,6 +378,7 @@ async function shipTree(
     `;
     return false;
   }
+  await countShippedTree();
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
   const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
@@ -691,8 +693,8 @@ async function shipOnRead() {
 
 /**
  * The line as the event page polls it. Also ships what is due (fire-and-forget, at most once per
- * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~its load-in (getLoadInMs) after it
- * fills rather than at the next job tick. Never generates: only the job submits.
+ * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships within seconds of its load-in
+ * (getLoadInMs) ending rather than at the next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
   if (isTreeLineOn() && Date.now() < TREE_FARM_2026_ENDS_AT.getTime())

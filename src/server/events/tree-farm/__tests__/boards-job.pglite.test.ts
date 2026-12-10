@@ -345,6 +345,34 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await firstRungStart()).toBeNull();
   });
 
+  it('gives the goal the pace over the trailing hours, leaving older ships out', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const now = new Date(START.getTime() + 6 * HOUR);
+    // 30 of the 50 shipped inside the 3 h before the run; 20 shipped 5 h before it.
+    await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1 WHERE id > 20`, [
+      new Date(now.getTime() - 2 * HOUR),
+    ]);
+    await refreshTreeFarmBoards(now, gates(false));
+    expect((await getTreeFarmGoal()).pace).toEqual({ trees: 30, hours: 3, asOf: now });
+  });
+
+  it('reads a goal record written before the pace existed as no pace', async () => {
+    await redisMock.redis.set(
+      boardKeys().goal,
+      JSON.stringify({ treesShipped: 50, updatedAt: AFTER_START.toISOString() })
+    );
+    const goal = await getTreeFarmGoal();
+    expect(goal.treesShipped).toBe(50);
+    expect(goal.pace).toBeNull();
+  });
+
+  it('measures the pace over only the time since the start, in the first hours', async () => {
+    // All 50 shipped in the first 90 minutes: 50 over 1.5 h, not over a 3 h window.
+    const now = new Date(START.getTime() + 90 * 60 * 1000);
+    await refreshTreeFarmBoards(now, gates(false));
+    expect((await getTreeFarmGoal()).pace).toEqual({ trees: 50, hours: 1.5, asOf: now });
+  });
+
   // The flag on for testers only: boards fill, but a reached rung must stay closed.
   it('writes the boards but opens no rung until the event flag is public', async () => {
     const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
