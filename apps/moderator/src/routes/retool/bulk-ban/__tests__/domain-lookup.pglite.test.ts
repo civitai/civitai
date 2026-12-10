@@ -377,6 +377,11 @@ describe('failure', () => {
     const r = await post('domainAccounts', { domains: DOMAIN });
     expect(r.status).toBe(503);
     expect(String(payload(r).domainError)).toMatch(/rest of Bulk Ban still works/);
+    // The failed attempt is still on record, though it returned nothing.
+    expect((await auditRows())[0]).toMatchObject({
+      userId: ADMIN.id,
+      details: { domains: [DOMAIN], resultCount: 0, failed: true },
+    });
 
     setBanned.mockResolvedValue({ ok: true });
     const ban = await post('banAll', { userIds: '1', reasonCode: 'Other' }, ADMIN, {

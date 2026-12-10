@@ -28,7 +28,7 @@ import {
   resolveUsernamesToIds,
 } from '$lib/server/bulk-ban.service';
 import type { IpAccounts } from '$lib/server/bulk-ban.service';
-import { insertModActivity } from '$lib/server/mod-activity';
+import { insertModActivity, recordModActivity } from '$lib/server/mod-activity';
 import { EMAIL_DOMAIN_LOOKUP_ACTIVITY } from '$lib/mod-activity';
 
 // The pasted list is in the URL so a moderator can hand a colleague the exact set they are about to
@@ -278,6 +278,22 @@ export const actions: Actions = {
     });
     if ('refused' in search) return domainFail(400, search.refused);
 
+    const lookup = {
+      userId: locals.user.id,
+      // Not a real entity type, and no id: the row cannot read as an action on an account.
+      entityType: 'emailDomain',
+      entityId: null,
+      activity: EMAIL_DOMAIN_LOOKUP_ACTIVITY,
+    };
+    const searched = {
+      domains: search.domains,
+      localPart: search.localPart ?? null,
+      usernamePrefix: search.usernamePrefix ?? null,
+      includeBanned: search.includeBanned,
+      before: search.before ?? null,
+      mode: input.mode,
+    };
+
     let result: Awaited<ReturnType<typeof getAccountsOnDomains | typeof getBannableIdsOnDomains>>;
     try {
       result =
@@ -286,6 +302,11 @@ export const actions: Actions = {
           : await getAccountsOnDomains(search);
     } catch (e) {
       console.error('[bulk-ban] email-domain search unavailable', e);
+      // Nothing is returned, so the attempt is recorded best-effort rather than gating anything.
+      await recordModActivity({
+        ...lookup,
+        details: { ...searched, resultCount: 0, failed: true },
+      });
       return domainFail(
         503,
         'The domain search is unavailable right now. The rest of Bulk Ban still works.'
@@ -298,21 +319,8 @@ export const actions: Actions = {
     else if ('accounts' in result) resultCount = result.total ?? result.accounts.length;
     try {
       await insertModActivity({
-        userId: locals.user.id,
-        // Not a real entity type, and no id: the row cannot read as an action on an account.
-        entityType: 'emailDomain',
-        entityId: null,
-        activity: EMAIL_DOMAIN_LOOKUP_ACTIVITY,
-        details: {
-          domains: search.domains,
-          localPart: search.localPart ?? null,
-          usernamePrefix: search.usernamePrefix ?? null,
-          includeBanned: search.includeBanned,
-          before: search.before ?? null,
-          mode: input.mode,
-          resultCount,
-          ...(timedOut ? { timedOut: true } : {}),
-        },
+        ...lookup,
+        details: { ...searched, resultCount, ...(timedOut ? { timedOut: true } : {}) },
       });
     } catch (e) {
       console.error('[bulk-ban] email-domain lookup audit row not written', e);
