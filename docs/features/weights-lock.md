@@ -46,7 +46,8 @@ can download them, the owner and moderators included.
   checked with `isVersionWeightsLocked` (`src/server/utils/model-version-gates.ts`).
 - Storage keys of locked files: `src/server/services/weights-lock.service.ts`.
 - A locked version's files as a viewer sees them: `lockedVersion` / `lockedVersionFiles`
-  (`src/server/services/training-data-restricted.service.ts`); the SQL predicate: `weightsLockedSql`.
+  (`src/server/services/training-data-restricted.service.ts`).
+- The SQL predicate: `weightsLockedSql` (`src/server/utils/weights-locked-sql.ts`).
 - Locked versions are found through the partial index `ModelVersion_weightsLocked_idx` and the
   expression statistics `ModelVersion_weightsLocked_stat` (migrations `20280107120000` and
   `20280107120100`). Without the statistics the planner overestimates locked rows and can still scan
