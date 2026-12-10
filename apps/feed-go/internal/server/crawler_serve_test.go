@@ -119,8 +119,10 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		return r
 	}
 	const (
-		all    = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=newest&limit=20"
-		pg     = "levels=1&excludePoi=1&sort=newest&limit=20"
+		all = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=newest&limit=20"
+		pg  = "levels=1&excludePoi=1&sort=newest&limit=20"
+		// Where mature content is not viewable the gallery serves Newest as Most Reactions.
+		pgSfw  = "levels=1&excludePoi=1&sort=reactions&limit=20"
 		viewer = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=42&sort=newest&limit=20"
 	)
 	for _, c := range []struct {
@@ -128,11 +130,11 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		r                  *http.Request
 	}{
 		{"public: a crawler on the NSFW host", all, "crawler", public("red.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
-		{"public: a crawler on the SFW host", pg, "crawler", public("green.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
+		{"public: a crawler on the SFW host", pgSfw, "crawler", public("green.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
 		{"public: a crawler outside its range", pg, "anon", public("red.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": outsideAddr})},
 		{"public: a browser's spoofed header", pg, "anon", public("red.example", map[string]string{"User-Agent": browserUA, verifiedBotHeader: "googlebot"})},
 		{"sample: bingbot on the NSFW host", all, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "bingbot"})},
-		{"sample: a crawler from a restricted region", pg, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"})},
+		{"sample: a crawler from a restricted region", pgSfw, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"})},
 		{"sample: a crawler with a session", viewer, "user", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cookie": "civ-token=" + f.token(t, 42)})},
 		{"sample: a header the app does not name", pg, "anon", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "1"})},
 	} {
@@ -148,7 +150,9 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		if out.viewerClass != c.class {
 			t.Errorf("%s: viewer class %q, want %q", c.name, out.viewerClass, c.class)
 		}
-		if cacheable := c.class == "anon"; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
+		// No case here is edge-cacheable: a crawler is never, and an anonymous Newest gallery on the NSFW
+		// host is served by region (browsing.SortByRegion).
+		if cacheable := false; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
 			t.Errorf("%s: ttl %v, want edge-cacheable %v", c.name, out.ttl, cacheable)
 		}
 	}

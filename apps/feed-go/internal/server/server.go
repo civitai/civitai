@@ -1127,7 +1127,7 @@ func (s *Server) galleryPorts() feed.GalleryPorts {
 // session user (a banned user still has one) and without a verified crawler, unless
 // noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
 func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
-	return user == nil && !crawler && !in.ViewerScopedGallery()
+	return user == nil && !crawler && !in.ViewerScopedGallery() && !in.SortByRegion
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -1168,6 +1168,9 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
 	// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
 	cap := browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw)
+	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: user != nil && user.ShowNsfw}
+	in.SortByRegion = browsing.SortByRegion(browsing.FeedModelImages, in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
+	in.Sort = browsing.ResolveFeedSort(browsing.FeedModelImages, in.Sort, sortFor)
 
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
@@ -1175,6 +1178,20 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
+}
+
+// infiniteFeedType is the feed menu an image.getInfinite input comes from, as withViewerFeedSort
+// (src/server/utils/image-feed-sort.ts) reads it: an audio-only feed is the music feed.
+func infiniteFeedType(types []string) string {
+	if len(types) == 0 {
+		return browsing.FeedImages
+	}
+	for _, t := range types {
+		if t != "audio" {
+			return browsing.FeedImages
+		}
+	}
+	return browsing.FeedMusic
 }
 
 // computeInfinite answers an `image.getInfinite` request (getInfiniteImagesHandler), or returns a
@@ -1193,7 +1210,7 @@ func (s *Server) computeInfinite(ctx context.Context, r *http.Request) (*compute
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if cacheable && !req.Input.ViewerScoped() {
+	if cacheable && !req.Input.ViewerScoped() && !req.Input.SortByRegion {
 		// createContext: cacheable without a session user and without a verified crawler, unless
 		// noEdgeCacheWhen(isViewerScopedInfiniteFeed) lowers it, as it does for a viewer-scoped input.
 		out.ttl = &trpc.SignedOutTTL
@@ -1260,6 +1277,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
+	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: user != nil && user.ShowNsfw}
+	in.SortByRegion = browsing.SortByRegion(infiniteFeedType(in.Types), in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
+	in.Sort = browsing.ResolveFeedSort(infiniteFeedType(in.Types), in.Sort, sortFor)
 	req := feed.InfiniteRequest{
 		Input:      in,
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),

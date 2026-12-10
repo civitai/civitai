@@ -98,6 +98,8 @@ import {
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
+import type { ImageSort } from '~/server/common/enums';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import {
   cacheIt,
@@ -238,10 +240,27 @@ export const imageRouter = router({
     // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
     // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
     // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
-    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions.
-    .use(async ({ next, getRawInput }) =>
-      next({ ctx: { forwardInput: withoutHotSort(await getRawInput()) } })
-    )
+    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions. A
+    // sort the viewer's menu withholds goes as the menu serves it (feed-go applies the same rule).
+    .use(async ({ ctx, next, getRawInput }) => {
+      const raw = withoutHotSort(await getRawInput());
+      if (!raw || typeof raw !== 'object') return next({ ctx: { forwardInput: raw } });
+      const { input: forwardInput, byRegion } = withViewerFeedSort(
+        raw as { sort?: ImageSort },
+        {
+          isModerator: actsAsModerator(ctx),
+          canViewNsfw: !!ctx.features.canViewNsfw,
+          showNsfw: !!ctx.user?.showNsfw,
+        },
+        'modelImages',
+        ctx.domain
+      );
+      if (byRegion && ctx.cache) {
+        ctx.cache.edgeTTL = 0;
+        ctx.cache.browserTTL = 0;
+      }
+      return next({ ctx: { forwardInput } });
+    })
     .query(
       ({ ctx }) =>
         callFeedGoForwardTrpc({

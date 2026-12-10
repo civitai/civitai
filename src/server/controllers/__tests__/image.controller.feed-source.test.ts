@@ -98,6 +98,75 @@ describe('getInfiniteImagesHandler and the Hot sort', () => {
   });
 });
 
+describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+  const withViewer = (user: object | undefined, canViewNsfw: boolean) =>
+    ({
+      ...ctx,
+      user,
+      features: { ...(ctx as unknown as { features: object }).features, canViewNsfw },
+    } as typeof ctx);
+  // Every mature level asked for, and a showNsfw the input schema has no field for: neither is
+  // the viewer's setting.
+  const asking = (sort: string, extra: object = {}) =>
+    ({
+      ...(indexBoundInput as object),
+      browsingLevel: 31,
+      showNsfw: true,
+      sort,
+      ...extra,
+    } as never);
+
+  it('serves a signed-out Newest request as Most Reactions whatever the input says', async () => {
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('serves Oldest as Most Reactions where mature content is not viewable', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: withViewer(user, false) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('keeps Newest for a viewer with mature content on, and for a moderator anywhere', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(user, true) });
+    const moderator = { id: 8, isModerator: true, showNsfw: false };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(moderator, false) });
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Newest',
+      'Newest',
+    ]);
+  });
+
+  // The edge cache keys on the URL, not the region: an answer the region alone decides is not cached.
+  it('turns the edge cache off when the region alone decides the sort', async () => {
+    const guestOn = (canViewNsfw: boolean) =>
+      ({
+        ...withViewer(undefined, canViewNsfw),
+        domain: 'blue',
+        cache: { edgeTTL: 60, browserTTL: 60 },
+      } as unknown as typeof ctx & { cache: { edgeTTL: number; browserTTL: number } });
+    const restricted = guestOn(false);
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: restricted });
+    expect(restricted.cache).toEqual({ edgeTTL: 0, browserTTL: 0 });
+    // A signed-out Newest is Most Reactions in every region: still cacheable.
+    const open = guestOn(true);
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: open });
+    expect(open.cache).toEqual({ edgeTTL: 60, browserTTL: 60 });
+  });
+
+  it('keeps Newest on the music feed for a signed-out viewer where mature content is viewable', async () => {
+    const input = asking('Newest', { types: ['audio'] });
+    await getInfiniteImagesHandler({ input, ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Newest');
+  });
+});
+
 describe('getInfiniteImagesHandler names the backend that served the page', () => {
   beforeEach(() => {
     vi.clearAllMocks();

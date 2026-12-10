@@ -82,10 +82,12 @@ func TestComputeInfiniteVerifiedCrawler(t *testing.T) {
 		}
 		return r
 	}
+	// The input asks for Newest, which no viewer here has mature content on for: it is served as Most
+	// Reactions (browsing.ResolveFeedSort).
 	const (
-		all    = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=newest&limit=10"
-		pg     = "levels=1&excludePoi=1&sort=newest&limit=10"
-		viewer = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=42&sort=newest&limit=10"
+		all    = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=reactions&limit=10"
+		pg     = "levels=1&excludePoi=1&sort=reactions&limit=10"
+		viewer = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=42&sort=reactions&limit=10"
 	)
 	private := map[string]string{"cache-control": apipolicy.PrivateCacheControl(), "vary": trpc.Vary}
 	for _, c := range []struct {

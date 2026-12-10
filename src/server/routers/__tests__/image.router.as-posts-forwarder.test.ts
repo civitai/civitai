@@ -94,7 +94,11 @@ function goError(status: number, code: string, headers: Record<string, string> =
 }
 
 /** A caller of the procedure; `req` is what the context carries (an SSR request has no query). */
-function call(input: object, req: object = { headers: { host: 'civitai.example' }, query: {} }) {
+function call(
+  input: object,
+  req: object = { headers: { host: 'civitai.example' }, query: {} },
+  canViewNsfw = true
+) {
   const ctx = {
     user: undefined,
     acceptableOrigin: true,
@@ -103,7 +107,7 @@ function call(input: object, req: object = { headers: { host: 'civitai.example' 
     req,
     res: { setHeader: () => undefined },
     cache: { browserTTL: 60, edgeTTL: 60, staleWhileRevalidate: 30, canCache: true, skip: false },
-    features: { imageIndexFeed: false, canViewNsfw: true, datapacketRead: false },
+    features: { imageIndexFeed: false, canViewNsfw, datapacketRead: false },
     track: {},
     ip: '127.0.0.1',
   };
@@ -147,6 +151,17 @@ describe('image.getImagesAsPostsInfinite through the forwarder', () => {
     expect(go.seen.map((seen) => (seen.input as { json: { sort: string } }).json.sort)).toEqual([
       'Most Reactions',
       'Newest',
+    ]);
+  });
+
+  it('forwards Newest and Oldest as Most Reactions where mature content is not viewable', async () => {
+    go.answer = goResult(PAGE);
+    const req = { headers: { host: 'civitai.example' }, query: {} };
+    await call({ ...INPUT, sort: 'Newest', browsingLevel: 31 }, req, false);
+    await call({ ...INPUT, sort: 'Oldest' }, req, false);
+    expect(go.seen.map((seen) => (seen.input as { json: { sort: string } }).json.sort)).toEqual([
+      'Most Reactions',
+      'Most Reactions',
     ]);
   });
 

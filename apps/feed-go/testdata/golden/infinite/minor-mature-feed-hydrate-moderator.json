@@ -129,9 +129,10 @@
         "username": "mod_four",
         "isModerator": true,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPsqHVzZXJuYW1lqG1vZF9mb3Vyq2lzTW9kZXJhdG9yw6hiYW5uZWRBdMCkdGllcsA="
+      "packed": "3gAGomlkzQPsqHVzZXJuYW1lqG1vZF9mb3Vyq2lzTW9kZXJhdG9yw6hiYW5uZWRBdMCkdGllcsCoc2hvd05zZnfD"
     },
     "metrics:Image:8701": {
       "hash": {

@@ -161,20 +161,26 @@ func TestComputeCapAuthAndTTL(t *testing.T) {
 		wantQuery string
 		cacheable bool
 	}{
+		// Signed-out Newest on the gallery is served as asked here but as Most Reactions in a restricted
+		// region, which the edge cache does not key on: never edge-cached (browsing.SortByRegion).
 		{"signed out on an NSFW host", "red.example", nil, computeInput,
-			"levels=1&excludePoi=1&sort=newest&limit=20", true},
+			"levels=1&excludePoi=1&sort=newest&limit=20", false},
 		{"signed out, no level asked", "red.example", nil, `{"json":{"sort":"Newest","limit":10}}`,
-			"levels=1&sort=newest&limit=20", true},
+			"levels=1&sort=newest&limit=20", false},
+		{"signed out, Most Reactions", "red.example", nil, `{"json":{"sort":"Most Reactions","limit":10}}`,
+			"levels=1&sort=reactions&limit=20", true},
+		{"signed out, Newest from a restricted region", "red.example", map[string]string{"cf-ipcountry": "GB"}, computeInput,
+			"levels=1&excludePoi=1&sort=reactions&limit=20", false},
 		{"signed in on an NSFW host", "red.example", cookie(42), computeInput,
 			"levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=42&sort=newest&limit=20", false},
 		{"signed in on an SFW host", "green.example", cookie(42), computeInput,
-			"levels=1%2C2&excludePoi=1&viewerId=42&sort=newest&limit=20", false},
+			"levels=1%2C2&excludePoi=1&viewerId=42&sort=reactions&limit=20", false},
 		{"signed in on an unknown host", "other.example", cookie(42), computeInput,
-			"levels=1%2C2&excludePoi=1&viewerId=42&sort=newest&limit=20", false},
+			"levels=1%2C2&excludePoi=1&viewerId=42&sort=reactions&limit=20", false},
 		{"signed in, region restricted", "red.example", map[string]string{"Cookie": "civ-token=" + f.token(t, 42), "cf-ipcountry": "GB"}, computeInput,
-			"levels=1%2C2&excludePoi=1&viewerId=42&sort=newest&limit=20", false},
+			"levels=1%2C2&excludePoi=1&viewerId=42&sort=reactions&limit=20", false},
 		{"signed in, region restricted by x-isuk", "red.example", map[string]string{"Cookie": "civ-token=" + f.token(t, 42), "x-isuk": "true"}, computeInput,
-			"levels=1%2C2&excludePoi=1&viewerId=42&sort=newest&limit=20", false},
+			"levels=1%2C2&excludePoi=1&viewerId=42&sort=reactions&limit=20", false},
 		{"moderator, region restricted", "red.example", map[string]string{"Cookie": "civ-token=" + f.token(t, 7), "cf-ipcountry": "GB"}, computeInput,
 			"levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=7&sort=newest&limit=20", false},
 		// A banned session is no viewer (signed-out cap, no viewerId) but still a session: not cacheable.
@@ -183,15 +189,17 @@ func TestComputeCapAuthAndTTL(t *testing.T) {
 	}
 	// The viewer class each answer is counted under in the per-class shadow series (viewer_class.go).
 	wantClass := map[string]string{
-		"signed out on an NSFW host":             "anon",
-		"signed out, no level asked":             "anon",
-		"signed in on an NSFW host":              "user",
-		"signed in on an SFW host":               "user",
-		"signed in on an unknown host":           "user",
-		"signed in, region restricted":           "user",
-		"signed in, region restricted by x-isuk": "user",
-		"moderator, region restricted":           "moderator",
-		"banned":                                 "banned",
+		"signed out on an NSFW host":                  "anon",
+		"signed out, no level asked":                  "anon",
+		"signed out, Most Reactions":                  "anon",
+		"signed out, Newest from a restricted region": "anon",
+		"signed in on an NSFW host":                   "user",
+		"signed in on an SFW host":                    "user",
+		"signed in on an unknown host":                "user",
+		"signed in, region restricted":                "user",
+		"signed in, region restricted by x-isuk":      "user",
+		"moderator, region restricted":                "moderator",
+		"banned":                                      "banned",
 	}
 	for _, c := range cases {
 		f.feed.queries = nil
