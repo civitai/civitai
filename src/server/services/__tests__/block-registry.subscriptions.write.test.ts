@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+const { mockOptOutPublishStanding } = vi.hoisted(() => ({
+  mockOptOutPublishStanding: vi.fn(async () => undefined),
+}));
+vi.mock('~/server/services/blocks/scope-grant.service', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  optOutPublishStanding: (...a: unknown[]) => mockOptOutPublishStanding(...(a as [])),
+}));
+
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 redisMock.redis.packed.set.mockImplementation(async () => undefined);
@@ -394,6 +402,30 @@ describe('BlockRegistry.deleteSubscription', () => {
       BlockRegistry.deleteSubscription({ subscriptionId: 'bus_x', userId: 1 })
     ).rejects.toThrow();
     expect(mockDbWrite.blockUserSubscription.delete).not.toHaveBeenCalled();
+  });
+
+  it('uninstalling turns off publishing without asking for that app', async () => {
+    mockOptOutPublishStanding.mockClear();
+    mockDbWrite.blockUserSubscription.findUnique.mockResolvedValue({
+      userId: 1,
+      appBlockId: 'apb_x',
+    });
+    const { BlockRegistry } = await import('../block-registry.service');
+    await BlockRegistry.deleteSubscription({ subscriptionId: 'bus_x', userId: 1 });
+    expect(mockOptOutPublishStanding).toHaveBeenCalledWith(1, 'apb_x');
+  });
+
+  it('a refused delete leaves the opt-in alone', async () => {
+    mockOptOutPublishStanding.mockClear();
+    mockDbWrite.blockUserSubscription.findUnique.mockResolvedValue({
+      userId: 99,
+      appBlockId: 'apb_x',
+    });
+    const { BlockRegistry } = await import('../block-registry.service');
+    await expect(
+      BlockRegistry.deleteSubscription({ subscriptionId: 'bus_x', userId: 1 })
+    ).rejects.toThrow();
+    expect(mockOptOutPublishStanding).not.toHaveBeenCalled();
   });
 
   it('deletes the row when the caller owns it', async () => {

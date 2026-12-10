@@ -1,0 +1,192 @@
+import { PGlite } from '@electric-sql/pglite';
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type DatabaseConnection,
+  type Dialect,
+} from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The opt-in to publishing without asking is read and written by hand-built Kysely statements
+// whose WHERE is the bound (this viewer, this app, a live spend grant, this version), so they run
+// against real Postgres.
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const holder = vi.hoisted(() => ({ kysely: null as unknown }));
+vi.mock('~/server/db/kyselyDb', () => ({
+  get kyselyRead() {
+    return holder.kysely;
+  },
+  get kyselyWrite() {
+    return holder.kysely;
+  },
+}));
+
+const {
+  listPublishStandingAppBlockIds,
+  optInPublishStanding,
+  optOutPublishStanding,
+  readPublishStanding,
+} = await import('~/server/services/blocks/scope-grant.service');
+
+let pg: PGlite;
+const dialect = (db: PGlite): Dialect => {
+  const connection: DatabaseConnection = {
+    async executeQuery(compiled) {
+      const result = await db.query(compiled.sql, compiled.parameters as unknown[]);
+      return { rows: result.rows as never[], numAffectedRows: BigInt(result.affectedRows ?? 0) };
+    },
+    // eslint-disable-next-line require-yield
+    async *streamQuery() {
+      throw new Error('not used');
+    },
+  };
+  const noop = async () => undefined;
+  return {
+    createAdapter: () => new PostgresAdapter(),
+    createDriver: () => ({
+      init: noop,
+      acquireConnection: async () => connection,
+      beginTransaction: noop,
+      commitTransaction: noop,
+      rollbackTransaction: noop,
+      releaseConnection: noop,
+      destroy: noop,
+    }),
+    createIntrospector: (k) => new PostgresIntrospector(k),
+    createQueryCompiler: () => new PostgresQueryCompiler(),
+  };
+};
+
+const SPEND = 'ai:write:budgeted';
+const USER = 42;
+const OTHER_USER = 43;
+const APP = 'apb_a';
+const OTHER_APP = 'apb_b';
+const KEY = 'sha:aaa|ai:write:budgeted';
+const NEW_VERSION_KEY = 'sha:bbb|ai:write:budgeted';
+
+const TABLE = `
+  CREATE TABLE app_user_scope_grants (
+    id text PRIMARY KEY,
+    user_id int NOT NULL,
+    app_block_id text NOT NULL,
+    version text NOT NULL,
+    granted_scopes text[] NOT NULL DEFAULT '{}',
+    revoked_at timestamptz,
+    revoked_scopes text[] NOT NULL DEFAULT '{}',
+    publish_standing_version text,
+    UNIQUE (user_id, app_block_id)
+  );`;
+
+async function grant(
+  row: {
+    userId?: number;
+    appBlockId?: string;
+    scopes?: string[];
+    revokedScopes?: string[];
+    revokedAt?: Date | null;
+  } = {}
+) {
+  const userId = row.userId ?? USER;
+  const appBlockId = row.appBlockId ?? APP;
+  await pg.query(
+    `INSERT INTO app_user_scope_grants
+       (id, user_id, app_block_id, version, granted_scopes, revoked_at, revoked_scopes)
+     VALUES ($1, $2, $3, '1', $4, $5, $6)`,
+    [
+      `g_${userId}_${appBlockId}`,
+      userId,
+      appBlockId,
+      row.scopes ?? [SPEND],
+      row.revokedAt ?? null,
+      row.revokedScopes ?? [],
+    ]
+  );
+}
+
+beforeAll(async () => {
+  pg = new PGlite();
+  await pg.exec(TABLE);
+  holder.kysely = new Kysely({ dialect: dialect(pg) });
+});
+afterAll(() => pg.close());
+beforeEach(async () => {
+  await pg.exec('TRUNCATE app_user_scope_grants');
+});
+
+describe('publishing without asking — the opt-in', () => {
+  it('opted in on this app and version: true', async () => {
+    await grant();
+    expect(await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY })).toBe(
+      true
+    );
+    expect(await readPublishStanding(USER, APP, KEY)).toBe(true);
+  });
+
+  it('is per app: an opt-in on one app is never read for another', async () => {
+    await grant();
+    await grant({ appBlockId: OTHER_APP });
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    expect(await readPublishStanding(USER, OTHER_APP, KEY)).toBe(false);
+  });
+
+  it('is per viewer: one viewer’s opt-in is never read for another', async () => {
+    await grant();
+    await grant({ userId: OTHER_USER });
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    expect(await readPublishStanding(OTHER_USER, APP, KEY)).toBe(false);
+  });
+
+  it('lapses with a new approved version', async () => {
+    await grant();
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    expect(await readPublishStanding(USER, APP, NEW_VERSION_KEY)).toBe(false);
+  });
+
+  it.each([
+    ['spending revoked', { revokedScopes: [SPEND] }],
+    ['the whole grant revoked', { revokedAt: new Date() }],
+    ['spending never granted', { scopes: ['user:read:self'] }],
+  ])('is not opted in when %s, and cannot opt in', async (_label, row) => {
+    await grant(row);
+    expect(await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY })).toBe(
+      false
+    );
+    await pg.query(`UPDATE app_user_scope_grants SET publish_standing_version = $1`, [KEY]);
+    expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
+  });
+
+  it('the switch-off clears it, for that app only', async () => {
+    await grant();
+    await grant({ appBlockId: OTHER_APP });
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    await optInPublishStanding({ userId: USER, appBlockId: OTHER_APP, versionKey: KEY });
+    await optOutPublishStanding(USER, APP);
+    expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
+    expect(await readPublishStanding(USER, OTHER_APP, KEY)).toBe(true);
+    expect(await listPublishStandingAppBlockIds(USER)).toEqual([OTHER_APP]);
+  });
+});
+
+describe('a database without the column', () => {
+  beforeAll(async () => {
+    await pg.exec('ALTER TABLE app_user_scope_grants DROP COLUMN publish_standing_version');
+  });
+  afterAll(async () => {
+    await pg.exec('ALTER TABLE app_user_scope_grants ADD COLUMN publish_standing_version text');
+  });
+
+  it('reads every viewer as not opted in, and every other call is a quiet no-op', async () => {
+    await grant();
+    expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
+    expect(await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY })).toBe(
+      false
+    );
+    await expect(optOutPublishStanding(USER, APP)).resolves.toBeUndefined();
+    expect(await listPublishStandingAppBlockIds(USER)).toEqual([]);
+  });
+});
