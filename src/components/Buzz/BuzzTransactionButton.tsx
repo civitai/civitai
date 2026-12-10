@@ -38,8 +38,6 @@ type Props = ButtonProps &
     // the funding-account distribution — e.g. when the user explicitly picks
     // which Buzz type to spend.
     colorType?: BuzzSpendType;
-    /** For a narrow column: a small gap before the price, and the label wraps instead of spilling. */
-    compact?: boolean;
   };
 
 export function BuzzTransactionButton({
@@ -58,7 +56,6 @@ export function BuzzTransactionButton({
   showTypePct = false,
   priceReplacement,
   colorType,
-  compact,
   ...buttonProps
 }: Props) {
   const domainAccountTypes = useAvailableBuzz(accountTypes);
@@ -117,9 +114,9 @@ export function BuzzTransactionButton({
       }}
       size={size}
       disabled={buttonProps.disabled || !!error || isLoadingBalance || loading}
-      className={clsx('text-white', compact && '!h-auto min-h-[30px] py-1', buttonProps?.className)}
+      className={clsx('text-white', buttonProps?.className)}
       classNames={{
-        inner: clsx('flex items-center justify-between', compact ? 'gap-1' : 'gap-8'),
+        inner: 'flex gap-8 justify-between items-center',
         label: 'flex items-center justify-center w-full gap-1',
       }}
     >
@@ -128,7 +125,7 @@ export function BuzzTransactionButton({
         ta={!hasCost || !priceReplacement ? 'center' : 'start'}
         fw={600}
         style={{ flex: 1 }}
-        className={clsx('@max-xs:!text-sm', compact && 'whitespace-normal leading-tight')}
+        className="@max-xs:!text-sm"
       >
         {label}
       </Text>

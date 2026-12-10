@@ -1,14 +1,16 @@
-import { Button, Center, Group, Loader, SimpleGrid, Stack, Text } from '@mantine/core';
+import { Center, Group, Loader, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useMemo } from 'react';
-import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
-import { EventHatTile } from '~/components/Events/ScoredEvent/EventHatTile';
+import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
+import { EventHatTile, isSoldOut } from '~/components/Events/ScoredEvent/EventHatTile';
 import type { CosmeticShopItemGetById } from '~/types/router';
 import { capitalize } from '~/utils/string-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useTreeFarmMine } from './tree-farm.data';
 import { groupByOrnamentTier, ornamentFrameStyle } from './tree-farm.utils';
 
@@ -74,7 +76,7 @@ export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: 
             <SimpleGrid cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }} spacing="sm">
               {items.map((item) => {
                 const blue = dailyBlue.get(item.id);
-                const tile = (
+                return (
                   <EventHatTile
                     key={item.id}
                     item={item}
@@ -82,37 +84,63 @@ export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: 
                     tier={Math.min(rank, 3)}
                     frame={ornamentFrameStyle(rank)}
                     owned={!!item.cosmetic && owned.has(item.cosmetic.id)}
-                  />
-                );
-                if (!blue) return tile;
-                // Beside the tile, not in it: the tile is itself a button.
-                return (
-                  <Stack key={item.id} gap={4}>
-                    {tile}
-                    {blue.usedToday ? (
-                      <Button size="xs" variant="default" disabled data-testid="ornament-blue-used">
-                        Blue used today
-                      </Button>
-                    ) : (
-                      <BuzzTransactionButton
-                        size="xs"
-                        buzzAmount={item.unitAmount}
-                        exactAccountTypes={['blue']}
-                        colorType="blue"
-                        label="Blue · 1/day"
-                        compact
-                        loading={purchasingShopItem}
-                        onPerformTransaction={() => buyWithBlue(item)}
-                        data-testid="ornament-buy-blue"
+                  >
+                    {/* Once today's Blue buy is spent, nothing: it comes back at the UTC reset. */}
+                    {blue && !blue.usedToday && item.cosmetic && !isSoldOut(item) && (
+                      <BlueBuy
+                        price={item.unitAmount}
+                        busy={purchasingShopItem}
+                        onBuy={() => buyWithBlue(item)}
                       />
                     )}
-                  </Stack>
+                  </EventHatTile>
                 );
               })}
             </SimpleGrid>
           </Stack>
         );
       })}
+    </Stack>
+  );
+}
+
+/**
+ * The once-a-day Blue buy, drawn like the tile's own Buy pill in Blue's colour. Spends only Blue,
+ * through the same balance check as BuzzTransactionButton.
+ */
+function BlueBuy({ price, busy, onBuy }: { price: number; busy: boolean; onBuy: () => void }) {
+  const features = useFeatureFlags();
+  const blue = useBuzzCurrencyConfig('blue');
+  const { conditionalPerformTransaction, isLoadingBalance } = useBuzzTransaction({
+    accountTypes: ['blue'],
+  });
+  if (!features.buzz) return null;
+
+  return (
+    <Stack gap={2}>
+      <UnstyledButton
+        disabled={busy || isLoadingBalance}
+        onClick={() => conditionalPerformTransaction(price, onBuy)}
+        aria-label={`Buy with Blue Buzz, ${numberWithCommas(price)}, 1 per day`}
+        className="flex items-center justify-center gap-1 rounded-full py-1 text-sm font-bold transition-colors disabled:opacity-50"
+        style={{
+          background: `color-mix(in srgb, ${blue.color} 16%, transparent)`,
+          color: blue.color,
+        }}
+        data-testid="ornament-buy-blue"
+      >
+        <span>Buy</span>
+        <CurrencyIcon currency="BUZZ" type="blue" size={14} />
+        <span className="tabular-nums">{numberWithCommas(price)}</span>
+      </UnstyledButton>
+      <Text
+        c="dimmed"
+        ta="center"
+        className="text-[10px] leading-none"
+        data-testid="ornament-blue-caption"
+      >
+        1 per day
+      </Text>
     </Stack>
   );
 }
