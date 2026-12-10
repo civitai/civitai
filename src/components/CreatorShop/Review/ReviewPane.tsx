@@ -3,6 +3,7 @@ import { IconAlertTriangle } from '@tabler/icons-react';
 import type { ComponentProps } from 'react';
 import { useMemo, useState } from 'react';
 import type { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
+import { getEdgeUrl } from '~/client-utils/edge-url';
 import { MysteryPackReviewPanel } from '~/components/CreatorShop/MysteryPack/MysteryPackReviewPanel';
 import { PackContentsPanel } from '~/components/CreatorShop/Pack/PackContentsPanel';
 import { PriorReviewCard } from '~/components/CreatorShop/PriorReviewCard';
@@ -49,6 +50,30 @@ const shownAt: Partial<Record<ReviewKind, string>> = {
   profileBackground: 'the card is 450px wide, as on the site',
   sidebarBackground: 'the sidebar is 320px wide, as on a profile',
 };
+
+function WebImageSearch({ imageUrl }: { imageUrl: string }) {
+  const encoded = encodeURIComponent(imageUrl);
+  return (
+    <Text size="sm" c="dimmed">
+      Search the web for this image:{' '}
+      <Anchor
+        href={`https://lens.google.com/uploadbyurl?url=${encoded}`}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Google Lens
+      </Anchor>{' '}
+      ·{' '}
+      <Anchor
+        href={`https://tineye.com/search?url=${encoded}`}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        TinEye
+      </Anchor>
+    </Text>
+  );
+}
 
 export function ReviewPane({
   item,
@@ -267,6 +292,9 @@ export function ReviewPane({
               isLoading={similarQuery.isLoading}
               isError={similarQuery.isError}
             />
+          )}
+          {!isPack && !!artUrl && (
+            <WebImageSearch imageUrl={getEdgeUrl(artUrl, { original: true })} />
           )}
         </Stack>
 

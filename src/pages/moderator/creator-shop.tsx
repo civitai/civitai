@@ -10,17 +10,18 @@ import {
 } from '~/components/CreatorShop/creator-shop.util';
 import { reviewActions } from '~/components/CreatorShop/MysteryPack/review-actions';
 import type { AdverseVerdict } from '~/components/CreatorShop/Review/DecisionRail';
-import { DecisionRail } from '~/components/CreatorShop/Review/DecisionRail';
+import { DecisionRail, VerdictToast } from '~/components/CreatorShop/Review/DecisionRail';
 import {
   confirmDeleteItem,
   confirmRetryTakedown,
   confirmTakedownItem,
 } from '~/components/CreatorShop/Review/review-confirms';
-import { reviewReasons } from '~/components/CreatorShop/Review/review-reasons';
+import { reviewReasonsFor } from '~/components/CreatorShop/Review/review-reasons';
 import { reviewKindOf, statusTabs } from '~/components/CreatorShop/Review/review.constants';
 import { ReviewPane } from '~/components/CreatorShop/Review/ReviewPane';
 import { ReviewQueue } from '~/components/CreatorShop/Review/ReviewQueue';
 import { ReviewTopBar } from '~/components/CreatorShop/Review/ReviewTopBar';
+import { useDeferredSend } from '~/components/CreatorShop/Review/useDeferredSend';
 import { nextQueueSelection } from '~/components/CreatorShop/review-queue-selection';
 import type { StatusFilter } from '~/components/CreatorShop/Submit/review-queue-query';
 import {
@@ -35,6 +36,7 @@ import { shopItemReviewVersion } from '~/server/services/creator-shop.data';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
+import type { RouterInput } from '~/types/router';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: false,
@@ -42,6 +44,26 @@ export const getServerSideProps = createServerSideProps({
     if (!features?.creatorShop) return { notFound: true };
   },
 });
+
+const VERDICT_UNDO_MS = 5000;
+
+type ReviewInput = RouterInput['creatorShop']['reviewItem'];
+type QueuedVerdict = {
+  input: ReviewInput;
+  title: string;
+  /** The note as typed, restored on undo. */
+  note: string;
+  isMysteryPack: boolean;
+};
+
+const verdictVerbs: Record<ReviewInput['action'], string> = {
+  approve: 'Approved',
+  reject: 'Rejected',
+  'request-changes': 'Changes requested on',
+  revert: 'Reverted to pending:',
+};
+const verdictText = ({ input, title }: QueuedVerdict) =>
+  `${verdictVerbs[input.action]} “${title}”.`;
 
 const isTypingTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -74,13 +96,53 @@ function CreatorShopReviewPage() {
   });
   const { reviewItem, deleteItem, takedownItem } = useMutateCreatorShop();
 
-  const items = useMemo(() => data?.items ?? [], [data]);
-  const totalItems = data?.totalItems ?? 0;
-  const totalPages = data?.totalPages ?? 1;
-
+  const queryUtils = trpc.useUtils();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
+  const restoreNoteRef = useRef<string | null>(null);
+  const [inFlightIds, setInFlightIds] = useState<number[]>([]);
+  const [sentText, setSentText] = useState<string | null>(null);
+
+  const sendVerdict = async (verdict: QueuedVerdict) => {
+    const { id } = verdict.input;
+    setInFlightIds((ids) => [...ids, id]);
+    setSentText(verdictText(verdict));
+    try {
+      await reviewItem.mutateAsync(verdict.input);
+    } catch {
+      // `reviewItem` already shows the error, and the item comes back into the queue.
+      setSentText(null);
+    } finally {
+      setInFlightIds((ids) => ids.filter((x) => x !== id));
+      // A pack's verdict names its edit, so a success or an "edit changed" refusal both leave
+      // the review read stale.
+      if (verdict.isMysteryPack)
+        void queryUtils.creatorShop.getMysteryPackReview.invalidate({ id });
+    }
+  };
+  const verdicts = useDeferredSend<QueuedVerdict>((v) => void sendVerdict(v), VERDICT_UNDO_MS);
+
+  useEffect(() => {
+    if (!sentText) return;
+    const timer = setTimeout(() => setSentText(null), VERDICT_UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [sentText]);
+
+  // A decided item leaves the list at once, as it will once the verdict lands; on All it stays,
+  // because it stays there afterwards too.
+  const pendingId = verdicts.pending?.input.id;
+  const decidedIds = useMemo(
+    () => (statusFilter === 'all' ? [] : [...inFlightIds, ...(pendingId ? [pendingId] : [])]),
+    [statusFilter, inFlightIds, pendingId]
+  );
+  const items = useMemo(
+    () => (data?.items ?? []).filter((item) => !decidedIds.includes(item.id)),
+    [data, decidedIds]
+  );
+  const hiddenOnPage = (data?.items.length ?? 0) - items.length;
+  const totalItems = (data?.totalItems ?? 0) - hiddenOnPage;
+  const totalPages = data?.totalPages ?? 1;
   const queueViewportRef = useRef<HTMLDivElement>(null);
   // Stepping up past the top of a page lands on the previous page's last item, not its first.
   const selectLastOnLoadRef = useRef(false);
@@ -151,7 +213,8 @@ function CreatorShopReviewPage() {
   const isMysteryPack = !!selected && reviewKindOf(selected) === 'mysteryPack';
 
   useEffect(() => {
-    setNote(selected?.rejectionReason ?? '');
+    setNote(restoreNoteRef.current ?? selected?.rejectionReason ?? '');
+    restoreNoteRef.current = null;
     setNoteError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
@@ -208,23 +271,30 @@ function CreatorShopReviewPage() {
       ? `@${submitter.username}`
       : `user #${userId}`;
 
-  // A pack's verdict names its edit; re-read after every attempt, since a success or an "edit
-  // changed" refusal leaves the pane on a stale one.
-  const review = async (
-    input: Omit<Parameters<typeof reviewItem.mutateAsync>[0], 'boxRevisionId' | 'reviewedVersion'>
-  ) => {
-    try {
-      await reviewItem.mutateAsync({
-        ...input,
+  const decide = (action: ReviewInput['action'], rejectionReason?: string) => {
+    if (!selected) return;
+    verdicts.schedule({
+      input: {
+        id: selected.id,
+        action,
+        rejectionReason,
         boxRevisionId: boxRevision?.id,
         reviewedVersion: shopItemReviewVersion(selectedMeta),
-      });
-      setNote('');
-    } catch {
-      // `reviewItem` already shows the error.
-    } finally {
-      if (isMysteryPack) void mysteryReview.refetch();
-    }
+      },
+      title: selected.title,
+      note,
+      isMysteryPack,
+    });
+    setSentText(null);
+    setNote('');
+  };
+
+  const undo = () => {
+    const verdict = verdicts.cancel();
+    if (!verdict) return;
+    restoreNoteRef.current = verdict.note;
+    setNote(verdict.note);
+    setSelectedId(verdict.input.id);
   };
 
   const requireNote = (message: string) => {
@@ -234,10 +304,15 @@ function CreatorShopReviewPage() {
   };
 
   const handleVerdict = (action: AdverseVerdict) => {
-    if (!selected) return;
     if (!requireNote('Add a note first, so the creator knows what to change.')) return;
-    void review({ id: selected.id, action, rejectionReason: note.trim() });
+    decide(action, note.trim());
   };
+
+  const toast = verdicts.pending
+    ? { text: verdictText(verdicts.pending), onUndo: undo }
+    : sentText
+    ? { text: sentText }
+    : null;
 
   const selectedTarget = selected
     ? { title: selected.title, purchases: selected._count?.purchases ?? 0 }
@@ -295,14 +370,14 @@ function CreatorShopReviewPage() {
             total={totalItems}
             onStep={step}
             actions={actions}
-            reasons={reviewReasons}
+            reasons={reviewReasonsFor(reviewKindOf(selected))}
             note={note}
             onNoteChange={(value) => {
               setNote(value);
               setNoteError(null);
             }}
             noteError={noteError}
-            onApprove={() => void review({ id: selected.id, action: 'approve' })}
+            onApprove={() => decide('approve')}
             onVerdict={handleVerdict}
             onTakedown={() => {
               if (!requireNote('Add the takedown reason — buyers and the creator both see it.'))
@@ -321,14 +396,20 @@ function CreatorShopReviewPage() {
                 takedownItem.mutate({ id: selected.id, reason: takedown.reason })
               );
             }}
+            toast={toast}
             busy={{
-              review: reviewItem.isPending,
+              review: inFlightIds.includes(selected.id),
               takedown: takedownItem.isPending,
               delete: deleteItem.isPending,
             }}
             usernameOf={usernameOf}
             isMysteryPack={isMysteryPack}
           />
+        )}
+        {!selected && !!toast && (
+          <div className="w-[340px] shrink-0 border-l border-gray-3 max-md:w-full dark:border-dark-4">
+            <VerdictToast toast={toast} />
+          </div>
         )}
       </div>
     </div>

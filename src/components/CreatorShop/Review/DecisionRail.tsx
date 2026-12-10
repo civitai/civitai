@@ -19,6 +19,29 @@ import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
 import { numberWithCommas } from '~/utils/number-helpers';
 
 export type AdverseVerdict = 'reject' | 'request-changes' | 'revert';
+export type VerdictToastState = { text: string; onUndo?: () => void };
+
+export function VerdictToast({ toast }: { toast: VerdictToastState }) {
+  return (
+    <Group
+      role="status"
+      gap={10}
+      wrap="nowrap"
+      px="md"
+      py={10}
+      className="border-b border-gray-3 bg-white dark:border-dark-4 dark:bg-dark-6"
+    >
+      <Text size="sm" className="flex-1">
+        {toast.text}
+      </Text>
+      {toast.onUndo && (
+        <Button size="compact-sm" variant="default" onClick={toast.onUndo}>
+          Undo
+        </Button>
+      )}
+    </Group>
+  );
+}
 
 export function DecisionRail({
   item,
@@ -56,7 +79,7 @@ export function DecisionRail({
   onDelete: () => void;
   onRetryTakedown: () => void;
   busy: { review: boolean; takedown: boolean; delete: boolean };
-  toast?: { text: string; onUndo?: () => void } | null;
+  toast?: VerdictToastState | null;
   usernameOf: (userId: number) => string;
   isMysteryPack: boolean;
 }) {
@@ -243,25 +266,7 @@ export function DecisionRail({
         )}
       </Stack>
 
-      {!!toast && (
-        <Group
-          role="status"
-          gap={10}
-          wrap="nowrap"
-          px="md"
-          py={10}
-          className="border-b border-gray-3 bg-white dark:border-dark-4 dark:bg-dark-6"
-        >
-          <Text size="sm" className="flex-1">
-            {toast.text}
-          </Text>
-          {toast.onUndo && (
-            <Button size="compact-sm" variant="default" onClick={toast.onUndo}>
-              Undo
-            </Button>
-          )}
-        </Group>
-      )}
+      {!!toast && <VerdictToast toast={toast} />}
 
       <div className="px-4 pb-5 pt-3.5">
         <HistoryCard history={meta.history} usernameOf={usernameOf} />
