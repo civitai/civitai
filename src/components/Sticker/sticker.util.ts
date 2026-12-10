@@ -6,6 +6,8 @@ import {
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { parseStickerAnchor } from '~/shared/utils/sticker-anchor';
+import type { StickerAnchor } from '~/shared/utils/sticker-anchor';
 import { STICKER_OFFER_LIMIT } from '~/server/schema/cosmetic.schema';
 import { chunkIds } from '~/utils/array-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -46,6 +48,8 @@ export type ResolvedSticker = {
   slug: string;
   url: string;
   animated?: boolean;
+  /** The point it hangs from; absent = its centre. */
+  anchor?: StickerAnchor;
   /** What one more use costs. Absent = this sticker doesn't sell top-ups. */
   pricePerUse?: number;
   /**
@@ -82,6 +86,7 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
       url: stickerData?.url,
       animated: stickerData?.animated,
       ornament: isOrnamentData(stickerData),
+      anchor: parseStickerAnchor(stickerData),
       pricePerUse: stickerData?.pricePerUse,
       createdById,
       flags,

@@ -3038,6 +3038,9 @@ export const REDIS_SYS_KEYS = {
   MESSAGE_AS_CIVITAI: {
     IDEMPOTENCY: 'message-as-civitai:idempotency',
   },
+  BLOCK_PUBLISH_OUTPUT: {
+    IDEMPOTENCY: 'block-publish-output:idempotency',
+  },
   CRUCIBLE: {
     ELO: 'crucible:elo',
     VOTED_PAIRS: 'crucible:voted',

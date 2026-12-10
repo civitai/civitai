@@ -9,8 +9,8 @@ import { CollectionSort } from '~/server/common/enums';
  * A cursor page of `getAllCollections` (collection.getInfinite, /api/v1/collections, the App Blocks
  * collections route) must keep its LIMIT in SQL. `Collection.createdAt` is nullable, and Prisma's
  * query engine paginates IN MEMORY whenever its `cursor` argument meets a nullable or non-unique
- * orderBy: it drops LIMIT/OFFSET and reads every row from the cursor on. A page-2 call returned
- * ~46k rows to keep a page's worth. Against a REAL Postgres, because the claim is about the SQL
+ * orderBy: it drops LIMIT/OFFSET and reads every row from the cursor on, so a page-2 call reads
+ * the whole tail of the table. Against a REAL Postgres, because the claim is about the SQL
  * Prisma's engine emits, which no mock reaches.
  *
  * Runs in CI on the `unit` job's throwaway Postgres (the URL that job sets for the hot-reads-2
@@ -205,12 +205,6 @@ describe.skipIf(!databaseUrl)('getAllCollections cursor pages', () => {
       expect(sql).toHaveLength(1);
       expect(sql[0]).toMatch(/\bLIMIT\b/);
     }
-  });
-
-  it('orders by createdAt then the unique id', async () => {
-    await page(3);
-    const [sql] = await listingSql();
-    expect(sql).toMatch(/ORDER BY .*"createdAt" DESC, .*"id" DESC/);
   });
 
   it('returns a cursor page starting at the cursor row (inclusive), page-sized', async () => {

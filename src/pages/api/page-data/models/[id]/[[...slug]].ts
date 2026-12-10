@@ -1,14 +1,12 @@
 import type { GetServerSidePropsContext, NextApiRequest, NextApiResponse } from 'next';
 import { logToAxiom } from '~/server/logging/client';
 import { MODEL_PAGE_ROUTE, resolveModelDetailPageData } from '~/server/page-data/model-detail';
-import { resolveChatSettings } from '~/server/schema/chat.schema';
-import type { UserSettingsChat } from '~/server/schema/chat.schema';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import {
-  computeUserFeatureFlagsOverlay,
-  getFeatureFlagsAsync,
-  getFliptGatedEligibility,
-} from '~/server/services/feature-flags.service';
+  jsonRoundTrip,
+  PAGE_DATA_CACHE_CONTROL,
+  shellPageDataBody,
+} from '~/server/page-data/shell-page-data-body';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
@@ -17,7 +15,6 @@ import {
   resolveSettingsBootstrapSeeds,
   settingsBootstrapRequest,
 } from '~/server/services/settings-bootstrap.service';
-import { getRegion } from '~/server/utils/region-blocking';
 import { syncShellRouteCookie } from '~/server/shell/shell-response';
 import {
   dehydrateSsgState,
@@ -51,21 +48,17 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * The session lookup gets the REAL response and runs first: it may roll the session cookie, which
  * a viewer of a shell page has no other request to do.
  *
- * Gated by the `shell-models` flag (dark): 404 for anyone it is off for, decided after the session
+ * Gated by the `shell-models` flag: 404 for anyone it is off for, decided after the session
  * lookup alone (the flag is per user) — no bootstrap seed and no page data is read for them. It
  * keeps the route's `civ-shell-models` cookie in step with that flag
  * (`~/server/shell/shell-response`). Region blocking is the proxy's (`/api/page-data` is in its
  * matcher).
  */
 
-const CACHE_CONTROL = 'private, no-store';
-
-const jsonRoundTrip = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  res.setHeader('Cache-Control', CACHE_CONTROL);
+  res.setHeader('Cache-Control', PAGE_DATA_CACHE_CONTROL);
   const send = (status: number, body: unknown) => {
-    res.setHeader('Cache-Control', CACHE_CONTROL);
+    res.setHeader('Cache-Control', PAGE_DATA_CACHE_CONTROL);
     res.status(status).json(body);
   };
 
@@ -100,16 +93,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return send(404, { error: 'Not found' });
     }
 
-    // The seeds, from the exact request a server render's bootstrap reads, so the host-derived
-    // ones are the page's. Started now, read once the page data is decided; never left unhandled
-    // on the early answers below.
-    const bootstrapSeeds = resolveSettingsBootstrapSeeds(
-      settingsBootstrapRequest(req),
-      session,
-      sessionContext
-    );
-    bootstrapSeeds.catch(() => undefined);
-
     const ssg = await getServerProxySSGHelpers({ req, res }, session, { ...flags });
     // As Next hands the page: the route params, and a query holding them and the search params.
     const ctx = {
@@ -127,42 +110,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
     if ('notFound' in result) return send(404, { error: 'Not found' });
     if ('redirect' in result) return send(409, { error: 'Not the canonical URL' });
-    const bootstrap = jsonRoundTrip(await bootstrapSeeds);
-    const { settings } = bootstrap;
-
-    let userFeatureFlags: FeatureAccess | undefined;
-    let chatSettings: UserSettingsChat | undefined;
-    if (session?.user && settings) {
-      userFeatureFlags = computeUserFeatureFlagsOverlay(
-        settings.features,
-        flags,
-        getFliptGatedEligibility({ user: session.user, host: req.headers.host, req })
-      );
-      chatSettings = resolveChatSettings(settings.chat);
-    }
+    // The seeds, only for a page that renders (a 404 or 409 above reads none), from the exact
+    // request a server render's bootstrap reads, so the host-derived ones are the page's.
+    const bootstrap = jsonRoundTrip(
+      await resolveSettingsBootstrapSeeds(settingsBootstrapRequest(req), session, sessionContext)
+    );
 
     // Refreshes the route cookie for a signed-in viewer, from this private response.
     syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
-    // Named one by one, under the `pageProps` names `_app` gives them, so a field the bootstrap
-    // gains later is not published here unreviewed.
-    send(200, {
-      session,
-      settings,
-      tosMeta: bootstrap.tosMeta,
-      announcements: bootstrap.announcements,
-      following: bootstrap.following,
-      browsingSettingsAddons: bootstrap.browsingSettingsAddons,
-      liveNow: bootstrap.liveNow,
-      navBanners: bootstrap.navBanners,
-      siteAlerts: bootstrap.siteAlerts,
-      eventSeeds: bootstrap.eventSeeds,
-      flags,
-      userFeatureFlags,
-      chatSettings,
-      region: getRegion(req),
-      adsGated: resolveAdsGated(result, flags),
-      trpcState: dehydrateSsgState(ssg, req.url),
-    });
+    send(
+      200,
+      shellPageDataBody({
+        req,
+        session,
+        flags,
+        bootstrap,
+        adsGated: resolveAdsGated(result, flags),
+        trpcState: dehydrateSsgState(ssg, req.url),
+      })
+    );
   } catch (e) {
     logToAxiom({
       type: 'error',

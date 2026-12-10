@@ -18,6 +18,30 @@ import { SHELL_BYPASS_PARAM, SHELL_BYPASS_VALUE } from '~/shared/constants/shell
 /** Request header carrying the path and query the browser asked for before the edge rewrote it. */
 export const SHELL_ORIGINAL_URL_HEADER = 'x-civ-shell-orig';
 
+/**
+ * The model page paths a shell serves: an id plus ONE slug segment, the canonical form (`slugit`:
+ * lowercase `[a-z0-9-]`). Both the shell's eligibility (`SHELL_ROUTES`) and the canonical path's
+ * accepted originals read this one pattern, so an edge rule and the origin cannot disagree on it.
+ */
+export const MODEL_SHELL_PAGE_PATH = /^\/models\/[0-9]{1,16}\/[a-z0-9-]{1,300}$/;
+
+/** The colour schemes a shell renders: the `mantine-color-scheme` cookie, else `dark`. */
+export const SHELL_COLOR_SCHEMES = ['light', 'dark', 'auto'] as const;
+export type ShellColorScheme = (typeof SHELL_COLOR_SCHEMES)[number];
+export const SHELL_COLOR_SCHEME_COOKIE = 'mantine-color-scheme';
+
+/**
+ * The colour scheme a shell renders for a `mantine-color-scheme` cookie value: the value when it is
+ * one of `SHELL_COLOR_SCHEMES`, else `dark` (absent, empty, invalid). `_app` renders the shell's
+ * `pageProps.colorScheme` with this, and the canonical path's variant check compares against it,
+ * so the edge's cache key and the body agree by construction.
+ */
+export function shellColorScheme(value: unknown): ShellColorScheme {
+  return SHELL_COLOR_SCHEMES.includes(value as ShellColorScheme)
+    ? (value as ShellColorScheme)
+    : 'dark';
+}
+
 export const SHELL_CANONICAL_ROUTES = {
   images: {
     /** Not an image id: `/images/[imageId]` serves only numeric ids. */
@@ -26,12 +50,30 @@ export const SHELL_CANONICAL_ROUTES = {
     originalPath: /^\/images\/[0-9]{1,16}$/,
     /** Where a request with no usable original URL is sent. */
     fallback: '/images',
+    /**
+     * The canonical URL's query parameter that must carry the request's colour scheme
+     * (`shellColorScheme`), or `null` when the origin does not check it.
+     */
+    colorSchemeParam: null,
+  },
+  models: {
+    /** Not a model id: `/models/[id]` serves only numeric ids (anything else is a 404). */
+    canonicalPath: '/models/shell',
+    originalPath: MODEL_SHELL_PAGE_PATH,
+    fallback: '/models',
+    // REQUIRED here: the shell's bytes differ by colour scheme and the edge cache key is the URL,
+    // so a canonical request without the right `cs` is refused (and bounced, never stored) rather
+    // than rendered into a cache entry another scheme would be served.
+    colorSchemeParam: 'cs',
   },
 } as const;
 
 export type ShellCanonicalRouteName = keyof typeof SHELL_CANONICAL_ROUTES;
 
-/** True when `route` has a canonical path. A shell route without one is cached per URL only. */
+/**
+ * True when `route` has a canonical path. A shell route without one is never stored at the edge
+ * (`applyShellEdgeHeaders`).
+ */
 export function hasCanonicalShellPath(route: string): route is ShellCanonicalRouteName {
   return Object.prototype.hasOwnProperty.call(SHELL_CANONICAL_ROUTES, route);
 }

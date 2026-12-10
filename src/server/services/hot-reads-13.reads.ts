@@ -11,10 +11,8 @@ import { createCachedFlagGate, readFliptSwitch } from '~/server/utils/otel-withs
  * over the pg pool matching the Prisma client the read picked (the same text, each value the same
  * `$n` parameter).
  *
- * The readers: `getImageResources` (image.getResources), `imageResourcesCache`'s fill,
- * `queryContestCollectionItems`, `getImagesForModelVersion`, `hasEntityAccess` (both reads) and
- * `getImage`. __tests__/hot-reads-13.kysely-parity.test.ts runs each statement through both
- * executors against one database and pins that the rows, and the JS type of every value, are equal.
+ * __tests__/hot-reads-13.kysely-parity.test.ts runs each statement through both executors against
+ * one database and pins that the rows, and the JS type of every value, are equal.
  *
  * What differs between the executors, and how each reader keeps the answer Prisma gave:
  *   - int8 and numeric: Prisma returns `bigint` and `Prisma.Decimal`, the pg pools `number`. None of
