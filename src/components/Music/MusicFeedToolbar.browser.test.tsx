@@ -56,7 +56,6 @@ test('at phone width the toolbar keeps its three controls on one row, inside the
   );
   const toggle = page.getByRole('radiogroup', { name: 'View' });
   await expect.element(toggle).toBeVisible();
-  // The toggle, then the sort and Filters group (shared with the sub-nav).
   const [toggleEl, filters] = [...toggle.element().parentElement!.children];
   const [first, ...rest] = [toggleEl, ...filters.children].map((el) => el.getBoundingClientRect());
   expect(rest).toHaveLength(2);

@@ -18,8 +18,8 @@ export function FeedControlsAnchor({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const frame = useRef<number>();
-  // Docking at the scroller's top alone left a band where the sub-nav slid back over the inline
-  // controls before they docked, so they showed nowhere.
+  // Dock under the sub-nav's bottom edge, not the scroller top: the sub-nav covers the inline
+  // controls before they leave the scroller, so they would show nowhere.
   const subnavBottom = useSubnavBottom();
   const subnavBottomRef = useRef(subnavBottom);
   subnavBottomRef.current = subnavBottom;

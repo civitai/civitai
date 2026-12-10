@@ -72,8 +72,8 @@ test('the sub-nav drops the docked controls when the inline ones unmount', async
   await expect.element(subnavSort()).not.toBeInTheDocument();
 });
 
-// Pinned to the sub-nav's bottom edge: with the bar shown over the inline controls, they dock even
-// though they are still inside the scroller, so the controls never show nowhere.
+// They dock while still inside the scroller: the sub-nav already covers them, so they would
+// otherwise show nowhere.
 test('the controls dock as soon as they pass under the sub-nav', async () => {
   await renderWithProviders(<Layout dockFilters />);
   const inline = page.getByRole('button', { name: 'Sort inline' });
@@ -81,7 +81,6 @@ test('the controls dock as soon as they pass under the sub-nav', async () => {
   const top = scroller().getBoundingClientRect().top;
   const subnavBottom = document.querySelector('[data-subnav]')!.getBoundingClientRect().bottom;
   const inlineBottom = inline.element().getBoundingClientRect().bottom;
-  // Leave the inline controls' bottom 4px under the sub-nav's bottom edge, below the scroller top.
   scroller().scrollTop = inlineBottom - subnavBottom + 4;
   expect(inline.element().getBoundingClientRect().bottom).toBeGreaterThan(top);
 

@@ -86,7 +86,6 @@ export default Page(ModelsPage, {
   subNav: <ModelsSubNav />,
 });
 
-/** With the landing shown, the feed controls sit by All models and join the sub-nav once scrolled past. */
 function ModelsSubNav() {
   const showLanding = useShowModelsLanding();
   return <SubNav2 filters={<ModelFeedFilters ml="auto" />} dockFilters={showLanding} />;
