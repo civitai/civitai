@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IconMusic } from '@tabler/icons-svelte';
   import { getInferredMediaType, type EdgeUrlOptions } from '$lib/media/edge-url';
   import EdgeImage from './EdgeImage.svelte';
   import EdgeVideo from './EdgeVideo.svelte';
@@ -40,7 +41,13 @@
   const resolved = $derived(getInferredMediaType(src, { name, type }));
 </script>
 
-{#if resolved === 'video'}
+{#if resolved === 'audio'}
+  <!-- A song has no picture of its own: a view that plays songs renders SongCard instead. -->
+  <div class="flex flex-col items-center justify-center gap-1 p-4 text-xs text-dark-2 {className ?? ''}">
+    <IconMusic size={28} aria-hidden="true" />
+    <span>Song</span>
+  </div>
+{:else if resolved === 'video'}
   <EdgeVideo {src} {name} {thumbnailUrl} {threshold} {muted} {hoverPlay} {controls} class={className} {...options} />
 {:else}
   <EdgeImage {src} {name} type="image" {alt} class={className} {onerror} {...options} />
