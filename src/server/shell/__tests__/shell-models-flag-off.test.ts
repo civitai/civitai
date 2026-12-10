@@ -198,7 +198,8 @@ describe('controls: the same comparison sees the shell once it is on', () => {
     });
     expect(appShell).toBeUndefined();
     expect(headers).not.toHaveProperty('x-civ-render');
-    // Control for the last case below: the same request with the switch on IS a shell.
+    // Its control is 'kill switch on and the route cookie: a shell render, never stored at the
+    // edge': the same request with the model switch on IS a shell.
   });
 
   it('shellModels on: the page sets the route cookie, the base does not', async () => {
