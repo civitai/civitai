@@ -35,6 +35,7 @@ import { claimOnce } from '~/server/redis/claim-once';
 import { REDIS_KEYS } from '~/server/redis/client';
 import {
   GITHUB_REPOSITORY_RE,
+  tagOfTagRef,
   type ActionsRunSource,
 } from '~/server/schema/blocks/actions-run-source.schema';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
@@ -67,7 +68,6 @@ const MAX_JTI_TTL_SECONDS = MAX_TOKEN_AGE_SECONDS;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const VISIBILITIES = new Set(['public', 'private', 'internal']);
-const TAG_REF_PREFIX = 'refs/tags/';
 
 // ---------------------------------------------------------------------------
 // The flag
@@ -269,13 +269,13 @@ export async function verifyGithubActionsOidcToken(
       `the workflow ran for a "${eventName}" event; submit from a tag push`
     );
   }
-  if (refType !== 'tag' || !source.ref.startsWith(TAG_REF_PREFIX)) {
+  const tag = refType === 'tag' ? tagOfTagRef(source.ref) : null;
+  if (tag === null) {
     throw new GithubActionsOidcRefusal(
       'not-a-tag',
       `the workflow ran for ${source.ref}, not a tag; submit from a tag push`
     );
   }
-  const tag = source.ref.slice(TAG_REF_PREFIX.length);
   const version = expected.manifestVersion;
   if (tag !== version && tag !== `v${version}`) {
     throw new GithubActionsOidcRefusal(

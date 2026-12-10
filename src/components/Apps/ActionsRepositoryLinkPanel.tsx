@@ -2,7 +2,7 @@ import { Alert, Anchor, Badge, Button, Card, Group, Stack, Text, Title } from '@
 import { IconAlertTriangle, IconBrandGithub } from '@tabler/icons-react';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-import { tagFromRef } from '~/components/Apps/reviewSourceProvenance';
+import { tagFromRef } from '~/server/schema/blocks/actions-run-source.schema';
 
 /**
  * The app owner's GitHub Actions link: the GitHub repository whose workflows may submit this app

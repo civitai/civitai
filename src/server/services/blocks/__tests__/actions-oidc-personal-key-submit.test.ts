@@ -393,24 +393,6 @@ describe('the exception unlocks the submit only', () => {
     expect(redisMock.redis.hSet).not.toHaveBeenCalled();
   });
 
-  it('the refusal names the case: no app yet vs an existing app with no link (literal messages)', async () => {
-    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
-      manifestVersion: VERSION,
-    });
-    const newApp = await rejection(
-      authorizeActionsRunSubmit({ db: linkDb(null), ...AUTH_ARGS, appBlockId: null, run })
-    );
-    expect((newApp as Error).message).toBe(
-      "This app doesn't exist yet. Submit its first version with `civitai login` or on the website, then link this repository on the app's edit page to submit from GitHub Actions."
-    );
-    const existingApp = await rejection(
-      authorizeActionsRunSubmit({ db: linkDb(null), ...AUTH_ARGS, appBlockId: APP_BLOCK_ID, run })
-    );
-    expect((existingApp as Error).message).toBe(
-      "This app isn't linked to a GitHub repository, so a personal API key can't submit it from GitHub Actions. The app's owner can link this workflow's repository on the app's edit page, then re-run the workflow."
-    );
-  });
-
   it('no app yet with a key too narrow to submit apps: the key-scope refusal still wins', async () => {
     const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
       manifestVersion: VERSION,

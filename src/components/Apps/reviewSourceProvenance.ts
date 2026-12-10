@@ -13,6 +13,7 @@
 
 import {
   GITHUB_REPOSITORY_RE,
+  tagFromRef,
   type ReviewSourceProvenance,
 } from '~/server/schema/blocks/actions-run-source.schema';
 import { validateRepositoryUrl } from '~/server/schema/blocks/external-app.schema';
@@ -32,12 +33,6 @@ export const ACTIONS_RUN_NOTE =
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const RUN_ID_RE = /^\d+$/;
-const TAG_REF_PREFIX = 'refs/tags/';
-
-/** The tag a `refs/tags/<tag>` ref names; any other ref unchanged. */
-export function tagFromRef(ref: string): string {
-  return ref.startsWith(TAG_REF_PREFIX) ? ref.slice(TAG_REF_PREFIX.length) : ref;
-}
 
 function claimedValue(p: ReviewSourceProvenance): string {
   if (!p.claimedCommit) return 'none sent';
