@@ -5,7 +5,10 @@ import {
   type OauthBuzzLimitReads,
 } from '~/server/auth/oauth-buzz-limit';
 import { resolveOwnKeyToken, type OwnKeyReads } from '~/server/orchestrator/offline-spend-cap';
-import { oauthDefaultBuzzPerDay } from '~/server/services/blocks/user-app-caps.service';
+import {
+  oauthDefaultBuzzPerDay,
+  oauthStoredBuzzPerDay,
+} from '~/server/services/blocks/user-app-caps.service';
 import { defaultUsageLimitConfig } from '~/shared/constants/usage-limits';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
@@ -79,6 +82,29 @@ describe('oauthDefaultBuzzPerDay', () => {
   });
 });
 
+describe('oauthStoredBuzzPerDay', () => {
+  const id = 'apps.buzz-daily';
+  const lowFree = new Map(defaultUsageLimitConfig).set(id, {
+    ...defaultUsageLimitConfig.get(id)!,
+    base: 10_000,
+  });
+  const getConfig = async () => lowFree;
+
+  it('a failed user read gives the consent budget ceiling, not the strictest tier', async () => {
+    const getSessionUser = async () => {
+      throw new Error('down');
+    };
+    await expect(oauthStoredBuzzPerDay(USER, { getConfig, getSessionUser })).resolves.toBe(50_000);
+    // The served value on the same read is the strictest tier; that one is never stored.
+    await expect(oauthDefaultBuzzPerDay(USER, { getConfig, getSessionUser })).resolves.toBe(10_000);
+  });
+
+  it("a read user gets their tier's cap", async () => {
+    const getSessionUser = async () => ({ id: USER, tier: 'free' } as never);
+    await expect(oauthStoredBuzzPerDay(USER, { getConfig, getSessionUser })).resolves.toBe(10_000);
+  });
+});
+
 // The two OAuth flags: `oauth-default-cap` (default limit served and forwarded) and
 // `oauth-offline-grant` (consent-set limit forwarded). Each request goes through the same two steps
 // as production: the bearer lookup's served limit, then the orchestrator-token rule.
@@ -117,10 +143,10 @@ describe.each([
     return { served, token };
   };
 
-  it('a consent with a limit serves it, forwarded only with oauth-offline-grant', async () => {
+  it('a consent with a limit serves it, forwarded under either flag', async () => {
     const { served, token } = await forwarded(SET);
     expect(served).toEqual({ limit: SET, source: 'consent' });
-    expect(token).toBe(flags.offlineGrant ? BEARER : null);
+    expect(token).toBe(flags.offlineGrant || flags.defaultCap ? BEARER : null);
   });
 
   it('a consent with no limit serves the default only with oauth-default-cap', async () => {

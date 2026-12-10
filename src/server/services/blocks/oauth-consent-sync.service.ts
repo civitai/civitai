@@ -13,7 +13,7 @@ import {
 } from './scope-grant.service';
 import { writeOauthConsent } from './oauth-consent-write';
 import { mirroredBuzzLimit, type ConsentMirrorOrigin } from './oauth-consent-limit-merge';
-import { oauthDefaultBuzzPerDay } from './user-app-caps.service';
+import { oauthStoredBuzzPerDay } from './user-app-caps.service';
 
 export { writeOauthConsent };
 
@@ -95,11 +95,11 @@ export async function syncOauthConsentFromGrant(opts: {
    * consent) writes the grant's budget. Both cap it at the plan default (`mirroredBuzzLimit`).
    */
   origin: ConsentMirrorOrigin;
-  /** The plan default's tier read; `oauthDefaultBuzzPerDay` unless a test passes its own. */
+  /** The plan default's tier read; `oauthStoredBuzzPerDay` unless a test passes its own. */
   planBuzzPerDay?: (userId: number) => Promise<number>;
 }): Promise<OauthConsentMirror | null> {
   const { userId, appBlockId, scopes = [], origin } = opts;
-  const readPlanBuzzPerDay = opts.planBuzzPerDay ?? oauthDefaultBuzzPerDay;
+  const readPlanBuzzPerDay = opts.planBuzzPerDay ?? oauthStoredBuzzPerDay;
   const [block, grant] = await Promise.all([
     dbRead.appBlock.findUnique({ where: { id: appBlockId }, select: { appId: true } }),
     // Primary: this runs right after the grant write it mirrors.

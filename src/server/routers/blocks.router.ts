@@ -2666,7 +2666,9 @@ async function afterPromptedGrant(
   userId: number,
   appBlockId: string,
   manifest: unknown,
-  revokedScopesAfterClear: string[] | null
+  revokedScopesAfterClear: string[] | null,
+  /** This grant wrote the block's Buzz budget; only then may the mirror replace the consent's limit. */
+  writesBudget: boolean
 ): Promise<void> {
   // ── RE-PUBLISH THE IN-FLIGHT SUPPRESSION MARKER, but only if this consent actually
   // lifted something.
@@ -2707,7 +2709,12 @@ async function afterPromptedGrant(
     const { syncOauthConsentFromGrant } = await import(
       '~/server/services/blocks/oauth-consent-sync.service'
     );
-    await syncOauthConsentFromGrant({ userId, appBlockId, origin: 'grant' });
+    await syncOauthConsentFromGrant({
+      userId,
+      appBlockId,
+      // A grant that left the budget alone (a new scope, an import source) only lowers the limit, as a mint does.
+      origin: writesBudget ? 'grant' : 'mint',
+    });
   }
 }
 
@@ -4621,7 +4628,13 @@ export const blocksRouter = router({
           from: input.from,
           host: ctx.req?.headers?.host ?? '',
         });
-        await afterPromptedGrant(ctx.user!.id, source.id, source.manifest, revokedScopesAfterClear);
+        await afterPromptedGrant(
+          ctx.user!.id,
+          source.id,
+          source.manifest,
+          revokedScopesAfterClear,
+          false
+        );
         return { ok: true, granted: [APP_STORAGE_PUBLISH_SCOPE], buzzBudgetPerDay: undefined };
       }
       // Ceiling = manifest.scopes ∩ approvedScopes, via the SHARED `effectiveBlockScopes`
@@ -4764,19 +4777,18 @@ export const blocksRouter = router({
         // That asymmetry is the defect the suppression list exists to close — see
         // `revokeScopes` in scope-grant.service.ts.
         clearRevocations: true,
-        // Spread, NOT a `buzzBudgetPerDay` key set to `undefined` — the service
+        // Spread, NOT `buzzBudgetPerDay: input.buzzBudgetPerDay` — the service
         // distinguishes an omitted key (leave the stored value alone) from an
         // explicit `null` (clear it), and passing `undefined` through would collapse
         // that distinction at the `in` test.
-        ...(buzzBudgetPerDay !== undefined && budgetIsMeaningful
-          ? { buzzBudgetPerDay: buzzBudgetPerDay }
-          : {}),
+        ...(writesBudget ? { buzzBudgetPerDay } : {}),
       });
       await afterPromptedGrant(
         ctx.user!.id,
         input.appBlockId,
         block.manifest,
-        cleared.revokedScopesAfterClear
+        cleared.revokedScopesAfterClear,
+        writesBudget
       );
       if (writesBudget) {
         await recordConsentLimitChange({
@@ -4791,8 +4803,7 @@ export const blocksRouter = router({
         granted: toGrant,
         // Echo what was actually stored so a client can tell an ignored budget from
         // an applied one without a second round-trip.
-        buzzBudgetPerDay:
-          buzzBudgetPerDay !== undefined && budgetIsMeaningful ? buzzBudgetPerDay : undefined,
+        buzzBudgetPerDay: writesBudget ? buzzBudgetPerDay : undefined,
       };
     }),
 

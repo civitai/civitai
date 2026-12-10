@@ -1,4 +1,5 @@
 import type { SessionUser } from '~/types/session';
+import { BLOCK_CONSENT_BUDGET_MAX_PER_DAY } from '~/shared/constants/block-scope.constants';
 import type { AppUsageLimitId } from '~/shared/constants/app-usage-limits';
 import type { UsageLimitConfig } from '~/shared/constants/usage-limits';
 import {
@@ -156,6 +157,22 @@ export async function oauthDefaultBuzzPerDay(
   }
   const { plan, user } = await resolvePlan(userId, d);
   return positiveOr(plan.planBuzzPerDay, user?.tier);
+}
+
+/**
+ * `oauthDefaultBuzzPerDay` for a value that is STORED (the consent mirror). A failed or empty user
+ * read gives `BLOCK_CONSENT_BUDGET_MAX_PER_DAY` instead of the strictest tier's cap, so a
+ * transient error never stores a lower tier's cap; that ceiling is at or below every tier's code
+ * default.
+ */
+export async function oauthStoredBuzzPerDay(
+  userId: number,
+  deps: UserAppCapsDeps = {}
+): Promise<number> {
+  const d = { ...defaults, ...deps };
+  const { plan, user } = await resolvePlan(userId, d);
+  if (!user) return BLOCK_CONSENT_BUDGET_MAX_PER_DAY;
+  return positiveOr(plan.planBuzzPerDay, user.tier);
 }
 
 /**

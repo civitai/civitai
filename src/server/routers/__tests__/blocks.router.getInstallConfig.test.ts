@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * Coverage for `blocks.getInstallConfig` — the authenticated source the install
@@ -85,6 +85,8 @@ import { BLOCK_CONSENT_BUDGET_MAX_PER_DAY } from '~/shared/constants/block-scope
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import { sessionClient } from '~/server/auth/session-client';
 import {
   resetUsageLimitConfigCache,
   setUsageLimitConfigForTests,
@@ -417,6 +419,47 @@ describe('blocks.grantScopes — consent budget', () => {
     const caller = blocksRouter.createCaller(consentCtx() as never);
     await caller.grantScopes({ appBlockId: 'ab_x', scopes: ['ai:write:budgeted'] });
     expect(dbMock.dbWrite.blockScopeInvocation.create).not.toHaveBeenCalled();
+  });
+
+  describe('the OAuth consent mirror', () => {
+    const DAY_LIMIT = (limit: number) => [{ type: 'sliding', limit, window: 'day', unit: 1 }];
+    beforeEach(() => {
+      setEnv({ APP_BLOCK_OAUTH_TOKENS_ENABLED: true });
+      vi.spyOn(sessionClient, 'getSessionUserById').mockResolvedValue({ id: 42 } as never);
+      mockDbReadAppBlockFindUnique.mockResolvedValue({
+        appId: 'app_x',
+        status: 'approved',
+        version: '1.2.3',
+        manifest: { ...APPROVED_MANIFEST, auth: 'oauth' },
+        approvedScopes: ['ai:write:budgeted', 'models:read:self'],
+      });
+      // A viewer who set a 500/day budget in an earlier grant, then lowered the app to 100/day in
+      // Connected apps.
+      grantMock.findUnique.mockResolvedValue({
+        grantedScopes: ['user:read:self', 'ai:write:budgeted'],
+        revokedAt: null,
+        buzzBudgetPerDay: 500,
+      });
+      dbMock.dbWrite.oauthConsent.findUnique.mockResolvedValue({
+        buzzLimit: DAY_LIMIT(100),
+        scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
+      });
+      dbMock.dbWrite.oauthConsent.upsert.mockReset();
+      dbMock.dbWrite.oauthConsent.upsert.mockResolvedValue({ id: 1 });
+    });
+    afterEach(() => {
+      setEnv({ APP_BLOCK_OAUTH_TOKENS_ENABLED: false });
+      vi.restoreAllMocks();
+    });
+
+    it('a grant that leaves the budget alone keeps the Connected-apps limit', async () => {
+      const caller = blocksRouter.createCaller(consentCtx() as never);
+      await caller.grantScopes({ appBlockId: 'ab_x', scopes: ['models:read:self'] });
+      const writes = dbMock.dbWrite.oauthConsent.upsert.mock.calls as unknown as [
+        { update: { buzzLimit: unknown } }
+      ][];
+      for (const [arg] of writes) expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(100));
+    });
   });
 
   it('IGNORES a budget sent without any spend scope (does not error, stores nothing)', async () => {

@@ -3,9 +3,12 @@ import type { BuzzBudget, BuzzLimit } from '~/server/schema/api-key.schema';
 
 /** Which write the block consent mirror is making. */
 export type ConsentMirrorOrigin =
-  /** A block token mint (block-tokens): never raises the consent's limit. */
+  /**
+   * A write that did not set the budget: a block token mint, or a grant that left the budget alone.
+   * Never raises or removes the consent's limit.
+   */
   | 'mint'
-  /** The user's own grant (blocks.router consent): written as given, capped at the plan default. */
+  /** A grant that set the block's budget: written as given, capped at the plan default. */
   | 'grant';
 
 /** Budgets with the same key meter the same window, so only the lowest of them binds. */
@@ -32,7 +35,7 @@ export function minPerWindow(a: BuzzLimit, b: BuzzLimit): BuzzLimit {
 
 /**
  * The limit the mirror writes. The block's budget is capped at the plan default either way. A
- * grant writes it as is (no budget writes none, and the default then applies). A mint keeps the
+ * grant with a budget writes it as is; one without keeps the existing limit. A mint keeps the
  * existing limit and only lowers it per window, so a cap the user set elsewhere (Connected apps,
  * the consent screen) is never raised or removed by a mint.
  */
@@ -46,7 +49,8 @@ export function mirroredBuzzLimit(opts: {
   const capped = hasBuzzLimit(requested)
     ? minPerWindow(requested, defaultOauthBuzzLimit(planBuzzPerDay))
     : null;
-  if (origin === 'grant') return capped;
+  // A grant with no budget (a new scope, say) leaves the limit alone, as a mint does.
+  if (origin === 'grant' && capped) return capped;
   if (!hasBuzzLimit(existing)) return capped;
   if (!capped) return existing;
   return minPerWindow(existing, capped);

@@ -472,6 +472,13 @@ describe('syncOauthConsentFromGrant — the Buzz limit it writes', () => {
     expect(written()).toEqual(DAY_LIMIT(500));
   });
 
+  it('a grant with no budget keeps a limit the user set', async () => {
+    existing(DAY_LIMIT(100));
+    grantBudget(null);
+    await sync(GRANT);
+    expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
+  });
+
   it("the user's own grant is capped at the plan default", async () => {
     existing(null);
     grantBudget(PLAN_BUZZ_PER_DAY + 1);

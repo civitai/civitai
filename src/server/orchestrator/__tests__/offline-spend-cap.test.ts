@@ -70,8 +70,8 @@ describe('an OAuth token with a cap', () => {
     expect(calls).toEqual({ offlineGrantFlag: 1, defaultCapFlag: 0, userKeyFlag: 0 });
   });
 
-  it('is left alone with its flag off, even with the personal-key flag on', async () => {
-    const { r, calls } = reads({ offlineGrant: false, userKey: true });
+  it('is left alone with both OAuth flags off, even with the personal-key flag on', async () => {
+    const { r, calls } = reads({ offlineGrant: false, defaultCap: false, userKey: true });
     await expect(resolveOwnKeyToken(request(), r)).resolves.toBeNull();
     expect(calls).toMatchObject({ userKeyFlag: 0 });
   });
