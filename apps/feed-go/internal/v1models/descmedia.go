@@ -153,8 +153,7 @@ func (img descriptionImage) servable() bool {
 // its images and the rating cap its images are served under (browsingLevel; the .com face's, within
 // .com's too).
 func servedDescription(r *rawItem, browsingLevel int) (*string, string, int) {
-	switch r.face {
-	case modelface.Com:
+	if r.face == modelface.Com {
 		return r.row.SfwDescription, "ModelSfw", browsingLevel & sfwLevels
 	}
 	return r.row.Description, "Model", browsingLevel
