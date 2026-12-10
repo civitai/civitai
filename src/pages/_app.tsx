@@ -20,6 +20,7 @@ import {
   SHELL_REQ_KEY,
 } from '~/shared/constants/shell.constants';
 import type { ShellRender } from '~/server/shell/shell-render';
+import { shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
@@ -614,9 +615,8 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       pageProps: {
         ...pageProps,
         shell: true,
-        colorScheme: (['light', 'dark', 'auto'] as const).includes(colorScheme as 'dark')
-          ? colorScheme
-          : 'dark',
+        // One rule with the canonical path's colour-scheme check (`shellColorScheme`).
+        colorScheme: shellColorScheme(colorScheme),
         cookies: parseCookies({}),
         canIndex,
         flags: shellRender.flags,

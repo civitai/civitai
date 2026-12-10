@@ -165,7 +165,6 @@ describe('shellModels off: every model-page response is the page without a shell
     ['a version query', { url: '/models/123/lantern-glow?modelVersionId=9' }, () => undefined],
     ['the bypass param', { url: '/models/123?civ-shell=0' }, () => undefined],
     ['a verified bot', { headers: { 'x-civitai-verified-bot': 'googlebot' } }, () => undefined],
-    ['a non-model id at /models/shell', { url: '/models/shell' }, () => undefined],
   ])('%s: same result, same headers', async (_, input, arrange) => {
     arrange();
     const { shell, base } = await both(input);
@@ -175,6 +174,17 @@ describe('shellModels off: every model-page response is the page without a shell
     expect(shell.headers).not.toHaveProperty('set-cookie');
     expect(shell.headers).not.toHaveProperty('x-civ-render');
     expect(shell.headers).not.toHaveProperty('cloudflare-cdn-cache-control');
+  });
+
+  it('/models/shell — the canonical path, never a model — is bounced, private and never stored', async () => {
+    // The one model-route URL whose answer changed with the canonical path: it was a 404 (not a
+    // model id); unshelled it is now a 307 back to its original URL, here none, so `/models`.
+    const { shell, base } = await both({ url: '/models/shell?cs=dark' });
+    expect(base.result).toEqual({ props: { id: 123 } });
+    expect(shell.result).toEqual({ redirect: { destination: '/models', permanent: false } });
+    expect(shell.headers['cache-control']).toBe('private, no-store');
+    expect(shell.headers['cloudflare-cdn-cache-control']).toBe('no-store');
+    expect(shell.headers).not.toHaveProperty('set-cookie');
   });
 
   it('a request still carrying a route cookie is a full render, and the cookie is cleared', async () => {

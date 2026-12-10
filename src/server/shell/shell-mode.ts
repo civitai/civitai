@@ -14,6 +14,10 @@ import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import {
   hasCanonicalShellPath,
   isCanonicalShellPath,
+  MODEL_SHELL_PAGE_PATH,
+  SHELL_CANONICAL_ROUTES,
+  SHELL_COLOR_SCHEME_COOKIE,
+  shellColorScheme,
   requestPath,
   SHELL_ORIGINAL_URL_HEADER,
   shellOriginalUrl,
@@ -50,11 +54,12 @@ export const SHELL_ROUTES = {
     flag: 'shellModels',
     // Its own switch, so the model shell can be stopped without stopping the image shell.
     killSwitch: 'shellModelsMaster',
-    // Only an id plus ONE lowercase `[a-z0-9-]` segment, the shape `slugit` produces. A bare id
-    // redirects to the slug URL whenever the name has a slug, so a shell there would cost a
-    // page-data request and then a full render; it, and any other shape, gets the full render
-    // directly. A stale slug of the right shape still passes and still redirects (after the shell).
-    pagePath: /^\/models\/[0-9]{1,16}\/[a-z0-9-]{1,300}$/,
+    // Only an id plus ONE lowercase `[a-z0-9-]` segment (`MODEL_SHELL_PAGE_PATH`, the shape
+    // `slugit` produces). A bare id redirects to the slug URL whenever the name has a slug, so a
+    // shell there would cost a page-data request and then a full render; it, and any other shape,
+    // gets the full render directly. A stale slug of the right shape still passes and still
+    // redirects (after the shell).
+    pagePath: MODEL_SHELL_PAGE_PATH,
   },
 } as const satisfies Record<
   string,
@@ -88,6 +93,7 @@ export type ShellRefusal =
   | 'query-token'
   | 'no-session-cookie'
   | 'no-route-cookie'
+  | 'color-scheme'
   | 'region'
   | 'auth-guard'
   | 'kill-switch'
@@ -158,6 +164,13 @@ export async function shellRefusal(
   const names = Object.keys(siteCookieJar(cookies, req.headers.host) ?? {});
   if (!names.some(isSessionCookieName)) return 'no-session-cookie';
   if (cookies[route.cookie] !== '1') return 'no-route-cookie';
+  // On a canonical path whose route keys the edge cache on the colour scheme, the canonical URL
+  // must name the one this request renders, or one cache entry would serve another scheme.
+  if (urls.length > 1 && hasCanonicalShellPath(route.name)) {
+    const param = SHELL_CANONICAL_ROUTES[route.name].colorSchemeParam;
+    const scheme = shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]);
+    if (param && queryParam(urls[0]!, param) !== scheme) return 'color-scheme';
+  }
 
   // The proxy redirects these first; refused here too so the shell never depends on that order.
   const region = getRegion(req);
