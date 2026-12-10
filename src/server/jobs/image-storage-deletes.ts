@@ -182,11 +182,6 @@ async function checkSourceKey(
   heldKeys: Set<string>
 ): Promise<'ready' | 'skipped' | 'failed'> {
   if (heldKeys.has(key)) return 'skipped';
-  // A key under a block hold is left to the upload-source sweep.
-  const [held] = await dbWrite.$queryRaw<unknown[]>`
-    SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1
-  `;
-  if (held) return 'skipped';
   // The sweep row this row's copy queued (`entityId` = the row), with what the copy read.
   const [entry] = await dbWrite.$queryRaw<{ sourceEtag: string | null }[]>`
     SELECT data->>'sourceEtag' AS "sourceEtag" FROM "JobQueue"

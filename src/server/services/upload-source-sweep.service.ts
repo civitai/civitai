@@ -239,15 +239,15 @@ export async function sweepUploadSources(
       deletable.map((e) => e.data.key),
       deps.db
     );
-    const toDelete: UploadSourceEntry[] = [];
-    for (const entry of deletable) {
-      const stores = holders.get(entry.data.key);
-      if (stores?.length) {
-        // Content has no delete of its own to take the key over: the entry stays until it stops naming it.
-        outcomes.set(entry.entityId, stores.includes('content') ? 'content_held' : 'held');
-        for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;
-      } else toDelete.push(entry);
-    }
+    // Only an image row's own delete takes the key over. Every other store deletes no bytes, so
+    // the entry stays until no store names the key.
+    const held = (entry: UploadSourceEntry, stores: UploadKeyStore[] | undefined) => {
+      if (!stores?.length) return false;
+      outcomes.set(entry.entityId, stores.every((s) => s === 'image') ? 'held' : 'content_held');
+      for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;
+      return true;
+    };
+    const toDelete = deletable.filter((entry) => !held(entry, holders.get(entry.data.key)));
 
     if (mode === 'dry-run' || !deps.mayDelete()) {
       for (const entry of toDelete) outcomes.set(entry.entityId, 'would_delete');
@@ -257,27 +257,39 @@ export async function sweepUploadSources(
         WHERE ${QUEUE} AND "entityId" = ANY(${entries.map((e) => e.entityId)}::integer[])
       `;
     } else {
-      await inBatches(toDelete, async (entry) => {
-        try {
-          await store.s3.send(
-            new DeleteObjectCommand({ Bucket: store.bucket, Key: entry.data.key })
-          );
-          outcomes.set(entry.entityId, 'deleted');
-        } catch (error) {
-          outcomes.set(entry.entityId, 'failed');
-          const attempts = (entry.data.attempts ?? 0) + 1;
-          await mergeData(deps.db, entry.entityId, { attempts });
-          if (attempts >= UPLOAD_SOURCE_MAX_ATTEMPTS)
-            logToAxiom({
-              type: 'error',
-              name: 'remove-upload-sources',
-              message: 'delete failed; left for the overdue alert',
-              error: (error as Error)?.message,
-              payload: { entityId: entry.entityId, attempts },
-            });
-        }
-      });
-      // Done: deleted, gone, or read by another store whose own delete owns it now.
+      // The holder read above can be minutes old: a save since may name a key, so each group is
+      // re-read just before it goes.
+      for (let i = 0; i < toDelete.length; i += CONCURRENCY) {
+        const group = toDelete.slice(i, i + CONCURRENCY);
+        const heldNow = await uploadSourceKeyHolders(
+          group.map((e) => e.data.key),
+          deps.db
+        );
+        await Promise.all(
+          group.map(async (entry) => {
+            if (held(entry, heldNow.get(entry.data.key))) return;
+            try {
+              await store.s3.send(
+                new DeleteObjectCommand({ Bucket: store.bucket, Key: entry.data.key })
+              );
+              outcomes.set(entry.entityId, 'deleted');
+            } catch (error) {
+              outcomes.set(entry.entityId, 'failed');
+              const attempts = (entry.data.attempts ?? 0) + 1;
+              await mergeData(deps.db, entry.entityId, { attempts });
+              if (attempts >= UPLOAD_SOURCE_MAX_ATTEMPTS)
+                logToAxiom({
+                  type: 'error',
+                  name: 'remove-upload-sources',
+                  message: 'delete failed; left for the overdue alert',
+                  error: (error as Error)?.message,
+                  payload: { entityId: entry.entityId, attempts },
+                });
+            }
+          })
+        );
+      }
+      // Done: deleted, gone, or read only by image rows, whose own delete owns it now.
       const done: EntryOutcome[] = ['deleted', 'gone', 'held'];
       await dropEntries(
         deps.db,

@@ -271,11 +271,11 @@ describe('image-storage-deletes against Postgres', () => {
       expect(sourceDeletes()).toEqual([]);
     });
 
-    it('leaves it to the sweep while a block hold names it', async () => {
+    it('deletes it while a block hold names it: the hold governs serving only', async () => {
       await queueSource();
       await db.exec(`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES ('${SOURCE}', 7)`);
       await runJob();
-      expect(sourceDeletes()).toEqual([]);
+      expect(sourceDeletes()).toEqual([expect.objectContaining({ id: DELETED_ID })]);
     });
 
     it('retries a failed delete of it on the same row, with the key', async () => {

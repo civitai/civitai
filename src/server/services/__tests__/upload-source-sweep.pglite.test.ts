@@ -78,6 +78,7 @@ type StoredObject = { etag: string; size: number; contentType: string };
 let objects: Map<string, StoredObject>;
 let failDeletes: boolean;
 let failCopies: boolean;
+let onDelete: null | (() => Promise<unknown>) = null;
 let failHeads: boolean;
 
 const notFound = () => Object.assign(new Error('NotFound'), { name: 'NotFound' });
@@ -91,6 +92,9 @@ const bucket = {
     }
     if (command instanceof DeleteObjectCommand) {
       if (failDeletes) throw new Error('storage down');
+      const hook = onDelete;
+      onDelete = null;
+      await hook?.();
       objects.delete(command.input.Key!);
       return {};
     }
@@ -198,6 +202,7 @@ afterAll(() => db?.stop());
 beforeEach(async () => {
   objects = new Map();
   failDeletes = false;
+  onDelete = null;
   failCopies = false;
   failHeads = false;
   await prisma.$executeRawUnsafe(
@@ -298,6 +303,21 @@ describe('sweepUploadSources', () => {
     const result = await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(true);
     expect(result.heldBy).toEqual({ [store]: 1 });
+    // Only an image row's own delete takes the key over; for any other store the entry stays.
+    expect(await entry(1)).toEqual(store === 'image' ? undefined : expect.anything());
+  });
+
+  it('deletes a key once the store that named it lets go of it', async () => {
+    const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "Feedback" (context) VALUES (${JSON.stringify({
+      screenshotId: key,
+    })}::jsonb)`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+
+    await prisma.$executeRaw`DELETE FROM "Feedback"`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
     expect(await entry(1)).toBeUndefined();
   });
 
@@ -347,6 +367,19 @@ describe('sweepUploadSources', () => {
     await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(false);
     expect(await entry(1)).toBeUndefined();
+  });
+
+  it('keeps a key a save names after the holder read, re-reading just before its group goes', async () => {
+    // One group more than the delete concurrency: the second group goes after the first deletes.
+    const keys: string[] = [];
+    for (let id = 1; id <= 17; id++) keys.push(await queued({ imageId: id, ageHours: 42 - id }));
+    const late = keys[16];
+    onDelete = async () => {
+      await prisma.$executeRaw`INSERT INTO "Image" (url, "userId") VALUES (${late}, 1)`;
+    };
+    await sweepUploadSources(deps('on'));
+    expect(keys.slice(0, 16).filter((k) => objects.has(k))).toEqual([]);
+    expect(objects.has(late)).toBe(true);
   });
 
   it("does not count another row's sourceKey as a holder", async () => {

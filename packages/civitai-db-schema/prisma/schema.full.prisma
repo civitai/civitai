@@ -8412,7 +8412,8 @@ enum JobQueueType {
   /// with a re-rate that never takes an article out of Blocked.
   UpdateArticleImages
   /// A client upload key whose bytes were copied to a server key (`Image.sourceKey`), or an orphan
-  /// copy from a failed save. `remove-upload-sources` deletes it after 24 h once nothing holds it.
+  /// copy from a failed save. `remove-upload-sources` deletes it after
+  /// UPLOAD_SOURCE_DELETE_AFTER_HOURS once nothing holds it.
   UploadSourceDelete
 }
 
