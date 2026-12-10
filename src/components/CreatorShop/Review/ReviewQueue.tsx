@@ -190,7 +190,7 @@ export function ReviewQueue({
   totalItems: number;
   totalPages: number;
   onPageChange: (page: number) => void;
-  viewportRef: RefObject<HTMLDivElement | null>;
+  viewportRef: RefObject<HTMLDivElement>;
   isLoading: boolean;
   onClearFilters?: () => void;
 }) {

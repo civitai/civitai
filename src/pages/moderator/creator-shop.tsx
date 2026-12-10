@@ -37,12 +37,14 @@ import {
 import type { QueueRefinements } from '~/components/CreatorShop/Review/ReviewFilters';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
-import type { ReviewQueueSort } from '~/server/schema/creator-shop.schema';
+import type {
+  ReviewCreatorShopItemInput,
+  ReviewQueueSort,
+} from '~/server/schema/creator-shop.schema';
 import { shopItemReviewVersion } from '~/server/services/creator-shop.data';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
-import type { RouterInput } from '~/types/router';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: false,
@@ -53,7 +55,7 @@ export const getServerSideProps = createServerSideProps({
 
 const VERDICT_UNDO_MS = 5000;
 
-type ReviewInput = RouterInput['creatorShop']['reviewItem'];
+type ReviewInput = ReviewCreatorShopItemInput;
 type QueuedVerdict = {
   input: ReviewInput;
   title: string;
