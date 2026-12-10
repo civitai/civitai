@@ -1,0 +1,490 @@
+import type * as Buzz from '@civitai/buzz';
+import type { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { testerFlag } from '~/test-utils/testerFlagFake';
+
+/**
+ * Private trees against the real EventTree migrations (plan acceptance checks 1-5): who may hang,
+ * what a plant charges and refunds, and that the line never sees a private tree. The Buzz ledger is
+ * faked at the client, the process boundary; everything in this repo runs for real.
+ */
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+vi.mock('~/server/flipt/tester-segment', async () => {
+  return (await import('~/test-utils/testerFlagFake')).testerFlagModule;
+});
+const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+const { ledger } = vi.hoisted(() => {
+  type Tx = { transactionId: string; externalTransactionId: string; from: number; amount: number };
+  const txs = new Map<string, Tx>();
+  const ledger = {
+    txs,
+    /** Runs inside a charge, after the legs are written: the moment a claim can lose its tree. */
+    afterCharge: null as null | (() => Promise<unknown>),
+    charges: 0,
+    refunds: 0,
+    reset() {
+      txs.clear();
+      ledger.afterCharge = null;
+      ledger.charges = 0;
+      ledger.refunds = 0;
+    },
+  };
+  return { ledger };
+});
+vi.mock('@civitai/buzz', async (importOriginal) => {
+  const { BuzzApiError } = await importOriginal<typeof Buzz>();
+  const legs = (prefix: string) =>
+    [...ledger.txs.values()].filter((t) => t.externalTransactionId.startsWith(prefix));
+  return {
+    ...(await importOriginal<object>()),
+    createBuzzClient: () => ({
+      async createMultiTransaction(input: {
+        amount: number;
+        fromAccountId: number;
+        externalTransactionIdPrefix: string;
+      }) {
+        const held = legs(input.externalTransactionIdPrefix);
+        if (held.length)
+          return {
+            transactionIds: held.map((t) => ({ ...leg(t), duplicate: true })),
+            totalAmount: input.amount,
+            transactionCount: held.length,
+          };
+        ledger.charges++;
+        // Split over two colours, as a player short of one pays: blue first, the rest yellow.
+        const blue = Math.floor(input.amount / 4);
+        const made = [
+          ['blue', blue],
+          ['yellow', input.amount - blue],
+        ].map(([colour, amount]) => {
+          const tx = {
+            transactionId: `tx-${ledger.txs.size + 1}`,
+            externalTransactionId: `${input.externalTransactionIdPrefix}:${colour}`,
+            from: input.fromAccountId,
+            amount: amount as number,
+          };
+          ledger.txs.set(tx.externalTransactionId, tx);
+          return tx;
+        });
+        await ledger.afterCharge?.();
+        return { transactionIds: made.map(leg), totalAmount: input.amount, transactionCount: 2 };
+      },
+      async listMultiTransactions({
+        externalTransactionIdPrefix,
+      }: {
+        externalTransactionIdPrefix: string;
+      }) {
+        return legs(externalTransactionIdPrefix).map((t) => ({
+          ...leg(t),
+          externalTransactionId: t.externalTransactionId,
+        }));
+      },
+      async getTransactionByExternalId(id: string) {
+        const t = ledger.txs.get(id);
+        if (!t) return null;
+        return {
+          date: new Date().toISOString(),
+          type: 'Purchase',
+          fromAccountId: t.from,
+          toAccountId: 0,
+          fromAccountType: 'User',
+          toAccountType: 'User',
+          amount: t.amount,
+          externalTransactionId: t.externalTransactionId,
+        };
+      },
+      // All or nothing, as the ledger: a 409 when any leg is already refunded.
+      async refundMultiTransaction({
+        externalTransactionIdPrefix,
+      }: {
+        externalTransactionIdPrefix: string;
+      }) {
+        const held = legs(externalTransactionIdPrefix);
+        if (held.some((t) => ledger.txs.has(`refund-${t.transactionId}`)))
+          throw new BuzzApiError(409, 'Conflict');
+        const refunded = held.map((t) => {
+          refundLeg(t);
+          return {
+            originalTransactionId: t.transactionId,
+            refundTransactionId: `refund-${t.transactionId}`,
+            accountType: 'User',
+            amount: t.amount,
+            originalExternalTransactionId: t.externalTransactionId,
+          };
+        });
+        return {
+          refundedTransactions: refunded,
+          totalRefunded: refunded.reduce((sum, r) => sum + r.amount, 0),
+          externalTransactionIdPrefix,
+        };
+      },
+      async refundTransaction(transactionId: string) {
+        const t = [...ledger.txs.values()].find((x) => x.transactionId === transactionId);
+        if (!t || ledger.txs.has(`refund-${transactionId}`))
+          throw new BuzzApiError(409, 'Conflict');
+        refundLeg(t);
+        return { transactionId: `refund-${transactionId}` };
+      },
+    }),
+  };
+  function refundLeg(t: { transactionId: string; amount: number }) {
+    ledger.refunds++;
+    ledger.txs.set(`refund-${t.transactionId}`, {
+      transactionId: `tx-${ledger.txs.size + 1}`,
+      externalTransactionId: `refund-${t.transactionId}`,
+      from: 0,
+      amount: t.amount,
+    });
+  }
+  function leg(t: { transactionId: string; externalTransactionId: string; amount: number }) {
+    const accountType = t.externalTransactionId.endsWith(':blue') ? 'Generation' : 'User';
+    return { transactionId: t.transactionId, accountType, amount: t.amount };
+  }
+});
+
+const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
+const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
+const { treesShippedSql } = await import('~/server/events/tree-farm/boards.service');
+const { PRIVATE_PLANT_RESERVE, plantPrivateTree, refundPrivatePlants } = await import(
+  '~/server/events/tree-farm/private-tree.service'
+);
+const { constants } = await import('~/server/common/constants');
+const { skyBandAt } = await import('~/shared/utils/north-pole-time');
+const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
+  '~/shared/constants/treefarm2026.constants'
+);
+
+const MIGRATIONS = path.resolve(
+  __dirname,
+  '../../../../../packages/civitai-db-schema/prisma/migrations'
+);
+const migration = (name: string) =>
+  readFileSync(path.join(MIGRATIONS, name, 'migration.sql'), 'utf8');
+
+// The parts of the real schema the hang, plant and ship paths touch.
+const PREREQUISITES = `
+  CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
+  CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "CollectionItem" (
+    id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
+    "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
+  );
+  CREATE TABLE "User" (
+    id INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3),
+    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
+  );
+  CREATE TABLE "Cosmetic" (
+    id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
+    type "CosmeticType" NOT NULL
+  );
+  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
+  CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
+  CREATE TABLE "Image" (
+    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, url TEXT, width INTEGER, height INTEGER,
+    type TEXT NOT NULL DEFAULT 'image', "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
+    ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
+    "tosViolation" BOOLEAN NOT NULL DEFAULT false, minor BOOLEAN NOT NULL DEFAULT false,
+    poi BOOLEAN NOT NULL DEFAULT false, "needsReview" TEXT,
+    "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
+    "modelRestricted" BOOLEAN NOT NULL DEFAULT false
+  );
+  CREATE TABLE "UserEngagement" ("userId" INTEGER NOT NULL, "targetUserId" INTEGER NOT NULL, type TEXT NOT NULL);
+  CREATE TABLE "PlacementSuspension" (
+    "userId" INTEGER PRIMARY KEY, reason TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
+    "createdById" INTEGER
+  );
+  CREATE TABLE "Placement" (
+    id SERIAL PRIMARY KEY, surface TEXT NOT NULL, "targetType" TEXT NOT NULL,
+    "targetId" INTEGER NOT NULL, "ownerId" INTEGER NOT NULL, "placerId" INTEGER NOT NULL,
+    data JSONB NOT NULL DEFAULT '{}', status TEXT NOT NULL, amount INTEGER NOT NULL,
+    free BOOLEAN NOT NULL DEFAULT false, "sellerId" INTEGER, track JSONB, "removedBy" TEXT,
+    "spendType" TEXT, "feeWaived" BOOLEAN NOT NULL DEFAULT false,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "expiresAt" TIMESTAMP(3),
+    "resolvedAt" TIMESTAMP(3), "resolvedById" INTEGER, "takenDownAt" TIMESTAMP(3),
+    "takenDownById" INTEGER, "metricCountedAt" TIMESTAMP(3), "metricClaimedAt" TIMESTAMP(3),
+    "metricAttempts" INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+`;
+
+const OFFICIAL = constants.system.officialUserId;
+const SPONSOR = 1;
+const FRIEND = 2;
+const STRANGER = 3;
+const ORNAMENT = 501;
+const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+beforeAll(async () => {
+  h = await startPglitePrisma(PREREQUISITES);
+  holder.pg = h.pg;
+  for (const name of [
+    '20271231181500_event_tree',
+    '20280109130000_event_tree_slot_ceiling',
+    '20280115130000_event_tree_private',
+  ])
+    await h.pg.exec(migration(name));
+  await h.pg.exec(`
+    INSERT INTO "User" (id) VALUES (${SPONSOR}), (${FRIEND}), (${STRANGER});
+    INSERT INTO "Cosmetic" (id, data, type)
+      VALUES (${ORNAMENT}, '{"event": "${EVENT}", "ornament": true}', 'Sticker');
+    INSERT INTO "UserCosmetic" ("userId", "cosmeticId")
+      VALUES (${SPONSOR}, ${ORNAMENT}), (${FRIEND}, ${ORNAMENT}), (${STRANGER}, ${ORNAMENT});
+  `);
+});
+afterAll(async () => {
+  await h?.stop();
+});
+
+beforeEach(async () => {
+  testerFlag.reset({ public: true });
+  const w = dbMock.dbWrite;
+  for (const m of ['$queryRaw', '$executeRaw', '$executeRawUnsafe'] as const)
+    w[m].mockImplementation(((...args: never[]) =>
+      (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
+  w.$transaction.mockImplementation(((fn: never, opts: never) =>
+    h.prisma.$transaction(fn, opts)) as never);
+  w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
+  w.placementSuspension.findUnique.mockImplementation(((a: never) =>
+    h.prisma.placementSuspension.findUnique(a)) as never);
+  ledger.reset();
+  await h.pg.exec(
+    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem"
+     RESTART IDENTITY CASCADE`
+  );
+});
+
+const rows = async <T>(q: string) => (await h.pg.query<T>(q)).rows;
+
+/** A tree with its OFFICIAL image and draft post, holding `ornaments` hung by other players. */
+async function tree(
+  fields: Record<string, string | number | null>,
+  { ornaments = 0, imageId = 1000 }: { ornaments?: number; imageId?: number } = {}
+) {
+  await h.pg.exec(`
+    INSERT INTO "Image" (id, "userId") VALUES (${imageId}, ${OFFICIAL});
+    INSERT INTO "Post" (id, "userId") VALUES (${imageId}, ${OFFICIAL});
+  `);
+  const cols = { event: EVENT, recipe: 'test', imageId, postId: imageId, ...fields };
+  const [{ id }] = await rows<{ id: number }>(
+    `INSERT INTO "EventTree" (${Object.keys(cols)
+      .map((c) => `"${c}"`)
+      .join(', ')})
+     VALUES (${Object.values(cols)
+       .map((v) => (v === null ? 'NULL' : typeof v === 'number' ? v : `'${v}'`))
+       .join(', ')})
+     RETURNING id`
+  );
+  for (let i = 0; i < ornaments; i++)
+    await h.pg.exec(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free)
+       VALUES ('sticker', 'image', ${imageId}, 0, ${9000 + i}, 'approved', 0, true)`
+    );
+  return { id, imageId };
+}
+
+const status = async (id: number) =>
+  (await rows<{ status: string }>(`SELECT status FROM "EventTree" WHERE id = ${id}`))[0].status;
+
+const privateTree = (status: string, opts?: Parameters<typeof tree>[1]) =>
+  tree(
+    { kind: 'private', status, sponsorId: SPONSOR, inviteCode: `CODE${opts?.imageId ?? 1000}` },
+    opts
+  );
+
+const hang = (placerId: number, imageId: number) =>
+  placeOrnament({ placerId, imageId, data: { ...pose, cosmeticId: ORNAMENT }, hasTrack: false });
+
+async function readyTrees(n: number) {
+  await h.pg.query(
+    `INSERT INTO "EventTree" (event, status, recipe, band, "readyAt")
+     SELECT $1, 'ready', 'test', $2, now() - make_interval(secs => g) FROM generate_series(1, $3::int) g`,
+    [EVENT, skyBandAt(), n]
+  );
+}
+
+describe('hanging on a private tree (check 1)', () => {
+  it('lets a member hang and refuses a player who only has the image id', async () => {
+    const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${id}, ${SPONSOR}), (${id}, ${FRIEND})`
+    );
+
+    await expect(hang(FRIEND, imageId)).resolves.toMatchObject({ status: 'approved' });
+    await expect(hang(STRANGER, imageId)).rejects.toThrow(
+      'Only friends invited to this tree can hang on it'
+    );
+    await h.recover();
+    expect(await rows(`SELECT "placerId" FROM "Placement" WHERE "targetId" = ${imageId}`)).toEqual([
+      { placerId: FRIEND },
+    ]);
+  });
+
+  it('refuses a removed member', async () => {
+    const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
+    );
+    await expect(hang(FRIEND, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+});
+
+describe('planting (checks 2 and 3)', () => {
+  const plant = (attemptId = 'attempt-1') => plantPrivateTree({ userId: SPONSOR, attemptId });
+
+  it('refuses with no charge at the reserve, and plants at one over it', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE);
+    await expect(plant('a')).rejects.toThrow('No saplings are ready right now');
+    expect(ledger.charges).toBe(0);
+    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+
+    await readyTrees(1);
+    const planted = await plant('b');
+    expect(ledger.charges).toBe(1);
+    expect(
+      await rows(
+        `SELECT t.status, t."sponsorId", m."userId" AS member FROM "EventTree" t
+         JOIN "EventTreeMember" m ON m."treeId" = t.id WHERE t.id = ${planted.id}`
+      )
+    ).toEqual([{ status: 'private_open', sponsorId: SPONSOR, member: SPONSOR }]);
+  });
+
+  it('charges once for a retry under the same attempt key and answers with the same tree', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    const first = await plant();
+    const retry = await plant();
+    expect(retry).toEqual(first);
+    expect(ledger.charges).toBe(1);
+    expect(await rows(`SELECT count(*)::int AS n FROM "EventTree" WHERE kind = 'private'`)).toEqual(
+      [{ n: 1 }]
+    );
+  });
+
+  it('refunds once when the claim fails after the charge, and a retry neither charges nor refunds again', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+    // Another plant takes a tree between this one's check and its claim.
+    ledger.afterCharge = () => h.pg.exec(`DELETE FROM "EventTree" WHERE status = 'ready'`);
+
+    await expect(plant()).rejects.toThrow();
+    await h.recover();
+    expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
+      charges: 1,
+      refunds: 2,
+    });
+
+    ledger.afterCharge = null;
+    await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+    await expect(plant()).rejects.toThrow();
+    await h.recover();
+    expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
+      charges: 1,
+      refunds: 2,
+    });
+    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+  });
+
+  it('refunds a failed private tree once across two refund passes', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+    const { id } = await plant();
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'failed' WHERE id = ${id}`);
+
+    await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 1 });
+    await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 0 });
+    // One refund for each of its two legs, and none again.
+    expect(ledger.refunds).toBe(2);
+  });
+
+  it('finishes a part-refunded plant: the legs still owed are refunded, once', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+    const { id } = await plant();
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'failed' WHERE id = ${id}`);
+    // One colour was refunded elsewhere (a hand refund); the other is still owed.
+    const [blue] = [...ledger.txs.values()].filter((t) =>
+      t.externalTransactionId.endsWith(':blue')
+    );
+    const { buzzService } = await import('~/server/services/buzz-client');
+    await buzzService.refundTransaction(blue.transactionId, {});
+
+    await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 1 });
+    const owed = [...ledger.txs.values()].filter(
+      (t) =>
+        t.externalTransactionId.startsWith('treeFarmPlant:') &&
+        !ledger.txs.has(`refund-${t.transactionId}`)
+    );
+    expect(owed).toEqual([]);
+    expect(ledger.refunds).toBe(2);
+  });
+});
+
+describe('the line and a private tree (check 4)', () => {
+  it('stages only line trees, never a private one', async () => {
+    const priv = await privateTree('private_open');
+    await readyTrees(1);
+
+    await expect(shipDueTrees()).resolves.toMatchObject({ staged: 1 });
+
+    expect(await status(priv.id)).toBe('private_open');
+    expect(await rows(`SELECT kind, status, slot FROM "EventTree" WHERE slot IS NOT NULL`)).toEqual(
+      [{ kind: 'line', status: 'line', slot: 0 }]
+    );
+  });
+
+  it('ships the line at the end of the event and leaves a full private tree for the refund pass', async () => {
+    const line = await tree({ status: 'line', slot: 0 }, { ornaments: 3, imageId: 1000 });
+    const priv = await privateTree('private_full', { ornaments: TREE_CAPACITY, imageId: 1001 });
+
+    await expect(shipDueTrees({ endOfEvent: true })).resolves.toMatchObject({ shipped: 1 });
+
+    expect(await status(line.id)).toBe('shipped');
+    expect(await status(priv.id)).toBe('private_full');
+  });
+});
+
+// The publish (Fresh Trees, afterPostPublish as the sponsor) re-reads the image on a second
+// connection inside its transaction, which PGlite's one connection cannot serve: that half is in
+// tree-farm.concurrency.pg.test.ts. Here the publish fails fast on the uncached collection id.
+describe('shipping a private tree (check 5)', () => {
+  it('moves the post and image to the sponsor and is counted as shipped', async () => {
+    const { id, imageId } = await privateTree('private_full', { ornaments: TREE_CAPACITY });
+    await h.pg.exec(
+      `UPDATE "EventTree" SET "fullAt" = now() - interval '5 minutes' WHERE id = ${id}`
+    );
+
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1 });
+
+    expect(await rows(`SELECT "userId" FROM "Post" WHERE id = ${imageId}`)).toEqual([
+      { userId: SPONSOR },
+    ]);
+    expect(await rows(`SELECT "userId" FROM "Image" WHERE id = ${imageId}`)).toEqual([
+      { userId: SPONSOR },
+    ]);
+    expect(await h.prisma.$queryRaw(treesShippedSql(false))).toEqual([{ shipped: 1 }]);
+  });
+
+  it('moves nothing when a private tree is not yet full', async () => {
+    const { id, imageId } = await privateTree('private_full', { ornaments: TREE_CAPACITY - 1 });
+    await h.pg.exec(
+      `UPDATE "EventTree" SET "fullAt" = now() - interval '5 minutes' WHERE id = ${id}`
+    );
+
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 0 });
+
+    expect(await status(id)).toBe('private_open');
+    expect(await rows(`SELECT "userId" FROM "Post" WHERE id = ${imageId}`)).toEqual([
+      { userId: OFFICIAL },
+    ]);
+  });
+});

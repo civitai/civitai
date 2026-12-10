@@ -8,11 +8,9 @@ import {
   ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   recordKeyedCharge,
 } from '~/server/services/buzz-charge-lock';
-import { chargeByPrefix, prefixWasRefunded } from '~/server/services/buzz-keyed-charge';
-import {
-  createMultiAccountBuzzTransaction,
-  refundMultiAccountTransaction,
-} from '~/server/services/buzz.service';
+import { chargeByPrefix, readPrefixRefundState } from '~/server/services/buzz-keyed-charge';
+import { refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
+import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.service';
 import { generateCleanCode } from '~/server/utils/clean-code';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
@@ -124,12 +122,14 @@ export async function plantPrivateTree({
   const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
   return recordKeyedCharge(prefix, context, {
     findRecorded: findPlanted,
-    isRefunded: () => prefixWasRefunded(prefix, context, CHARGE_LOCKED_READ),
+    // Every leg, not any: a plant split across colours can be part refunded.
+    isRefunded: async () =>
+      (await readPrefixRefundState(prefix, context, CHARGE_LOCKED_READ)).missing.length === 0,
     record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
     refund: () =>
-      refundMultiAccountTransaction(
+      refundAllLegsByPrefix(
         { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
-        CHARGE_LOCKED_REFUND
+        { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
       ),
     // A refused claim is routine (the reserve ran out between the check and the claim), and a retry
     // is refused before it reaches the charge, so the refund gets its retries here.
@@ -228,21 +228,24 @@ export async function refundPrivatePlants(now = new Date()) {
   `;
   let refunded = 0;
   for (const tree of due) {
-    const context = { userId: tree.sponsorId, amount: PRIVATE_TREE_PRICE };
     try {
-      if (!(await prefixWasRefunded(tree.plantKey, context)))
-        await refundMultiAccountTransaction({
-          externalTransactionIdPrefix: tree.plantKey,
-          description: ended
-            ? 'Tree Farm: your tree did not ship'
-            : 'Tree Farm: your tree was pulled',
-        });
-      await dbWrite.$executeRaw`
-        UPDATE "EventTree" SET "refundedAt" = now(),
-          status = 'failed',
+      // Failed first, under the row lock a ship holds: a tree that shipped meanwhile is skipped, and
+      // one failed here can no longer ship.
+      const taken = await dbWrite.$executeRaw`
+        UPDATE "EventTree" SET status = 'failed',
           "failReason" = COALESCE("failReason", 'event ended')
-        WHERE id = ${tree.id}
+        WHERE id = ${tree.id} AND "refundedAt" IS NULL
+          AND status IN ('failed', 'private_open', 'private_full')
       `;
+      if (!taken) continue;
+      // Reverses each leg still unrefunded, so a part-refunded plant is finished, never skipped.
+      await refundAllLegsByPrefix({
+        externalTransactionIdPrefix: tree.plantKey,
+        description: ended
+          ? 'Tree Farm: your tree did not ship'
+          : 'Tree Farm: your tree was pulled',
+      });
+      await dbWrite.$executeRaw`UPDATE "EventTree" SET "refundedAt" = now() WHERE id = ${tree.id}`;
       refunded++;
     } catch (error) {
       logToAxiom({

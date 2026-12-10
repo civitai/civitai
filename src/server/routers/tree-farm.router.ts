@@ -131,6 +131,7 @@ export const treeFarmRouter = router({
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
       const read = await getPrivateTree({ code: input.code, viewerId: ctx.user.id });
       return {
         ...read,
