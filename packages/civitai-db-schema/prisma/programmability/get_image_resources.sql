@@ -166,9 +166,13 @@ BEGIN
       COALESCE(m."isOfficial", false) AS is_official,
       mf.id AS file_id
     FROM image_resource_hashes irh
-    LEFT JOIN "ModelFileHash" mfh ON mfh.hash = irh.hash::citext
-    LEFT JOIN "ModelFile" mf ON mf.id = mfh."fileId"
-    LEFT JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
+    -- A weights-locked version is never a candidate, so its hash does not resolve to it: the row
+    -- stays, unmatched, unless an unlocked file with the same bytes takes the credit.
+    LEFT JOIN (
+      "ModelFileHash" mfh
+      JOIN "ModelFile" mf ON mf.id = mfh."fileId"
+      JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId" AND (mv.flags & 128) = 0
+    ) ON mfh.hash = irh.hash::citext
     LEFT JOIN "Model" m ON m.id = mv."modelId"
     WHERE (irh.name IS NULL OR irh.name != 'vae')
       AND (m.id IS NULL OR m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation'))
