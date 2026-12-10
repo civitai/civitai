@@ -5,7 +5,7 @@ import { logToAxiom } from '~/server/logging/client';
 import {
   bustFetchThroughCache,
   fetchThroughCache,
-  setFetchThroughCache,
+  refreshFetchThroughCache,
 } from '~/server/utils/cache-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
@@ -247,7 +247,7 @@ export async function placeOrnament({
   });
 
   await bustFetchThroughCache(`${EVENT}:line:view`).catch(() => null);
-  await refreshMyReadyCount(placerId).catch(() => null);
+  await refreshMyReadyCount(placerId);
   // The hang has committed: a failed push must not report it as failed.
   try {
     onHung?.({
@@ -332,7 +332,7 @@ export async function getMyTreeFarm(userId: number) {
 
 // The site-wide event strip's count, so a replica read cached per user. The UTC date in the key
 // starts a fresh count at the daily reset whatever the TTL left.
-const READY_COUNT_TTL = 5 * 60;
+const READY_COUNT_CACHE = { ttl: 5 * 60 };
 const readyCountKey = (userId: number) =>
   `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${new Date()
     .toISOString()
@@ -343,15 +343,19 @@ export function getMyReadyCount(userId: number) {
   return fetchThroughCache(
     readyCountKey(userId),
     async () => countReady(await readMyOrnaments(dbRead, userId)),
-    { ttl: READY_COUNT_TTL }
+    // The miss is a few ms: a second tab need not wait the default 5 s for the lock.
+    { ...READY_COUNT_CACHE, lockTTL: 2 }
   );
 }
 
-/** After a hang, from the primary: a replica read straight after could still count the ornament. */
-export async function refreshMyReadyCount(userId: number) {
-  await setFetchThroughCache(
+/**
+ * After a hang, from the primary: a replica read straight after could still count the ornament.
+ * A failed read marks the entry stale instead. Never throws.
+ */
+export function refreshMyReadyCount(userId: number) {
+  return refreshFetchThroughCache(
     readyCountKey(userId),
-    countReady(await readMyOrnaments(dbWrite, userId)),
-    { ttl: READY_COUNT_TTL }
+    async () => countReady(await readMyOrnaments(dbWrite, userId)),
+    READY_COUNT_CACHE
   );
 }

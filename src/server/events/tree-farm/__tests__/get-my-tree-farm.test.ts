@@ -109,6 +109,15 @@ describe('getMyReadyCount', () => {
     expect(await getMyReadyCount(5)).toBe(1);
   });
 
+  it('after a hang whose primary read fails, does not serve the pre-hang count', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([row(1, false), row(2, false)]);
+    expect(await getMyReadyCount(5)).toBe(2);
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('primary down'));
+    await refreshMyReadyCount(5);
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([row(1, true), row(2, false)]);
+    expect(await getMyReadyCount(5)).toBe(1);
+  });
+
   it('starts a fresh count at the UTC reset, even inside the TTL', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-10T23:59:00Z'));

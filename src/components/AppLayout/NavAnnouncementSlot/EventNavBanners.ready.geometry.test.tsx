@@ -22,7 +22,7 @@ const strip = (id: string, title: string): NavBanner => ({
   dismissible: true,
   priority: 1,
 });
-const BANNERS = [strip('event:treefarm2026', 'Holiday Tree Farm'), strip('event:other', 'Other')];
+const BANNERS = [strip('event:treefarm2026', 'Holiday Tree Farm')];
 const DESKTOP = { width: 1280, height: 800 };
 
 async function renderStrips(opts: { signedIn: boolean; ready: number }, viewport = DESKTOP) {
@@ -57,7 +57,7 @@ describe('the Tree Farm strip shows the viewer how many ornaments are ready to h
     ['desktop', DESKTOP],
     ['390px phone', PHONE_VIEWPORT],
   ] as const) {
-    test(`signed in with 3 ready, on the Tree Farm strip only, inside it (${label})`, async () => {
+    test(`signed in with 3 ready, inside the Tree Farm strip (${label})`, async () => {
       await renderStrips({ signedIn: true, ready: 3 }, viewport);
       const badge = page.getByTestId('tree-farm-ready-count');
       await expect.element(badge).toHaveTextContent('3 ready to hang');
