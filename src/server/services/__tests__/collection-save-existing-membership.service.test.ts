@@ -386,6 +386,7 @@ describe('saveItemInCollections with an existing closed-contest membership', () 
     mockDbWrite.$transaction.mockImplementationOnce(
       async (write: (tx: typeof mockDbWrite) => unknown) => write(mockDbWrite)
     );
+    mockDbWrite.$queryRaw.mockClear();
     await expect(
       saveItemInCollections({
         input: {
@@ -399,6 +400,8 @@ describe('saveItemInCollections with an existing closed-contest membership', () 
         },
       })
     ).rejects.toThrow('maximum number');
+    // The entry's upsert is raw SQL on the write client; a refusal runs none.
+    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('saves to an unrelated collection without re-validating the closed contest', async () => {

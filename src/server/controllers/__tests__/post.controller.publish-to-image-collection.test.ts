@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { CollectionSubmissionLimitError } from '~/server/services/collection-submission-limit';
@@ -74,6 +74,7 @@ import type * as MetricHelpers from '~/server/utils/metric-helpers';
 import type { ProtectedContext } from '~/server/createContext';
 import { updatePostHandler } from '~/server/controllers/post.controller';
 import { sendMessagesToCollaborators } from '~/server/services/entity-collaborator.service';
+import { getCollectionById } from '~/server/services/collection.service';
 
 const ctx = {
   user: { id: STAFF, isModerator: true },
@@ -180,5 +181,72 @@ describe('updatePostHandler when the collection entry limit refuses the publish'
     await expect(publish()).rejects.toThrow('maximum number');
     expect(await readPost()).toEqual({ publishedAt: null, metadata: {} });
     expect(sendMessagesToCollaborators).not.toHaveBeenCalled();
+  });
+});
+
+describe('updatePostHandler publishing into a capped collection', () => {
+  // A member at the cap is refused before updatePost, which is where a storyline publish spends
+  // Buzz (createStorylinePlacement) or promotes a chapter (finishStorylinePublish).
+  const COLLECTION = { id: COLLECTION_ID, type: 'Image', mode: null, tags: [] };
+  const member = {
+    ...ctx,
+    user: { id: POST_OWNER, isModerator: false },
+    features: { storylines: true },
+  } as unknown as ProtectedContext;
+  const publish = () =>
+    updatePostHandler({
+      input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+      ctx: member,
+    } as unknown as Parameters<typeof updatePostHandler>[0]);
+  const withCap = (metadata: object) =>
+    vi.mocked(getCollectionById).mockImplementation((async () => ({
+      ...COLLECTION,
+      metadata,
+    })) as never);
+
+  beforeEach(() => {
+    withCap({ maxItemsPerUser: 1 });
+    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
+      fn(dbMock.dbWrite)) as never);
+    dbMock.dbWrite.collectionItem.findMany.mockResolvedValue([]);
+    dbMock.dbWrite.collectionItem.count.mockClear();
+    dbMock.dbWrite.collectionItem.createMany.mockClear();
+  });
+  afterEach(() => {
+    withCap({});
+  });
+
+  it('refuses a member at the cap before the publish writes anything', async () => {
+    dbMock.dbWrite.collectionItem.count.mockResolvedValue(1);
+
+    await expect(publish()).rejects.toThrow('maximum number');
+    expect(mockUpdatePost).not.toHaveBeenCalled();
+    expect(mockBulkSave).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.collectionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('publishes a member under the cap, with the storyline step, and the check adds no entry', async () => {
+    dbMock.dbWrite.collectionItem.count.mockResolvedValue(0);
+    mockBulkSave.mockResolvedValueOnce({ imageIds: [IMAGE_ID] });
+
+    await publish();
+    expect(dbMock.dbWrite.collectionItem.count).toHaveBeenCalled();
+    expect(dbMock.dbWrite.collectionItem.createMany).not.toHaveBeenCalled();
+    // The storyline context reaching updatePost is what lets it finish the storyline step.
+    expect(mockUpdatePost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storyline: expect.objectContaining({ canSpend: expect.any(Boolean) }),
+      })
+    );
+    expect(mockBulkSave).toHaveBeenCalled();
+  });
+
+  it('does not check an uncapped collection', async () => {
+    withCap({});
+    mockBulkSave.mockResolvedValueOnce({ imageIds: [IMAGE_ID] });
+
+    await publish();
+    expect(dbMock.dbWrite.collectionItem.count).not.toHaveBeenCalled();
+    expect(mockUpdatePost).toHaveBeenCalled();
   });
 });

@@ -49,6 +49,7 @@ async function submit(ids: number[], isModerator = false) {
   });
 }
 
+// Pins civitai/civitai#12175: entry limits outside Contest mode.
 describe('normal collection submission limit', () => {
   it('allows two entries and refuses the third', async () => {
     await expect(submit([1, 2])).resolves.toBe('saved');

@@ -1,5 +1,8 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
-import { CollectionSubmissionLimitError } from '~/server/services/collection-submission-limit';
+import {
+  CollectionSubmissionLimitError,
+  withCollectionSubmissionLimits,
+} from '~/server/services/collection-submission-limit';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
@@ -57,7 +60,12 @@ import {
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
-import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
+import {
+  CollectionItemStatus,
+  CollectionMode,
+  CollectionType,
+  EntityType,
+} from '~/shared/utils/prisma/enums';
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
@@ -414,16 +422,41 @@ export const updatePostHandler = async ({
         if (exists) throw throwBadRequestError('All images must have tools to be submitted');
       }
 
-      if (collection.mode === CollectionMode.Contest) {
-        const postIds = collection.type === CollectionType.Post ? [input.id] : [];
-        const images =
-          collection.type === CollectionType.Image
-            ? await dbWrite.image.findMany({
-                where: { postId: post.id },
-                select: { id: true },
-              })
-            : [];
+      const isContest = collection.mode === CollectionMode.Contest;
+      const isCapped = !isContest && !!collection.metadata?.maxItemsPerUser;
+      const postIds = collection.type === CollectionType.Post ? [input.id] : [];
+      const images =
+        (isContest || isCapped) && collection.type === CollectionType.Image
+          ? await dbWrite.image.findMany({
+              where: { postId: post.id },
+              select: { id: true },
+            })
+          : [];
 
+      if (isCapped) {
+        // Refuses a member already at the cap before the publish spends Buzz or writes a storyline
+        // chapter. Writes nothing; the entry save after the publish still decides a race for the
+        // last slot, and its take-back restores only the post.
+        await withCollectionSubmissionLimits(
+          {
+            collections: [collection],
+            items: [
+              ...postIds.map((postId) => ({ postId })),
+              ...images.map(({ id: imageId }) => ({ imageId })),
+            ].map((entity) => ({
+              ...entity,
+              collectionId: collection.id,
+              addedById: ctx.user.id,
+              status: CollectionItemStatus.REVIEW,
+            })),
+            userId: ctx.user.id,
+            isModerator: ctx.user.isModerator,
+          },
+          async () => undefined
+        );
+      }
+
+      if (isContest) {
         await validateContestCollectionEntry({
           metadata: collection.metadata as CollectionMetadataSchema,
           collectionId: collection.id,
