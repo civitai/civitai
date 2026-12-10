@@ -19,6 +19,11 @@ type V1Models struct {
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
+	// ServeModelVersions is FEED_GO_SERVE_V1_MODEL_VERSIONS (default off): compute
+	// `GET /api/v1/model-versions/{id}` on the public listener (mounted with FallbackURL, the Node app
+	// that answers `/api/v1`; DESIGN.md §37). Off, every request there is proxied to FallbackURL as the
+	// `v1-model-versions-off` fallback.
+	ServeModelVersions bool
 	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
 	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app
 	// that answers `/api/v1`).
@@ -377,10 +382,12 @@ type V1Models struct {
 // LoadV1Models reads the V1Models settings from the environment.
 func LoadV1Models() V1Models {
 	c := V1Models{
-		BaseURL:     os.Getenv("NEXTAUTH_URL"),
-		Serve:       boolEnv("FEED_GO_SERVE_V1_MODELS", false),
-		ServeImages: boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
-		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
+		BaseURL: os.Getenv("NEXTAUTH_URL"),
+		Serve:   boolEnv("FEED_GO_SERVE_V1_MODELS", false),
+		// `GET /api/v1/model-versions/{id}`: its own switch, under its own clock prefix.
+		ServeModelVersions: boolEnv("FEED_GO_SERVE_V1_MODEL_VERSIONS", false),
+		ServeImages:        boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
+		FallbackURL:        strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),

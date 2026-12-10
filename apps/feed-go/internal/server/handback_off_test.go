@@ -40,6 +40,7 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedureInfinite:           {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
 	V1ModelsPath:                               {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
 	V1ModelsPath + "/":                         {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
+	V1ModelVersionsPath + "/":                  {http.MethodGet, V1ModelVersionsPath + "/42", EndpointV1ModelVersions, "v1-model-versions-off", false},
 	V1ImagesPath:                               {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
 	SearchPath + "/":                           {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
 	"/api/trpc/" + ProcedureHomeBlock:          {http.MethodGet, "/api/trpc/" + ProcedureHomeBlock + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointHomeBlock, "home-block-off", true},

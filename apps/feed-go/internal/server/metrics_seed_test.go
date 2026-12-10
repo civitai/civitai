@@ -395,6 +395,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-conditional", "v1-models-host", "v1-models-origin", "v1-models-path", "v1-models-id",
 		"v1-models-id-unread",
 	},
+	EndpointV1ModelVersions: {
+		"method", "region-blocked", "crawler-user-agent", "bearer-token", "v1-model-versions-session-cookie",
+		"v1-model-versions-etag", "v1-model-versions-conditional", "v1-model-versions-path", "v1-model-versions-id",
+		"v1-models-host", "v1-model-versions-region",
+	},
 	EndpointV1Images: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
 		"v1-images-conditional", "v1-images-session-cookie", "input-unknown-key",
