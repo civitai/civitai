@@ -8,16 +8,17 @@ const { defineCaseActEndpoint } = await import('../api-endpoint');
 const handler = vi.fn(() => ({ acted: true }));
 const POST = defineCaseActEndpoint({ summary: 'test', handler });
 
-const event = (tokenClient: string | undefined, method = 'POST') =>
+const event = (tokenClient: string | undefined, method = 'POST', credential?: string) =>
   ({
     locals: {
       tokenClient,
       tokenCredential:
-        tokenClient === 'case-act'
+        credential ??
+        (tokenClient === 'case-act'
           ? 'MOD_CASE_ACT_TOKEN'
           : tokenClient
           ? 'MOD_INBOUND_TOKEN'
-          : undefined,
+          : undefined),
       user: tokenClient ? undefined : { id: 7 },
     },
     request: new Request('https://mod.test/api/cases/act', {
@@ -44,6 +45,14 @@ describe('defineCaseActEndpoint', () => {
       expect(handler).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses another client even with this path in its credential scope', async () => {
+    handler.mockClear();
+    await expect(POST(event('case-detail', 'POST', 'MOD_CASE_ACT_TOKEN'))).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
 
   it('refuses GET', async () => {
     handler.mockClear();

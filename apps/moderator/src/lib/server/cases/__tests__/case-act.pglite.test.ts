@@ -63,6 +63,7 @@ const definition = processDefinitionSchema.parse({
 const ACT_MOD = 41; // /cases and cases.act
 const READ_MOD = 42; // /cases only
 const NOT_MOD = 43; // holds the roles, but is not a moderator
+const NO_PAGE = 44; // cases.act, but not the /cases page
 
 let pg: PGlite;
 let db: CasesDb;
@@ -93,9 +94,11 @@ beforeEach(async () => {
   await pg.exec(`
     CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "isModerator" BOOLEAN, "bannedAt" TIMESTAMP(3));
     CREATE TABLE "UserRole" ("userId" INTEGER, "role" TEXT);
-    INSERT INTO "User" VALUES (${ACT_MOD}, true, NULL), (${READ_MOD}, true, NULL), (${NOT_MOD}, false, NULL);
+    INSERT INTO "User" VALUES (${ACT_MOD}, true, NULL), (${READ_MOD}, true, NULL), (${NOT_MOD}, false, NULL),
+      (${NO_PAGE}, true, NULL);
     INSERT INTO "UserRole" VALUES (${ACT_MOD}, 'moderator:cases'), (${ACT_MOD}, 'moderator:act'),
-      (${READ_MOD}, 'moderator:cases'), (${NOT_MOD}, 'moderator:cases'), (${NOT_MOD}, 'moderator:act');
+      (${READ_MOD}, 'moderator:cases'), (${NOT_MOD}, 'moderator:cases'), (${NOT_MOD}, 'moderator:act'),
+      (${NO_PAGE}, 'moderator:act');
   `);
   handle.db = new Kysely({ dialect: pgliteDialect(pg) });
 
@@ -144,6 +147,7 @@ describe('case act by key', () => {
 
   it.each([
     ['a moderator without cases.act', READ_MOD],
+    ['a moderator with cases.act but not the /cases page', NO_PAGE],
     ['an account that is not a moderator', NOT_MOD],
     ['an unknown account', 999],
   ])('refuses %s and writes nothing', async (_, userId) => {
