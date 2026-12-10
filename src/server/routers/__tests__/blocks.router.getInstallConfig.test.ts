@@ -451,6 +451,7 @@ describe('blocks.grantScopes — consent budget', () => {
     afterEach(() => {
       setEnv({ APP_BLOCK_OAUTH_TOKENS_ENABLED: false });
       vi.restoreAllMocks();
+      vi.unstubAllGlobals();
     });
 
     it('a grant that leaves the budget alone keeps the Connected-apps limit', async () => {
@@ -462,6 +463,24 @@ describe('blocks.grantScopes — consent budget', () => {
       // The mirror ran (it read the consent) and wrote no other limit.
       expect(dbMock.dbWrite.oauthConsent.findUnique).toHaveBeenCalled();
       for (const [arg] of writes) expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(100));
+    });
+
+    it('a grant that sets a budget replaces the Connected-apps limit with it', async () => {
+      // The changed limit busts the orchestrator's limit cache over HTTP.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 }))
+      );
+      const caller = blocksRouter.createCaller(consentCtx() as never);
+      await caller.grantScopes({
+        appBlockId: 'ab_x',
+        scopes: ['ai:write:budgeted'],
+        buzzBudgetPerDay: 500,
+      });
+      const [arg] = dbMock.dbWrite.oauthConsent.upsert.mock.calls[0] as unknown as [
+        { update: { buzzLimit: unknown } }
+      ];
+      expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(500));
     });
   });
 
