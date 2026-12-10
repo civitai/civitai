@@ -52,7 +52,7 @@ export function isSortAvailable(
     return !!hotSort && !withoutHot && !refusedHot && hotSortTypes.includes(type);
   if (ignoreNsfwLevel || isModerator) return true;
   if (!canViewNsfw && (value === 'Newest' || value === 'Oldest')) return false;
-  if (type === 'images' && !showNsfw && value === 'Newest') return false;
+  if (newestNeedsNsfwTypes.includes(type) && !showNsfw && value === 'Newest') return false;
   return true;
 }
 
@@ -60,6 +60,8 @@ export function isSortAvailable(
 // Oldest from every feed type, but it exists because a freshly posted IMAGE may
 // not be rated yet — so a feed of anything else keeps whatever it holds.
 const resolvedSortTypes: FilterSubTypes[] = ['images', 'videos', 'music', 'modelImages'];
+// The feeds that withhold Newest from a viewer with mature content off; /videos matches /images.
+const newestNeedsNsfwTypes: FilterSubTypes[] = ['images', 'videos'];
 // Audio has its own Rising. The model gallery is served by the Go feed service, which has no Hot.
 const hotSortTypes: FilterSubTypes[] = ['images', 'videos'];
 
