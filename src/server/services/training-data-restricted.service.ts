@@ -237,7 +237,10 @@ export function trainingDataOwnerView<
   ) as T;
 }
 
-/** Owners get none too, on the reads that apply this (not `getMyTrainingModels`). */
+/**
+ * A weights-locked version's files: moderators get them without epoch urls or hashes; everyone
+ * else, the owner included, gets none (on the reads that apply this, not `getMyTrainingModels`).
+ */
 export function lockedVersionFiles<
   T extends { url?: unknown; metadata?: unknown; hashes?: unknown }[] | null | undefined
 >(files: T, { isModerator }: { isModerator: boolean }): T {
