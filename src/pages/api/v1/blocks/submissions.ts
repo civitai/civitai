@@ -15,7 +15,7 @@ import {
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { isApprovedAndServing } from '~/shared/constants/app-block-deploy.constants';
-import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import {
   appRateLimitMeta,
@@ -277,11 +277,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   }
   const user = session.user as SessionUser;
 
-  // 1b. Credential gate — the App Blocks author credential rule
-  // (`appBlocksAuthorCredentialRefusal`), IDENTICAL to submit-version: only the `civitai login`
-  // OAuth token passes. A personal API key of any scope, Full included, and any other OAuth
-  // client's token are refused 403 (before the flag/db/work, no leak).
-  if (!requireAppBlocksAuthorCredential(res, session)) return;
+  // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`).
+  if (!respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks AUTHORING is mod OR the app-dev-testers cohort
   // (parity with submit-version + withdraw + dev-token). AUTHZ; the
