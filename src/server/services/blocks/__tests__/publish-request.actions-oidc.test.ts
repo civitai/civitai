@@ -4,6 +4,8 @@ import type * as ManifestSubmitValidation from '~/server/services/blocks/manifes
 import type * as GithubActionsOidc from '~/server/services/blocks/github-actions-oidc.service';
 import type * as ActionsRunSourceService from '~/server/services/blocks/actions-run-source.service';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import type * as ActionsRepositoryLinkService from '~/server/services/blocks/actions-repository-link.service';
+import type * as AppAccessService from '~/server/services/blocks/app-access.service';
 import type { ActionsRunSource } from '~/server/schema/blocks/actions-run-source.schema';
 
 /**
@@ -19,6 +21,8 @@ const m = vi.hoisted(() => ({
   write: vi.fn(),
   pin: vi.fn(),
   putObject: vi.fn(),
+  authorize: vi.fn(),
+  mayShip: vi.fn(),
 }));
 
 vi.mock('~/server/services/blocks/manifest-submit-validation', async (importOriginal) => ({
@@ -43,6 +47,14 @@ vi.mock('~/server/services/blocks/actions-run-source.service', async (importOrig
   writeActionsRunSource: m.write,
   assertActionsRunRepositoryPinned: m.pin,
 }));
+vi.mock('~/server/services/blocks/actions-repository-link.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ActionsRepositoryLinkService>()),
+  authorizeActionsRunSubmit: m.authorize,
+}));
+vi.mock('~/server/services/blocks/app-access.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppAccessService>()),
+  mayShipAppVersion: m.mayShip,
+}));
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
   ...(await importOriginal<typeof AppDeveloperTermsService>()),
   hasAcceptedAppDeveloperTerms: vi.fn(async () => true),
@@ -58,6 +70,7 @@ const { submitVersion } = await import('~/server/services/blocks/publish-request
 const { GithubActionsOidcRefusal } = await import(
   '~/server/services/blocks/github-actions-oidc.service'
 );
+const { AppBlocksAuthorCredentialRefusal } = await import('~/server/auth/full-user-credential');
 
 const SLUG = 'tide-chart-oidc-7e21';
 const VERSION = '2.3.4';
@@ -92,6 +105,8 @@ beforeEach(() => {
   m.verify.mockResolvedValue(SOURCE);
   m.write.mockResolvedValue(true);
   m.pin.mockResolvedValue(undefined);
+  m.authorize.mockResolvedValue(undefined);
+  m.mayShip.mockResolvedValue(true);
   dbMock.dbRead.appBlock.findFirst.mockResolvedValue(null);
   dbMock.dbRead.appBlockPublishRequest.findFirst.mockResolvedValue(null);
   dbMock.dbRead.appListing.findFirst.mockResolvedValue(null);
@@ -190,5 +205,85 @@ describe('submitVersion — GitHub Actions OIDC token', () => {
     });
     expect(result.publishRequestId).toMatch(/^pubreq_/);
     expect(result.actionsRunSourceRecorded).toBe(false);
+  });
+});
+
+/** A personal (`User`) API key, as the v1 submit route passes it for a submit from GitHub Actions. */
+const PERSONAL_KEY = {
+  user: { id: SUBMITTER_ID, isModerator: false },
+  apiKeyId: 5120,
+  apiKeyType: 'User' as const,
+  subject: { type: 'apiKey' as const, id: 5120 },
+  tokenScope: 1n,
+};
+const EXISTING_APP = {
+  id: 'ab_tide_chart_04',
+  appId: 'app_tide_chart_04',
+  trustTier: 'unverified',
+  app: { userId: SUBMITTER_ID, allowedOrigins: [] },
+};
+
+describe('submitVersion — a personal API key from GitHub Actions (actionsSubmitCredential)', () => {
+  it("decides the credential on the VERIFIED run and THIS app's id, instead of the first-submit pin", async () => {
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue(EXISTING_APP);
+    await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+      githubOidcToken: TOKEN,
+      actionsSubmitCredential: PERSONAL_KEY,
+    });
+    expect(m.verify).toHaveBeenCalledTimes(1);
+    expect(m.authorize).toHaveBeenCalledTimes(1);
+    expect(m.authorize).toHaveBeenCalledWith({
+      db: expect.anything(),
+      credential: PERSONAL_KEY,
+      appBlockId: EXISTING_APP.id,
+      run: SOURCE,
+    });
+    expect(m.pin).not.toHaveBeenCalled();
+  });
+
+  it('refused by the credential rule: nothing is uploaded, created or recorded', async () => {
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue(EXISTING_APP);
+    m.authorize.mockRejectedValue(new AppBlocksAuthorCredentialRefusal('not linked'));
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        githubOidcToken: TOKEN,
+        actionsSubmitCredential: PERSONAL_KEY,
+      })
+    ).rejects.toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect(m.putObject).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    expect(m.write).not.toHaveBeenCalled();
+  });
+
+  it('no token: refused before anything is read, verified or uploaded', async () => {
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        actionsSubmitCredential: PERSONAL_KEY,
+      })
+    ).rejects.toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect(m.verify).not.toHaveBeenCalled();
+    expect(m.authorize).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.appBlock.findFirst).not.toHaveBeenCalled();
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('without actionsSubmitCredential (a session or `civitai login`): the pin, never the link decision', async () => {
+    await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+      githubOidcToken: TOKEN,
+    });
+    expect(m.authorize).not.toHaveBeenCalled();
+    expect(m.pin).toHaveBeenCalledTimes(1);
   });
 });

@@ -263,6 +263,23 @@ describe('POST /api/v1/blocks/withdraw', () => {
     expect(mockWithdrawRequest).not.toHaveBeenCalled();
   });
 
+  // The GitHub Actions exception unlocks SUBMIT only: a personal key that comes with a GitHub
+  // Actions OIDC token is refused here exactly as without one.
+  it('403s a personal API key sent with a GitHub Actions OIDC token (submit-only exception)', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      ...MOD_PERSONAL_KEY_SESSION,
+      tokenScope: TokenScope.Full,
+    });
+    const { req, res } = authPost({
+      publishRequestId: PUBREQ,
+      githubOidcToken: 'placeholder-github-oidc-token-for-withdraw',
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockWithdrawRequest).not.toHaveBeenCalled();
+  });
+
   it("403s another OAuth client's token even when it carries AppBlocksSubmit", async () => {
     mockGetSession.mockResolvedValueOnce({
       ...OAUTH_SCOPED_SESSION,

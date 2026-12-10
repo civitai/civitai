@@ -170,6 +170,7 @@ vi.mock('~/server/services/feature-flags.service', () => ({
 
 import handler from '~/pages/api/v1/blocks/submit-version';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
+import { AppBlocksAuthorCredentialRefusal } from '~/server/auth/full-user-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // The `civitai login` token, as `getSessionFromBearerToken` resolves it: an `Access` key issued
@@ -1025,6 +1026,78 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
       reason: 'repository-mismatch',
     });
     expect(JSON.stringify(res._getJSONData())).not.toContain(OIDC_TOKEN);
+  });
+
+  // A personal API key with a GitHub Actions OIDC token: the credential rule's one exception,
+  // decided by the service once the bundle names its app (`actionsSubmitCredential`).
+  it('personal key + token, flag ON: passed to the service as actionsSubmitCredential, without moderator rights', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    const params = mockSubmitVersion.mock.calls[0][0];
+    expect(params.actionsSubmitCredential).toBe(MOD_PERSONAL_KEY_SESSION);
+    expect(params.githubOidcToken).toBe(OIDC_TOKEN);
+    // A moderator's key from GitHub Actions ships only the app its linked repository names.
+    expect(params.submitterIsModerator).toBe(false);
+  });
+
+  it('personal key + token, flag OFF: refused 403 at the gate, the service never runs', async () => {
+    mockIsFlipt.mockResolvedValue(false);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('personal key, NO token: refused 403 at the gate without reading the flag', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+    expect(mockIsFlipt).not.toHaveBeenCalled();
+  });
+
+  it('the civitai login token + a token: never sent down the personal-key path', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer cli-token' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0]).not.toHaveProperty('actionsSubmitCredential');
+  });
+
+  it("the service's credential refusal (unlinked or another repository) answers 403 with its message", async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockSubmitVersion.mockRejectedValueOnce(
+      new AppBlocksAuthorCredentialRefusal('linked repository mismatch (route test)')
+    );
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(res._getJSONData()).toEqual({ message: 'linked repository mismatch (route test)' });
   });
 });
 

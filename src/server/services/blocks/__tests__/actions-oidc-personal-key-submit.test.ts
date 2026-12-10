@@ -1,0 +1,365 @@
+import { randomUUID } from 'crypto';
+import type { JWTPayload } from 'jose';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { issueActionsSubmitGrant } from '~/server/auth/actions-submit-grant';
+import {
+  ACTIONS_SUBMIT_REPOSITORY_MISMATCH,
+  ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
+  APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+  AppBlocksAuthorCredentialRefusal,
+  appBlocksAuthorCredentialRefusal,
+} from '~/server/auth/full-user-credential';
+import {
+  authorizeActionsRunSubmit,
+  type ActionsRepositoryLinkReadClient,
+} from '~/server/services/blocks/actions-repository-link.service';
+import {
+  GithubActionsOidcRefusal,
+  verifyGithubActionsOidcToken,
+} from '~/server/services/blocks/github-actions-oidc.service';
+import { assertMayAuthorAppBlocks } from '~/server/services/oauth/enforce-token-scope';
+import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+/**
+ * A personal API key may submit an App from GitHub Actions only with a GitHub Actions OIDC token
+ * from the repository the app's owner linked. The whole decision runs for real here: jose's REMOTE
+ * key set (`createRemoteJWKSet`, GitHub's JWKS URL), the verifier's issuer / audience / expiry /
+ * signature checks, the link read, and `appBlocksAuthorCredentialRefusal`'s exception.
+ *
+ * 🔴 The ONLY thing replaced is the network: `fetch` of GitHub's JWKS URL answers with a key set
+ * generated here (anything else it is asked for fails the test). The link read gets a raw-SQL
+ * double passed as an argument, and Redis is the canonical shared mock. No civitai module is mocked.
+ *
+ * Fixture ids are distinct from each other and from every constant the code names, so a mutant that
+ * compares the wrong field, or hardcodes one, cannot pass.
+ */
+
+const JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+const CIVITAI_AUDIENCE = 'civitai.com';
+const KID = 'gh-actions-key-7';
+const VERSION = '3.1.4';
+const SHA = '5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b';
+const APP_BLOCK_ID = 'ab_tidepool_91';
+
+const LINKED = {
+  repository: 'reef-works/tidepool',
+  repositoryId: '730041127',
+  repositoryOwnerId: '5518820',
+};
+const OTHER_REPO = {
+  repository: 'mallory-x/tidepool-fork',
+  repositoryId: '730041999',
+  repositoryOwnerId: '9000123',
+};
+
+/** A personal (`User`) key as `getSessionFromBearerToken` resolves it, narrow scope. */
+const PERSONAL_KEY = {
+  user: { id: 4417, isModerator: false },
+  apiKeyId: 8801,
+  apiKeyType: 'User' as const,
+  subject: { type: 'apiKey' as const, id: 8801 },
+  tokenScope: TokenScope.UserRead,
+};
+
+let signingKey: CryptoKey;
+let strangerKey: CryptoKey;
+let jwksBody: string;
+const fetchCalls: string[] = [];
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('RS256', { extractable: true });
+  signingKey = pair.privateKey;
+  const jwk = await exportJWK(pair.publicKey);
+  jwksBody = JSON.stringify({ keys: [{ ...jwk, kid: KID, alg: 'RS256', use: 'sig' }] });
+  strangerKey = (await generateKeyPair('RS256')).privateKey;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: unknown) => {
+      const url = input instanceof URL ? input.href : String(input);
+      fetchCalls.push(url);
+      if (url !== JWKS_URL) throw new Error(`unexpected fetch: ${url}`);
+      return new Response(jwksBody, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    })
+  );
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+function claims(repo: typeof LINKED, over: Record<string, unknown> = {}): JWTPayload {
+  return {
+    repository: repo.repository,
+    repository_id: repo.repositoryId,
+    repository_owner: repo.repository.split('/')[0],
+    repository_owner_id: repo.repositoryOwnerId,
+    repository_visibility: 'public',
+    ref: `refs/tags/v${VERSION}`,
+    ref_type: 'tag',
+    sha: SHA,
+    event_name: 'push',
+    workflow_ref: `${repo.repository}/.github/workflows/release.yml@refs/tags/v${VERSION}`,
+    run_id: '66120987',
+    jti: randomUUID(),
+    ...over,
+  };
+}
+
+async function sign(
+  payload: JWTPayload,
+  opts: { iss?: string; aud?: string; iat?: number; exp?: number; key?: CryptoKey } = {}
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: 'RS256', kid: KID })
+    .setIssuer(opts.iss ?? GITHUB_ISSUER)
+    .setAudience(opts.aud ?? CIVITAI_AUDIENCE)
+    .setIssuedAt(opts.iat ?? now - 20)
+    .setExpirationTime(opts.exp ?? now + 280)
+    .sign(opts.key ?? signingKey);
+}
+
+/** The link read's raw-SQL double: the app's stored link row, or none. */
+function linkDb(row: typeof LINKED | null): ActionsRepositoryLinkReadClient {
+  return {
+    $queryRaw: vi.fn(async () =>
+      row
+        ? [
+            {
+              repositoryId: row.repositoryId,
+              repositoryOwnerId: row.repositoryOwnerId,
+              repository: row.repository,
+              linkedByUserId: PERSONAL_KEY.user.id,
+              linkedAt: new Date(),
+            },
+          ]
+        : []
+    ),
+  };
+}
+
+/**
+ * The submit decision as `submitVersion` makes it for a personal key: verify the token (for real,
+ * through GitHub's remote key set), then `authorizeActionsRunSubmit` with the app's link.
+ */
+async function decide(token: string, link: typeof LINKED | null) {
+  const run = await verifyGithubActionsOidcToken(token, {
+    manifestVersion: VERSION,
+    sourceCommit: SHA,
+  });
+  await authorizeActionsRunSubmit({
+    db: linkDb(link),
+    credential: PERSONAL_KEY,
+    appBlockId: APP_BLOCK_ID,
+    run,
+  });
+  return run;
+}
+
+async function rejection(p: Promise<unknown>): Promise<unknown> {
+  return p.then(
+    () => {
+      throw new Error('expected a refusal');
+    },
+    (e: unknown) => e
+  );
+}
+
+beforeEach(() => {
+  redisMock.redis.set.mockClear();
+});
+
+describe('personal API key + GitHub Actions OIDC token on submit', () => {
+  it('a valid token from the linked repository: the submit is allowed', async () => {
+    const run = await decide(await sign(claims(LINKED)), LINKED);
+    expect(run.repositoryId).toBe(LINKED.repositoryId);
+    // Positive control: the key came over GitHub's JWKS URL (the remote path ran), at least once
+    // in this file (jose caches the set afterwards).
+    expect(fetchCalls.length).toBeGreaterThanOrEqual(1);
+    expect(fetchCalls.every((u) => u === JWKS_URL)).toBe(true);
+  });
+
+  it('a valid token for a DIFFERENT repository id: refused, and offered to the owner', async () => {
+    const err = await rejection(decide(await sign(claims(OTHER_REPO)), LINKED));
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_MISMATCH);
+    expect(redisMock.redis.set).toHaveBeenCalledWith(
+      `blocks:actions-repository-proposal:${APP_BLOCK_ID}`,
+      expect.stringContaining(`"repositoryId":"${OTHER_REPO.repositoryId}"`),
+      { EX: 7 * 24 * 60 * 60 }
+    );
+  });
+
+  it('the linked repository id under a different OWNER id (a transferred repository): refused', async () => {
+    const transferred = { ...LINKED, repositoryOwnerId: '4404404' };
+    const err = await rejection(decide(await sign(claims(transferred)), LINKED));
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_MISMATCH);
+  });
+
+  it('no linked repository: refused, and the verified repository is offered to the owner', async () => {
+    const err = await rejection(decide(await sign(claims(LINKED)), null));
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+    expect(redisMock.redis.set).toHaveBeenCalledWith(
+      `blocks:actions-repository-proposal:${APP_BLOCK_ID}`,
+      expect.stringContaining(`"repositoryOwnerId":"${LINKED.repositoryOwnerId}"`),
+      { EX: 7 * 24 * 60 * 60 }
+    );
+  });
+
+  it('an expired token: refused before the link is read', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const db = linkDb(LINKED);
+    const token = await sign(claims(LINKED), { iat: now - 900, exp: now - 600 });
+    const err = await rejection(
+      verifyGithubActionsOidcToken(token, { manifestVersion: VERSION }).then((run) =>
+        authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
+      )
+    );
+    expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
+    expect((err as GithubActionsOidcRefusal).reason).toBe('expired');
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('a token not yet valid (nbf in the future): refused', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT(claims(LINKED))
+      .setProtectedHeader({ alg: 'RS256', kid: KID })
+      .setIssuer(GITHUB_ISSUER)
+      .setAudience(CIVITAI_AUDIENCE)
+      .setIssuedAt(now - 10)
+      .setNotBefore(now + 600)
+      .setExpirationTime(now + 900)
+      .sign(signingKey);
+    const err = await rejection(decide(token, LINKED));
+    expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
+    expect((err as GithubActionsOidcRefusal).reason).toBe('invalid-claims');
+  });
+
+  it('a wrong audience: refused', async () => {
+    const err = await rejection(
+      decide(await sign(claims(LINKED), { aud: 'sts.amazonaws.com' }), LINKED)
+    );
+    expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
+    expect((err as GithubActionsOidcRefusal).reason).toBe('audience');
+  });
+
+  it('a wrong issuer: refused', async () => {
+    const err = await rejection(
+      decide(await sign(claims(LINKED), { iss: 'https://token.example-ci.dev' }), LINKED)
+    );
+    expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
+    expect((err as GithubActionsOidcRefusal).reason).toBe('issuer');
+  });
+
+  it('a bad signature (signed by a key not in GitHub’s set, under its key id): refused', async () => {
+    const err = await rejection(decide(await sign(claims(LINKED), { key: strangerKey }), LINKED));
+    expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
+    expect((err as GithubActionsOidcRefusal).reason).toBe('signature');
+  });
+
+  it('no token at all: a personal key is refused by the rule, as before', () => {
+    expect(appBlocksAuthorCredentialRefusal(PERSONAL_KEY)).toBe(
+      APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
+    );
+  });
+});
+
+describe('the exception unlocks the submit only', () => {
+  it('a valid, linked token on a NON-submit author action (tRPC and REST gates): still refused', async () => {
+    // A token that would pass the submit…
+    await decide(await sign(claims(LINKED)), LINKED);
+    // …changes nothing for the other author actions: they judge the credential without a grant.
+    expect(() => assertMayAuthorAppBlocks(PERSONAL_KEY)).toThrow(
+      APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
+    );
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
+    expect(requireAppBlocksAuthorCredential(res as never, PERSONAL_KEY)).toBe(false);
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it('a grant the verifier path did not issue (a copied or hand-built object) is refused', () => {
+    const issued = issueActionsSubmitGrant(LINKED, LINKED);
+    expect(appBlocksAuthorCredentialRefusal({ ...PERSONAL_KEY, actionsSubmitGrant: issued })).toBe(
+      null
+    );
+    const copied = { run: { ...issued.run }, linked: issued.linked && { ...issued.linked } };
+    expect(appBlocksAuthorCredentialRefusal({ ...PERSONAL_KEY, actionsSubmitGrant: copied })).toBe(
+      APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
+    );
+  });
+
+  it('a grant does not widen any credential other than a personal key', () => {
+    const grant = issueActionsSubmitGrant(LINKED, LINKED);
+    const otherAppToken = {
+      apiKeyId: 77,
+      apiKeyType: 'Access' as const,
+      subject: { type: 'oauth' as const, id: 'some-other-client' },
+      tokenScope: TokenScope.AppBlocksSubmit,
+    };
+    expect(
+      appBlocksAuthorCredentialRefusal({ ...otherAppToken, actionsSubmitGrant: grant })
+    ).not.toBeNull();
+    const systemKey = {
+      apiKeyId: 78,
+      apiKeyType: 'System' as const,
+      subject: { type: 'apiKey' as const, id: 78 },
+      tokenScope: TokenScope.Full,
+    };
+    expect(
+      appBlocksAuthorCredentialRefusal({ ...systemKey, actionsSubmitGrant: grant })
+    ).not.toBeNull();
+  });
+
+  it('no app yet (a first submit): refused without reading a link or proposing one', async () => {
+    const db = linkDb(LINKED);
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const err = await rejection(
+      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: null, run })
+    );
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+    expect(redisMock.redis.set).not.toHaveBeenCalledWith(
+      expect.stringContaining('actions-repository-proposal'),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('the link cannot be read: 503, never an allow', async () => {
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const db = { $queryRaw: vi.fn(async () => Promise.reject(new Error('connection reset'))) };
+    const err = await rejection(
+      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
+    );
+    expect(err).toMatchObject({ reason: 'unavailable', status: 503 });
+  });
+
+  it('the link columns are missing (migration not applied): refused as unlinked', async () => {
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const db = {
+      $queryRaw: vi.fn(async () =>
+        Promise.reject(Object.assign(new Error('column does not exist'), { code: '42703' }))
+      ),
+    };
+    const err = await rejection(
+      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
+    );
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+  });
+});
