@@ -53,6 +53,22 @@ describe('oauthDefaultBuzzPerDay', () => {
     await expect(oauthDefaultBuzzPerDay(USER, { getConfig, getSessionUser })).resolves.toBe(50_000);
   });
 
+  it('a tier configured at 0 gets the code default for that tier, never a 0 (no cap) rule', async () => {
+    const id = 'apps.buzz-daily';
+    const zero = new Map(defaultUsageLimitConfig).set(id, {
+      ...defaultUsageLimitConfig.get(id)!,
+      base: 0,
+      byTier: {},
+    });
+    await expect(
+      oauthDefaultBuzzPerDay(USER, { getConfig: async () => zero, user: { tier: 'silver' } })
+    ).resolves.toBe(100_000);
+    const getSessionUser = async () => null;
+    await expect(
+      oauthDefaultBuzzPerDay(USER, { getConfig: async () => zero, getSessionUser })
+    ).resolves.toBe(50_000);
+  });
+
   it('serves the code defaults when the config read fails, never no limit', async () => {
     const failing = async () => {
       throw new Error('down');

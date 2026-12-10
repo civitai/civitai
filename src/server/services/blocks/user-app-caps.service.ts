@@ -138,7 +138,6 @@ async function resolvePlan(
   return { plan: planCapsForTier(config, user.tier), user };
 }
 
-/** How many sleeping (hibernated) apps, and how many archive bytes, one user may keep. */
 /**
  * The daily Buzz cap an OAuth app is held to when the user's consent sets none: the `apps.buzz-daily`
  * plan cap of the user's tier, with no opt-in. Pass `user` when the caller already holds it; else it
@@ -153,12 +152,22 @@ export async function oauthDefaultBuzzPerDay(
   const d = { ...defaults, ...deps };
   if (deps.user) {
     const { config } = await resolveSubject(userId, { ...d, getSessionUser: async () => null });
-    return planCapsForTier(config, deps.user.tier).planBuzzPerDay;
+    return positiveOr(planCapsForTier(config, deps.user.tier).planBuzzPerDay, deps.user.tier);
   }
-  const { plan } = await resolvePlan(userId, d);
-  return plan.planBuzzPerDay;
+  const { plan, user } = await resolvePlan(userId, d);
+  return positiveOr(plan.planBuzzPerDay, user?.tier);
 }
 
+/**
+ * A cap of 0 (or less) reads as "no cap" downstream (spend checks skip a rule with no limit), so a
+ * tier configured that way gets the code default for that tier instead.
+ */
+function positiveOr(planBuzzPerDay: number, tier: string | null | undefined): number {
+  if (planBuzzPerDay > 0) return planBuzzPerDay;
+  return planCapsForTier(defaultUsageLimitConfig, tier).planBuzzPerDay;
+}
+
+/** How many sleeping (hibernated) apps, and how many archive bytes, one user may keep. */
 export type SleepingAppLimits = { apps: number; bytes: number };
 
 export const SLEEPING_APP_LIMIT_IDS = {

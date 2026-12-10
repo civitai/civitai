@@ -85,6 +85,11 @@ import { BLOCK_CONSENT_BUDGET_MAX_PER_DAY } from '~/shared/constants/block-scope
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import {
+  resetUsageLimitConfigCache,
+  setUsageLimitConfigForTests,
+} from '~/server/services/usage-limit-config.service';
+import { defaultUsageLimitConfig } from '~/shared/constants/usage-limits';
 redisMock.redis.set.mockImplementation(async () => undefined);
 const mockDbReadAppBlockFindUnique = dbMock.dbRead.appBlock.findUnique;
 
@@ -354,6 +359,25 @@ describe('blocks.grantScopes — consent budget', () => {
     grantMock.findUnique.mockResolvedValue(null); // no prior grant
     grantMock.create.mockResolvedValue({});
     grantMock.update.mockResolvedValue({});
+  });
+
+  it('stores a budget above the live plan default as the plan default', async () => {
+    const id = 'apps.buzz-daily';
+    setUsageLimitConfigForTests(
+      new Map(defaultUsageLimitConfig).set(id, { ...defaultUsageLimitConfig.get(id)!, base: 400 })
+    );
+    try {
+      const caller = blocksRouter.createCaller(consentCtx() as never);
+      const out = await caller.grantScopes({
+        appBlockId: 'ab_x',
+        scopes: ['ai:write:budgeted'],
+        buzzBudgetPerDay: 750,
+      });
+      expect(grantMock.create.mock.calls[0][0].data).toMatchObject({ buzzBudgetPerDay: 400 });
+      expect(out.buzzBudgetPerDay).toBe(400);
+    } finally {
+      resetUsageLimitConfigCache();
+    }
   });
 
   it('PERSISTS the budget when ai:write:budgeted is among the granted scopes', async () => {

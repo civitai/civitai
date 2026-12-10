@@ -123,8 +123,8 @@
 
       {#if data.defaultBuzzLimitNotice}
         <p class="buzz-limit-notice" role="note">
-          This app did not ask for a Buzz limit, so Civitai applies a default daily limit to what it
-          can spend on AI generation. You can set a lower limit any time in Connected apps.
+          No Buzz limit is set for this app, so Civitai applies a default daily limit to what it can
+          spend on AI generation. You can set a lower limit any time in Connected apps.
         </p>
       {/if}
 
