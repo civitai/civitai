@@ -12,7 +12,5 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
   if (!request.headers.get('content-type')?.startsWith('application/json'))
     throw error(415, 'Send this as JSON.');
 
-  const exclusion = await liftReactionExclusions([userId], locals.user.id);
-  if (exclusion.state === 'none') throw error(409, 'That account is not excluded.');
-  return json({ exclusion });
+  return json({ exclusion: await liftReactionExclusions([userId], locals.user.id) });
 };

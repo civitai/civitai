@@ -53,8 +53,6 @@ export const load: PageServerLoad = async ({ params }) => {
       getAbuseVerdictSummary(runId),
     ]);
     if (!run) throw error(404, 'No such run.');
-    // Which accounts on this run are excluded now, for the "Undo exclusion" control. Only a
-    // reaction-abuse run has exclusions to undo; `null` means the read failed and the page says so.
     const exclusion: Awaited<ReturnType<typeof getExclusionState>> =
       run.detector === REACTION_ABUSE_DETECTOR
         ? await getExclusionState(findings.findings.map((f) => f.userId))

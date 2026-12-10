@@ -31,7 +31,6 @@
 
   let { userId }: { userId: number } = $props();
 
-  // Bumped after an undo so the findings (and the exclusion state with them) are read again.
   let reload = $state(0);
   let undoing = $state(false);
   let undoNote = $state<{ tone: 'ok' | 'warn'; text: string } | null>(null);
@@ -56,7 +55,11 @@
       }
       if (!r.ok) throw new Error(String(r.status));
       const { exclusion } = (await r.json()) as { exclusion: ExclusionOutcome };
-      undoNote = exclusionMessage(exclusion);
+      // `none`: lifted elsewhere since this panel read it (an fp verdict, another moderator).
+      undoNote = exclusionMessage(exclusion) ?? {
+        tone: 'ok',
+        text: 'Nothing to undo: this account is no longer excluded.',
+      };
       reload++;
     } catch {
       // Lost or unreadable response: the lift may have applied. Re-read rather than guess.

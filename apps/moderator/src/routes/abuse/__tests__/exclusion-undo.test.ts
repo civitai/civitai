@@ -6,20 +6,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * actually sends — path, action, actor — is what gets asserted.
  */
 
-const { getAbuseRun, recordAbuseVerdict, isUserInRun, canAccess } = vi.hoisted(() => ({
-  getAbuseRun: vi.fn(),
-  recordAbuseVerdict: vi.fn(),
-  isUserInRun: vi.fn(),
-  canAccess: vi.fn(() => true),
-}));
+const { getAbuseRun, getAbuseFindings, recordAbuseVerdict, isUserInRun, canAccess } = vi.hoisted(
+  () => ({
+    getAbuseRun: vi.fn(),
+    getAbuseFindings: vi.fn(),
+    recordAbuseVerdict: vi.fn(),
+    isUserInRun: vi.fn(),
+    canAccess: vi.fn(() => true),
+  })
+);
 
 vi.mock('$env/dynamic/private', () => ({
   env: { WEBHOOK_TOKEN: 'test-token', CIVITAI_APP_URL: 'https://main.test' },
 }));
 vi.mock('$lib/server/abuse-detection.service', () => ({
   getAbuseRun,
-  getAbuseFindings: vi.fn(),
-  getAbuseVerdictSummary: vi.fn(),
+  getAbuseFindings,
+  getAbuseVerdictSummary: vi.fn(async () => null),
   getAbuseFindingsForUser: vi.fn(),
   isUserInRun,
   recordAbuseVerdict,
@@ -29,7 +32,7 @@ vi.mock('$app/server', () => ({ getRequestEvent: () => ({ locals: {} }) }));
 // The route's import graph reaches `$lib/server/db`, which demands a connection string at import.
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 
-const { actions } = await import('../[runId]/+page.server');
+const { actions, load } = await import('../[runId]/+page.server');
 const { POST: panelUndo } = await import(
   '../../api/user-abuse-findings/[userId]/undo-exclusion/+server'
 );
@@ -268,6 +271,37 @@ describe('an fp verdict on a reaction-abuse finding', () => {
   });
 });
 
+describe('the run page load', () => {
+  const runLoad = async () =>
+    (await (load as unknown as (e: unknown) => Promise<Record<string, unknown>>)({
+      params: { runId: '4' },
+    })) as { excludedUserIds: number[] | null; exclusionUncheckedIds: number[] };
+
+  beforeEach(() => {
+    getAbuseFindings.mockResolvedValue({
+      findings: [{ userId: 501 }, { userId: 503 }],
+      truncated: false,
+    });
+  });
+
+  it('names the reported accounts that are excluded now', async () => {
+    const out = await runLoad();
+    expect(out.excludedUserIds).toEqual([501]);
+    expect(out.exclusionUncheckedIds).toEqual([]);
+  });
+
+  it('says the state is unknown (null, not empty) when the list cannot be read', async () => {
+    mainApp.listFails = true;
+    expect((await runLoad()).excludedUserIds).toBeNull();
+  });
+
+  it("asks nothing of the main app for another detector's run", async () => {
+    getAbuseRun.mockResolvedValue({ id: 4, detector: 'other', receivedAt: RUN_RECEIVED });
+    expect((await runLoad()).excludedUserIds).toEqual([]);
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('the run page "Undo exclusion"', () => {
   it('lifts it, naming the acting moderator', async () => {
     const out = await runAction('undoExclusion', { userId: '502' });
@@ -371,6 +405,14 @@ describe("User Lookup's undo endpoint", () => {
     expect(unexcludeCalls()).toEqual([
       { action: 'unexclude', userIds: [501], actorUserId: MOD.id },
     ]);
+  });
+
+  it('answers "none" rather than a refusal when the account is no longer excluded', async () => {
+    mainApp.excluded.clear();
+    const res = (await post()) as Response;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ exclusion: { state: 'none' } });
+    expect(unexcludeCalls()).toEqual([]);
   });
 
   it('refuses a caller without the /abuse grant', async () => {
