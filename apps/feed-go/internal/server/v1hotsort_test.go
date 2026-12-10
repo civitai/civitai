@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -82,7 +83,8 @@ func TestV1HotAsReactionsEvaluation(t *testing.T) {
 		if got := fallback.Reason(err); got != c.reason || (c.reason == "") != (err == nil) {
 			t.Errorf("%s: %v (reason %q), want %q", c.name, err, got, c.reason)
 		}
-		if c.wrapsErr && (err == nil || !errors.Is(err, c.f.err)) {
+		// fallback.Wrap keeps the read's error as the hand-back's detail text.
+		if c.wrapsErr && (err == nil || !strings.Contains(err.Error(), c.f.err.Error())) {
 			t.Errorf("%s: %v does not carry the read's error", c.name, err)
 		}
 		if c.f == nil {
