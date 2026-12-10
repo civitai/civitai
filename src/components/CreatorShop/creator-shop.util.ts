@@ -6,10 +6,9 @@ import type { RouterOutput } from '~/types/router';
 import type {
   GetCommunityCosmeticsInput,
   GetPublicShopItemsInput,
-  GetReviewQueueInput,
+  ReviewQueueFilters,
   ReviewQueueSort,
 } from '~/server/schema/creator-shop.schema';
-import type { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { numberWithCommas } from '~/utils/number-helpers';
 
@@ -120,45 +119,30 @@ export const useQueryEarlyAccessPrices = (modelVersionIds: number[]) => {
 export const REVIEW_QUEUE_PAGE_SIZE = 20;
 
 export const useQueryCreatorShopReviewQueue = ({
-  status,
-  username,
-  userId,
-  cosmeticTypes,
   sort = 'oldest',
   page = 1,
+  limit = REVIEW_QUEUE_PAGE_SIZE,
   enabled = true,
-}: {
-  status?: CosmeticShopItemStatus | undefined;
-  username?: string;
-  userId?: number;
-  cosmeticTypes?: GetReviewQueueInput['cosmeticTypes'];
+  ...filters
+}: ReviewQueueFilters & {
   sort?: ReviewQueueSort;
   page?: number;
+  limit?: number;
   enabled?: boolean;
-} = {}) =>
+}) =>
   trpc.creatorShop.getReviewQueue.useQuery(
     {
-      limit: REVIEW_QUEUE_PAGE_SIZE,
+      ...filters,
+      limit,
       page,
       sort,
-      status,
-      username: username?.trim() || undefined,
-      userId,
-      cosmeticTypes: cosmeticTypes?.length ? cosmeticTypes : undefined,
+      username: filters.username?.trim() || undefined,
+      cosmeticTypes: filters.cosmeticTypes?.length ? filters.cosmeticTypes : undefined,
     },
     // Without this the list unmounts on every page step, which also clears the
     // selection the moderator is reviewing.
     { enabled, placeholderData: keepPreviousData }
   );
-
-// Everyone who has ever submitted a shop item — the option list for the review
-// queue's creator filter.
-export const useQueryCreatorShopReviewQueueCreators = (enabled = true) => {
-  const { data = [], ...rest } = trpc.creatorShop.getReviewQueueCreators.useQuery(undefined, {
-    enabled,
-  });
-  return { creators: data, ...rest };
-};
 
 export const useMutateCreatorShop = () => {
   const queryUtils = trpc.useUtils();
@@ -286,6 +270,7 @@ export const useMutateCreatorShop = () => {
     async onSuccess() {
       await queryUtils.creatorShop.getManageItems.invalidate();
       await queryUtils.creatorShop.getReviewQueue.invalidate();
+      await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
       // Deleting can also free a featured slot server-side.
       await queryUtils.creatorShop.getSettings.invalidate();
       await queryUtils.creatorShop.getShop.invalidate();
@@ -340,6 +325,7 @@ export const useMutateCreatorShop = () => {
     // Settled, not success: a verdict refused because the item changed needs the new version shown.
     async onSettled() {
       await queryUtils.creatorShop.getReviewQueue.invalidate();
+      await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
     },
     onError: onError('Failed to review item'),
   });
@@ -347,6 +333,7 @@ export const useMutateCreatorShop = () => {
   const takedownItem = trpc.creatorShop.takedownItem.useMutation({
     async onSuccess(result) {
       await queryUtils.creatorShop.getReviewQueue.invalidate();
+      await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
       await queryUtils.creatorShop.getManageItems.invalidate();
       await queryUtils.creatorShop.getShop.invalidate();
       await queryUtils.creatorShop.getSettings.invalidate();

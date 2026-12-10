@@ -12,6 +12,7 @@ import {
   getEarlyAccessPricesSchema,
   getManageItemsSchema,
   getPublicShopItemsSchema,
+  getReviewQueueCountsSchema,
   getReviewQueueSchema,
   getSimilarCosmeticsSchema,
   getShopItemResellersSchema,
@@ -47,7 +48,7 @@ import {
   removeResoldItem,
   reorderResoldItems,
   getCreatorShopReviewQueue,
-  getCreatorShopReviewQueueCreators,
+  getCreatorShopReviewQueueCounts,
   getCreatorShopSettings,
   reviewCreatorShopItem,
   submitCreatorShopItem,
@@ -372,9 +373,10 @@ export const creatorShopRouter = router({
     .use(isFlagProtected('creatorShop'))
     .input(getReviewQueueSchema)
     .query(({ input }) => getCreatorShopReviewQueue(input)),
-  getReviewQueueCreators: moderatorProcedure
+  getReviewQueueCounts: moderatorProcedure
     .use(isFlagProtected('creatorShop'))
-    .query(() => getCreatorShopReviewQueueCreators()),
+    .input(getReviewQueueCountsSchema)
+    .query(({ input }) => getCreatorShopReviewQueueCounts(input)),
   // Flag-gated so the flag turns the LOOKUP off, not just the panel: a match list
   // built on a hash too narrow to separate imitations from unrelated artwork is
   // worse than no list, because a mod reads a ranked list as a ranking.

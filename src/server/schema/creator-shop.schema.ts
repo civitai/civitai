@@ -832,31 +832,51 @@ export const refundShopPurchasesSchema = z.object({
 export const reviewQueueSortValues = ['oldest', 'newest'] as const;
 export type ReviewQueueSort = (typeof reviewQueueSortValues)[number];
 
+// 'Pack' is not a CosmeticType — a pack has no cosmetic and therefore no type.
+// It rides in this filter because to a moderator it is one more kind of thing
+// in the same queue. So does a creator's mystery pack.
+const reviewQueueType = z.union([
+  z.enum(CosmeticType),
+  z.literal(PACK_FILTER_VALUE),
+  z.literal(MYSTERY_PACK_FILTER_VALUE),
+]);
+
+export const reviewQueueResaleValues = ['resellable', 'ownerOnly'] as const;
+export const reviewQueueEventTagValues = ['tagged', 'untagged'] as const;
+export const reviewQueueQuantityValues = ['limited', 'unlimited'] as const;
+
+export type ReviewQueueFilters = z.infer<typeof reviewQueueFiltersSchema>;
+const reviewQueueFiltersSchema = z.object({
+  // No status = every status except Archived (the queue's All tab).
+  status: z.enum(CosmeticShopItemStatus).optional(),
+  username: z.string().optional(),
+  userId: z.number().optional(),
+  cosmeticTypes: z.array(reviewQueueType).optional(),
+  // A title, `@creator`, event tag or item id (`#123` or `123`).
+  query: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  resale: z.enum(reviewQueueResaleValues).optional(),
+  eventTags: z.enum(reviewQueueEventTagValues).optional(),
+  quantity: z.enum(reviewQueueQuantityValues).optional(),
+});
+
 export type GetReviewQueueInput = z.infer<typeof getReviewQueueSchema>;
-export const getReviewQueueSchema = z.object({
+export const getReviewQueueSchema = reviewQueueFiltersSchema.extend({
   limit: z.number().min(1).max(100).default(20),
   page: z.number().min(1).optional(),
   // Oldest-first is the triage order the queue has always used, so it stays the
   // default; a moderator scanning an already-processed status wants newest.
   sort: z.enum(reviewQueueSortValues).default('oldest'),
-  // Defaults to PendingReview in the service; moderators can also review
-  // Published / Rejected / Archived, and filter to a single creator (by
-  // username or id) and/or cosmetic types.
-  status: z.enum(CosmeticShopItemStatus).optional(),
-  username: z.string().optional(),
-  userId: z.number().optional(),
-  // 'Pack' is not a CosmeticType — a pack has no cosmetic and therefore no type.
-  // It rides in this filter because to a moderator it is one more kind of thing
-  // in the same queue. So does a creator's mystery pack.
-  cosmeticTypes: z
-    .array(
-      z.union([
-        z.enum(CosmeticType),
-        z.literal(PACK_FILTER_VALUE),
-        z.literal(MYSTERY_PACK_FILTER_VALUE),
-      ])
-    )
-    .optional(),
+});
+
+export type GetReviewQueueCountsInput = z.infer<typeof getReviewQueueCountsSchema>;
+export const getReviewQueueCountsSchema = reviewQueueFiltersSchema.extend({
+  // The type chips to count within `status`; each is counted alone, ignoring `cosmeticTypes`.
+  countTypes: z.array(reviewQueueType).max(10).default([]),
 });
 
 export type GetManageItemsInput = z.infer<typeof getManageItemsSchema>;

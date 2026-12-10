@@ -40,6 +40,7 @@ function QueueRow({
     `@${creator}`,
     kind === 'badge' ? null : itemTypeLabel(item),
     daysFromNow(item.createdAt),
+    ...item.eventTags,
   ].filter(Boolean);
 
   return (

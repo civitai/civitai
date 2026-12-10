@@ -164,7 +164,9 @@ import type {
   GetCommunityCosmeticsInput,
   GetEarlyAccessPricesInput,
   GetPublicShopItemsInput,
+  GetReviewQueueCountsInput,
   GetReviewQueueInput,
+  ReviewQueueFilters,
   GetShopItemResellersInput,
   ReorderResoldItemsInput,
   ResoldItemInput,
@@ -2161,15 +2163,22 @@ export const reviewQueueOrder = (
     : [{ reviewedAt: { sort: dir, nulls: 'last' } }, { createdAt: dir }, { id: dir }];
 };
 
-export const getCreatorShopReviewQueue = async ({
-  limit,
-  page,
-  sort,
+const insensitive = (value: string) => ({ contains: value, mode: 'insensitive' as const });
+
+/**
+ * The review queue's filter, shared by the list and its tab and type counts so the two cannot
+ * disagree about what a filter holds.
+ */
+export const reviewQueueWhere = ({
   status,
-  username,
+  username: usernameFilter,
   userId,
   cosmeticTypes,
-}: GetReviewQueueInput) => {
+  query,
+  resale,
+  eventTags,
+  quantity,
+}: ReviewQueueFilters): Prisma.CosmeticShopItemWhereInput => {
   // A pack has no cosmetic, so a `cosmetic` relation filter excludes it outright
   // — which is why packs never reached this queue at all. They are matched on
   // their lister instead.
@@ -2182,20 +2191,48 @@ export const getCreatorShopReviewQueue = async ({
     !cosmeticTypes?.length || cosmeticTypes.includes(MYSTERY_PACK_FILTER_VALUE);
   const singlesWanted = !cosmeticTypes?.length || types.length > 0;
 
+  const searchUsername = query?.startsWith('@') ? query.slice(1).trim() : undefined;
+  const username = searchUsername || usernameFilter;
+  const text = query && !query.startsWith('@') ? query : undefined;
+
   // A specific status filters to it (including Archived); no status = every
   // status except Archived (the "All" option in the review queue).
   const statusWhere: Prisma.CosmeticShopItemWhereInput = status
     ? { status }
     : { status: { not: CosmeticShopItemStatus.Archived } };
-  const where: Prisma.CosmeticShopItemWhereInput = {
+
+  const AND: Prisma.CosmeticShopItemWhereInput[] = [];
+  if (text) {
+    const id = /^#?(\d{1,9})$/.exec(text)?.[1];
+    AND.push({
+      OR: [
+        ...(id ? [{ id: Number(id) }] : []),
+        { title: insensitive(text) },
+        { eventTags: { has: text.toLowerCase() } },
+        { cosmetic: { creator: { username: insensitive(text) } } },
+        { addedBy: { username: insensitive(text) } },
+      ],
+    });
+  }
+  if (resale === 'resellable') AND.push({ meta: { path: ['sellableByOthers'], equals: true } });
+  if (resale === 'ownerOnly')
+    AND.push({
+      OR: [
+        { meta: { path: ['sellableByOthers'], equals: false } },
+        { meta: { path: ['sellableByOthers'], equals: Prisma.AnyNull } },
+      ],
+    });
+  if (eventTags) AND.push({ eventTags: { isEmpty: eventTags === 'untagged' } });
+  if (quantity === 'limited') AND.push({ availableQuantity: { not: null } });
+  if (quantity === 'unlimited') AND.push({ availableQuantity: null });
+
+  return {
     OR: [
       ...(mysteryPacksWanted
         ? [
             {
               itemDefinition: { sellerId: userId ?? { not: null } },
-              ...(username
-                ? { addedBy: { username: { contains: username, mode: 'insensitive' as const } } }
-                : {}),
+              ...(username ? { addedBy: { username: insensitive(username) } } : {}),
               // A pack on sale with an edit waiting is in review too.
               ...(status === CosmeticShopItemStatus.PendingReview
                 ? {
@@ -2219,11 +2256,7 @@ export const getCreatorShopReviewQueue = async ({
               cosmetic: {
                 createdById: userId ?? { not: null },
                 ...(types.length ? { type: { in: types } } : {}),
-                ...(username
-                  ? {
-                      creator: { username: { contains: username, mode: 'insensitive' as const } },
-                    }
-                  : {}),
+                ...(username ? { creator: { username: insensitive(username) } } : {}),
               },
             },
           ]
@@ -2234,15 +2267,22 @@ export const getCreatorShopReviewQueue = async ({
               ...statusWhere,
               ...PACK_SHOP_ITEM_WHERE,
               addedById: userId ?? { not: null },
-              ...(username
-                ? { addedBy: { username: { contains: username, mode: 'insensitive' as const } } }
-                : {}),
+              ...(username ? { addedBy: { username: insensitive(username) } } : {}),
             },
           ]
         : []),
     ],
+    ...(AND.length ? { AND } : {}),
   };
+};
 
+export const getCreatorShopReviewQueue = async ({
+  limit,
+  page,
+  sort,
+  ...filters
+}: GetReviewQueueInput) => {
+  const where = reviewQueueWhere(filters);
   const { take, skip } = getPagination(limit, page);
 
   const [items, count] = await Promise.all([
@@ -2250,9 +2290,10 @@ export const getCreatorShopReviewQueue = async ({
       where,
       take,
       skip,
-      orderBy: reviewQueueOrder(sort, status),
+      orderBy: reviewQueueOrder(sort, filters.status),
       select: {
         ...creatorShopItemSelect,
+        eventTags: true,
         // A pack has no cosmetic, so its author is the lister — without this the
         // review panel has nobody to attribute it to.
         addedBy: { select: { id: true, username: true, image: true } },
@@ -2282,21 +2323,43 @@ export const getCreatorShopReviewQueue = async ({
   return getPagingData({ items, count }, take, page);
 };
 
-// Backs the review queue's creator filter: every user who has ever submitted a
-// shop item, mirroring the queue's own creator predicate (a creator-owned
-// cosmetic with at least one shop item). Deliberately not scoped to the active
-// status/type filters so the selection survives flipping between them. The set
-// is small enough to send whole — no cursor.
-export const getCreatorShopReviewQueueCreators = async () => {
-  const creators = await dbRead.user.findMany({
-    where: {
-      username: { not: null },
-      createdCosmetics: { some: { cosmeticShopItems: { some: {} } } },
-    },
-    select: { id: true, username: true },
-    orderBy: { username: 'asc' },
-  });
-  return creators.map(({ id, username }) => ({ id, username: username as string }));
+const reviewQueueTabs = [
+  CosmeticShopItemStatus.PendingReview,
+  CosmeticShopItemStatus.RequestedChanges,
+  CosmeticShopItemStatus.Published,
+  CosmeticShopItemStatus.Rejected,
+  CosmeticShopItemStatus.Archived,
+] as const;
+
+/**
+ * How many items each status tab holds under the other filters, and how many of each type in
+ * `countTypes` the current status holds. Every number is a `reviewQueueWhere` count, the same
+ * filter the list pages through.
+ */
+export const getCreatorShopReviewQueueCounts = async ({
+  countTypes,
+  ...filters
+}: GetReviewQueueCountsInput) => {
+  const count = (where: ReviewQueueFilters) =>
+    dbRead.cosmeticShopItem.count({ where: reviewQueueWhere(where) });
+
+  const [statusCounts, allCount, allTypesCount, typeCounts] = await Promise.all([
+    Promise.all(reviewQueueTabs.map((status) => count({ ...filters, status }))),
+    count({ ...filters, status: undefined }),
+    countTypes.length ? count({ ...filters, cosmeticTypes: undefined }) : null,
+    Promise.all(countTypes.map((type) => count({ ...filters, cosmeticTypes: [type] }))),
+  ]);
+
+  return {
+    statuses: {
+      ...Object.fromEntries(reviewQueueTabs.map((status, i) => [status, statusCounts[i]])),
+      all: allCount,
+    } as Record<(typeof reviewQueueTabs)[number] | 'all', number>,
+    types: Object.fromEntries(countTypes.map((type, i) => [type, typeCounts[i]])) as Partial<
+      Record<(typeof countTypes)[number], number>
+    >,
+    allTypes: allTypesCount,
+  };
 };
 
 export const reviewCreatorShopItem = async ({

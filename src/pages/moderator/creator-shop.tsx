@@ -1,4 +1,6 @@
 import { Center, Loader, Text } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
@@ -28,7 +30,11 @@ import {
   statusFromQuery,
   typesFromQuery,
 } from '~/components/CreatorShop/Submit/review-queue-query';
-import type { ReviewQueueFilterType } from '~/components/CreatorShop/Submit/submit.constants';
+import {
+  reviewQueueTypeOptions,
+  type ReviewQueueFilterType,
+} from '~/components/CreatorShop/Submit/submit.constants';
+import type { QueueRefinements } from '~/components/CreatorShop/Review/ReviewFilters';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import type { ReviewQueueSort } from '~/server/schema/creator-shop.schema';
@@ -86,14 +92,26 @@ function CreatorShopReviewPage() {
   );
   const [sort, setSort] = useState<ReviewQueueSort>('oldest');
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [query] = useDebouncedValue(search.trim(), 300);
+  const [refinements, setRefinements] = useState<QueueRefinements>({});
 
+  const filters = {
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    cosmeticTypes: typeFilter.length ? typeFilter : undefined,
+    query: query || undefined,
+    ...refinements,
+  };
   const { data, isLoading } = useQueryCreatorShopReviewQueue({
     enabled: !!currentUser?.isModerator,
-    status: statusFilter === 'all' ? undefined : statusFilter,
-    cosmeticTypes: typeFilter,
+    ...filters,
     sort,
     page,
   });
+  const { data: counts } = trpc.creatorShop.getReviewQueueCounts.useQuery(
+    { ...filters, countTypes: reviewQueueTypeOptions.map((o) => o.value as ReviewQueueFilterType) },
+    { enabled: !!currentUser?.isModerator, placeholderData: keepPreviousData }
+  );
   const { reviewItem, deleteItem, takedownItem } = useMutateCreatorShop();
 
   const queryUtils = trpc.useUtils();
@@ -158,6 +176,25 @@ function CreatorShopReviewPage() {
     apply();
     goToPage(1);
   }
+
+  useEffect(() => {
+    setPage(1);
+  }, [query]);
+
+  const findTag = (tag: string) =>
+    changeQuery(() => {
+      setSearch(tag);
+      setStatusFilter('all');
+      setTypeFilter([]);
+    });
+
+  const clearFilters = () =>
+    changeQuery(() => {
+      setSearch('');
+      setTypeFilter([]);
+      setRefinements({});
+      setStatusFilter('all');
+    });
 
   // Mirror the two linkable filters back into the URL — shallow, so it never
   // refetches the page, and `replace` so narrowing a filter does not build a
@@ -328,6 +365,12 @@ function CreatorShopReviewPage() {
         sort={sort}
         onSortChange={(value) => changeQuery(() => setSort(value))}
         totalItems={totalItems}
+        statusCounts={counts?.statuses}
+        typeCounts={counts && { ...counts.types, all: counts.allTypes ?? undefined }}
+        search={search}
+        onSearchChange={setSearch}
+        refinements={refinements}
+        onRefinementsChange={(value) => changeQuery(() => setRefinements(value))}
       />
       <div className="flex min-h-0 flex-1 max-md:flex-col">
         <ReviewQueue
@@ -342,6 +385,7 @@ function CreatorShopReviewPage() {
           onPageChange={goToPage}
           viewportRef={queueViewportRef}
           isLoading={isLoading}
+          onClearFilters={clearFilters}
         />
         <div className="min-w-0 flex-1 overflow-y-auto">
           {isLoading ? (
@@ -354,6 +398,7 @@ function CreatorShopReviewPage() {
               item={selected}
               mysteryReview={mysteryReview}
               usernameOf={usernameOf}
+              onFindTag={findTag}
             />
           ) : (
             <Center py={80}>

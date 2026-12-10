@@ -1,6 +1,12 @@
-import { Button, Group, Text, Title, UnstyledButton } from '@mantine/core';
-import { IconArrowsSort } from '@tabler/icons-react';
+import { Button, Group, Text, TextInput, Title, UnstyledButton } from '@mantine/core';
+import { IconArrowsSort, IconSearch, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
+import {
+  ActiveRefinementChips,
+  activeChipClass,
+  ReviewFiltersButton,
+  type QueueRefinements,
+} from '~/components/CreatorShop/Review/ReviewFilters';
 import { statusTabs } from '~/components/CreatorShop/Review/review.constants';
 import type { StatusFilter } from '~/components/CreatorShop/Submit/review-queue-query';
 import {
@@ -28,6 +34,12 @@ export function ReviewTopBar({
   totalItems,
   statusCounts,
   typeCounts,
+  search,
+  onSearchChange,
+  refinements,
+  onRefinementsChange,
+  creator,
+  onClearCreator,
 }: {
   status: StatusFilter;
   onStatusChange: (status: StatusFilter) => void;
@@ -38,6 +50,12 @@ export function ReviewTopBar({
   totalItems: number;
   statusCounts?: Partial<Record<StatusFilter, number>>;
   typeCounts?: Partial<Record<ReviewQueueFilterType | 'all', number>>;
+  search: string;
+  onSearchChange: (search: string) => void;
+  refinements: QueueRefinements;
+  onRefinementsChange: (value: QueueRefinements) => void;
+  creator?: { username: string } | null;
+  onClearCreator?: () => void;
 }) {
   const toggleType = (type: ReviewQueueFilterType) =>
     onTypesChange(types.includes(type) ? types.filter((t) => t !== type) : [...types, type]);
@@ -88,6 +106,18 @@ export function ReviewTopBar({
             );
           })}
         </Group>
+        <div className="flex flex-[1_1_380px] justify-end gap-2">
+          <ReviewFiltersButton value={refinements} onChange={onRefinementsChange} />
+          <TextInput
+            type="search"
+            aria-label="Search the review queue"
+            placeholder="Search title, @creator, tag or item ID"
+            leftSection={<IconSearch size={16} />}
+            value={search}
+            onChange={(event) => onSearchChange(event.currentTarget.value)}
+            className="w-full max-w-[380px]"
+          />
+        </div>
       </Group>
       <Group gap={8} px="lg" py={6} wrap="wrap">
         <UnstyledButton
@@ -115,6 +145,17 @@ export function ReviewTopBar({
             </UnstyledButton>
           );
         })}
+        {!!creator && (
+          <UnstyledButton
+            aria-label={`Remove filter: @${creator.username}`}
+            onClick={onClearCreator}
+            className={activeChipClass}
+          >
+            @{creator.username}
+            <IconX size={11} stroke={3} />
+          </UnstyledButton>
+        )}
+        <ActiveRefinementChips value={refinements} onChange={onRefinementsChange} />
         <span className="flex-1" />
         <Text size="sm" c="dimmed">
           {numberWithCommas(totalItems)} {totalItems === 1 ? 'item' : 'items'}

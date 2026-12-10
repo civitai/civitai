@@ -17,8 +17,14 @@ vi.mock('~/server/services/creator-program.service', () => ({
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 
-import { getReviewQueueSchema } from '~/server/schema/creator-shop.schema';
-import { getCreatorShopReviewQueue } from '../creator-shop.service';
+import {
+  getReviewQueueCountsSchema,
+  getReviewQueueSchema,
+} from '~/server/schema/creator-shop.schema';
+import {
+  getCreatorShopReviewQueue,
+  getCreatorShopReviewQueueCounts,
+} from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 dbMock.dbRead.cosmeticShopItem.findMany.mockImplementation((...args: unknown[]) =>
@@ -172,5 +178,86 @@ describe('getCreatorShopReviewQueue', () => {
     // Every other arm keeps the plain status filter.
     for (const arm of armsOf().filter((arm) => arm !== mysteryArm()))
       expect(arm).toMatchObject({ status: 'PendingReview' });
+  });
+});
+
+describe('getCreatorShopReviewQueueCounts', () => {
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.shopItemFindMany.mockResolvedValue([]);
+    mocks.shopItemCount.mockResolvedValue(0);
+  });
+
+  const countWheres = () =>
+    mocks.shopItemCount.mock.calls.map(([arg]) => (arg as { where: unknown }).where);
+
+  // A tab or chip count taken over a different filter than the list shows a number the moderator
+  // can never page through to.
+  it('counts each tab and type chip over the same filter the list pages through', async () => {
+    const filters = {
+      query: '@ann',
+      resale: 'ownerOnly',
+      eventTags: 'tagged',
+      quantity: 'limited',
+    } as const;
+
+    await getCreatorShopReviewQueue({
+      ...baseInput,
+      ...filters,
+      status: 'Published',
+      cosmeticTypes: ['Badge'],
+    });
+    const listWhere = findManyArg().where;
+    mocks.shopItemCount.mockClear();
+
+    await getCreatorShopReviewQueueCounts(
+      getReviewQueueCountsSchema.parse({
+        ...filters,
+        status: 'Published',
+        cosmeticTypes: ['Badge'],
+        countTypes: ['Badge', 'Sticker'],
+      })
+    );
+    const wheres = countWheres();
+    // The Published tab (types as chosen) and the Badge chip (within Published) are the list's filter.
+    expect(
+      wheres.filter((where) => JSON.stringify(where) === JSON.stringify(listWhere))
+    ).toHaveLength(2);
+  });
+
+  it('reports every tab, All, and each requested type', async () => {
+    mocks.shopItemCount.mockResolvedValue(3);
+    const counts = await getCreatorShopReviewQueueCounts(
+      getReviewQueueCountsSchema.parse({ countTypes: ['Badge', 'Pack'] })
+    );
+    expect(Object.keys(counts.statuses).sort()).toEqual(
+      ['Archived', 'PendingReview', 'Published', 'Rejected', 'RequestedChanges', 'all'].sort()
+    );
+    expect(counts.types).toEqual({ Badge: 3, Pack: 3 });
+    expect(counts.allTypes).toBe(3);
+  });
+});
+
+describe('review queue search', () => {
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.shopItemFindMany.mockResolvedValue([]);
+    mocks.shopItemCount.mockResolvedValue(0);
+  });
+
+  it('finds an item by its id', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: '#3120' }));
+    const { where } = findManyArg();
+    expect(where.AND).toEqual([
+      expect.objectContaining({ OR: expect.arrayContaining([{ id: 3120 }]) }),
+    ]);
+  });
+
+  it('narrows every arm to the creator for an @ search', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: '@ann' }));
+    const arms = (findManyArg().where.OR ?? []) as Record<string, unknown>[];
+    expect(arms).toHaveLength(3);
+    for (const arm of arms) expect(JSON.stringify(arm)).toContain('"contains":"ann"');
+    expect(findManyArg().where.AND).toBeUndefined();
   });
 });

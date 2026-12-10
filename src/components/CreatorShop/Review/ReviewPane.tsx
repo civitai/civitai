@@ -79,10 +79,12 @@ export function ReviewPane({
   item,
   mysteryReview,
   usernameOf,
+  onFindTag,
 }: {
   item: ReviewQueueItem;
   mysteryReview: MysteryReviewQuery;
   usernameOf: (userId: number) => string;
+  onFindTag: (tag: string) => void;
 }) {
   const features = useFeatureFlags();
   const queryUtils = trpc.useUtils();
@@ -263,7 +265,7 @@ export function ReviewPane({
             packPartsTotal={pack?.members.reduce((sum, m) => sum + m.listPrice, 0)}
           />
           {item.status !== CosmeticShopItemStatus.Archived && kind !== 'mysteryPack' && (
-            <ShopItemEventTagsPanel shopItemId={item.id} />
+            <ShopItemEventTagsPanel shopItemId={item.id} onFindTag={onFindTag} />
           )}
           {kind === 'pack' && (
             <PackContentsPanel
