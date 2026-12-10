@@ -8,6 +8,7 @@ import { getMultiAccountTransactionsByPrefix } from '~/server/services/buzz.serv
 import { getBuzzApiStatus } from '~/server/utils/buzz-error';
 import { isPrismaUniqueViolation, throwBadRequestError } from '~/server/utils/errorHandling';
 import { PURCHASE_ALREADY_COMPLETED_MESSAGE } from '~/shared/constants/cosmetic-shop.constants';
+import { startOfDay } from '~/utils/date-helpers';
 
 /**
  * Charging for a shop purchase whose external transaction id may have been used
@@ -108,8 +109,41 @@ const PURCHASE_PREFIX = {
   // A box paid in Blue under the daily allowance, found by this prefix to count it. Still starts
   // with the box prefix, which the moderator purchase tools match on.
   blueBox: 'item-purchase-v1-blue',
+  // An event ornament paid in Blue under its own daily allowance; starts with the item prefix
+  // for the same reason.
+  blueItem: 'cosmetic-purchase-v2-blue',
 } as const;
 export type ShopPurchaseKind = keyof typeof PURCHASE_PREFIX;
+
+/**
+ * The buyer's purchases of a daily Blue kind this UTC day: paid, pending, or with a refund whose
+ * outcome is unknown. A declined charge deletes its claim, so it does not count. Decides a claim
+ * only under the buyer's `lockItemHolder`.
+ *
+ * shortcut: a day is the claim's creation day, which the (status, createdAt) index serves. An
+ * uncharged claim from an earlier day resumed today is not counted, so it can sell a second one
+ * that day. Upgrade by stamping the charge day on the claim if that is ever seen.
+ */
+export function countDailyBlueClaims(
+  db: Prisma.TransactionClient,
+  {
+    userId,
+    kind,
+    exceptTransactionId,
+  }: { userId: number; kind: 'blueBox' | 'blueItem'; exceptTransactionId?: string }
+) {
+  const dayStart = startOfDay(new Date(), { utc: true });
+  return db.cosmeticShopPurchaseClaim.count({
+    where: {
+      status: { in: [CLAIM.pending, CLAIM.paid, CLAIM.refunding] },
+      createdAt: { gte: dayStart },
+      transactionId: {
+        startsWith: shopPurchaseUserPrefix(kind, userId),
+        ...(exceptTransactionId ? { not: exceptTransactionId } : {}),
+      },
+    },
+  });
+}
 
 /** The start every charge prefix of this buyer's purchases of this kind shares. */
 export const shopPurchaseUserPrefix = (kind: ShopPurchaseKind, userId: number) =>

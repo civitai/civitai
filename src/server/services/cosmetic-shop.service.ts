@@ -87,8 +87,10 @@ import {
   queueCosmeticPerceptualHash,
 } from '~/server/services/cosmetic-phash.service';
 import {
+  isPrismaLockTimeout,
   isPrismaUniqueViolation,
   throwNotFoundError,
+  throwRateLimitError,
   withRetries,
 } from '~/server/utils/errorHandling';
 import {
@@ -97,6 +99,9 @@ import {
   chargeForShopPurchase,
   chargeRetryOptions,
   claimShopPurchase,
+  claimShopPurchaseUnderLock,
+  countDailyBlueClaims,
+  findShopPurchaseClaim,
   markClaimPaid,
   purchaseStateUnknown,
   refundCallOptions,
@@ -108,7 +113,7 @@ import {
   countShopItemSaleAfterGrant,
   setShopItemSaleCount,
 } from '~/server/services/cosmetic-shop-sale-count';
-import { lockItemHolder } from '~/server/services/item-holder-lock';
+import { ITEM_HOLDER_BUSY_MESSAGE, lockItemHolder } from '~/server/services/item-holder-lock';
 import { purchaseMysteryBox } from '~/server/services/mystery-box.service';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import {
@@ -1185,9 +1190,22 @@ export const getShopSectionsWithItems = async ({
         ...section,
         items: section.items.filter((item) => !isEventShopItemData(item.shopItem.cosmetic?.data)),
       }));
-  const [sold, strangerCover] = await Promise.all([
+  const offersDailyBlue = (
+    shopItem: (typeof visibleSections)[number]['items'][number]['shopItem']
+  ) =>
+    sellsDailyBlue(
+      shopItem.meta,
+      shopItem.cosmetic && { data: shopItem.cosmetic.data, house: !shopItem.cosmetic.creator }
+    );
+  const anyDailyBlue = visibleSections.some((s) =>
+    s.items.some((i) => offersDailyBlue(i.shopItem))
+  );
+  const [sold, strangerCover, dailyBlueUsed] = await Promise.all([
     getSoldCounts(visibleSections.flatMap((s) => s.items.map((i) => i.shopItem.id))),
     strangerCoverPicker(visibleSections.map((s) => s.image)),
+    anyDailyBlue && userId
+      ? countDailyBlueClaims(dbRead, { userId, kind: 'blueItem' }).then((n) => n > 0)
+      : false,
   ]);
 
   return (
@@ -1206,6 +1224,8 @@ export const getShopSectionsWithItems = async ({
               item.shopItem.meta as CosmeticShopItemMeta | null,
               sold.get(item.shopItem.id) ?? 0
             ),
+            /** Sold under the daily Blue allowance too (`payWith: 'blue'`): whether today's is used. */
+            dailyBlue: offersDailyBlue(item.shopItem) ? { usedToday: dailyBlueUsed } : null,
           },
         })),
         image: section.image
@@ -1262,6 +1282,74 @@ export const toggleWishlistShopItem = async ({
 
   return { shopItemId, wishlisted: true };
 };
+
+/**
+ * Whether a listing sells under the daily Blue allowance: a house event ornament sold singly whose
+ * listing opts in (`meta.dailyBlue`).
+ */
+function sellsDailyBlue(meta: unknown, cosmetic: { data: unknown; house: boolean } | null) {
+  return (
+    !!(meta as CosmeticShopItemMeta | null)?.dailyBlue &&
+    !!cosmetic?.house &&
+    isEventShopItemData(cosmetic.data) &&
+    isOrnamentData(cosmetic.data)
+  );
+}
+
+export const DAILY_BLUE_ITEM_USED_MESSAGE =
+  "You've already bought today's Blue Buzz ornament. Come back tomorrow.";
+
+/**
+ * The claim for a daily Blue ornament, made under the buyer's `lockItemHolder` so two purchases
+ * cannot both take the day's one. Its claims are only ever written here, which is what lets
+ * `claimShopPurchaseUnderLock` decide create-or-resume from a read under the lock.
+ */
+async function claimDailyBlueItem({
+  userId,
+  transactionId,
+  existingClaim,
+  chargedBefore,
+  pendingClaim,
+  context,
+  expectedUnitAmount,
+}: {
+  userId: number;
+  transactionId: string;
+  existingClaim: Awaited<ReturnType<typeof beginShopPurchase>>['existingClaim'];
+  chargedBefore: boolean;
+  pendingClaim: Awaited<ReturnType<typeof beginShopPurchase>>['pendingClaim'];
+  context: Parameters<typeof claimShopPurchaseUnderLock>[1];
+  expectedUnitAmount: number | undefined;
+}) {
+  return dbWrite
+    .$transaction(async (tx) => {
+      await lockItemHolder(tx, userId);
+      // A request with the same key that claimed while this one was on its way here.
+      const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
+      if (!chargedBefore && !sameKeyClaim)
+        await runPurchaseChecks(pendingClaim, async () => {
+          const usedToday = await countDailyBlueClaims(tx, {
+            userId,
+            kind: 'blueItem',
+            exceptTransactionId: transactionId,
+          });
+          if (usedToday > 0) throw throwBadRequestError(DAILY_BLUE_ITEM_USED_MESSAGE);
+        });
+      // Committed with the check above, before the lock is released: a competing purchase waiting
+      // on the lock then counts it.
+      return claimShopPurchaseUnderLock(
+        tx,
+        context,
+        existingClaim ?? sameKeyClaim,
+        expectedUnitAmount
+      );
+    })
+    .catch((error) => {
+      // Rolled back before the charge, so trying again is safe.
+      if (isPrismaLockTimeout(error)) throw throwRateLimitError(ITEM_HOLDER_BUSY_MESSAGE, error);
+      throw error;
+    });
+}
 
 export const purchaseCosmeticShopItem = async ({
   userId,
@@ -1348,7 +1436,20 @@ export const purchaseCosmeticShopItem = async ({
       creatorMysteryPacksEnabled,
       countryCode,
     });
-  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
+  // All in Blue, once a UTC day: only an ornament listing that opts in. A pack has no cosmetic, so
+  // it never does.
+  const dailyBlue = payWith === 'blue';
+  if (
+    dailyBlue &&
+    !sellsDailyBlue(
+      shopItem.meta,
+      shopItem.cosmetic && {
+        data: shopItem.cosmetic.data,
+        house: shopItem.cosmetic.createdById == null,
+      }
+    )
+  )
+    throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's
@@ -1364,7 +1465,7 @@ export const purchaseCosmeticShopItem = async ({
   // The claim is read before the checks below: a retry of a purchase that was
   // charged resumes its claim rather than being refused by today's state.
   const start = await beginShopPurchase({
-    kind: isPack ? 'pack' : 'item',
+    kind: dailyBlue ? 'blueItem' : isPack ? 'pack' : 'item',
     userId,
     shopItemId,
     idempotencyKey,
@@ -1443,13 +1544,14 @@ export const purchaseCosmeticShopItem = async ({
         await assertEventShopItemPurchasable({
           userId,
           data: shopItem.cosmetic.data,
-          payWith,
+          // The event refuses Blue; the daily allowance, checked above, is the one exception.
+          payWith: dailyBlue ? 'default' : payWith,
           isModerator,
           resumingClaim: chargedBefore,
         });
 
       // Blue payment is a per-item creator opt-in (meta.acceptsBlueBuzz).
-      if (payWith !== 'default' && !shopItemMeta.acceptsBlueBuzz) {
+      if (payWith !== 'default' && !dailyBlue && !shopItemMeta.acceptsBlueBuzz) {
         throw throwBadRequestError('This item does not accept Blue Buzz');
       }
     }
@@ -1573,8 +1675,11 @@ export const purchaseCosmeticShopItem = async ({
 
   const meta = shopItemMeta;
   // 'blue-first' drains blue before completing with the domain color.
-  const fromAccountTypes: BuzzSpendType[] =
-    payWith === 'blue-first' ? ['blue', buzzType] : [buzzType];
+  const fromAccountTypes: BuzzSpendType[] = dailyBlue
+    ? ['blue']
+    : payWith === 'blue-first'
+    ? ['blue', buzzType]
+    : [buzzType];
 
   // The resale listing this purchase is coming through, if any. Verified
   // server-side (a row, not a claim) and loaded once here rather than again in
@@ -1605,7 +1710,17 @@ export const purchaseCosmeticShopItem = async ({
   // key it already used and is answered from the claim rather than charged as a
   // new purchase — the ownership check used to be what made that impossible for
   // every type, and it no longer covers stickers.
-  const claim = existingClaim
+  const claim = dailyBlue
+    ? await claimDailyBlueItem({
+        userId,
+        transactionId,
+        existingClaim,
+        chargedBefore,
+        pendingClaim,
+        context: claimContext(existingClaim?.amount ?? shopItem.unitAmount),
+        expectedUnitAmount,
+      })
+    : existingClaim
     ? await resumeShopPurchase(
         claimContext(existingClaim.amount),
         existingClaim,

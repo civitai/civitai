@@ -42,6 +42,7 @@ import {
   chargeForShopPurchase,
   chargeRetryOptions,
   claimShopPurchaseUnderLock,
+  countDailyBlueClaims,
   countPendingShopPurchaseClaims,
   findShopPurchaseClaim,
   markClaimPaid,
@@ -49,9 +50,7 @@ import {
   refundCallOptions,
   refundClaimedCharge,
   runPurchaseChecks,
-  SHOP_PURCHASE_CLAIM_STATUS,
   shopPurchaseTransactionId,
-  shopPurchaseUserPrefix,
 } from '~/server/services/shop-purchase-charge';
 import {
   isPrismaLockTimeout,
@@ -60,7 +59,6 @@ import {
   throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { createKeyedTtlMemo, createTtlMemo } from '~/server/utils/ttl-memoize';
-import { startOfDay } from '~/utils/date-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -771,7 +769,7 @@ export async function buildBoxViews(
     (box) => playable && box.status === ITEM_DEFINITION_STATUS.published
   );
   const dailyBlueUsed = sellable.some((box) => offersDailyBlue(box, onSale(box.id)))
-    ? (await countDailyBlueClaims(dbRead, { userId })) > 0
+    ? (await countDailyBlueClaims(dbRead, { userId, kind: 'blueBox' })) > 0
     : false;
 
   const views = await Promise.all(
@@ -905,33 +903,6 @@ function sellsDailyBlue(meta: unknown, box: { sellerId: number | null; params: u
     box.sellerId == null &&
     isEventShopItemData(box.params ?? {})
   );
-}
-
-/**
- * The buyer's Blue box purchases this UTC day: paid, pending, or with a refund whose outcome is
- * unknown. A declined charge deletes its claim, so it does not count. Decides a claim only under
- * the buyer's `lockItemHolder`.
- *
- * shortcut: a day is the claim's creation day, which the (status, createdAt) index serves. An
- * uncharged claim from an earlier day resumed today is not counted, so it can sell a second box
- * that day. Upgrade by stamping the charge day on the claim if that is ever seen.
- */
-function countDailyBlueClaims(
-  db: Prisma.TransactionClient,
-  { userId, exceptTransactionId }: { userId: number; exceptTransactionId?: string }
-) {
-  const dayStart = startOfDay(new Date(), { utc: true });
-  const { pending, paid, refunding } = SHOP_PURCHASE_CLAIM_STATUS;
-  return db.cosmeticShopPurchaseClaim.count({
-    where: {
-      status: { in: [pending, paid, refunding] },
-      createdAt: { gte: dayStart },
-      transactionId: {
-        startsWith: shopPurchaseUserPrefix('blueBox', userId),
-        ...(exceptTransactionId ? { not: exceptTransactionId } : {}),
-      },
-    },
-  });
 }
 
 export const DAILY_BLUE_BOX_USED_MESSAGE =
@@ -1121,7 +1092,11 @@ export async function purchaseMysteryBox({
         await runPurchaseChecks(pendingClaim, async () => {
           if (
             dailyBlue &&
-            (await countDailyBlueClaims(tx, { userId, exceptTransactionId: transactionId })) > 0
+            (await countDailyBlueClaims(tx, {
+              userId,
+              kind: 'blueBox',
+              exceptTransactionId: transactionId,
+            })) > 0
           )
             throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
           await assertBoxSellable(tx, box.id);
