@@ -538,6 +538,15 @@ describe('published outputs and the app content rating', () => {
     ]);
   });
 
+  // Shared uploads keep their own SFW ceiling; the app rating bounds published outputs only.
+  it('shows another viewer a PG13 shared upload of a "g" app', async () => {
+    const upload = clean(1, { nsfwLevel: NsfwLevel.PG13, viaPublished: false });
+    expect((await readAsApp([upload], { block: appBlock('g') }))[0]).toMatchObject({
+      status: 'visible',
+      nsfwLevel: NsfwLevel.PG13,
+    });
+  });
+
   it('hides a PG row on the next read once it is re-rated to X', async () => {
     const before = await readAsApp([clean(1)], { block: appBlock('g') });
     expect(before[0]).toMatchObject({ status: 'visible' });
