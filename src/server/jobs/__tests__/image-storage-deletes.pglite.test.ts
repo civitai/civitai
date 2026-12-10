@@ -20,6 +20,7 @@ const { mockDeleteImageFromS3, probe } = vi.hoisted(() => ({
 // Hand-listed rather than spread from the real module, which builds module-scope caches on import.
 vi.mock('~/server/services/image.service', () => ({ deleteImageFromS3: mockDeleteImageFromS3 }));
 vi.mock('~/env/other', () => ({ isProd: true }));
+// The storage boundary: the probe backend's client is a fake that answers each HEAD.
 vi.mock('~/utils/s3-utils', () => ({
   getImageUploadProbeBackend: async () => ({
     bucket: 'b',

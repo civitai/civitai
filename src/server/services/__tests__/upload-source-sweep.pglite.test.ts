@@ -105,7 +105,15 @@ function deps(mode: UploadSourceSweepMode | (() => UploadSourceSweepMode), over 
     db: prisma,
     getStore: async () => ({ s3: bucket, probe: bucket, bucket: 'b', backend: 'b2' }),
     readMode: async () => (typeof mode === 'function' ? mode() : mode),
-    createChangedSourceImage: async ({ userId, url, sourceKey }) => {
+    createChangedSourceImage: async ({
+      userId,
+      url,
+      sourceKey,
+    }: {
+      userId: number;
+      url: string;
+      sourceKey: string;
+    }) => {
       const [row] = await prisma.$queryRaw<{ id: number }[]>`
         INSERT INTO "Image" (url, "userId", "sourceKey", metadata)
         VALUES (${url}, ${userId}, ${sourceKey}, ${JSON.stringify({

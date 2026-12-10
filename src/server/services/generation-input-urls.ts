@@ -106,11 +106,10 @@ const KEY_LIKE_IN = /\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9
 
 /**
  * `value` with every client upload key in `copies` replaced by its server copy, so the
- * orchestrator fetches the copy and never the key a client can still write. Call it on what is
- * submitted, after the gate that returned `copies`. Returns `value` itself when `copies` is empty.
+ * orchestrator fetches the server copy. Call it on what is submitted, after the gate that returned
+ * `copies`. Returns `value` itself when `copies` is empty.
  *
- * Throws when a copied key survives in a spelling the replacement does not read (an encoded url):
- * that input would still fetch the client's key.
+ * Throws when a copied key survives in a spelling the replacement does not read (an encoded url).
  */
 export function rewriteCopiedUploadKeys<T>(value: T, copies: UploadCopies): T {
   if (!copies.size) return value;

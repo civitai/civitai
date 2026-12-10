@@ -80,7 +80,7 @@ beforeEach(() => {
 /** The single check, for the signed-in user. */
 const checked = () => {
   expect(h.assertInputs).toHaveBeenCalledTimes(1);
-  const [arg] = h.assertInputs.mock.calls[0] as [
+  const [arg] = h.assertInputs.mock.calls[0] as unknown as [
     { urls: unknown[]; userId: number; entry: string; isApiCaller: boolean }
   ];
   expect(arg.userId).toBe(USER_ID);

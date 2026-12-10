@@ -5698,8 +5698,7 @@ export const comicsRouter = router({
         urls: input.panels.filter(generated).map((p) => p.sourceImageUrl),
         userId: ctx.user!.id,
       });
-      // Only generated panels: a saved panel's source is stored as uploaded (not in the copied save
-      // paths yet).
+      // Only generated panels: a saved panel keeps its source as stored.
       input = {
         ...input,
         panels: input.panels.map((p) => (generated(p) ? rewriteCopiedUploadKeys(p, copies) : p)),

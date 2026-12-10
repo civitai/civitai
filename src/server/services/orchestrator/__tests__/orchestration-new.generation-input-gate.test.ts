@@ -104,7 +104,7 @@ const expectChecked = (
   appBlockLog?: { appBlockId: string }
 ) => {
   expect(mocks.assertInputs).toHaveBeenCalledTimes(1);
-  const [{ urls, userId, ...gate }] = mocks.assertInputs.mock.calls[0] as [
+  const [{ urls, userId, ...gate }] = mocks.assertInputs.mock.calls[0] as unknown as [
     { urls: string[]; userId: number; entry: string; isApiCaller: boolean }
   ];
   expect(userId).toBe(USER_ID);
@@ -171,7 +171,9 @@ describe('graph entry points check their input urls', () => {
     }).catch(() => undefined);
 
     expect(mocks.resolveSourceImageIds).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveSourceImageIds.mock.calls[0][0]).toEqual([SOURCE.replace(KEY, COPY)]);
+    expect((mocks.resolveSourceImageIds.mock.calls[0] as unknown[])[0]).toEqual([
+      SOURCE.replace(KEY, COPY),
+    ]);
   });
 
   it('skips the check only for input its caller already checked', async () => {

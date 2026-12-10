@@ -79,14 +79,16 @@ export const imageStorageDeletes = createJob(
     for (const batch of chunk(rows, CONCURRENCY)) {
       if (Date.now() - startedAt > RUN_BUDGET_MS) break;
       attempted += batch.length;
-      await Promise.all(
+      // Each row's file first, then its source key's own checks; the keys that pass are checked
+      // for holders once for the batch, just before they go.
+      const checked = await Promise.all(
         batch.map(async ({ id, data }) => {
           const payload = imageStorageDeletePayloadSchema.safeParse(data);
           // No key means nothing to delete and nothing to retry with.
           if (!payload.success) {
             malformed.push(id);
             done.push({ id, data });
-            return;
+            return null;
           }
           const { url, allVersions, keepShopArtwork, attempted, sourceKey } = payload.data;
           const outcome = await deleteImageFromS3({
@@ -100,12 +102,33 @@ export const imageStorageDeletes = createJob(
             abortSignal: deadline,
           }).catch(() => 'failed' as const);
           // After the url, so a retry of this row deletes both.
-          const sourceOutcome =
+          const sourceCheck =
             outcome !== 'failed' && sourceKey
-              ? await deleteSourceKey(id, sourceKey, heldKeys, !attempted, deadline).catch(
-                  () => 'failed' as const
-                )
+              ? await checkSourceKey(id, sourceKey, heldKeys).catch(() => 'failed' as const)
               : undefined;
+          return { id, data, outcome, sourceKey, sourceCheck, purgeOnFailure: !attempted };
+        })
+      );
+      const ready = checked.filter((row) => row?.sourceCheck === 'ready');
+      // The run's holder read can be minutes old: a save since may name the key.
+      const heldNow = ready.length
+        ? await uploadSourceKeyHolders([...new Set(ready.map((row) => row!.sourceKey!))])
+        : new Map();
+      await Promise.all(
+        checked.map(async (row) => {
+          if (!row) return;
+          const { id, data, outcome, sourceKey, purgeOnFailure } = row;
+          let sourceOutcome = row.sourceCheck;
+          if (sourceOutcome === 'ready')
+            sourceOutcome = heldNow.has(sourceKey!)
+              ? 'skipped'
+              : await deleteImageFromS3({
+                  id,
+                  url: sourceKey!,
+                  purgeOnFailure,
+                  queueOnFailure: false,
+                  abortSignal: deadline,
+                }).catch(() => 'failed' as const);
           if (outcome === 'failed' || sourceOutcome === 'failed') {
             failedIds.push(id);
             return;
@@ -149,18 +172,16 @@ export const imageStorageDeletes = createJob(
 );
 
 /**
- * The client upload key a deleted row was copied from, once no store reads it, no block hold keeps
- * it, and it still holds the bytes that were copied. A key that changed since, or whose copy this
+ * Whether the client upload key a deleted row was copied from may go: no store read it at the
+ * run's start, no block hold keeps it, and it still holds the bytes that were copied. A key that changed since, or whose copy this
  * row did not make, is left to the upload-source sweep, which scans changed bytes first. A failure
  * stays on this row, which keeps the key and these checks for the retry.
  */
-async function deleteSourceKey(
+async function checkSourceKey(
   id: number,
   key: string,
-  heldKeys: Set<string>,
-  purgeOnFailure: boolean,
-  abortSignal: AbortSignal
-): Promise<'deleted' | 'skipped' | 'failed'> {
+  heldKeys: Set<string>
+): Promise<'ready' | 'skipped' | 'failed'> {
   if (heldKeys.has(key)) return 'skipped';
   // A block hold outranks every delete that queues the key, an owner's own erasure included.
   const [held] = await dbWrite.$queryRaw<unknown[]>`
@@ -179,9 +200,7 @@ async function deleteSourceKey(
   const head = await headWithin(s3, bucket, key);
   if (head.status === 'unknown') return 'failed';
   if (head.status === 'absent' || head.etag !== entry.sourceEtag) return 'skipped';
-  // The run's holder read can be minutes old: a save since may name the key.
-  if ((await uploadSourceKeyHolders([key])).size) return 'skipped';
-  return deleteImageFromS3({ id, url: key, purgeOnFailure, queueOnFailure: false, abortSignal });
+  return 'ready';
 }
 
 /**

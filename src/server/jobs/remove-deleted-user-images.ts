@@ -147,7 +147,7 @@ async function drainUser(
 
     // A self-delete or an erasure takes the source uploads of copied images; any other moderator
     // delete keeps them. A source upload under a block hold stays either way: the storage-delete
-    // job skips it (`deleteSourceKey`).
+    // job skips it (`checkSourceKey`).
     const [{ ownerErasure }] = await dbWrite.$queryRaw<{ ownerErasure: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM "User"

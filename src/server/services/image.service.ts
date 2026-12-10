@@ -6870,7 +6870,7 @@ export async function checkEntityImageKeys({
 export type EntityImageCopies = Map<string, CopiedUpload>;
 
 /**
- * Copies the client uploads an entity write will store, 4 at a time, before the caller opens its
+ * Copies the client uploads an entity write will store before the caller opens its
  * transaction (it does storage IO). Pass the result to `createEntityImages` / `updateEntityImages`
  * as `copies`. `urls` must already be checked (`checkEntityImageKeys`). If any copy fails, the
  * copies already made are queued for deletion and the error is thrown.

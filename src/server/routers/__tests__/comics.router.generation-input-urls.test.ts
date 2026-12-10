@@ -101,7 +101,7 @@ const expectNothingStarted = () => {
 /** The urls of each check, each made for the signed-in user. */
 const checkedUrls = () =>
   mocks.assertUsable.mock.calls.map((c) => {
-    const { urls, userId } = c[0] as { urls: unknown; userId: number };
+    const { urls, userId } = (c as unknown[])[0] as { urls: unknown; userId: number };
     expect(userId).toBe(USER_ID);
     return urls;
   });
@@ -116,7 +116,7 @@ describe('comics generation inputs', () => {
       })
     ).rejects.toBe(refused);
     expect(mocks.assertInputs).toHaveBeenCalledTimes(1);
-    expect(mocks.assertInputs.mock.calls[0][0]).toEqual({
+    expect((mocks.assertInputs.mock.calls[0] as unknown[])[0]).toEqual({
       urls: [SOURCE, cdnRef],
       userId: USER_ID,
       entry: 'comicsCostEstimate',

@@ -299,7 +299,12 @@ describe('deleteImageRows queueing in the same statement', () => {
       await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1;
         UPDATE "Image" SET metadata = '{"rewrittenFrom": "k2"}' WHERE id = 2`);
       await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, cdnTakedown: true });
-      expect((await cdnRows()).map(({ entityId, data }) => [entityId, data.sourceKey])).toEqual([
+      expect(
+        (await cdnRows()).map(({ entityId, data }) => [
+          entityId,
+          (data as { sourceKey?: string }).sourceKey,
+        ])
+      ).toEqual([
         [1, 'k1'],
         [2, undefined],
       ]);
