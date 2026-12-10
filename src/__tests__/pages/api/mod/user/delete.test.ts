@@ -9,8 +9,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 
 /**
- * `/api/mod/user/delete` — the moderator path to delete an account, for moderation or an erasure
- * request.
+ * `/api/mod/user/delete` — the moderator path to a data-subject erasure request.
  *
  * Where a refusal could pass for the wrong reason, it is paired with a control: the same call where
  * it must succeed. Without that arm it passes for any reason at all, including no route. The
@@ -209,7 +208,6 @@ describe('user.delete — it delegates, it does not reimplement', () => {
       // Defaulted, not absent: support-led erasure keeps app data unless it asks.
       removeAppData: false,
       actorId: 990000007,
-      reason: 'moderation',
     });
     expect(body).toEqual({ deleted: true, userId: TARGET, auditRecorded: true });
   });
@@ -228,20 +226,7 @@ describe('user.delete — it delegates, it does not reimplement', () => {
       removeImages: false,
       removeAppData: true,
       actorId: 990000007,
-      reason: 'moderation',
     });
-  });
-
-  it('passes an erasure reason through', async () => {
-    const { status } = await call({ userId: TARGET, username: NAME, reason: 'erasure' });
-    expect(status).toBe(200);
-    expect(deleteUser).toHaveBeenCalledWith(expect.objectContaining({ reason: 'erasure' }));
-  });
-
-  it('refuses a reason outside the enum, deleting nothing', async () => {
-    const { status } = await call({ userId: TARGET, username: NAME, reason: 'cleanup' });
-    expect(status).toBe(400);
-    expect(deleteUser).not.toHaveBeenCalled();
   });
 
   // A muted account can't close itself through `user.delete`; a support ticket routes it here. If
@@ -270,7 +255,6 @@ describe('user.delete — it delegates, it does not reimplement', () => {
       removeImages: false,
       removeAppData: false,
       actorId: 990000007,
-      reason: 'moderation',
     });
   });
 

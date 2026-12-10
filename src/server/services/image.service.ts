@@ -1140,8 +1140,6 @@ type ImageDeleteOptions = {
   /** The stored files stay: a retry reuses their upload keys, or the rows only pointed at files
    *  stored for something else. */
   keepStoredFiles?: boolean;
-  /** The client upload key a copied row came from stays (a moderator's account delete). */
-  keepUploadSource?: boolean;
   /** False: a row its child-safety case keeps is not queued, for a caller with its own retry queue. */
   queueKept?: boolean;
   /** Runs in the delete's own transaction with the rows it deleted, so a write that records the
@@ -1261,7 +1259,6 @@ async function deleteListedImages(
     moderatorDelete = 'id' in actor && !!actor.isModerator,
     updatePosts = true,
     keepStoredFiles = false,
-    keepUploadSource = false,
     queueKept,
     onDeleted,
     retractPublicBlobs = false,
@@ -1331,7 +1328,6 @@ async function deleteListedImages(
                   deletedById === undefined
                     ? undefined
                     : plainOwnerDeleteSql(deletedById, [...reported]),
-                keepUploadSource,
               },
           recountPosts: updatePosts,
           cdnTakedown: moderatorDelete,

@@ -271,8 +271,7 @@ describe('image-storage-deletes against Postgres', () => {
       expect(sourceDeletes()).toEqual([]);
     });
 
-    // The queued shape is the same whoever deleted the row, so this is also the erasure case.
-    it("keeps it while a block hold names it, even on the owner's erasure", async () => {
+    it('leaves it to the sweep while a block hold names it', async () => {
       await queueSource();
       await db.exec(`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES ('${SOURCE}', 7)`);
       await runJob();

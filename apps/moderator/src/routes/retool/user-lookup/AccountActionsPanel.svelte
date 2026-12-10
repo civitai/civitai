@@ -293,16 +293,6 @@
           <label class="mt-2 flex items-center gap-2 text-sm text-white">
             <Checkbox name="removeImages" value="true" /> Delete their images now (cannot be undone)
           </label>
-          <fieldset class="mt-2 text-sm text-white">
-            <legend class="text-xs text-dark-2">Reason</legend>
-            <label class="mt-1 flex items-center gap-2">
-              <input type="radio" name="reason" value="moderation" checked /> Moderation
-            </label>
-            <label class="mt-1 flex items-center gap-2">
-              <input type="radio" name="reason" value="erasure" /> The owner asked for erasure (their
-              original uploads go too)
-            </label>
-          </fieldset>
           <div class="mt-2 flex gap-2">
             <Button
               type="submit"

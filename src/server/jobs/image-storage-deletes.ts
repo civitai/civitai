@@ -182,7 +182,7 @@ async function checkSourceKey(
   heldKeys: Set<string>
 ): Promise<'ready' | 'skipped' | 'failed'> {
   if (heldKeys.has(key)) return 'skipped';
-  // A block hold outranks every delete that queues the key, an owner's own erasure included.
+  // A key under a block hold is left to the upload-source sweep.
   const [held] = await dbWrite.$queryRaw<unknown[]>`
     SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1
   `;

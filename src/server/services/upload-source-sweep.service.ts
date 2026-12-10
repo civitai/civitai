@@ -176,7 +176,6 @@ type EntryOutcome =
   | 'would_delete'
   | 'held'
   | 'content_held'
-  | 'block_held'
   | 'gone'
   | 'source_changed'
   | 'source_ingested'
@@ -240,36 +239,10 @@ export async function sweepUploadSources(
       deletable.map((e) => e.data.key),
       deps.db
     );
-    // A hold keeps its key as evidence. While its row exists an unblock can lift it, so the entry
-    // stays to delete the key then; a hold whose row is gone (a takedown) is never lifted, so the
-    // entry ends as held.
-    const blockHolds = new Map(
-      deletable.length
-        ? (
-            await deps.db.$queryRaw<{ key: string; liftable: boolean }[]>`
-              SELECT key, bool_and(liftable) AS liftable FROM (
-                SELECT h.key, i.id IS NOT NULL AS liftable
-                FROM "UploadSourceBlockHold" h
-                LEFT JOIN "Image" i ON i.id = h."imageId"
-                WHERE h.key = ANY(${deletable.map((e) => e.data.key)}::text[])
-                UNION ALL
-                -- A takedown the CDN sync has not run yet.
-                SELECT data->>'sourceKey', false FROM "JobQueue"
-                WHERE type = 'CdnAccessSync' AND "entityType" = 'Image'
-                  AND (data->>'moderatorDelete')::boolean
-                  AND data->>'sourceKey' = ANY(${deletable.map((e) => e.data.key)}::text[])
-              ) holds
-              GROUP BY key
-            `
-          ).map((row) => [row.key, row.liftable])
-        : []
-    );
     const toDelete: UploadSourceEntry[] = [];
     for (const entry of deletable) {
       const stores = holders.get(entry.data.key);
-      const liftable = blockHolds.get(entry.data.key);
-      if (liftable !== undefined) outcomes.set(entry.entityId, liftable ? 'block_held' : 'held');
-      else if (stores?.length) {
+      if (stores?.length) {
         // Content has no delete of its own to take the key over: the entry stays until it stops naming it.
         outcomes.set(entry.entityId, stores.includes('content') ? 'content_held' : 'held');
         for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;
@@ -304,8 +277,7 @@ export async function sweepUploadSources(
             });
         }
       });
-      // Done: deleted, gone, read by another store whose own delete owns it now, or held by a
-      // takedown that nothing lifts.
+      // Done: deleted, gone, or read by another store whose own delete owns it now.
       const done: EntryOutcome[] = ['deleted', 'gone', 'held'];
       await dropEntries(
         deps.db,

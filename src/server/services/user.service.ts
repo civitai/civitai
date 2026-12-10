@@ -1464,14 +1464,11 @@ export const deleteUser = async ({
   removeImages,
   removeAppData,
   actorId,
-  reason = 'moderation',
   archive = async (snapshot) =>
     (await import('~/server/services/csam.service-new')).archiveUserProfile(snapshot),
 }: DeleteUserInput & {
   /** Who is deleting: a moderator, or the account itself (`id`) for a self-delete. */
   actorId: number;
-  /** A moderator's delete only: `erasure` for a delete on the owner's behalf. Ignored on a self-delete. */
-  reason?: 'erasure' | 'moderation';
   /** Server-only: stores the profile and links before they are deleted. */
   archive?: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
 }) => {
@@ -1503,12 +1500,6 @@ export const deleteUser = async ({
   const meta = {
     ...((user.meta ?? {}) as UserMeta),
     imageRemoval: imageRemovalMode(removeImages),
-    accountDeletedBy:
-      actorId === user.id
-        ? ('self' as const)
-        : reason === 'erasure'
-        ? ('erasure' as const)
-        : ('moderator' as const),
     // Committed with the deletion below and acted on by the `remove-deleted-account-app-data`
     // job, never inline: a wipe walks every app the account has data in. Rewritten on every
     // deletion, so a re-deletion without the box does not inherit an earlier request.

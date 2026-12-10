@@ -37,6 +37,7 @@ vi.mock('~/server/jobs/job', () => ({
 import { removeDeletedUserImages } from '~/server/jobs/remove-deleted-user-images';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
 
@@ -175,46 +176,15 @@ beforeEach(async () => {
 });
 
 describe('remove-deleted-user-images', () => {
-  it('keeps the source uploads of copied images unless the account deleted itself', async () => {
-    await holder.db.exec(`
-      UPDATE "User" SET meta = '{"accountDeletedBy": "self"}' WHERE id = ${PLAIN};
-      UPDATE "User" SET meta = '{"accountDeletedBy": "moderator"}' WHERE id = ${REPORTED};
-    `);
-
+  // Whoever deleted the account, its images go as a plain delete, which queues the original upload
+  // each copied row came from (content-deletion.behavior.test.ts covers that queueing).
+  it('deletes every image of the account as a plain delete, whoever deleted it', async () => {
     await run();
 
-    const keepBy = new Map<boolean, number[]>();
-    for (const [ids, opts] of mockDeleteImages.mock.calls as [
-      number[],
-      { keepUploadSource?: boolean }
-    ][])
-      keepBy.set(!!opts.keepUploadSource, [...(keepBy.get(!!opts.keepUploadSource) ?? []), ...ids]);
-    expect(keepBy.get(false)?.sort((a, b) => a - b)).toEqual([1001, 1002, 1003, 1004, 1005]);
-    expect(keepBy.get(true)?.every((id) => id <= MANY)).toBe(true);
-  });
-
-  it("takes the source uploads on a moderator's erasure", async () => {
-    await holder.db.exec(`
-      UPDATE "User" SET meta = '{"accountDeletedBy": "erasure"}' WHERE id = ${PLAIN};
-      UPDATE "User" SET meta = '{"accountDeletedBy": "moderator"}' WHERE id = ${REPORTED};
-    `);
-
-    await run();
-
-    const keepOf = new Map<number, boolean>();
-    for (const [ids, opts] of mockDeleteImages.mock.calls as [
-      number[],
-      { keepUploadSource?: boolean }
-    ][])
-      for (const id of ids) keepOf.set(id, !!opts.keepUploadSource);
-    expect([1001, 1002, 1003, 1004, 1005].map((id) => keepOf.get(id))).toEqual([
-      false,
-      false,
-      false,
-      false,
-      false,
-    ]);
-    expect(keepOf.get(1)).toBe(true);
+    const calls = mockDeleteImages.mock.calls as [number[], unknown][];
+    expect(calls.flatMap(([ids]) => ids)).toHaveLength(MANY + 5);
+    for (const [, opts] of calls)
+      expect(opts).toEqual({ actor: { system: ACCOUNT_DELETION_DRAIN } });
   });
 
   // No account-wide hold: in-case images are kept by the delete's own case check.

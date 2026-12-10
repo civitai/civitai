@@ -301,24 +301,21 @@ describe('sweepUploadSources', () => {
     expect(await entry(1)).toBeUndefined();
   });
 
-  it('keeps a key a blocked row holds, and its entry, then deletes it once the hold lifts', async () => {
+  // A block hold and a takedown govern serving only; the key goes by the holders rule like any other.
+  it('deletes a key under a block hold that no store reads, and drops its entry', async () => {
     const key = await queued({ imageId: 1 });
     await prisma.$executeRaw`INSERT INTO "Image" (id, url, "userId", "sourceKey") VALUES (1, 'copy', 1, ${key})`;
     await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
     await sweepUploadSources(deps('on'));
-    expect(objects.has(key)).toBe(true);
-    expect(await entry(1)).toBeDefined();
-
-    await prisma.$executeRaw`DELETE FROM "UploadSourceBlockHold"`;
-    await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(false);
+    expect(await entry(1)).toBeUndefined();
   });
 
-  it('keeps a key a deleted row holds, and ends its entry: nothing lifts that hold', async () => {
+  it('deletes a taken-down key no other store reads, and drops its entry', async () => {
     const key = await queued({ imageId: 1 });
     await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
     await sweepUploadSources(deps('on'));
-    expect(objects.has(key)).toBe(true);
+    expect(objects.has(key)).toBe(false);
     expect(await entry(1)).toBeUndefined();
   });
 
@@ -337,7 +334,7 @@ describe('sweepUploadSources', () => {
     expect(objects.has(key)).toBe(false);
   });
 
-  it('keeps a key whose takedown the CDN sync has not run yet', async () => {
+  it('deletes a key whose takedown the CDN sync has not run yet', async () => {
     const key = await queued({ imageId: 1 });
     await prisma.$executeRaw`
       INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
@@ -348,7 +345,8 @@ describe('sweepUploadSources', () => {
       })}::jsonb)
     `;
     await sweepUploadSources(deps('on'));
-    expect(objects.has(key)).toBe(true);
+    expect(objects.has(key)).toBe(false);
+    expect(await entry(1)).toBeUndefined();
   });
 
   it("does not count another row's sourceKey as a holder", async () => {

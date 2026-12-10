@@ -924,7 +924,6 @@ export const actions: Actions = {
         username: z.string().optional(),
         removeModels: z.enum(['true', 'false']).optional(),
         removeImages: z.enum(['true', 'false']).optional(),
-        reason: z.enum(['erasure', 'moderation']).optional(),
       }),
       await request.formData()
     );
@@ -940,7 +939,6 @@ export const actions: Actions = {
       username: input.username,
       removeModels: flag(input.removeModels),
       removeImages: flag(input.removeImages),
-      reason: input.reason,
     });
     if (!result.ok) return accountFail(result.error);
     return { success: true };

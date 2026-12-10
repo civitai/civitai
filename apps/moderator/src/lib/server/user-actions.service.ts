@@ -2049,8 +2049,6 @@ export async function deleteAccount(input: {
   /** True deletes the images now, irrecoverably. Omitted keeps them for the 7-day grace period —
    *  the endpoint defaults this to `false`, so an erasure needing immediate removal must say so. */
   removeImages?: boolean;
-  /** `erasure` when the owner asked for the deletion; omitted, the endpoint records `moderation`. */
-  reason?: 'erasure' | 'moderation';
 }): Promise<ActionResult> {
   const body: Record<string, unknown> = { userId: input.userId };
   // Truthy, not `!== undefined`, and safe ONLY because the endpoint REQUIRES a username for any
@@ -2061,7 +2059,6 @@ export async function deleteAccount(input: {
   if (input.username) body.username = input.username;
   if (input.removeModels !== undefined) body.removeModels = input.removeModels;
   if (input.removeImages !== undefined) body.removeImages = input.removeImages;
-  if (input.reason !== undefined) body.reason = input.reason;
 
   // Longer than the 30s default because `deleteUser` cancels Stripe and Paddle subscriptions,
   // reindexes and invalidates every session. 🔴 The number does NOT close the hole below: the

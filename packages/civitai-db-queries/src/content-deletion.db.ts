@@ -65,8 +65,6 @@ export type ImageFiles = {
   allVersions?: RawBuilder<boolean>;
   /** An object that shop artwork still uses stays. */
   keepShopArtwork?: RawBuilder<boolean>;
-  /** The client upload key a copied row came from stays. */
-  keepUploadSource?: boolean;
 };
 
 /** The image row, unqualified, holds a CSAM block anywhere in its comma list of block reasons. */
@@ -433,10 +431,8 @@ export async function deleteImageRows(
           'url', url,
           'allVersions', NULLIF("allVersions", false),
           'keepShopArtwork', NULLIF("keepShopArtwork", false),
-          -- A takedown keeps the source key: the CDN sync holds it denied instead.
-          'sourceKey', ${
-            cdnTakedown || files?.keepUploadSource ? sql`NULL` : sql`NULLIF("uploadSourceKey", url)`
-          }
+          -- A takedown's source key is left to the upload-source sweep; the CDN sync denies it until then.
+          'sourceKey', ${cdnTakedown ? sql`NULL` : sql`NULLIF("uploadSourceKey", url)`}
         ))
       FROM deleted WHERE ${!!files}
       ${STORAGE_DELETE_UPSERT}

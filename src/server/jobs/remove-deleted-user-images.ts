@@ -145,15 +145,6 @@ async function drainUser(
       LIMIT ${budget}
     `;
 
-    // A self-delete or an erasure takes the source uploads of copied images; any other moderator
-    // delete keeps them. A source upload under a block hold stays either way: the storage-delete
-    // job skips it (`checkSourceKey`).
-    const [{ ownerErasure }] = await dbWrite.$queryRaw<{ ownerErasure: boolean }[]>`
-      SELECT EXISTS (
-        SELECT 1 FROM "User"
-        WHERE id = ${userId} AND meta->>'accountDeletedBy' IN ('self', 'erasure')
-      ) AS "ownerErasure"
-    `;
     for (const batch of chunk(
       images.map((i) => i.id),
       DELETE_BATCH_SIZE
@@ -165,10 +156,7 @@ async function drainUser(
       if (!(await isStillMarkedForDeletion(userId)))
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: false };
 
-      const deleted = await deleteImages(batch, {
-        actor: { system: ACCOUNT_DELETION_DRAIN },
-        keepUploadSource: !ownerErasure,
-      });
+      const deleted = await deleteImages(batch, { actor: { system: ACCOUNT_DELETION_DRAIN } });
       deletedImages += deleted.length;
       budgetUsed += batch.length;
     }

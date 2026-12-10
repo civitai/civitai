@@ -15,8 +15,7 @@ import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/modera
 import { userId } from '~/server/schema/moderator/user';
 
 export default defineModeratorEndpoint('user.delete', {
-  summary:
-    "Delete an account, as a moderation action or on its owner's erasure request (`reason`).",
+  summary: "Delete an account on its owner's behalf, for a data-subject erasure request.",
   returns: '{ deleted: true, userId, auditRecorded }',
   notes: [
     'Calls the same `deleteUser` service the self-serve path uses — one definition of deletion.',
@@ -25,7 +24,6 @@ export default defineModeratorEndpoint('user.delete', {
     'Refuses an account that is already deleted rather than re-running the scrub.',
     'App Blocks app data (documents, shared posts, votes in apps) is kept unless you send `removeAppData: true`; then it is deleted 7 days after the deletion, the same grace as images, unless the account is restored first. Like `removeImages`, the choice is made at deletion time only.',
     'Images are kept for the 7-day grace period unless you send `removeImages: true`. An erasure asking for immediate removal needs that flag set deliberately, and THE CHOICE IS ONE-SHOT: once the account is deleted this endpoint refuses it. Getting it wrong costs a 7-day delay, not permanent retention — the purge still runs on day 7.',
-    '`reason` defaults to `moderation`. Send `erasure` when the owner asked for the deletion: the original uploads behind their images then go with the images. An upload held as evidence stays either way.',
     'Records a `deleteAccount` ModActivity row against the acting moderator. `auditRecorded: false` means the deletion succeeded and that row did not land.',
   ],
   // A FAT-FINGER BOUND, NOT A SECURITY ONE. It slows a script that loops; it does not serialise two
@@ -67,12 +65,6 @@ export default defineModeratorEndpoint('user.delete', {
       .default(false)
       .describe(
         "True also deletes the account's data in apps, 7 days after the deletion. Default keeps it."
-      ),
-    reason: z
-      .enum(['erasure', 'moderation'])
-      .default('moderation')
-      .describe(
-        "`erasure` for a delete on the owner's behalf: the images' original uploads go with them. Default `moderation` keeps those uploads."
       ),
   }),
   async handler(input, ctx) {
@@ -144,7 +136,6 @@ export default defineModeratorEndpoint('user.delete', {
         removeImages: input.removeImages,
         removeAppData: input.removeAppData,
         actorId: ctx.actor.id,
-        reason: input.reason,
       });
     } catch (e) {
       if (e instanceof MemorializedAccountError)
