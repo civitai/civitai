@@ -335,7 +335,7 @@ describe('ingest-images — model description images', () => {
         createdAt: DAY_OLD,
         isBackfill: false,
         isModelDescription: true,
-        scanRequestedAt: null,
+        scanRequestedAt: OLD_SCAN,
       }),
       // Control: an article backfill row of the same age stays Pending and is sent.
       mkRow({
@@ -352,5 +352,24 @@ describe('ingest-images — model description images', () => {
     expect(sentIds()).toEqual([23]);
     // Kept in the queue so the next run picks it up through the Error lane.
     expect(targetIds(pruneDelete())).not.toContain(22);
+  });
+
+  // The Error lane retries only a row with scanRequestedAt, so a never-sent row aged out to Error
+  // would never be scanned (an old row a backfill linked).
+  it('sends a day-old description image that was never sent, instead of aging it out', async () => {
+    const result = await runWith([
+      mkRow({
+        id: 24,
+        ingestion: 'Pending',
+        createdAt: DAY_OLD,
+        isBackfill: false,
+        isModelDescription: true,
+        scanRequestedAt: null,
+      }),
+    ]);
+
+    expect(ageOutUpdate()).toBeUndefined();
+    expect(result.agedOutPending).toBe(0);
+    expect(sentLowPriority().get(24)).toBe(true);
   });
 });

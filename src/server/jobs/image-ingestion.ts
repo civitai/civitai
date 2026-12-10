@@ -300,7 +300,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const isRateLimitExempt = (img: IngestImageRow) =>
     !!img.rateLimitedSince && img.rateLimitedSince > rateLimitGraceDate;
   // Backfill lane rows are exempt, except a model description image, which ages out a day after it
-  // was created so a lost scan cannot leave it Pending (hidden from readers) forever.
+  // was created so a lost scan cannot leave it Pending (hidden from readers) forever. Only once a
+  // scan was requested: the Error lane retries only a stamped row, so an old row never sent (one a
+  // backfill linked) would stay in Error unscanned. It is sent here first, which stamps it.
   const descriptionTimeoutDate = decreaseDate(
     now,
     MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS,
@@ -311,6 +313,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       (img) =>
         img.ingestion === 'Pending' &&
         img.isModelDescription &&
+        !!img.scanRequestedAt &&
         img.createdAt <= descriptionTimeoutDate
     )
     .map((img) => img.id)
