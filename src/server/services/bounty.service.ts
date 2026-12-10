@@ -60,10 +60,9 @@ import {
   enqueueImageIngestion,
 } from '~/server/services/image.service';
 import {
-  BOUNTY_DEADLINE_TOO_SOON,
   BOUNTY_RUNS_TOO_SHORT,
+  bountyDeadlineError,
   bountyRunsLongEnough,
-  earliestBountyDeadline,
 } from '~/shared/utils/bounty-window';
 import { decreaseDate } from '~/utils/date-helpers';
 import type { NsfwLevel } from '../common/enums';
@@ -936,12 +935,11 @@ export const upsertBounty = async ({
   if (id) {
     const updateInput = await parseBountyInput(updateBountyInputSchema, { id, ...data });
     assertBountyWindow(updateInput);
-    // Editing something else on a bounty nearing its deadline must not be refused.
-    if (
-      updateInput.expiresAt.getTime() !== stored?.expiresAt?.getTime() &&
-      updateInput.expiresAt < earliestBountyDeadline()
-    )
-      throw throwBadRequestError(BOUNTY_DEADLINE_TOO_SOON);
+    const deadlineError = bountyDeadlineError({
+      expiresAt: updateInput.expiresAt,
+      current: stored?.expiresAt,
+    });
+    if (deadlineError) throw throwBadRequestError(deadlineError);
     const updated = await updateBountyById({
       ...updateInput,
       userId,

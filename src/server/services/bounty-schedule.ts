@@ -12,8 +12,9 @@ export function assertBountyStarted({ startsAt }: { startsAt: Date }) {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Hour (UTC) the daily prepare-bounties cron fires; keep in step with its schedule. */
 const EMAIL_RUN_HOUR_UTC = 23;
+/** The prepare-bounties schedule; the email windows are anchored on the hour it fires. */
+export const BOUNTY_EMAIL_CRON = `0 ${EMAIL_RUN_HOUR_UTC} * * *`;
 
 /**
  * The `expiresAt` range the daily job emails about: bounties that ended in the 24 hours before the

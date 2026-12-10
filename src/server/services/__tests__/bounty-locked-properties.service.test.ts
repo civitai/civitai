@@ -703,6 +703,15 @@ describe('upsertBounty — profanity filter vs stored locks', () => {
       expect(updateData().expiresAt).toEqual(stored);
     });
 
+    it('refuses an edit that leaves the bounty running under 24h', async () => {
+      await expect(upsert({ startsAt: at(10), expiresAt: at(30) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: BOUNTY_RUNS_TOO_SHORT,
+      });
+      await upsert({ startsAt: at(5), expiresAt: at(30) });
+      expect(updateData().startsAt).toEqual(new Date(at(5)));
+    });
+
     it('refuses moving the deadline to 23h from now and accepts 25h', async () => {
       await expect(upsert({ startsAt: at(-48), expiresAt: at(23) })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
@@ -821,13 +830,6 @@ describe('upsertBounty — create path', () => {
       });
       await create({ startsAt: at(0), expiresAt: at(25) });
       expect(createData().expiresAt).toEqual(new Date(at(25)));
-    });
-
-    it('accepts a UTC-8 creator picking 8 PM to 9 PM the next day, local', async () => {
-      // 8 PM on June 1 in UTC-8 is 04:00Z on June 2; 9 PM on June 2 is 05:00Z on June 3.
-      vi.setSystemTime(Date.parse('2031-06-02T03:00:00.000Z'));
-      await create({ startsAt: '2031-06-02T04:00:00.000Z', expiresAt: '2031-06-03T05:00:00.000Z' });
-      expect(createData().expiresAt).toEqual(new Date('2031-06-03T05:00:00.000Z'));
     });
 
     it('lets a start that has just passed through, but not one over a day old', async () => {

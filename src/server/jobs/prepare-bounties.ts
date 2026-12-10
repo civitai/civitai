@@ -29,7 +29,7 @@ import {
   getBountyEntryFileStates,
   isBountyEntryFileCheckOn,
 } from '~/server/services/bounty-entry-file-check.service';
-import { bountyEmailWindow } from '~/server/services/bounty-schedule';
+import { BOUNTY_EMAIL_CRON, bountyEmailWindow } from '~/server/services/bounty-schedule';
 import { isTextScanPoiHidden } from '~/server/services/text-scan/flag-snapshot';
 
 const log = createLogger('prepare-bounties', 'blue');
@@ -38,7 +38,7 @@ const logJob = (data: MixedObject) => {
   logToAxiom({ name: 'prepare-bounties', type: 'error', ...data }, 'webhooks');
 };
 
-const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => {
+const prepareBounties = createJob('prepare-bounties', BOUNTY_EMAIL_CRON, async () => {
   const [lastRun, setLastRun] = await getJobDate('prepare-bounties');
   const justExpiredBounties = await dbWrite.bounty.findMany({
     where: {
