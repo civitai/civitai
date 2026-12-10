@@ -8447,6 +8447,20 @@ model ImageCdnHardDelete {
   @@index([url])
 }
 
+/// A CDN edge purge that failed after a retraction, kept so the cdn-access-sync job can send exactly
+/// those urls again. Written by `purgeRetractedEdge`, drained by `retryRetractedEdgePurges`.
+model RetractedEdgePurgeRetry {
+  id            Int      @id @default(autoincrement())
+  imageKey      String
+  urls          String[]
+  by            String
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([nextAttemptAt])
+}
+
 /// The user an upload key's issue record named, kept when the key is saved as shop artwork so the
 /// proof outlives the record. Written only by `assertShopArtworkKeysIssued`.
 model ShopArtworkKeyOwner {
