@@ -135,7 +135,8 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
   the route rewrites them.
 - **Already-queued rows:** `/api/admin/reschedule-daily-challenges` (webhook token) re-plans Scheduled System dailies
   that have not started, have no entries and are not yet visible. GET is a dry run that returns each proposal with
-  the row's current values and their hash (keep the response: it is the only copy of the old rows); POST applies
+  the row's current values and their hash (keep the response: it is the only copy of the old rows), and returns a
+  proposal the POST would reject (such as a generated article with no title) as that row's error; POST applies
   exactly the reviewed proposals, re-deriving rubric and judge server-side and refusing a row that changed.
   `rubricOnly=true` changes only rubric and judge, and may touch a visible daily that has not started;
   `mode=defaults&rubricOnly=true` puts rubric and judge back to the default.

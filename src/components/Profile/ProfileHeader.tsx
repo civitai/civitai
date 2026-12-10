@@ -207,7 +207,7 @@ export function ProfileHeader({ username }: { username: string }) {
   // Phones keep the tabs in the site sub-navigation (`SubnavProfileNavigation`).
   if (isMobile && redesign) {
     return (
-      <div data-profile-redesign-header className="flex flex-col gap-3">
+      <div data-profile-redesign-header className="flex flex-col gap-3 pt-3">
         {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
         <div
           data-profile-sidebar
