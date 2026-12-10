@@ -37,11 +37,58 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
 }
 
 /**
- * Whether the credential may use the tRPC App Blocks author procedures: a session, a full-scope
- * personal key, or a token carrying `AppBlocksSubmit`.
+ * The OAuth clients whose access tokens may act as an App Blocks author: the first-party `civitai`
+ * CLI's (`civitai login`). Another client's token is refused even when it carries
+ * `AppBlocksSubmit`.
  */
+export const APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS: ReadonlySet<string> = new Set(['civitai-cli']);
+
+/** The refusal for a personal API key (any scope, Full included) on an App Blocks author action. */
+export const APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED =
+  "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
+
+/** The refusal for any other bearer credential (another app's token, a system key). */
+export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
+  'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
+
+/**
+ * The ONE rule for which credentials may perform App Blocks author actions (request App Blocks
+ * access, submit, withdraw or publish app versions and listings, mint app repo credentials): `null`
+ * when allowed, else the refusal message.
+ *
+ * Allowed: a browser session (no bearer credential), or an OAuth access token issued to a client
+ * in `APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS` that carries `AppBlocksSubmit`. Everything else is
+ * refused: a personal API key of any scope (Full included), a system key, and any other client's
+ * token.
+ */
+export function appBlocksAuthorCredentialRefusal(
+  ctx: BearerCredential & { apiKeyId?: number | null }
+): string | null {
+  // Unlike req.context, createContext defaults tokenScope to Full for sessions, so it is not a
+  // bearer marker.
+  const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
+  if (!presentedBearer || isAppBlocksAuthorOauthToken(ctx)) return null;
+  return ctx.apiKeyType === ApiKeyType.User && ctx.subject?.type !== 'oauth'
+    ? APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
+    : APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED;
+}
+
+/**
+ * The one bearer credential `appBlocksAuthorCredentialRefusal` accepts: an OAuth access token issued
+ * to a client in `APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS` that carries `AppBlocksSubmit`.
+ */
+export function isAppBlocksAuthorOauthToken(credential: BearerCredential): boolean {
+  return (
+    credential.apiKeyType === ApiKeyType.Access &&
+    credential.subject?.type === 'oauth' &&
+    APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS.has(String(credential.subject.id)) &&
+    hasScope(credential.tokenScope ?? 0n, TokenScope.AppBlocksSubmit)
+  );
+}
+
+/** Whether `appBlocksAuthorCredentialRefusal` allows the credential. */
 export function mayAuthorAppBlocks(ctx: BearerCredential & { apiKeyId?: number | null }) {
-  return isSessionOrFullUserKey(ctx) || hasScope(ctx.tokenScope ?? 0n, TokenScope.AppBlocksSubmit);
+  return appBlocksAuthorCredentialRefusal(ctx) === null;
 }
 
 export type CredentialViews = ReturnType<typeof credentialViews>;

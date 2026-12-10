@@ -78,7 +78,10 @@ const scopedKey = {
   apiKeyType: 'User',
   subject: { type: 'apiKey', id: 7 },
 };
-const appToken = { ...scopedKey, subject: { type: 'oauth', id: 'civitai-cli' } };
+// The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
+const appToken = { ...scopedKey, apiKeyType: 'Access', subject: { type: 'oauth', id: 'civitai-cli' } };
+// Another app's token carrying the same scope.
+const otherAppToken = { ...appToken, subject: { type: 'oauth', id: 'third-party-app' } };
 const fullKey = { ...scopedKey, tokenScope: TokenScope.Full };
 const fullAppToken = { ...appToken, tokenScope: TokenScope.Full };
 const fullSubmitAppToken = {
@@ -112,6 +115,16 @@ async function callerAs(user: Record<string, unknown>, credential?: Record<strin
 }
 
 const AUTHOR_REFUSAL = { code: 'FORBIDDEN', message: 'You do not have access to Apps authoring' };
+const PERSONAL_KEY_REFUSAL = {
+  code: 'FORBIDDEN',
+  message:
+    "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+};
+const CREDENTIAL_REFUSAL = {
+  code: 'FORBIDDEN',
+  message:
+    'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.',
+};
 
 beforeAll(async () => {
   // Loads the (stubbed) Flipt module the flag evaluator reads synchronously.
@@ -136,28 +149,39 @@ describe.each([
     expect(!!ctx.features?.trpcFlagGuardPerRequest).toBe(perRequest);
   });
 
-  it.each([
-    ['a scoped personal key', scopedKey],
-    ['an app token', appToken],
-  ])('lets a moderator on %s author, without moderator rights', async (_, credential) => {
-    const { ctx, caller } = await callerAs(MOD, credential);
+  it('lets a moderator on the civitai-cli token author, without moderator rights', async () => {
+    const { ctx, caller } = await callerAs(MOD, appToken);
     expect(ctx.user?.isModerator).toBe(false);
     await expect(caller.author()).resolves.toEqual({ isModerator: false });
   });
 
-  it.each([
-    ['a scoped personal key', scopedKey],
-    ['an app token', appToken],
-  ])('refuses a non-moderator outside the author cohort on %s', async (_, credential) => {
-    const { caller } = await callerAs(USER, credential);
+  it('refuses a non-moderator outside the author cohort on the civitai-cli token', async () => {
+    const { caller } = await callerAs(USER, appToken);
     await expect(caller.author()).rejects.toMatchObject(AUTHOR_REFUSAL);
   });
 
+  // Personal API keys can't act as an App Blocks author, whatever their scope and whoever holds
+  // them: a moderator and an author-cohort member alike are told to run `civitai login`.
+  // The unannotated procedure asks a scoped key for every Full bit first, so it is tried on the
+  // full-scope keys only.
   it.each([
-    ['a session', undefined],
-    ['a full-scope personal key', fullKey],
-  ])('keeps a moderator on %s an author with moderator rights', async (_, credential) => {
-    const { ctx, caller } = await callerAs(MOD, credential);
+    ['a moderator on a scoped personal key', MOD, scopedKey, false],
+    ['a moderator on a full-scope personal key', MOD, fullKey, true],
+    ['an author on a full-scope personal key', AUTHOR, fullKey, true],
+  ] as const)('refuses %s', async (_, user, credential, unannotatedToo) => {
+    const { caller } = await callerAs(user, credential);
+    await expect(caller.author()).rejects.toMatchObject(PERSONAL_KEY_REFUSAL);
+    if (unannotatedToo)
+      await expect(caller.authorUnannotated()).rejects.toMatchObject(PERSONAL_KEY_REFUSAL);
+  });
+
+  it("refuses a moderator on another app's token carrying AppBlocksSubmit", async () => {
+    const { caller } = await callerAs(MOD, otherAppToken);
+    await expect(caller.author()).rejects.toMatchObject(CREDENTIAL_REFUSAL);
+  });
+
+  it('keeps a moderator on a session an author with moderator rights', async () => {
+    const { ctx, caller } = await callerAs(MOD);
     expect(ctx.user?.isModerator).toBe(true);
     await expect(caller.author()).resolves.toEqual({ isModerator: true });
   });
@@ -285,10 +309,9 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(SCOPE_REFUSED);
   });
 
-  it('reads a moderator on a full-scope personal key as the account', async () => {
-    const { ctx, blocks } = await blocksAs(MOD, fullKey);
-    expect(ctx.user?.isModerator).toBe(true);
-    await expect(pastTheFlags(blocks.startDevTunnel(START))).resolves.toBe('passed');
+  it("refuses a moderator's full-scope personal key before the flags", async () => {
+    const { blocks } = await blocksAs(MOD, fullKey);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(PERSONAL_KEY_REFUSAL);
   });
 
   it("refuses a moderator's full-scope app token without the dev-tunnel scope, before the Apps flag", async () => {
@@ -334,11 +357,7 @@ describe('appBlocksAuthorAccount', () => {
   });
 });
 
-describe('App Blocks authoring needs AppBlocksSubmit on any credential but a session or a full personal key', () => {
-  const APP_PERMISSION_REFUSAL = {
-    code: 'FORBIDDEN',
-    message: expect.stringContaining('Apps submit permission'),
-  };
+describe('App Blocks authoring needs a session or the civitai-cli token with AppBlocksSubmit', () => {
   // Unannotated, a procedure asks a token for every Full bit too; the CLI token holds few of them,
   // so it is tried on procedures annotated like the CLI's.
   async function both(credential: Record<string, unknown> | undefined, annotated = false) {
@@ -364,18 +383,23 @@ describe('App Blocks authoring needs AppBlocksSubmit on any credential but a ses
   }
 
   it.each([
-    ['a full-scope app token', fullAppToken],
-    ['a full-scope system key', fullSystemKey],
-  ])("refuses a moderator's %s on both author gates", async (_, credential) => {
+    ['a full-scope civitai-cli token without AppBlocksSubmit', fullAppToken, CREDENTIAL_REFUSAL],
+    ['a full-scope system key', fullSystemKey, CREDENTIAL_REFUSAL],
+    [
+      "another app's full-scope token with AppBlocksSubmit",
+      { ...fullSubmitAppToken, subject: { type: 'oauth', id: 'third-party-app' } },
+      CREDENTIAL_REFUSAL,
+    ],
+    ['a full-scope personal key', fullKey, PERSONAL_KEY_REFUSAL],
+  ])("refuses a moderator's %s on both author gates", async (_, credential, refusal) => {
     for (const run of await both(credential)) {
-      await expect(run()).rejects.toMatchObject(APP_PERMISSION_REFUSAL);
+      await expect(run()).rejects.toMatchObject(refusal);
     }
   });
 
   it.each([
     ['a session', undefined],
-    ['a full-scope personal key', fullKey],
-    ['a full-scope app token with AppBlocksSubmit', fullSubmitAppToken],
+    ['a full-scope civitai-cli token with AppBlocksSubmit', fullSubmitAppToken],
   ])("passes a moderator's %s on both author gates", async (_, credential) => {
     for (const run of await both(credential)) {
       await expect(run()).resolves.toBe('ok');

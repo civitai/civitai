@@ -258,6 +258,67 @@ describe('POST /api/blocks/submit-version', () => {
     expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
+  // Personal API keys can't submit apps: any scope, Full included, is refused 403 with a message
+  // pointing at `civitai login`, before the author gate and the service.
+  it.each([
+    ['Full', 33554431n],
+    ['Full plus AppBlocksSubmit', 33554431n | (1n << 25n)],
+  ])('403s a personal API key holding %s, and submits nothing', async (_, tokenScope) => {
+    const res = makeRes();
+    await invoke(
+      makeReq({
+        body: { bundleBase64 },
+        headers: { authorization: 'Bearer personal-key' },
+        context: {
+          apiKeyType: 'User',
+          subject: { type: 'apiKey', id: 3 },
+          tokenScope,
+          apiKeyId: 3,
+        },
+      }),
+      res
+    );
+    expect(res._status).toBe(403);
+    expect(res._body).toEqual({
+      message:
+        "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+    });
+    expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  // A bearer header whose credential left no fields on the request is never read as a session.
+  it('403s a bearer request whose credential is not recorded on the request', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({ body: { bundleBase64 }, headers: { authorization: 'Bearer some-key' } }),
+      res
+    );
+    expect(res._status).toBe(403);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('lets the `civitai login` token submit', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({
+        body: { bundleBase64 },
+        headers: { authorization: 'Bearer cli-token' },
+        context: {
+          apiKeyType: 'Access',
+          subject: { type: 'oauth', id: 'civitai-cli' },
+          tokenScope: 1n | (1n << 25n),
+          apiKeyId: 4,
+        },
+      }),
+      res
+    );
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    // A moderator on the token carries no moderator override, as on the CLI route.
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+  });
+
   it('counts the submit against the user, and 429s past the limit without submitting', async () => {
     mockTakeSubmitSlot.mockResolvedValue({
       ok: false,

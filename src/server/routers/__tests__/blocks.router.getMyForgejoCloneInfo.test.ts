@@ -249,6 +249,15 @@ function tokenCtx(scope: bigint) {
   return { ...fakeCtx(ownerUser), apiKeyId: 999, tokenScope: scope };
 }
 
+// The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
+function cliCtx(scope: bigint) {
+  return {
+    ...tokenCtx(scope),
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'civitai-cli' },
+  };
+}
+
 // A Full personal API key, as bearer-token resolves it.
 function fullKeyCtx() {
   return { ...tokenCtx(FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
@@ -277,19 +286,36 @@ describe('blocks.getMyForgejoCloneInfo — OAuth scope gate', () => {
   it('CLI OAuth login token (carries AppBlocksSubmit) reaches the proc', async () => {
     findFirst.mockResolvedValue(APPROVED_OWNED);
     const res = await blocksRouter
-      .createCaller(tokenCtx(CLI) as never)
+      .createCaller(cliCtx(CLI) as never)
       .getMyForgejoCloneInfo({ slug: 'my-app' });
     expect(res.notYetAvailable).toBe(false);
     expect(mockEnsureForgejoIdentity).toHaveBeenCalledWith(7);
   });
 
-  it('Full personal API key still reaches the proc (no regression)', async () => {
+  // A push credential files versions: a personal API key, Full included, gets none.
+  it('a Full personal API key is refused and provisions nothing', async () => {
     findFirst.mockResolvedValue(APPROVED_OWNED);
-    const res = await blocksRouter
-      .createCaller(fullKeyCtx() as never)
-      .getMyForgejoCloneInfo({ slug: 'my-app' });
-    expect(res.notYetAvailable).toBe(false);
-    expect(mockEnsureForgejoIdentity).toHaveBeenCalledWith(7);
+    mockEnsureForgejoIdentity.mockClear();
+    mockAddCollaborator.mockClear();
+    await expect(
+      blocksRouter.createCaller(fullKeyCtx() as never).getMyForgejoCloneInfo({ slug: 'my-app' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('Personal API keys'),
+    });
+    expect(mockEnsureForgejoIdentity).not.toHaveBeenCalled();
+    expect(mockAddCollaborator).not.toHaveBeenCalled();
+  });
+
+  it("another app's token carrying AppBlocksSubmit is refused and provisions nothing", async () => {
+    findFirst.mockResolvedValue(APPROVED_OWNED);
+    mockEnsureForgejoIdentity.mockClear();
+    await expect(
+      blocksRouter
+        .createCaller({ ...cliCtx(CLI), subject: { type: 'oauth', id: 'third-party-app' } } as never)
+        .getMyForgejoCloneInfo({ slug: 'my-app' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockEnsureForgejoIdentity).not.toHaveBeenCalled();
   });
 
   it('a scoped token WITHOUT AppBlocksSubmit is FORBIDDEN and provisions nothing', async () => {
