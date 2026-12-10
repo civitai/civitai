@@ -19,18 +19,17 @@ import { TransactionType } from '~/shared/constants/buzz.constants';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   BUFFER_LOW_AT,
+  PRIVATE_TREE_PRICE,
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
 } from '~/shared/constants/treefarm2026.constants';
 import { skyBandAt } from '~/shared/utils/north-pole-time';
-import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
+import { utcDayStartSql } from './ornament-row';
 import { assertCanPlayTreeFarm } from './tree-farm.service';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
-/** Justin, hq:tree_farm_build_kjz3: "Plant price should be 1k Buzz of any color". */
-export const PRIVATE_TREE_PRICE = 1000;
 /** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
 const PLANT_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The sponsor plus 19 invited, one ornament each fills the tree. */
@@ -255,43 +254,4 @@ export async function refundPrivatePlants(now = new Date()) {
     }
   }
   return { refunded };
-}
-
-/** The invite page's read: the tree, how full it is, its members, and whether the viewer is one. */
-export async function getPrivateTree({ code, viewerId }: { code: string; viewerId: number }) {
-  const [tree] = await dbWrite.$queryRaw<
-    {
-      id: number;
-      status: string;
-      imageId: number | null;
-      sponsorId: number;
-      fullAt: Date | null;
-      ornaments: number;
-    }[]
-  >`
-    SELECT t.id, t.status, t."imageId", t."sponsorId", t."fullAt",
-      (SELECT COUNT(*)::int FROM "Placement" p
-       WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
-    FROM "EventTree" t
-    WHERE t."inviteCode" = ${code} AND t.event = ${EVENT} AND t.kind = 'private'
-  `;
-  if (!tree) throw throwNotFoundError('That invite link is not valid');
-  const members = await dbWrite.$queryRaw<{ userId: number }[]>`
-    SELECT "userId" FROM "EventTreeMember"
-    WHERE "treeId" = ${tree.id} AND "removedAt" IS NULL
-    ORDER BY "joinedAt"
-  `;
-  const memberIds = members.map((m) => m.userId);
-  return {
-    treeId: tree.id,
-    status: tree.status,
-    imageId: tree.imageId,
-    sponsorId: tree.sponsorId,
-    ornaments: tree.ornaments,
-    capacity: TREE_CAPACITY,
-    memberIds,
-    memberCap: PRIVATE_TREE_MEMBER_CAP,
-    isMember: memberIds.includes(viewerId),
-    isSponsor: tree.sponsorId === viewerId,
-  };
 }

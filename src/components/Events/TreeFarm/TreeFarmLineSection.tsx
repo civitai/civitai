@@ -68,7 +68,13 @@ export function TreeFarmLineSection() {
 
 // Memoized so a page re-render skips the trees. A push still redraws every tree's ornament overlay,
 // because it rewrites the placement batch they all read.
-const TreeCard = memo(function TreeCard({ tree }: { tree: TreeFarmTree }) {
+export const TreeCard = memo(function TreeCard({
+  tree,
+  title = `Tree ${tree.number}`,
+}: {
+  tree: TreeFarmTree;
+  title?: string;
+}) {
   const full = tree.status === 'full';
   return (
     <SpotlightSurface
@@ -79,7 +85,7 @@ const TreeCard = memo(function TreeCard({ tree }: { tree: TreeFarmTree }) {
         <TreeFarmTreeImage
           tree={tree}
           width={450}
-          alt={`Tree ${tree.number}`}
+          alt={title}
           className="block h-auto w-full rounded-[inherit]"
         />
         <ImageStickerOverlay imageId={tree.imageId} alwaysShow revealOnce compactChrome />
@@ -93,13 +99,13 @@ const TreeCard = memo(function TreeCard({ tree }: { tree: TreeFarmTree }) {
       <div>
         <div className="mb-1 flex items-baseline justify-between">
           <Text size="sm" fw={700}>
-            Tree {tree.number}
+            {title}
           </Text>
           <Text size="sm" fw={800} aria-label={`${tree.ornaments} of ${TREE_CAPACITY} ornaments`}>
             {tree.ornaments} / {TREE_CAPACITY}
           </Text>
         </div>
-        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.number} fill`} />
+        <TreeFarmMeter fraction={treeFill(tree)} label={`${title} fill`} />
       </div>
       <TreeFarmOrnamentTray tree={tree} />
       <SpotlightGlow

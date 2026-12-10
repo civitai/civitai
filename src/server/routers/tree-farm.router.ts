@@ -7,11 +7,8 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
-import {
-  getPrivateTree,
-  joinPrivateTree,
-  plantPrivateTree,
-} from '~/server/events/tree-farm/private-tree.service';
+import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
+import { getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
 import { CacheTTL } from '~/server/common/constants';
@@ -130,11 +127,22 @@ export const treeFarmRouter = router({
   // The invite page: the tree, its sponsor and members, and whether the viewer is one.
   getPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .input(z.object({ code: z.string().min(1).max(32) }))
+    .input(z.object({ code: z.string().min(1).max(32), browsingLevel: z.number().int() }))
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
-      return getPrivateTree({ code: input.code, viewerId: ctx.user.id });
+      const read = await getPrivateTree({ code: input.code, viewerId: ctx.user.id });
+      return {
+        ...read,
+        tree: read.tree && {
+          ...read.tree,
+          image: toQueueImage(
+            read.tree.image,
+            domainServableLevels(ctx),
+            viewerBrowsingLevel(ctx, input.browsingLevel)
+          ),
+        },
+      };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure

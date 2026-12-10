@@ -6,7 +6,8 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Button, Text } from '@mantine/core';
-import { IconShoppingBag } from '@tabler/icons-react';
+import { IconPlant, IconShoppingBag } from '@tabler/icons-react';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmHangHint } from './TreeFarmHangHint';
@@ -37,6 +38,8 @@ export function TreeFarmEventPage() {
   const { data: ornaments } = useTreeFarmMine();
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
+  const features = useFeatureFlags();
+  const canPlant = signedIn && !!features.treeFarm2026Private;
 
   return (
     <>
@@ -106,6 +109,21 @@ export function TreeFarmEventPage() {
               >
                 Visit the shop
               </Button>
+              {canPlant && (
+                <Button
+                  onClick={() =>
+                    openDialog(() => import('~/components/Events/TreeFarm/TreeFarmPlantDialog'), {})
+                  }
+                  variant="light"
+                  color="green"
+                  radius="xl"
+                  leftSection={<IconPlant size={16} />}
+                  className="self-start"
+                  data-testid="tree-farm-open-plant"
+                >
+                  Plant a private tree
+                </Button>
+              )}
             </div>
           </header>
           {ownsOrnament && (
