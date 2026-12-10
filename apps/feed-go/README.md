@@ -270,7 +270,11 @@ them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
 computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_TAGNAME` (default
 off) reads the list's `tagname` as the app does (a present `tagname` replaces `tag`) instead of handing it
-back. `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+back. `FEED_GO_V1_MODELS_SERVE_PRICE` and `_SERVE_DOWNLOADABLE` (default off) compute the list's price range
+(`priceMin` / `priceMax`) and `downloadable` filters as the app computes them, and
+`FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (default off) answers a signed-in viewer's page holding their own
+model with the owner view of its description, instead of handing each back (DESIGN.md §16.3, §16.14).
+`FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
 `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are
