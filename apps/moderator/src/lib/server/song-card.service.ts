@@ -1,6 +1,7 @@
 import { sql } from '@civitai/db/kysely';
 import { playerSongCoverText, songsOwnCoverText } from '@civitai/db-queries/profile-picture-clear';
 import { storedSongDurationSec } from '@civitai/shared';
+import { heldImageSql } from '@civitai/shared/held-media';
 import { dbRead } from './db';
 import type { SongCard, SongLyricLine } from '$lib/music/song-card';
 
@@ -38,6 +39,7 @@ export async function getSongCard(imageId: number): Promise<SongCard | null> {
       sql<boolean>`COALESCE(${sql.raw(songsOwnCoverText('c', 's'))} AND ${sql.raw(
         playerSongCoverText('c')
       )}, false)`.as('coverShown'),
+      sql<boolean>`COALESCE(${sql.raw(heldImageSql('c'))}, false)`.as('coverHeld'),
     ])
     .where('s.id', '=', imageId)
     .where('s.type', '=', 'audio')
@@ -53,7 +55,7 @@ export async function getSongCard(imageId: number): Promise<SongCard | null> {
     title: row.title || null,
     durationSec: storedSongDurationSec(row.duration),
     cover,
-    hiddenCoverId: cover ? null : row.coverId,
+    heldCoverId: row.coverHeld ? row.coverId : null,
     lines: lyricLines(row.lines),
   };
 }

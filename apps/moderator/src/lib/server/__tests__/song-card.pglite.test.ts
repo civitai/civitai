@@ -37,7 +37,11 @@ CREATE TABLE "Image" (
 );
 CREATE TABLE "Track" ("imageId" INTEGER PRIMARY KEY, "coverImageId" INTEGER UNIQUE, genre TEXT);
 CREATE TABLE "TrackLyrics" ("imageId" INTEGER PRIMARY KEY, text TEXT NOT NULL, lines JSONB NOT NULL);
+CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB NOT NULL DEFAULT '{}');
 `;
+// Held covers, by the rule /api/held-media serves under: 110 is flagged for CSAM, 111 is clean (the
+// public player would show it) but its owner is named on a CsamReport.
+const HELD_OWNER = 8;
 
 // Each song's cover differs from 101's (clean, the owner's own, outside any post) in one fact.
 const COVERS: [song: number, cover: string, shown: boolean][] = [
@@ -64,7 +68,14 @@ beforeAll(async () => {
       ${COVERS.map(([song]) => `(${song}, 'song-${song}', 'audio', ${OWNER}, NULL)`).join(', ')},
       (20, 'song-20', 'audio', ${OWNER}, '{"title": "Night drive", "duration": 183.4}'),
       (21, 'song-21', 'audio', ${OWNER}, '{"duration": "183"}'),
-      (30, 'picture-30', 'image', ${OWNER}, '{"title": "Not a song"}');
+      (30, 'picture-30', 'image', ${OWNER}, '{"title": "Not a song"}'),
+      (10, 'song-10', 'audio', ${OWNER}, NULL),
+      (11, 'song-11', 'audio', ${HELD_OWNER}, NULL);
+    INSERT INTO "Image" (id, url, type, "userId", "needsReview") VALUES
+      (110, 'cover-110', 'image', ${OWNER}, 'csam'),
+      (111, 'cover-111', 'image', ${HELD_OWNER}, NULL);
+    INSERT INTO "Track" ("imageId", "coverImageId") VALUES (10, 110), (11, 111);
+    INSERT INTO "CsamReport" ("userId") VALUES (${HELD_OWNER});
     INSERT INTO "Track" ("imageId", "coverImageId") VALUES
       ${COVERS.map(([song], i) => `(${song}, ${101 + i})`).join(', ')};
     INSERT INTO "TrackLyrics" ("imageId", text, lines) VALUES
@@ -89,14 +100,17 @@ describe('getSongCard', () => {
     }
   });
 
-  it("names a cover the player would not show by id alone, for the CSAM grid's audited stream", async () => {
-    for (const [song, , shown] of COVERS) {
-      const card = await getSongCard(song);
-      expect({ song, hiddenCoverId: card?.hiddenCoverId }).toEqual({
+  it('names a held cover by id, flagged or held for its owner, even one the player would show', async () => {
+    expect(await getSongCard(10)).toMatchObject({ cover: null, heldCoverId: 110 });
+    expect(await getSongCard(11)).toMatchObject({
+      cover: { id: 111, url: 'cover-111' },
+      heldCoverId: 111,
+    });
+    for (const [song] of COVERS)
+      expect({ song, heldCoverId: (await getSongCard(song))?.heldCoverId }).toEqual({
         song,
-        hiddenCoverId: shown ? null : 100 + song,
+        heldCoverId: null,
       });
-    }
   });
 
   // One rule in two forms: the main app's getSongCoversForPlayer filters fetched rows with the TS
@@ -111,7 +125,7 @@ describe('getSongCard', () => {
       blockedFor: string | null;
       needsReview: string | null;
       acceptableMinor: boolean;
-    }>(`SELECT * FROM "Image" WHERE id > 100 ORDER BY id`);
+    }>(`SELECT * FROM "Image" WHERE id > 100 AND id < 110 ORDER BY id`);
     for (const cover of rows) {
       const song = { userId: OWNER };
       const card = await getSongCard(cover.id - 100);
@@ -129,7 +143,7 @@ describe('getSongCard', () => {
       title: 'Night drive',
       durationSec: 183.4,
       cover: null,
-      hiddenCoverId: null,
+      heldCoverId: null,
       lines: [
         { t: 0, text: '[Verse 1]' },
         { t: 1500, text: 'Headlights' },

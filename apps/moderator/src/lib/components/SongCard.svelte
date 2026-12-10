@@ -45,9 +45,8 @@
   } from '$lib/music/song-player';
 
   // Like CdnOrRetractedMedia: the public CDN first, then storage via /api/retracted-media for a song
-  // the CDN refuses (a removed one). A `held` card (the CSAM queue) streams the song only from
-  // /api/held-media, which audits every response, and asks that route for the cover first; only a
-  // cover it does not hold falls back to the CDN.
+  // the CDN refuses (a removed one). A `held` card (the CSAM queue) streams the song, and a held
+  // cover, only from /api/held-media, which audits every response.
   let {
     item,
     cardKey,
@@ -243,8 +242,6 @@
 
 {#snippet coverArt(cover: SongCard['cover'], heldCoverId: number | null, fit: string)}
   {#if heldCoverId != null}
-    <!-- Tried on the held route first even when the player would show it: a cover can be held for
-         its owner alone. A 404 means not held, so a shown cover falls back to the CDN. -->
     <img
       src={heldMediaUrl(heldCoverId)}
       alt="Cover"
@@ -259,8 +256,9 @@
 {/snippet}
 
 {#snippet player(song: SongCard | null, phase: 'loading' | 'loaded' | 'failed')}
-  {@const cover = shownCover(song?.cover ?? null, removedCovers)}
-  {@const tryHeld = held ? (cover?.id ?? song?.hiddenCoverId ?? null) : null}
+  {@const tryHeld = held ? (song?.heldCoverId ?? null) : null}
+  <!-- A held card never draws a held cover from the CDN, even when its held load failed. -->
+  {@const cover = tryHeld == null ? shownCover(song?.cover ?? null, removedCovers) : null}
   {@const heldCoverId = tryHeld !== heldCoverFailed ? tryHeld : null}
   {@const marks = mode === 'failed' ? [] : seekMarkers(reports, lengthOf(song))}
   {@const labels = detail ? markerLabels(marks, barWidth) : []}
