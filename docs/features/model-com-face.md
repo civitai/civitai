@@ -66,9 +66,7 @@ The cover only counts while it is a scanned, unflagged image on one of the creat
 posts on a published version of the model. For a mature model, an image in its .com description that
 is unscanned, flagged, a TOS violation or rated outside .com's levels takes the model off .com, as an
 unqualifying cover does. A non-mature model's level is not changed by its .com description: an image
-that fails these checks is withheld from that description instead. Description images are served to
-a reader within the browsing level they are served at, and the .com description's within .com's
-levels as well.
+that fails these checks is withheld from that description instead.
 The level is recomputed when the face or a cover is
 saved, when one of the creator's images or posts on the model is deleted, blocked or otherwise
 moderated, when a version is unpublished, when a description image's scan or rating changes, and

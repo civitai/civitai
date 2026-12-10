@@ -133,7 +133,8 @@ type IngestImageRow = IngestImageInput & {
   /**
    * True when the image is connected to an already-Published Article (via
    * ImageConnection) and therefore represents backfill work from the article
-   * content-image migration. These are routed through the low-priority
+   * content-image migration, or is a model description image (set after the
+   * SELECT). These are routed through the low-priority
    * orchestrator lane so they don't starve live user uploads.
    */
   isBackfill: boolean;
@@ -279,8 +280,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // ingestImage on creation) and is never rewritten, so it's the one signal the
   // re-drive loop can't push forward.
   //
-  // Scope: user uploads only (`!isBackfill`). Article-content backfill images are
-  // legitimately old (createdAt months back) and drain slowly through the
+  // Scope: user uploads (`!isBackfill`), plus model description images
+  // (`isModelDescription`, on their own longer clock below). Article-content backfill
+  // images are legitimately old (createdAt months back) and drain slowly through the
   // low-priority lane — an age-out keyed on createdAt would wrongly terminalize
   // the entire backfill on its first pass, so it is excluded outright.
   //
@@ -328,7 +330,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     );
   const agedOutPendingSet = new Set(agedOutPendingIds);
 
-  // Split pending into backfill (article-connected, low-priority) and user
+  // Split pending into backfill (article or model description, low-priority) and user
   // uploads (default high-priority). Backfill work shouldn't starve live
   // uploads. Published-article connection is determined by the isBackfill
   // flag populated in the image SELECT above. Aged-out user uploads are excluded
