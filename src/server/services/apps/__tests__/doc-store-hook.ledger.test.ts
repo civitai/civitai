@@ -60,6 +60,8 @@ const LEDGER = {
     setHidden: 'exempt',
     dismissReports: 'exempt',
     delete: 'exempt',
+    listClosed: 'read',
+    release: 'exempt',
   },
   maintenance: {
     purgeReview: 'exempt',

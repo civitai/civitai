@@ -199,7 +199,12 @@ import {
   reserveSharedWrite,
 } from '~/server/utils/shared-storage-rate-limit';
 import { allBrowsingLevelsFlag, isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
-import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
+import {
+  createDocStore,
+  createDocStoreMaintenance,
+  createDocStoreModeration,
+  PUBLISHED_NS,
+} from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS, DocStoreError } from '~/server/services/apps/doc-store.types';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import { envMock } from '~/__tests__/mocks/env.mock';
@@ -808,6 +813,8 @@ describe('the contract file', () => {
       internal_error: 'an unexpected fault; its own test below',
       resource_not_owned:
         'needs model-version rows the request table cannot express; the ownedModelVersions block below',
+      moderator_removed:
+        'needs a moderator delete, which the request table cannot express; the closed-key block below',
       import_not_declared:
         'needs two apps with different manifests, which the request table cannot express; the cross-app imports block below',
       not_exportable:
@@ -2500,6 +2507,36 @@ describe('the App Store card follows the author deleting a shared document', () 
     expect(await del(t, '/posts/card-6')).toMatchObject({ status: 200, body: { deleted: true } });
     expect(cardSync.calls).toHaveLength(1);
     expect((await call({ token: t, method: 'GET', path: '/posts/card-6' })).status).toBe(404);
+  });
+});
+
+describe('a key a moderator deleted stays closed until a moderator releases it', () => {
+  const MODERATOR = 9_731;
+  const put = (token: string, path: string) =>
+    call({ token, method: 'PUT', path, body: { data: { title: path } } });
+
+  it('the author gets 409 moderator_removed and anyone else 404; release reopens it', async () => {
+    const { A, B } = freshApps();
+    const mod = createDocStoreModeration({ db: harness.db });
+    const author = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const other = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
+    expect((await put(author, '/posts/closed-1')).status).toBe(200);
+    await mod.delete(A.id, PUBLISHED_NS, 'posts', 'closed-1', MODERATOR);
+
+    expect(await put(author, '/posts/closed-1')).toMatchObject({
+      status: 409,
+      body: { code: 'moderator_removed' },
+    });
+    expect(await put(other, '/posts/closed-1')).toMatchObject({
+      status: 404,
+      body: { code: 'not_found' },
+    });
+    // The same key in another app is its own key.
+    const inB = await mint({ app: B, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    expect((await put(inB, '/posts/closed-1')).status).toBe(200);
+
+    await mod.release(A.id, PUBLISHED_NS, 'posts', 'closed-1');
+    expect((await put(author, '/posts/closed-1')).status).toBe(200);
   });
 });
 

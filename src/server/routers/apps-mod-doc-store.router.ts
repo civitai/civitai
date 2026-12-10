@@ -34,7 +34,9 @@ import {
   listAppStorageCollections,
   listAppStorageDocs,
   listAppStorageModActions,
+  listClosedDocKeys,
   listReportedDocs,
+  releaseClosedDocKey,
   setModeratedDocHidden,
 } from '~/server/services/apps/doc-store-moderation.service';
 import {
@@ -199,6 +201,18 @@ export const appsModDocStoreRouter = router({
     .input(z.object({ ...target, reason: reasonInput, revision: revisionInput }))
     .mutation(({ ctx, input }) =>
       mapped(() => deleteModeratedDoc({ ...input, actorUserId: ctx.user.id }))
+    ),
+
+  /** Keys a moderator deleted in one app, which the app cannot create again until released. */
+  listClosed: moderatorProcedure
+    .input(z.object({ appBlockId: appBlockIdInput }))
+    .query(({ input }) => mapped(() => listClosedDocKeys(input))),
+
+  /** Reopen a deleted key so the app may create it again. */
+  release: moderatorProcedure
+    .input(z.object({ ...target, reason: reasonInput }))
+    .mutation(({ ctx, input }) =>
+      mapped(() => releaseClosedDocKey({ ...input, actorUserId: ctx.user.id }))
     ),
 
   /** The shared collections one app's approved manifest declares: what the browse picks from. */

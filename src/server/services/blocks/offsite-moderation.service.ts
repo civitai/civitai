@@ -1537,6 +1537,7 @@ const OWNER_HIDDEN_MODERATION_ACTIONS = [
   'storage-doc-unhide',
   'storage-doc-delete',
   'storage-doc-dismiss',
+  'storage-doc-release',
   // A data migration over every user's documents of one collection: its reason and counts are
   // the moderators' record, not the owner's.
   'storage-mark-migration',
