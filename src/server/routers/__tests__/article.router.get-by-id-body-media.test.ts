@@ -67,6 +67,9 @@ const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';
 /** Another user's row, linked to the article and held for review. */
 const OTHERS_HELD = 'cccccccc-0000-4000-8000-00000000000c';
+/** Blocked for csam, and a row listed on a CsamReport: neither may reach the page as a url. */
+const CSAM_BLOCKED = 'dddddddd-0000-4000-8000-00000000000d';
+const REPORT_LISTED = 'eeeeeeee-0000-4000-8000-00000000000e';
 
 const imageUrl = (id: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg`;
 
@@ -95,6 +98,8 @@ const owner = { id: OWNER_ID, isModerator: false, tier: 'free', muted: false, ba
 
 let lastContentImages: Array<{ url: string; needsReview: string | null }> = [];
 
+let lastModeratorImages: Array<{ id: number; url: string | null; ingestion: string }> | undefined;
+
 async function getById(user?: unknown) {
   dbMock.dbRead.article.findFirst.mockResolvedValue({
     id: 7,
@@ -121,7 +126,10 @@ async function getById(user?: unknown) {
     image(6, CSAM_HELD, { needsReview: 'csam' }),
     image(10, OTHERS_LINKED, { userId: OWNER_ID + 1 }),
     image(11, OTHERS_HELD, { userId: OWNER_ID + 1, needsReview: 'poi' }),
+    image(12, CSAM_BLOCKED, { ingestion: 'Blocked', blockedFor: 'TOS, CSAM' }),
+    image(13, REPORT_LISTED),
   ];
+  dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 13 }] as never);
   // Every image row by url, whoever owns it.
   const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
   dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: any) =>
@@ -146,6 +154,7 @@ async function getById(user?: unknown) {
   };
   const article = await articleRouter.createCaller(ctx as never).getById({ id: 7 });
   lastContentImages = article.contentImages;
+  lastModeratorImages = article.moderatorContentImages;
   const sent = JSON.stringify({
     content: article.content,
     contentJson: article.contentJson,
@@ -222,5 +231,26 @@ describe('article.getById body media', () => {
     for (const id of ALL) expect(sent(id)).toBe(true);
     // Changed in civitai/civitai#11366.
     for (const id of [UNLINKED, 'legacy-key', OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
+  });
+
+  it('a moderator gets an id list where csam-marked media has no url, and a normal image does (control)', async () => {
+    await getById(moderator);
+
+    const byId = new Map(lastModeratorImages!.map((image) => [image.id, image]));
+    // Held for csam review (6), blocked for csam among other reasons (12), listed on a report (13).
+    for (const id of [6, 12, 13]) expect(byId.get(id)).toMatchObject({ id, url: null });
+    expect(byId.get(1)).toMatchObject({ url: SERVABLE, ingestion: 'Scanned' });
+    // Blocked, but not for csam: a moderator may see it under the existing rules.
+    expect(byId.get(4)?.url).toBe(BLOCKED);
+  });
+
+  it.each([
+    ['a signed-out reader', undefined],
+    ['a signed-in reader', member],
+    ['the owner', owner],
+  ])('%s gets no moderator image list (control)', async (_, user) => {
+    await getById(user);
+
+    expect(lastModeratorImages).toBeUndefined();
   });
 });
