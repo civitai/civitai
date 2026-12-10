@@ -6,7 +6,11 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import {
+  isAppBlocksAuthorCredentialRefusal,
+  isPersonalUserKey,
+  withModeratorRightsFor,
+} from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
@@ -37,6 +41,12 @@ type AxiomAPIRequest = NextApiRequest & { log: Logger };
  *     `civitai-cli` client and carrying `TokenScope.AppBlocksSubmit` — passes
  *     (`appBlocksAuthorCredentialRefusal`). A personal API key of any scope, Full
  *     included, and any other OAuth client's token are refused 403.
+ *   - The one exception, submits from GitHub Actions (`civitai/app-submit-action`): a personal
+ *     API key that comes with a GitHub Actions OIDC token (`githubOidcToken`, flag
+ *     `app-blocks-oidc-verified-submit`) is passed to `submitVersion` as
+ *     `actionsSubmitCredential`, which decides it by the same rule once the bundle names its
+ *     app: the verified token must be from the repository the app's owner linked. No other
+ *     route takes this exception.
  *   - Feature flag: `isAppBlocksEnabled({ user })` evaluated WITH the resolved
  *     user's context (mirrors the session route + `enforceAppBlocksFlag`).
  *   - Author: the resolved user must not be banned and must hold the authoring
@@ -107,7 +117,20 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   // `civitai-cli` client, carrying `AppBlocksSubmit`) is accepted here. A personal API key of any
   // scope, Full included, is refused 403 and told to run `civitai login`; so is any other OAuth
   // client's token. Ordered after auth (401) and before the author gate.
-  if (!requireAppBlocksAuthorCredential(res, session)) return;
+  //
+  // EXCEPT a personal API key sent with a GitHub Actions OIDC token (with the verified-submit flag
+  // on for this user): the rule's GitHub Actions exception needs the app the bundle names, so
+  // `submitVersion` decides it (`actionsSubmitCredential`) after verifying the token and before
+  // any side effect. Without a token, or with the flag off, the key is refused here as before.
+  const rawOidcToken: unknown = req.body?.githubOidcToken;
+  const personalKeyFromActions =
+    isPersonalUserKey(session) &&
+    typeof rawOidcToken === 'string' &&
+    rawOidcToken.length > 0 &&
+    !!(await (
+      await import('~/server/services/blocks/github-actions-oidc.service')
+    ).actionsOidcTokenForSubmit(user, rawOidcToken));
+  if (!personalKeyFromActions && !requireAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks authoring is capability-gated on the dedicated
   // `app-blocks-author` flag (static fallback mod-only), so a curated non-mod
@@ -195,10 +218,14 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      // No moderator override here: the only credential this route accepts is the `civitai login`
-      // token, which `withModeratorRightsFor` never spares, so this is false; a moderator queues a
-      // version of another owner's app from the website.
-      submitterIsModerator: !!withModeratorRightsFor(user, session)?.isModerator,
+      // No moderator override here. The `civitai login` token never keeps moderator rights
+      // (`withModeratorRightsFor`), and a personal key from GitHub Actions may ship only the app
+      // whose linked repository the run is from; a moderator queues a version of another owner's
+      // app from the website.
+      submitterIsModerator:
+        !personalKeyFromActions && !!withModeratorRightsFor(user, session)?.isModerator,
+      // A personal key from GitHub Actions: decided in the service (see step 1b).
+      ...(personalKeyFromActions ? { actionsSubmitCredential: session } : {}),
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
       // stays absent; the service must not invent a value.
       sourceCommit: parsed.data.sourceCommit,
@@ -248,6 +275,12 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       return;
     }
     if (err instanceof AppDeveloperTermsNotAcceptedError) {
+      res.status(403).json({ message: err.message });
+      return;
+    }
+    // A personal API key's GitHub Actions submit the credential rule refused (no linked
+    // repository, or a different one): 403, as the gate in step 1b answers.
+    if (isAppBlocksAuthorCredentialRefusal(err)) {
       res.status(403).json({ message: err.message });
       return;
     }

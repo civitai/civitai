@@ -11288,6 +11288,55 @@ export const blocksRouter = router({
         buildHttpUrl: httpUrl,
       };
     }),
+
+  /**
+   * The GitHub repository linked for submits from GitHub Actions with a personal API key, and the
+   * repository a refused run proposed (`actions-repository-link.service.ts`). The app's OWNER only,
+   * and a browser session only (`blockApiKeys`): the link decides where a copied personal key can
+   * submit from, so no key or token may read or set it.
+   */
+  getActionsRepositoryLink: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      const { getActionsRepositoryLinkState } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      return getActionsRepositoryLinkState(input.appBlockId, ctx.user.id);
+    }),
+
+  /** Link the repository the pending proposal names (its id is the one the owner was shown). */
+  confirmActionsRepositoryLink: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rejectImpersonation("A repository can't be linked while impersonating"))
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { confirmActionsRepositoryLink } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      return confirmActionsRepositoryLink(input.appBlockId, ctx.user.id, input.repositoryId);
+    }),
+
+  /** Remove the link: a personal API key can then no longer submit the app from GitHub Actions. */
+  unlinkActionsRepository: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rejectImpersonation("A repository can't be unlinked while impersonating"))
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      const { unlinkActionsRepository } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      await unlinkActionsRepository(input.appBlockId, ctx.user.id);
+      return { ok: true as const };
+    }),
 });
 
 /**

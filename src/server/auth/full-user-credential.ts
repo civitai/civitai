@@ -6,6 +6,11 @@ import {
   TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
+import {
+  isIssuedActionsSubmitGrant,
+  sameActionsRepository,
+  type ActionsSubmitGrant,
+} from '~/server/auth/actions-submit-grant';
 
 export type BearerCredential = {
   apiKeyType?: ApiKeyType | null;
@@ -55,9 +60,32 @@ export const API_KEY_MANAGEMENT_PERSONAL_KEY_REFUSED =
 export const CONNECTED_APP_MANAGEMENT_PERSONAL_KEY_REFUSED =
   "Personal API keys can't change or revoke connected apps. Sign in on the website to manage them.";
 
+/**
+ * The refusal for a personal API key submitting from GitHub Actions to an app whose owner has
+ * linked no repository (`authorizeActionsRunSubmit` records the run's repository for the owner to
+ * confirm).
+ */
+export const ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED =
+  "This app isn't linked to a GitHub repository, so a personal API key can't submit it from GitHub Actions. The app's owner can link this workflow's repository on the app's edit page, then re-run the workflow.";
+
+/** The refusal for a personal API key submitting from a GitHub repository other than the linked one. */
+export const ACTIONS_SUBMIT_REPOSITORY_MISMATCH =
+  "This workflow's GitHub repository isn't the one linked to this app, so a personal API key can't submit it from here. Submit from the linked repository, or have the app's owner change the link on the app's edit page.";
+
 /** The refusal for any other bearer credential (another app's token, a system key). */
 export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
+
+/**
+ * The credential `appBlocksAuthorCredentialRefusal` judges. `actionsSubmitGrant` is set by ONE
+ * caller only, `authorizeActionsRunSubmit` on `POST /api/v1/blocks/submit-version`, after it
+ * verified a GitHub Actions OIDC token; no other route or procedure sets it, so for them the
+ * exception below cannot apply.
+ */
+export type AppBlocksAuthorCredential = BearerCredential & {
+  apiKeyId?: number | null;
+  actionsSubmitGrant?: ActionsSubmitGrant;
+};
 
 /**
  * The ONE rule for which credentials may perform App Blocks author actions (request App Blocks
@@ -68,18 +96,58 @@ export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
  * in `APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS` that carries `AppBlocksSubmit`. Everything else is
  * refused: a personal API key of any scope (Full included), a system key, and any other client's
  * token. API key management applies the same rule (`personalKeyRefusal` words its refusal).
+ *
+ * THE ONE EXCEPTION, submits from GitHub Actions: a personal API key is allowed when the credential
+ * carries an `actionsSubmitGrant` (`actions-submit-grant.ts`) whose verified run is from the
+ * repository the app's owner linked, matched on GitHub's numeric repository id AND owner id. Only
+ * the bundle-submit route attaches a grant, after verifying the token, so this exception unlocks
+ * that route and nothing else: withdrawing, listing edits, access requests and key management stay
+ * refused. A grant with no link, a different repository, or one `issueActionsSubmitGrant` did not
+ * make is refused.
  */
 export function appBlocksAuthorCredentialRefusal(
-  ctx: BearerCredential & { apiKeyId?: number | null },
+  ctx: AppBlocksAuthorCredential,
   personalKeyRefusal: string = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
 ): string | null {
   // Unlike req.context, createContext defaults tokenScope to Full for sessions, so it is not a
   // bearer marker.
   const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
   if (!presentedBearer || isAppBlocksAuthorOauthToken(ctx)) return null;
-  return ctx.apiKeyType === ApiKeyType.User && ctx.subject?.type !== 'oauth'
-    ? personalKeyRefusal
-    : APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED;
+  const personalKey = isPersonalUserKey(ctx);
+  if (personalKey && ctx.actionsSubmitGrant !== undefined) {
+    return actionsSubmitGrantRefusal(ctx.actionsSubmitGrant);
+  }
+  return personalKey ? personalKeyRefusal : APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED;
+}
+
+/** The exception's own test: `null` when the grant's verified run is from the linked repository. */
+function actionsSubmitGrantRefusal(grant: ActionsSubmitGrant): string | null {
+  if (!isIssuedActionsSubmitGrant(grant)) return APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
+  if (!grant.linked) return ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED;
+  return sameActionsRepository(grant.run, grant.linked) ? null : ACTIONS_SUBMIT_REPOSITORY_MISMATCH;
+}
+
+/**
+ * A refusal by `appBlocksAuthorCredentialRefusal` thrown from inside a service (the GitHub Actions
+ * submit is decided after the bundle names its app): the routes answer it 403 with `message`.
+ */
+export class AppBlocksAuthorCredentialRefusal extends Error {
+  readonly status = 403 as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AppBlocksAuthorCredentialRefusal';
+  }
+}
+
+export function isAppBlocksAuthorCredentialRefusal(
+  err: unknown
+): err is AppBlocksAuthorCredentialRefusal {
+  return err instanceof AppBlocksAuthorCredentialRefusal;
+}
+
+/** Whether the credential is a personal (`User`) API key not issued to an OAuth client. */
+export function isPersonalUserKey(credential: BearerCredential | null | undefined): boolean {
+  return credential?.apiKeyType === ApiKeyType.User && credential.subject?.type !== 'oauth';
 }
 
 /**
