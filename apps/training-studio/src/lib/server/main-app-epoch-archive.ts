@@ -1,6 +1,7 @@
 import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
 import type { ArchiveParts, EpochArchive } from '$lib/orchestrator-core';
 import { mainAppSessionOrigin } from './main-app';
+import { RunWithheldError } from './withheld';
 
 // "Download all" zips are built by the main app on the site's orchestrator credential, called as this
 // user with their forwarded session cookie: an archive step submitted with the user's own token
@@ -27,6 +28,7 @@ export function mainAppEpochArchive(cookie: string | null): ArchiveParts | null 
         ? (body as { error: string }).error
         : `status ${res.status}`;
     if (res.status === 404) throw new RunNotFoundError(`archive: ${reason}`);
+    if (res.status === 403) throw new RunWithheldError();
     if (res.status === 400) throw new ArchiveRejectedError(`archive refused: ${reason}`);
     throw new Error(`archive failed: ${reason}`);
   };

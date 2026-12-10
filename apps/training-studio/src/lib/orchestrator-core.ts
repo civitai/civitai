@@ -552,8 +552,8 @@ export interface EpochArchive {
   expiresAt?: string;
 }
 
-/** Builds the zips for a run's archive parts. Throws `ArchiveRejectedError` for a refusal and
- *  `RunNotFoundError` when the run isn't the caller's. */
+/** Throws `ArchiveRejectedError` for a refusal and `RunNotFoundError` when the run isn't the
+ *  caller's. */
 export type ArchiveParts = (
   workflowId: string,
   parts: ReturnType<typeof epochArchiveParts>

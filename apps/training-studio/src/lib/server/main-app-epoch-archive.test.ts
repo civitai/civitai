@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
 import { mainAppEpochArchive } from './main-app-epoch-archive';
+import { RunWithheldError } from './withheld';
 
 const parts = [
   {
@@ -41,6 +42,8 @@ describe('mainAppEpochArchive', () => {
     );
     answer(404, { error: 'Training not found' });
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunNotFoundError);
+    answer(403, { error: "This training's files aren't available." });
+    await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunWithheldError);
     answer(502, {});
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.not.toBeInstanceOf(
       ArchiveRejectedError
