@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { describe, expect, it } from 'vitest';
+import { NsfwLevel } from '~/server/common/enums';
 import {
   IdempotencyUnavailableError,
   type IdempotencyClaim,
@@ -113,6 +114,24 @@ describe('publishWorkflowOutputOnce', () => {
     expect(minted).toEqual([retry.imageId]);
   });
 
+  it('still returns the minted image when its id cannot be recorded', async () => {
+    const { mint, minted } = minter();
+    const claim = async (): Promise<IdempotencyClaim> => ({
+      status: 'claimed',
+      store: async () => {
+        throw new Error('store down');
+      },
+      release: async () => undefined,
+    });
+
+    const result = await publishWorkflowOutputOnce(
+      { ...output, mint },
+      { claim, isUsable: async () => true }
+    );
+
+    expect(minted).toEqual([result.imageId]);
+  });
+
   it('mints nothing when the key store is unavailable', async () => {
     const { mint, minted } = minter();
     const claim = async (): Promise<IdempotencyClaim> => {
@@ -127,15 +146,21 @@ describe('publishWorkflowOutputOnce', () => {
 });
 
 describe('isReusablePublishedImage', () => {
+  const clean = { ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null, postId: null };
+
   it('reuses an unposted image that is scanned or still being scanned', () => {
-    expect(isReusablePublishedImage({ ingestion: 'Scanned', postId: null })).toBe(true);
-    expect(isReusablePublishedImage({ ingestion: 'Pending', postId: null })).toBe(true);
+    expect(isReusablePublishedImage(clean)).toBe(true);
+    expect(isReusablePublishedImage({ ...clean, ingestion: 'Pending', nsfwLevel: 0 })).toBe(true);
   });
 
-  it('does not reuse an image that is gone, Blocked, or already in a post', () => {
+  it('does not reuse an image that is gone, blocked, failed its scan, or already in a post', () => {
     expect(isReusablePublishedImage(undefined)).toBe(false);
-    expect(isReusablePublishedImage({ ingestion: 'Blocked', postId: null })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, ingestion: 'Blocked' })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, nsfwLevel: NsfwLevel.Blocked })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, blockedFor: 'tos' })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, ingestion: 'Error' })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, ingestion: 'NotFound' })).toBe(false);
     // A block can post a published image only while it has no post.
-    expect(isReusablePublishedImage({ ingestion: 'Scanned', postId: 12 })).toBe(false);
+    expect(isReusablePublishedImage({ ...clean, postId: 12 })).toBe(false);
   });
 });

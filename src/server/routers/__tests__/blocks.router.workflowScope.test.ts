@@ -908,7 +908,6 @@ describe('blocks.publishGenerationOutputs — bound to the signed-in session', (
       imageIndexes: [1],
     });
 
-    // Claimed, then the imageId stored, under the same key.
     const keys = redisMock.sysRedis.set.mock.calls
       .map(([key]) => String(key))
       .filter((key) => key.startsWith('block-publish-output:idempotency:'));
