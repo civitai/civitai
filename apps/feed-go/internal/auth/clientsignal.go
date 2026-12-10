@@ -59,7 +59,8 @@ const (
 )
 
 // ClientWindow is CLIENT_WINDOW_SECONDS (src/server/auth/client-address-window.ts): the fixed window,
-// counted from the epoch, and every key's expiry.
+// counted from the epoch: the rejected-client signal's window and its marker's expiry. The
+// multi-account signal uses AccountsWindow instead, which defaults to this.
 const ClientWindow = time.Hour
 
 // DefaultClientSignalTimeout is each Redis call's context deadline (the app's CLUSTER_CALL_DEADLINE_MS).
