@@ -307,6 +307,40 @@ func TestClientSignalReportsTheThresholdthAccount(t *testing.T) {
 	}
 }
 
+// An account already in the window at exactly the threshold count adds nothing and reports nothing
+// again: only the request whose HSETNX added the threshold-th account reports.
+func TestClientSignalRepeatAtTheThresholdReportsNothing(t *testing.T) {
+	f, counts, logs := newSignalFixture(t)
+	f.cache.DelKey(signalRejectionsKey)
+	f.cache.SetHashTTL(signalAccountsKey, map[string]string{"45": "7", "401": "9401", "402": "9402", "403": "9403"}, 20*time.Minute)
+	checkResolve(t, f.r, request(edgeHeaders(map[string]string{"Authorization": "Bearer k-full"}), "/x"), bearerWant{id: 45, key: true})
+	f.r.ClientSignals.Wait()
+	if got := f.cache.Hash(signalAccountsKey); len(got) != 4 || got["45"] != "7" {
+		t.Fatalf("accounts %v, want the same four", got)
+	}
+	results, reports := counts.snapshot()
+	if !maps2Equal(results, map[string]int{ClientSignalRecorded: 1}) || len(reports) != 0 || logs.Len() != 0 {
+		t.Fatalf("results %v reports %v log %q; want one recorded and no report", results, reports, logs.String())
+	}
+}
+
+// The refusal threshold is inclusive (`count >= threshold`): 7 refusals against 7 report, 6 do not.
+func TestClientSignalRejectedThresholdBoundary(t *testing.T) {
+	for _, c := range []struct {
+		refusals string
+		report   bool
+	}{{"7", true}, {"6", false}} {
+		f, counts, _ := newSignalFixture(t)
+		f.cache.SetString(signalRejectionsKey, []byte(c.refusals))
+		checkResolve(t, f.r, request(edgeHeaders(map[string]string{"Authorization": "Bearer k-full"}), "/x"), bearerWant{id: 45, key: true})
+		f.r.ClientSignals.Wait()
+		_, reports := counts.snapshot()
+		if f.cache.Has(signalReportedKey) != c.report || (reports[ClientSignalRejectedClient] == 1) != c.report {
+			t.Fatalf("%s refusals: marker %v, reports %v; want a report %v", c.refusals, f.cache.Has(signalReportedKey), reports, c.report)
+		}
+	}
+}
+
 // Every credential the app does not report, and every request with no edge-attested address, records
 // nothing and counts nothing; each is answered as without the signals.
 func TestClientSignalRecordsNothingElse(t *testing.T) {
@@ -344,6 +378,10 @@ func TestClientSignalRecordsNothingElse(t *testing.T) {
 			f.session(t, 9131, map[string]any{"id": 9131, "username": "mod-account"})
 			f.principal(t, "k-x", f.apiKeyRow(9131, nil))
 		}, headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-x"}), want: bearerWant{}},
+		{name: "a system account's write key (the app decides it from the primary)", setup: func(t *testing.T, f *resolveFixture) {
+			f.session(t, 48, map[string]any{"id": 48, "username": "system-g", "meta": map[string]any{"systemAccount": true}})
+			f.principal(t, "k-x", f.apiKeyRow(48, nil))
+		}, headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-x"}), want: bearerWant{reason: "bearer-system-account"}},
 		{name: "a provider download token", headers: edgeHeaders(map[string]string{"Authorization": "Bearer prov:secret"}), want: bearerWant{}},
 		{name: "the orchestrator service token", headers: edgeHeaders(map[string]string{"Authorization": "Bearer orch-service-token"}), want: bearerWant{}},
 		{name: "an unknown key", headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-unknown"}), want: bearerWant{reason: "bearer-key-cache-miss"}},
@@ -372,6 +410,20 @@ func TestClientSignalRecordsNothingElse(t *testing.T) {
 				t.Fatalf("counted %v, reports %v, logged %q; want nothing", results, reports, logs.String())
 			}
 		})
+	}
+}
+
+// A nil Resolver is called on two paths that answered before the signals existed: a memoized Resolve
+// (WithResolved) and the list's credential read (`bearer-token`). Both still answer, and do not panic.
+func TestClientSignalNilResolver(t *testing.T) {
+	var r *Resolver
+	req := request(edgeHeaders(map[string]string{"Authorization": "Bearer k-full"}), "/x")
+	ctx := WithResolved(req.Context(), &SessionUser{ID: 45}, nil)
+	if u, err := r.Resolve(ctx, req); err != nil || u == nil || u.ID != 45 {
+		t.Fatalf("memoized: %v, %v; want user 45", u, err)
+	}
+	if class, err := r.ListCredential(req.Context(), req); class != ListKeyOther || err == nil {
+		t.Fatalf("list: %q, %v; want the bearer-token hand-back", class, err)
 	}
 }
 

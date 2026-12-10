@@ -730,10 +730,15 @@ recorded here (`internal/auth/clientsignal.go`), on the same store with the same
   (`/api/v1/models`) and `imagesKey` (`/api/v1/images`). Where the route reads the key's user, that
   answer decides; where it does not (the `[id]` route, the list's scoped key, an images key short of the
   route's scope under `enforce`), the user is read in the background from the session cache only, and a
-  user it cannot read there records nothing (`no_session`).
+  user it cannot read there records nothing (`no_session`). A key the route refuses for its user (a
+  system account's write key, which the app decides from the primary) is never recorded here: the app
+  records it on the hand-back if it accepts it.
 - **Never on the request's path.** Each request's signals run in one background goroutine, at most
-  `auth.MaxClientSignalsInFlight` at once (past it: dropped, `busy`), each Redis call bounded by 1 s (the
-  app's `CLUSTER_CALL_DEADLINE_MS`). No answer changes. A request handed back to the app is recorded by
+  `auth.MaxClientSignalsInFlight` (8) at once (past it: dropped, `busy`), so they can hold only a small
+  share of the cache client's connection pool, which the request path shares. Each Redis call carries a
+  1 s context deadline (the app's `CLUSTER_CALL_DEADLINE_MS`); the cache client has no
+  `ContextTimeoutEnabled`, so that deadline bounds the wait for a connection, and a command on one is
+  bounded by the client's read and write timeouts. No answer changes. A request handed back to the app is recorded by
   both, which reports nothing twice (HSETNX adds an account once; the marker is claimed once). Counted
   on `feed_go_api_key_client_signal_total{result}` (recorded, error, busy, no_session), seeded only with
   the switch on.

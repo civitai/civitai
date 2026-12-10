@@ -23,7 +23,7 @@ package auth
 // the principal and session caches are read from, under the same key prefix), so the app and this
 // service add to one window. Neither is awaited: each request's signals run in one background
 // goroutine, at most MaxClientSignalsInFlight at once (past it the request's signals are dropped and
-// counted `busy`), each Redis call under DefaultClientSignalTimeout (the app's CLUSTER_CALL_DEADLINE_MS).
+// counted `busy`), each Redis call under DefaultClientSignalTimeout (see there for what it bounds).
 // Recording twice for one request (the app also records when this service hands a request back)
 // reports nothing twice: HSETNX adds an account once, and the reported marker is claimed once.
 
@@ -41,8 +41,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-
-	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
 // Key prefixes (REDIS_KEYS.CACHES in packages/civitai-redis/src/client.ts), each followed by
@@ -63,11 +61,17 @@ const (
 // counted from the epoch, and every key's expiry.
 const ClientWindow = time.Hour
 
-// DefaultClientSignalTimeout bounds each Redis call of a signal: CLUSTER_CALL_DEADLINE_MS.
+// DefaultClientSignalTimeout is each Redis call's context deadline (the app's CLUSTER_CALL_DEADLINE_MS).
+// The cache client is built without ContextTimeoutEnabled, so the deadline bounds the wait for a pooled
+// connection; a command already on a connection is bounded by the client's own read and write
+// timeouts.
 const DefaultClientSignalTimeout = time.Second
 
-// MaxClientSignalsInFlight bounds the requests whose signals run at once in one process.
-const MaxClientSignalsInFlight = 64
+// MaxClientSignalsInFlight bounds the requests whose signals run at once in one process. The signals
+// share the cache client's connection pool with the request path (go-redis's default, 10 per
+// GOMAXPROCS per node), so the bound stays well under it: a slow cache node can tie up at most this
+// many of its connections in signals, never the pool.
+const MaxClientSignalsInFlight = 8
 
 // maxTextualAddressLength is client-ip.ts's MAX_TEXTUAL_ADDRESS_LENGTH.
 const maxTextualAddressLength = 45
@@ -213,12 +217,12 @@ func ClientWindowKey(prefix string, window int64, ip string, suffix ...string) s
 
 type signalClientKey struct{}
 
-// withSignalClient puts the request's edge-attested address (EdgeClientIP) on ctx, where noteKey
+// withSignalClient (nil-safe: a nil Resolver is called on memoized and list paths) puts the request's edge-attested address (EdgeClientIP) on ctx, where noteKey
 // reads it, when the signals are on and the request is a public one: never on a shadow, probe or
 // eval-capture sample (its credential is a placeholder, and the app answered and recorded the real
 // request).
 func (r *Resolver) withSignalClient(ctx context.Context, req *http.Request) context.Context {
-	if r.ClientSignals == nil || req == nil || credentialsRedacted(ctx) || credentialsRedacted(req.Context()) || sampleRead(ctx) {
+	if r == nil || r.ClientSignals == nil || req == nil || credentialsRedacted(ctx) || credentialsRedacted(req.Context()) || sampleRead(ctx) {
 		return ctx
 	}
 	if _, sample := sampleCredentialOf(req); sample {
@@ -241,15 +245,12 @@ func (k *cachedAPIKey) personal() bool {
 		k.scope&(scopeMintOnly|scopeSessionExchangeOnly) == 0
 }
 
-// keyStandsForSession reports whether getBearerTokenUser returns a user for the key: keyUser answered
-// a user, or refused the request only for a system account's write key (`bearer-system-account`, which
-// it decides after the banned, memorialized and moderation-account checks: the app reads that account's
-// access from the primary, and its session still has the user).
+// keyStandsForSession reports whether getBearerTokenUser is known to return a user for the key: keyUser
+// answered a user. Any refusal is not: a system account's write key (`bearer-system-account`) is
+// decided by the app from the primary, which may return no user, and on a route that hands such a
+// request back the app records it itself when it does.
 func keyStandsForSession(u *SessionUser, err error) bool {
-	if err != nil {
-		return fallback.Reason(err) == "bearer-system-account"
-	}
-	return u != nil
+	return err == nil && u != nil
 }
 
 // noteKey records the signals for a request whose API key's principal was read (apiKey) on a public
@@ -258,6 +259,9 @@ func keyStandsForSession(u *SessionUser, err error) bool {
 // background, from the session cache only (never the hub), and a key whose user cannot be read there
 // records nothing. Never blocks, never changes the request.
 func (r *Resolver) noteKey(ctx context.Context, apiKey *cachedAPIKey, read bool, u *SessionUser, err error) {
+	if r == nil {
+		return
+	}
 	s := r.ClientSignals
 	if s == nil || sampleRead(ctx) || !apiKey.personal() {
 		return
@@ -335,7 +339,7 @@ func (s *ClientSignals) recordAccount(ctx context.Context, ip string, window int
 	defer hcancel()
 	seen, err := s.Redis.HGetAll(hctx, key).Result()
 	if err != nil {
-		seen = nil // logged without the accounts, as the app logs `seen ?? {}`
+		return err // counted, not logged: the app's bounded HGETALL throws before its log line too
 	}
 	type account struct {
 		UserID   int `json:"userId"`
