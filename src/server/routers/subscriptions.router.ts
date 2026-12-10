@@ -58,8 +58,11 @@ export const subscriptionsRouter = router({
     .mutation(async ({ input, ctx }) => {
       return claimPrepaidToken({ tokenId: input.tokenId, userId: ctx.user.id });
     }),
+  // Spends the caller's Buzz on a membership. tRPC shallow-merges meta, so this keeps the
+  // requiredScope that buzzMembershipProcedure sets.
   purchaseWithBuzz: buzzMembershipProcedure
     .use(refuseImpersonatedMoney)
+    .meta({ blockApiKeys: true })
     .input(purchaseMembershipWithBuzzSchema)
     .mutation(async ({ input, ctx }) => {
       // Domain decides the currency: green on .com, yellow on .red. Resolved here rather

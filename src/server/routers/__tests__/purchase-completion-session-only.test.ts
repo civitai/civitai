@@ -13,8 +13,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * Completing a purchase, redeeming a paid code or gift, or claiming or redeeming prepaid membership
- * or referral tokens credits the caller's account, so it is done from a signed-in browser session
- * only: each such procedure carries `blockApiKeys`, and an API key or OAuth token is refused before
+ * or referral tokens credits the caller's account, and buying a membership with Buzz spends from
+ * it, so each is done from a signed-in browser session only: each such procedure carries `blockApiKeys`, and an API key or OAuth token is refused before
  * the handler runs, whatever its scope. Decided in #12251.
  *
  * The refusals go through the REAL routers and middleware chain with nothing mocked: a refused
@@ -94,6 +94,10 @@ const PROCEDURES: Record<string, [AnyRouter, (b: Bearer) => Promise<unknown>]> =
     subscriptionsRouter as never,
     (b) => subscriptionsRouter.createCaller(ctx(b)).claimAllPrepaidTokens(),
   ],
+  'subscriptions.purchaseWithBuzz': [
+    subscriptionsRouter as never,
+    (b) => subscriptionsRouter.createCaller(ctx(b)).purchaseWithBuzz({ priceId: 'pri_1' }),
+  ],
   'referral.redeem': [
     referralRouter as never,
     (b) => referralRouter.createCaller(ctx(b)).redeem({ offerIndex: 0 }),
@@ -163,7 +167,18 @@ describe('purchase completion and redemption are session-only', () => {
         'referral.redeem',
         'subscriptions.claimAllPrepaidTokens',
         'subscriptions.claimPrepaidToken',
+        // Spends Buzz on a membership.
+        'subscriptions.purchaseWithBuzz',
       ].sort()
     );
+  });
+
+  // purchaseWithBuzz is built on a procedure that already sets meta; the flag must merge into it,
+  // not replace it.
+  it('subscriptions.purchaseWithBuzz keeps its required scope alongside blockApiKeys', () => {
+    expect(metaOf('subscriptions.purchaseWithBuzz')).toEqual({
+      requiredScope: TokenScope.UserWrite,
+      blockApiKeys: true,
+    });
   });
 });
