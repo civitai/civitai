@@ -84,6 +84,7 @@ import {
 import {
   oauthDefaultBuzzPerDay,
   resolveUserAppCaps,
+  strictestPlanCaps,
 } from '~/server/services/blocks/user-app-caps.service';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { dailyBoostReward } from '~/server/rewards/active/dailyBoost.reward';
@@ -123,7 +124,7 @@ import {
   claimBlockStandingSubmitSlot,
 } from '~/server/utils/block-catalog-rate-limit';
 import { withInFlightLimit } from '~/server/utils/in-flight-limit';
-import { usageLimits } from '~/shared/constants/usage-limits';
+import { defaultUsageLimitConfig, usageLimits } from '~/shared/constants/usage-limits';
 import {
   appRateLimitMeta,
   BRIDGE_BUCKET_RATE_LIMIT_ID,
@@ -4670,9 +4671,11 @@ export const blocksRouter = router({
       // gates; the remaining literals here are not that predicate (a tag string, a manifest
       // key, a scope LIST member), which is why they are still spelled.
       // A budget above the user's plan default is stored as the plan default: that cap applies
-      // anyway (the daily Buzz cap across apps, and an OAuth app's consent mirror).
+      // anyway (the daily Buzz cap across apps, and an OAuth app's consent mirror). A budget no
+      // tier's default is below needs no tier read.
       const buzzBudgetPerDay =
-        input.buzzBudgetPerDay == null
+        input.buzzBudgetPerDay == null ||
+        input.buzzBudgetPerDay <= strictestPlanCaps(defaultUsageLimitConfig).planBuzzPerDay
           ? input.buzzBudgetPerDay
           : Math.min(input.buzzBudgetPerDay, await oauthDefaultBuzzPerDay(ctx.user!.id));
       const grantsSpend = toGrant.includes(CONSENT_SPEND_SCOPE);

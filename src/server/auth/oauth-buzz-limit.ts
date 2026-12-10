@@ -1,5 +1,6 @@
 import type { BuzzLimit } from '~/server/schema/api-key.schema';
 import { simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
+import { oauthDefaultBuzzPerDay } from '~/server/services/blocks/user-app-caps.service';
 
 /** Where an OAuth app's Buzz limit comes from: the user's consent, or the default daily cap. */
 export type OauthBuzzLimitSource = 'consent' | 'default';
@@ -63,11 +64,6 @@ export function oauthBuzzLimitReads(
       const { FLIPT_FEATURE_FLAGS, isFlipt } = await import('~/server/flipt/client');
       return isFlipt(FLIPT_FEATURE_FLAGS.OAUTH_DEFAULT_CAP);
     },
-    planBuzzPerDay: async () => {
-      const { oauthDefaultBuzzPerDay } = await import(
-        '~/server/services/blocks/user-app-caps.service'
-      );
-      return oauthDefaultBuzzPerDay(userId, { user });
-    },
+    planBuzzPerDay: () => oauthDefaultBuzzPerDay(userId, { user }),
   };
 }
