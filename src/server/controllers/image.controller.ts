@@ -185,9 +185,6 @@ export const moderateImageHandler = async ({
       userId: ctx.user.id,
       ip: resolveClientIpOrNull(ctx.req) ?? undefined,
       userAgent: ctx.req.headers['user-agent'],
-      ...(input.reviewAction === 'block' && {
-        canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
-      }),
     });
     // The spoke, called with the service token, has no moderator session to ask for a lifted song's
     // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
