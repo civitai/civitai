@@ -36,9 +36,9 @@ export type GenerationFetchPrincipal = { id: number; isModerator: false };
  * A provider that runs generation jobs, authenticated by its per-provider download token, or by a
  * provider link minted for `credential`. It is served what generation is served today: any version
  * that is not removed, refused or in moderator review, whoever owns it and whatever its access
- * settings, and any of its files. A weights-locked version's files, or a file whose url one of
- * them shares on any version, only when `credential` may fetch locked weights
- * (`mayFetchLockedWeights`).
+ * settings, and any of its files (a Training Data file only by id, and not once purged). A
+ * weights-locked version's files, or a file whose url one of them shares on any version, only when
+ * `credential` may fetch locked weights (`mayFetchLockedWeights`).
  */
 export type ProviderFetchPrincipal = {
   kind: 'provider';
@@ -247,8 +247,11 @@ export async function checkGenerationFetch({
     )
       return refuse('not-found');
   }
-  // A generation job never needs a training dataset.
-  if (!file || file.type === 'Training Data') return refuse('not-found');
+  if (!file) return refuse('not-found');
+  // A generation job never needs a training dataset; the virus scan job fetches one, before its
+  // verdict, by the file id its AIR pins.
+  if (file.type === 'Training Data' && !(isProvider && fileId && !file.dataPurged))
+    return refuse('not-found');
   if (hasFailedScan(file)) return refuse('failed-scan');
 
   // The lock protects the bytes, not the row: a file sharing a locked version's url goes only to a
