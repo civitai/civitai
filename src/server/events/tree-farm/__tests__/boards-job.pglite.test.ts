@@ -866,6 +866,33 @@ describe('the roster', () => {
       ]);
     });
 
+    // Player 3 owns no ornament; what they hung stands in, unless every shelf hides it.
+    const hang = (cosmeticId: number) =>
+      h.pg.query(
+        `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 3`,
+        [cosmeticId]
+      );
+
+    it('shows the ornament hung most by a player who owns none', async () => {
+      await hang(O2);
+      expect(await showcase([3])).toEqual([O2]);
+    });
+
+    it('shows no hung ornament that the shop withholds', async () => {
+      await hang(O2);
+      dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+        {
+          cosmeticId: O2,
+          addedById: 7,
+          status: 'Rejected',
+          meta: { displayApproved: false },
+          rejectionReason: 'withheld',
+          cosmetic: { createdById: 7 },
+        },
+      ] as never);
+      expect(await showcase([3])).toEqual([undefined]);
+    });
+
     it('skips a first ornament withheld from the shop for the next one', async () => {
       dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
         {

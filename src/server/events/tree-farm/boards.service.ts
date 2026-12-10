@@ -1072,7 +1072,7 @@ export async function getShowcaseOrnaments(
   return shown;
 }
 
-/** Ignores the showcase off switch on purpose: every board card shows an ornament (a product decision). */
+/** Ignores the showcase off switch on purpose: every board card shows an ornament. */
 export function boardShowcases(
   userIds: number[],
   rows: ShowcasePickRow[],
