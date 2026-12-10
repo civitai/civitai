@@ -192,7 +192,8 @@ describe('an fp verdict on a reaction-abuse finding', () => {
   });
 
   it('lifts an exclusion written exactly at the margin, not one a second after', async () => {
-    // Moderation lead ruling: an fp lifts exclusions written at or before run.receivedAt + 1h.
+    // FP_EVIDENCE_MARGIN_MS in [runId]/+page.server.ts. Moderation lead ruling (civitai/civitai#12174):
+    // an fp lifts exclusions written at or before run.receivedAt + 1h.
     recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 502] });
     mainApp.excludedAt.set(501, '2026-06-01 01:00:00');
     mainApp.excludedAt.set(502, '2026-06-01 01:00:01');
@@ -200,6 +201,25 @@ describe('an fp verdict on a reaction-abuse finding', () => {
     const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
 
     expect(out.exclusion).toMatchObject({ cleared: [501], laterExclusion: [502] });
+  });
+
+  it('reports an fp lift unknown, not "none", when the step after the verdict throws', async () => {
+    getAbuseRun.mockRejectedValue(new Error('db down'));
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
+
+    expect(out.exclusion).toEqual({ state: 'unknown' });
+    expect(out.notExcluded).toEqual([]);
+    expect(unexcludeCalls()).toEqual([]);
+  });
+
+  it('reports a tp exclusion state unknown when the step after the verdict throws', async () => {
+    getAbuseRun.mockRejectedValue(new Error('db down'));
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'tp' });
+
+    expect(out.notExcluded).toBeNull();
+    expect(out.exclusion).toEqual({ state: 'none' });
   });
 
   it('leaves an exclusion of unknown time for the explicit undo', async () => {
@@ -374,6 +394,15 @@ describe('the run page "Undo exclusion"', () => {
     expect(isUserInRun).toHaveBeenCalledWith(4, 999);
     expect(out.status).toBe(400);
     expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses with 409 when the account is no longer excluded, sending nothing', async () => {
+    mainApp.excluded.clear();
+
+    const out = await runAction('undoExclusion', { userId: '502' });
+
+    expect(out.status).toBe(409);
+    expect(unexcludeCalls()).toEqual([]);
   });
 
   it('ignores an actorUserId in the form and names the session moderator', async () => {

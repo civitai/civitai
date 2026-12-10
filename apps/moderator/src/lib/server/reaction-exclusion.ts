@@ -9,8 +9,8 @@ import { mayHaveWritten, postJson } from './main-app-post';
 export const REACTION_ABUSE_DETECTOR = 'reaction-abuse';
 
 /**
- * Lift one account's reaction-abuse exclusion, attributed to the moderator who asked. The only caller
- * of the main app's `unexclude`; `liftReactionExclusions` below decides when to call it.
+ * Lift one account's reaction-abuse exclusion, attributed to the moderator who asked.
+ * `liftReactionExclusions` below decides when to call it.
  *
  * `actorUserId` is what puts the moderator's name on the main app's `reactionAbuseUnexclude` row;
  * without it the reversal is filed under the system sentinel.
