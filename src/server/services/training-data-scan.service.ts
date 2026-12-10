@@ -12,35 +12,29 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
-  blobAir,
   clamInspectedBlob,
   clamReadWholeBlob,
   clamSignatures,
-  uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
+import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
 import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
 /**
- * The virus scan for a Training Data zip. The zip is copied to the orchestrator as a consumer blob
- * and scanned there; the scan-result webhook (`processModelFileScanResult`) writes its verdict to the
- * file's `virusScanResult`. Until that verdict is a Success, the zip is served to no one but its
- * owner and moderators (`getFileForModelVersion`).
- *
- * Training Data never goes through the model-file AIR scan: that scan fetches the file through the
- * public download route, which refuses an unscanned zip.
+ * The virus scan for a Training Data zip. The orchestrator fetches the zip by its model-file AIR and
+ * scans it; the scan-result webhook (`processModelFileScanResult`) writes its verdict to the file's
+ * `virusScanResult`. Until that verdict is a Success, the zip is served to no one but its owner,
+ * moderators (`getFileForModelVersion`) and the scanning providers (`checkGenerationFetch`).
  */
 
 /** `metadata.scan` on the workflow: tells the webhook a clean result must have read files. */
 export const TRAINING_DATA_BLOB_SCAN = 'training-data-blob';
 
-/** For the zip's storage to answer; the copy itself is bounded by the upload deadline. */
-const SOURCE_RESPONSE_TIMEOUT_MS = 60_000;
-const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const SUBMIT_TIMEOUT_MS = 60_000;
-const RECHECK_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = 30_000;
 const RESOLVE_TIMEOUT_MS = 30_000;
 
 /** A definite answer that the zip can't be read: no object at the url, or one with no length or ETag. */
@@ -74,12 +68,8 @@ export async function resolveTrainingDataSource(fileId: number, url: string) {
   }
 }
 
-/**
- * About the largest zip the copy can move inside UPLOAD_TIMEOUT_MS. A bigger zip is not copied and
- * stays Pending (hidden) until the copy can take it; a copy that times out would never count toward
- * a give-up.
- */
-export const TRAINING_DATA_MAX_SCAN_BYTES = 4 * 1024 ** 3;
+/** The largest zip submitted. A bigger zip is not submitted and stays Pending (hidden). */
+export const TRAINING_DATA_MAX_SCAN_BYTES = 32 * 1024 ** 3;
 
 /** Gives up on a zip still Pending at `url`; a zip swapped in meanwhile is untouched. */
 async function markTrainingDataScanError(fileId: number, url: string, message: string) {
@@ -115,6 +105,28 @@ function sameIdentity(scanned: SourceIdentity, now: SourceIdentity | undefined) 
     : 'b2FileId' in now && now.b2FileId === scanned.b2FileId;
 }
 
+/**
+ * The identity and length of the object at `sourceUrl`, reading at most one byte. Status and
+ * headers only: the caller decides what a missing identity or length means.
+ */
+async function probeSource(sourceUrl: string) {
+  const res = await outboundFetch(sourceUrl, {
+    headers: { Range: 'bytes=0-0' },
+    timeoutMs: PROBE_TIMEOUT_MS,
+  });
+  try {
+    const size =
+      res.status === 206
+        ? Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1])
+        : res.status === 200
+        ? Number(res.headers.get('content-length'))
+        : NaN;
+    return { ok: res.ok, status: res.status, identity: sourceIdentity(res.headers), size };
+  } finally {
+    await res.body?.cancel().catch(() => undefined);
+  }
+}
+
 export type TrainingDataScanTarget = {
   fileId: number;
   modelVersionId: number;
@@ -125,7 +137,8 @@ export type TrainingDataScanTarget = {
 /**
  * Submits one Training Data file to the scan. Throws when it could not be submitted; the file stays
  * Pending. Returns false, leaving the file Pending, when nothing is submitted: outside production
- * without an orchestrator token (a scan is never faked), or for a zip too large to copy in time.
+ * without an orchestrator token (a scan is never faked), or for a zip over
+ * `TRAINING_DATA_MAX_SCAN_BYTES`.
  */
 export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
@@ -139,39 +152,35 @@ export async function submitTrainingDataScan(
     select: { id: true },
   });
 
+  const version = await dbRead.modelVersion.findUnique({
+    where: { id: modelVersionId },
+    select: { baseModel: true, model: { select: { id: true, type: true } } },
+  });
+  if (!version) throw new TrainingDataSourceUnreadable('Training data version not found');
+
   const sourceUrl = await resolveTrainingDataSource(fileId, url);
-  const answered = new AbortController();
-  const noAnswer = setTimeout(() => answered.abort(), SOURCE_RESPONSE_TIMEOUT_MS);
-  const source = await fetch(sourceUrl, {
-    signal: AbortSignal.any([answered.signal, AbortSignal.timeout(UPLOAD_TIMEOUT_MS)]),
-  }).finally(() => clearTimeout(noAnswer));
-  let blobId: string;
   // What the verdict is checked against: the object must still be these bytes when it lands.
-  const identity = sourceIdentity(source.headers);
-  const size = Number(source.headers.get('content-length'));
-  try {
-    if (!source.ok || !source.body)
-      throw new Error(`Training data source unreadable: ${source.status}`);
-    if (!(size > 0)) throw new TrainingDataSourceUnreadable('Training data source has no length');
-    if (!identity)
-      throw new TrainingDataSourceUnreadable('Training data source has no ETag or B2 file id');
-    if (size > TRAINING_DATA_MAX_SCAN_BYTES) {
-      await source.body.cancel().catch(() => undefined);
-      logToAxiom({
-        type: 'warning',
-        name: 'training-data-scan-too-large',
-        fileId,
-        payload: { size },
-      });
-      return false;
-    }
-    blobId = await uploadConsumerBlob({ body: source.body, size, timeoutMs: UPLOAD_TIMEOUT_MS });
-  } catch (error) {
-    // Releases the connection now rather than at the deadline.
-    await source.body?.cancel().catch(() => undefined);
-    throw error;
+  const { ok, status, identity, size } = await probeSource(sourceUrl);
+  if (!ok) throw new Error(`Training data source unreadable: ${status}`);
+  if (!(size > 0)) throw new TrainingDataSourceUnreadable('Training data source has no length');
+  if (!identity)
+    throw new TrainingDataSourceUnreadable('Training data source has no ETag or B2 file id');
+  if (size > TRAINING_DATA_MAX_SCAN_BYTES) {
+    logToAxiom({
+      type: 'warning',
+      name: 'training-data-scan-too-large',
+      fileId,
+      payload: { size },
+    });
+    return false;
   }
-  const air = blobAir(blobId);
+  const air = modelFileScanAir({
+    fileId,
+    modelVersionId,
+    modelId: version.model.id,
+    modelType: version.model.type,
+    baseModel: version.baseModel,
+  });
   // The url ties the verdict to these bytes: the webhook drops it once the file holds another zip.
   const metadata = {
     fileId,
@@ -216,7 +225,7 @@ export async function submitTrainingDataScan(
 }
 
 /**
- * Whether the object at `url` is still the one a scan copied: the same identity (ETag, or B2 file
+ * Whether the object at `url` is still the one a scan read: the same identity (ETag, or B2 file
  * id) and length. False when either is missing or the check itself fails, so a verdict that can't
  * be confirmed is never kept.
  */
@@ -242,21 +251,8 @@ export async function trainingDataObjectUnchanged({
   if (!scanned || typeof size !== 'number' || !(size > 0)) return false;
   try {
     const sourceUrl = await resolveTrainingDataSource(fileId, url);
-    const res = await fetch(sourceUrl, {
-      headers: { Range: 'bytes=0-0' },
-      signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
-    });
-    try {
-      const total =
-        res.status === 206
-          ? Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1])
-          : res.status === 200
-          ? Number(res.headers.get('content-length'))
-          : NaN;
-      return sameIdentity(scanned, sourceIdentity(res.headers)) && total === size;
-    } finally {
-      await res.body?.cancel().catch(() => undefined);
-    }
+    const now = await probeSource(sourceUrl);
+    return sameIdentity(scanned, now.identity) && now.size === size;
   } catch {
     return false;
   }
@@ -315,7 +311,7 @@ const pendingTrainingDataWhere: Prisma.ModelFileWhereInput = {
 };
 
 const REQUEUE_CONCURRENCY = 3;
-/** A zip submitted this recently may still be copying or scanning. */
+/** A zip submitted this recently may still be scanning. */
 const REQUEUE_IN_FLIGHT_MS = 60 * 60_000;
 
 /**

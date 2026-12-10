@@ -24,7 +24,12 @@ import {
   isVersionPublished,
   isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
-import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/prisma/enums';
+import {
+  Availability,
+  ModelStatus,
+  ModelUsageControl,
+  ScanResultCode,
+} from '~/shared/utils/prisma/enums';
 
 /**
  * Whose access a download link carries. Always built field by field, never spread from a loaded
@@ -36,7 +41,8 @@ export type GenerationFetchPrincipal = { id: number; isModerator: false };
  * A provider that runs generation jobs, authenticated by its per-provider download token, or by a
  * provider link minted for `credential`. It is served what generation is served today: any version
  * that is not removed, refused or in moderator review, whoever owns it and whatever its access
- * settings, and any of its files. A weights-locked version's files, or a file whose url one of
+ * settings, and any of its files (a Training Data file only to a scanning provider, by id; see
+ * `TRAINING_DATA_SCAN_PROVIDERS`). A weights-locked version's files, or a file whose url one of
  * them shares on any version, only when `credential` may fetch locked weights
  * (`mayFetchLockedWeights`).
  */
@@ -114,6 +120,12 @@ function cachedGateRead<T>(key: string, read: () => Promise<T>): Promise<T> {
 
 /** For tests: drops every cached gate read. */
 export const clearGateReadCache = () => gateReads.clear();
+
+/** A Training Data file's scan states in which its scan may (re)read it. */
+const SCAN_READABLE_RESULTS: (ScanResultCode | null)[] = [
+  ScanResultCode.Pending,
+  ScanResultCode.Success,
+];
 
 const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: false, error });
 
@@ -247,8 +259,20 @@ export async function checkGenerationFetch({
     )
       return refuse('not-found');
   }
-  // A generation job never needs a training dataset.
-  if (!file || file.type === 'Training Data') return refuse('not-found');
+  if (!file) return refuse('not-found');
+  // A generation job never needs a training dataset; the virus scan job fetches one, before its
+  // verdict, by the file id its AIR pins.
+  if (
+    file.type === 'Training Data' &&
+    !(
+      isProvider &&
+      fileId &&
+      !file.dataPurged &&
+      SCAN_READABLE_RESULTS.includes(file.virusScanResult) &&
+      env.TRAINING_DATA_SCAN_PROVIDERS.includes(principal.provider)
+    )
+  )
+    return refuse('not-found');
   if (hasFailedScan(file)) return refuse('failed-scan');
 
   // The lock protects the bytes, not the row: a file sharing a locked version's url goes only to a
