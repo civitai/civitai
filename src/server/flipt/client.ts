@@ -161,6 +161,23 @@ export enum FLIPT_FEATURE_FLAGS {
   // so such an environment must set a non-zero value before flipping. Failures surface as pg
   // errors, not Prisma P2024/P1008.
   KYSELY_HOT_READS_12 = 'kysely-hot-reads-12',
+  // Six raw `$queryRaw` reads run unchanged through `queryPrismaSql` (the same statement and
+  // parameters, executed over the pg pools instead of the Prisma query engine), behind
+  // `~/server/services/hot-reads-13.reads`: the image page's resources (`getImageResources`), the
+  // image-resources cache fill, the contest-entries lookup, `getImagesForModelVersion`,
+  // `hasEntityAccess`' two reads, and `getImage`. Boolean, evaluated with no entity id; a missing
+  // key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite. Those pools' acquire wait is
+  // `DATABASE_CONNECTION_TIMEOUT` (default 0); with IS_DATAPACKET set, getClient
+  // (src/server/db/db-helpers.ts) turns 0 into 5s, and without it 0 means WAIT FOREVER, so such an
+  // environment must set a non-zero value before flipping. Failures surface as pg errors, not
+  // Prisma P2024/P1008.
+  KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.

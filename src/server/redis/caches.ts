@@ -37,6 +37,7 @@ import { readImageTagsViaKysely } from '~/server/redis/image-tags.reads';
 import { userImageVideoCountQuery } from '~/server/redis/user-image-video-count.sql';
 import { imageResourcesQuery } from '~/server/redis/image-resources.sql';
 import { getDbWithoutLagBatch } from '~/server/db/db-lag-helpers';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REDIS_KEYS, redis, type RedisKeyTemplateCache } from '~/server/redis/client';
 import {
@@ -2067,6 +2068,21 @@ type ImageResourcesCacheItem = {
   resources: ImageResourceCacheItem[];
 };
 
+/**
+ * imageResourcesCache's lookup rows (`imageResourcesQuery`) on `db`. `kysely-hot-reads-13` decides
+ * the executor; ids past int4 name no image, so they are left out on that path, as Prisma matched
+ * none of them.
+ */
+export async function readImageResourceRows(
+  db: typeof dbRead | typeof dbWrite,
+  imageIds: number[]
+): Promise<ImageResourceCacheItem[]> {
+  const kyselyOn = hotReads13On();
+  const askedIds = kyselyOn ? int4Only(imageIds) : imageIds;
+  if (askedIds.length === 0) return [];
+  return runHotRead13<ImageResourceCacheItem>(db, imageResourcesQuery(askedIds), kyselyOn, 'sql');
+}
+
 export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
   key: REDIS_KEYS.CACHES.IMAGE_RESOURCES,
   idKey: 'imageId',
@@ -2098,7 +2114,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
     const db = forceWrite ? dbWrite : await getDbWithoutLagBatch('imageResource', imageIds);
     // Ordered by image then model version: the grouping below keeps row order, and that order is
     // the cached order (`modelVersionIds`, and the first Checkpoint's `baseModel`).
-    const resources = await db.$queryRaw<ImageResourceCacheItem[]>(imageResourcesQuery(imageIds));
+    const resources = await readImageResourceRows(db, imageIds);
 
     // Group resources by imageId
     const grouped = resources.reduce((acc, resource) => {
