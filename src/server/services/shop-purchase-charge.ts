@@ -499,9 +499,11 @@ class ShopPurchaseClaimSettledError extends Error {
 }
 
 /**
- * Marks the claim paid. Call FIRST in the grant transaction: the row lock it
- * takes is what makes a concurrent grant of the same claim wait, then find it
- * settled and roll back.
+ * Marks the claim paid. Call before any grant write, but AFTER lockItemHolder
+ * where the grant takes it: claimDailyBlueItem takes that lock before it touches
+ * claim rows, so the reverse order can deadlock. The row lock taken here is what
+ * makes a concurrent grant of the same claim wait, then find it settled and
+ * roll back.
  */
 export async function markClaimPaid(tx: Prisma.TransactionClient, transactionId: string) {
   const { count } = await tx.cosmeticShopPurchaseClaim.updateMany({
