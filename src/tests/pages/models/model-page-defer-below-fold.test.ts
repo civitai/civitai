@@ -670,6 +670,16 @@ describe('model page route wrapper — outside a static shell boot (shellModels 
     expect(route.html).toBe(inner.html);
   });
 
+  it('a shell boot has no page props: the page renders from the route id', () => {
+    // The shell's pageProps carry no `id`; the restored route query does (`id: '4201'`).
+    const route = renderPage(ANON_FLAGS, { id: undefined } as never, { shellStatus: 'ready' });
+    const inner = renderPage(ANON_FLAGS, { deferredSsr: false, initialMobile: false } as never, {
+      Component: ModelDetailsV2,
+    });
+    expect(route.html).toMatch(MODEL_H1);
+    expect(route.html).toBe(inner.html);
+  });
+
   it('control: a shell boot still waiting for its page data renders only the noindex skeleton', () => {
     const { route, inner } = both(ANON_FLAGS, {}, 'pending');
     expect(route.html).not.toBe(inner.html);

@@ -211,7 +211,7 @@ type ModelDetailsPageProps = InferGetServerSidePropsType<typeof getServerSidePro
 
 /**
  * The route's page. Anywhere but a static shell boot it is exactly `ModelDetailsV2` with the
- * server's props (`model-page-shell.test.ts` pins the HTML identical).
+ * server's props (`model-page-defer-below-fold.test.ts` pins the HTML identical).
  *
  * A static shell (`~/server/shell/shell-mode`, `shellModels`, dark) is one HTML for every viewer
  * and URL, rendered with no page props: it shows `ModelDetailShellSkeleton` — on the server and in

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isFlipt: vi.fn(async () => false),
-  isFliptSync: vi.fn((_key?: string): boolean | null => null),
+  isFliptSync: vi.fn((_key: string): boolean | null => null),
   getFliptClientSync: vi.fn((): unknown => null),
   ensureFliptInitialized: vi.fn(async () => undefined),
 }));

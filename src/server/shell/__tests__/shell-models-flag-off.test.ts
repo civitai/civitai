@@ -199,7 +199,7 @@ describe('controls: the same comparison sees the shell once it is on', () => {
     expect(base.headers).not.toHaveProperty('set-cookie');
   });
 
-  it('kill switch on and the route cookie: a shell render, edge-cacheable per URL', async () => {
+  it('kill switch on and the route cookie: a shell render, never stored at the edge', async () => {
     h.flags = { shellMaster: true, shellModels: true };
     const { headers, result, appShell } = await request({
       page: shellGssp,
@@ -208,6 +208,8 @@ describe('controls: the same comparison sees the shell once it is on', () => {
     expect(appShell).toBe(true);
     expect(result).toEqual({ props: { adsGated: true } });
     expect(headers['x-civ-render']).toBe('shell');
+    // No canonical path yet, so the page URL would be the edge key: explicitly not stored.
+    expect(headers['cloudflare-cdn-cache-control']).toBe('no-store');
     expect(headers['cache-tag']).toMatch(/^shell,shell-models,build-[\w-]+$/);
     expect(headers['cache-control']).toBe('private, no-store');
     expect(headers).not.toHaveProperty('set-cookie');
