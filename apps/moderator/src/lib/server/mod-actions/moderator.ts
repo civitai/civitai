@@ -26,6 +26,23 @@ export async function moderatorById(userId: number) {
   return { id: userId, roles: rows.map((r) => r.role) };
 }
 
+/** `moderatorById` for a caller that answers its own refusals: a refused id comes back as its message;
+ *  anything else (the database down) is rethrown. */
+export async function namedModerator(
+  userId: number
+): Promise<
+  | { ok: true; moderator: Awaited<ReturnType<typeof moderatorById>> }
+  | { ok: false; message: string }
+> {
+  try {
+    return { ok: true, moderator: await moderatorById(userId) };
+  } catch (e) {
+    const err = e as { status?: number; public?: boolean; message: string };
+    if (err.public && err.status === 403) return { ok: false, message: err.message };
+    throw e;
+  }
+}
+
 /** An account a caller names that is not acting as a moderator (Knights' consensus voter): it must
  *  exist and be neither banned nor deleted, checked on the primary like a moderator above. */
 export async function activeUserById(userId: number) {

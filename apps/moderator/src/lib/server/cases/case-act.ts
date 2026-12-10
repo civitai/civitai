@@ -1,6 +1,6 @@
 import type { CaseActInput } from '@civitai/moderation';
 import { canAccess, resolvePermissions } from '../access';
-import { moderatorById } from '../mod-actions/moderator';
+import { namedModerator } from '../mod-actions/moderator';
 import { CaseDecideRefusedError, decideCase, reopenCase } from './case-decide';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
 
@@ -10,17 +10,12 @@ type CaseActAnswer =
 
 /**
  * The /cases page's decide and reopen actions, for the moderator the main app names. That moderator
- * must be able to open /cases and hold `cases.act`, as on the page; the events are theirs.
+ * must be able to open /cases and hold `cases.act`, as on the page.
  */
 export async function serveCaseAct(input: CaseActInput): Promise<CaseActAnswer> {
-  let moderator: Awaited<ReturnType<typeof moderatorById>>;
-  try {
-    moderator = await moderatorById(input.userId);
-  } catch (e) {
-    const err = e as { status?: number; public?: boolean; message: string };
-    if (err.public && err.status === 403) return { ok: false, status: 403, message: err.message };
-    throw e;
-  }
+  const named = await namedModerator(input.userId);
+  if (!named.ok) return { ok: false, status: 403, message: named.message };
+  const { moderator } = named;
   if (!canAccess(moderator, '/cases') || !resolvePermissions(moderator)['cases.act'])
     return {
       ok: false,

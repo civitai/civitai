@@ -547,10 +547,13 @@ export const casePartyActionInput = z.object({
 });
 export type CasePartyActionInput = z.infer<typeof casePartyActionInput>;
 
+/** The moderator a trusted caller acts for. */
+const namedModeratorId = z.number().int().positive().max(MAX_INT4);
+
 /** One case, read for the moderator `userId` names. */
 export const caseDetailInput = z.object({
   ref: casePublicRef,
-  userId: z.number().int().positive().max(2_147_483_647),
+  userId: namedModeratorId,
 });
 export type CaseDetailInput = z.infer<typeof caseDetailInput>;
 
@@ -559,13 +562,13 @@ export const caseActInput = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('decide'),
     ref: casePublicRef,
-    userId: z.number().int().positive().max(2_147_483_647),
+    userId: namedModeratorId,
     decision: caseDecision,
   }),
   z.object({
     action: z.literal('reopen'),
     ref: casePublicRef,
-    userId: z.number().int().positive().max(2_147_483_647),
+    userId: namedModeratorId,
     reason: z.string().trim().min(1, 'Give a reason.').max(300),
   }),
 ]);
