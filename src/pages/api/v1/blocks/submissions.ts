@@ -15,10 +15,7 @@ import {
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { isApprovedAndServing } from '~/shared/constants/app-block-deploy.constants';
-import {
-  APP_BLOCKS_CLI_KEY_REFUSED,
-  checkAppBlocksCliCredential,
-} from '~/server/auth/bearer-scope-tighten';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import {
   appRateLimitMeta,
@@ -48,17 +45,13 @@ type AxiomAPIRequest = NextApiRequest & { log: Logger };
  *
  * ## Auth — mirrors `POST /api/v1/blocks/submit-version` EXACTLY, so the token
  *    that submitted can read status:
- *   - `Authorization: Bearer <civitai API key>` resolved via
- *     `getSessionFromBearerToken` (the same helper backing all `/api/v1/*` REST
- *     auth) — NO new key system.
- *   - A Full Access PERSONAL key passes the token-type gate; any other personal key
- *     passes unless `bearer-scope-tighten` enforces (`checkAppBlocksCliCredential`).
- *   - An OAUTH-client-issued token passes ONLY if it carries the dedicated
- *     `TokenScope.AppBlocksSubmit` bit (the same gate submit-version uses; the
- *     first-party `civitai-cli` client is provisioned with it). An un-scoped
- *     OAuth token → 403. This keeps the read in lockstep with the write: the
- *     same credential that could submit can read its own submissions, and
- *     nothing weaker.
+ *   - `Authorization: Bearer <token>` resolved via `getSessionFromBearerToken`
+ *     (the same helper backing all `/api/v1/*` REST auth) — NO new key system.
+ *   - ONLY the `civitai login` OAuth token (the first-party `civitai-cli` client,
+ *     carrying `TokenScope.AppBlocksSubmit`) passes the credential gate
+ *     (`appBlocksAuthorCredentialRefusal`, the same rule submit-version uses). A
+ *     personal API key of any scope, Full included, and any other OAuth client's
+ *     token → 403.
  *   - MOD-ONLY pre-GA (`isAppBlocksEnabled({ user })` + `user.isModerator`,
  *     not banned) — identical posture to submit-version + dev-token. RELAX in
  *     lockstep with the rest of App Blocks at GA, not unilaterally.
@@ -284,23 +277,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   }
   const user = session.user as SessionUser;
 
-  // 1b. Token-type gate — IDENTICAL to submit-version: accept a Full Access PERSONAL key
-  // (a narrower one unless `bearer-scope-tighten` enforces); accept an OAUTH-client-issued token ONLY if it carries the dedicated
-  // `TokenScope.AppBlocksSubmit` bit (opt-in, off-by-default, EXCLUDED from
-  // `TokenScope.Full`). So the SAME token that could submit can read its own
-  // submissions; an un-scoped OAuth token → 403 (before the flag/db/work, no
-  // leak). An OAuth token authorized for some unrelated scope must not be able
-  // to enumerate a mod's submissions.
-  const credentialCheck = await checkAppBlocksCliCredential('/api/v1/blocks/submissions', session);
-  if (credentialCheck !== 'ok') {
-    res.status(403).json({
-      message:
-        credentialCheck === 'oauth-refused'
-          ? 'App status requires a personal API key or an OAuth token with the Apps submit scope'
-          : APP_BLOCKS_CLI_KEY_REFUSED,
-    });
-    return;
-  }
+  // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`).
+  if (!respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks AUTHORING is mod OR the app-dev-testers cohort
   // (parity with submit-version + withdraw + dev-token). AUTHZ; the

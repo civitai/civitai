@@ -198,8 +198,6 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
   'testing/model3d-seed': FULL_CREDENTIAL,
   'blocks/submit-version':
     'App Blocks author submit: moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
-  'v1/blocks/submit-version':
-    'App Blocks author submit (CLI): moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
   'download/[...key]': FULL_CREDENTIAL,
   'download/attachments/[fileId]': 'file access check that also admits owners and public files',
   'download/training/[modelVersionId]': FULL_CREDENTIAL,
@@ -241,8 +239,16 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
  * opt-in `AppBlocksSubmit` scope, so they take that token rather than the moderator credential
  * rule. Documented in `docs/auth/oauth-developer-docs.md`.
  */
-const APP_BLOCKS_CLI_ROUTES = [
-  'v1/blocks/dev-token',
+const APP_BLOCKS_CLI_ROUTES = ['v1/blocks/dev-token'];
+
+/**
+ * Every route that calls `respondUnlessAppBlocksAuthorCredential` (the App Blocks author credential rule:
+ * a session or the `civitai login` token, never a personal API key), so a route gaining or losing
+ * the call has to be listed here on purpose.
+ */
+const APP_BLOCKS_AUTHOR_CREDENTIAL_ROUTES = [
+  // Session submit (the web and App Assistant's Submit for review).
+  'blocks/submit-version',
   'v1/blocks/submissions',
   'v1/blocks/submit-version',
   'v1/blocks/withdraw',
@@ -548,8 +554,6 @@ const FULL_SCOPE_SESSION_ROUTES = [
   // The dev-tunnel host's errors from the caller's own live preview, for App Assistant.
   'apps/dev/preview-errors',
   'auth/freshdesk',
-  // Session submit (App Assistant's Submit for review): no OAuth-client token reaches submitVersion here.
-  'blocks/submit-version',
   // Raw key download, moderators only.
   'download/[...key]',
   // A training run's epoch file, owner or moderator only.
@@ -616,6 +620,21 @@ describe('API routes outside the moderator wrappers', () => {
       .map(([route]) => route)
       .sort();
     expect(guarded).toEqual(FULL_SCOPE_SESSION_ROUTES);
+  });
+
+  it('that apply the App Blocks author credential rule match the ledger', () => {
+    const guarded = [...sources]
+      .filter(([route, source]) =>
+        callsImported(
+          route,
+          source,
+          'respondUnlessAppBlocksAuthorCredential',
+          '~/server/utils/require-full-scope-session'
+        )
+      )
+      .map(([route]) => route)
+      .sort();
+    expect(guarded).toEqual(APP_BLOCKS_AUTHOR_CREDENTIAL_ROUTES);
   });
 
   it.each(APP_BLOCKS_CLI_ROUTES)('%s is an App Blocks CLI route', (route) => {

@@ -51,6 +51,10 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // and the REST header list are compared, as their shadow samples are). The images route is replayed
 // only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
 //
+// Not model.getAll (EndpointModelGetAll): the Node app's implementation of it is deleted (DESIGN.md
+// §20.2), so a replay would only reach the app's forwarder back to this service and compare this
+// service with itself.
+//
 // Not image.getImagesAsPostsInfinite (EndpointAsPosts) or `GET /api/v1/models/[id]`
 // (EndpointV1ModelsID): the Node app's implementation of each is deleted, so a replay would only reach
 // the app's forwarder back to this service and compare this service with itself. The `[id]` replay
@@ -65,14 +69,14 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as as-posts, `[id]` and site
-// search were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as
-// node_not_found.
+// If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, `[id]`
+// and site search were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would
+// read as node_not_found.
 //
 // `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) is replayed from the day its port ships
 // (DESIGN.md §37): its Node implementation stays, and the replay is how its serving ladder is judged
 // on parity. Its 404 is an answer, compared like a 200 (as `[id]`'s was).
-var ParityEndpoints = []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images, EndpointRemixVisibility}
+var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -201,7 +205,7 @@ func (p *ServeParity) upstream(endpoint string) http.Handler {
 		return p.V1Upstream
 	case EndpointV1Images:
 		return p.V1ImagesUpstream
-	case EndpointInfinite, EndpointModelGetAll, EndpointRemixVisibility:
+	case EndpointInfinite, EndpointRemixVisibility:
 		return p.Upstream
 	}
 	return nil

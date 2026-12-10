@@ -49,7 +49,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/serve/image.getInfinite`               | SSR serve: a page prefetch (the shadow sample's body) answered with the superjson envelope, or handed back with its reason; no switch here, the Node app's flag gates it: `FEED_GO_SERVE_INFINITE` off does not stop it (DESIGN.md §14.12) |
 |                                   | `POST /internal/serve/user.getCreator`                 | SSR serve: the model page's creator-card prefetch, signed-out pages included, answered from the creator-card entry with the superjson envelope, or handed back with its reason; computed only with `FEED_GO_USER_CREATOR_SERVE_SSR=true` (default off: `user-creator-ssr-off`), and the Node app's flag gates it too (DESIGN.md §26.5) |
 |                                   | `POST /internal/serve/hiddenPreferences.getHidden`     | SSR serve: the pages' hidden-preferences prefetch (signed out and in), answered from the viewer's hidden-preferences hash and the moderated-tags entry, or handed back with its reason; computed only with `FEED_GO_HIDDEN_PREFS_SERVE_SSR=true` (default off: `hidden-prefs-ssr-off`), and the Node app's flag gates it too (DESIGN.md §27) |
-|                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
+|                                   | `POST /internal/shadow/model.getAll`                   | not mounted: Node's implementation is deleted (DESIGN.md §20.2); was the shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of `GET /api/v1/models`, body and response headers (DESIGN.md §16); `[id]`'s (`…/models/id`) is not mounted: its Node implementation is deleted (§20.7)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
 |                                   | `GET /debug/heapdump/latest[/goroutine]`               | the heap-threshold dump's last heap (or goroutine) profile, only with `FEED_GO_HEAP_DUMP=true` (default off; 404 until a dump; "Heap-threshold dump" below, DESIGN.md §10.2) |
@@ -270,7 +270,11 @@ them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
 computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_TAGNAME` (default
 off) reads the list's `tagname` as the app does (a present `tagname` replaces `tag`) instead of handing it
-back. `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+back. `FEED_GO_V1_MODELS_SERVE_PRICE` and `_SERVE_DOWNLOADABLE` (default off) compute the list's price range
+(`priceMin` / `priceMax`) and `downloadable` filters as the app computes them, and
+`FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (default off) answers a signed-in viewer's page holding their own
+model with the owner view of its description, instead of handing each back (DESIGN.md §16.3, §16.14).
+`FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
 `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are

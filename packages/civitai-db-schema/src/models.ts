@@ -4849,6 +4849,16 @@ export interface ImageCdnHardDelete {
   attempts: number;
 }
 
+export interface RetractedEdgePurgeRetry {
+  id: number;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: number;
+  nextAttemptAt: Date;
+  createdAt: Date;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;

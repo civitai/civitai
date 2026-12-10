@@ -115,6 +115,15 @@ export const siteUsageLimitDefs = [
     ...listed('buzz:getUserTransactions'),
   },
   {
+    id: 'account.plan-change-previews',
+    area: 'account',
+    kind: 'abuse',
+    label: 'Membership plan change previews per 10 minutes',
+    window: rolling(10 * 60),
+    base: 20,
+    ...listed('stripe:previewSubscriptionChange'),
+  },
+  {
     id: 'account.crypto-deposit-addresses',
     area: 'buzz',
     kind: 'abuse',

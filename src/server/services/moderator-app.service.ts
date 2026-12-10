@@ -41,6 +41,7 @@ import { logToAxiom } from '~/server/logging/client';
 export const moderatorApp = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_INBOUND_TOKEN || env.WEBHOOK_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
     logToAxiom(
       { type: 'error', name: 'moderator-app-request-failed', ...failure },

@@ -216,9 +216,10 @@ func TestEveryGoldenFixtureHasASignature(t *testing.T) {
 		t.Errorf("%d pinned fixtures found, want %d (one was renamed or removed)", seenPinned, len(pinned))
 	}
 	// v1-models list fixtures span v1-models/ and v1-models-headers/ (51 with the five list-tagname-* and
-	// the two list-description-images*).
-	if unsupported != 51 {
-		t.Errorf("%d v1-models list fixtures, want 51", unsupported)
+	// the two list-description-images*; 59 with the three list-filter-price-*, the three
+	// list-filter-downloadable* and the two fallback-list-price-*).
+	if unsupported != 59 {
+		t.Errorf("%d v1-models list fixtures, want 59", unsupported)
 	}
 	// Positive control on the count of distinct shapes: the fixtures exist to cover different shapes,
 	// so far more than one distinct signature must come out (a constant signature would pass every

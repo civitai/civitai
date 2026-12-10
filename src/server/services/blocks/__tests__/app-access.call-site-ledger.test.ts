@@ -118,6 +118,13 @@ const GATE_LEDGER: Record<string, string> = {
     'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
     '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
     'Pinned in app-source-publish.service.test.ts.',
+  'src/server/services/blocks/actions-repository-link.service.ts':
+    'assertActionsRepositoryLinkOwner gates reading, confirming and removing the GitHub ' +
+    "repository an app's personal-API-key submits from GitHub Actions must come from on the " +
+    "app block's OWNER (`app.userId`) ONLY: no collaborator and no moderator bypass, because " +
+    'the link decides where a copied personal key can submit the app from. A collaborator can ' +
+    'still SUBMIT from the linked repository (mayShipAppVersion); only the owner sets it. ' +
+    'Pinned in actions-repository-link.service.test.ts.',
   'src/server/services/blocks/app-platform-update.service.ts':
     'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
     'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +

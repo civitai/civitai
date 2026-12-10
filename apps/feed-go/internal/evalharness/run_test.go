@@ -238,6 +238,10 @@ func TestRunEveryVerdict(t *testing.T) {
 		evalcorpus.EndpointAsPosts: {{ID: 0x1113, Endpoint: evalcorpus.EndpointAsPosts, Sig: 0x6113, SigText: `{"v":1}`,
 			Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`,
 				Headers: map[string]string{"host": testHost}, Viewer: anon}}},
+		// model.getAll: Node's implementation is deleted, so never replayed.
+		evalcorpus.EndpointModelGetAll: {{ID: 0x1114, Endpoint: evalcorpus.EndpointModelGetAll, Sig: 0x6114, SigText: `{"v":1}`,
+			Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`,
+				Headers: map[string]string{"host": testHost}, Viewer: anon}}},
 	}}
 	var log bytes.Buffer
 	cfg := RunConfig{NodeURL: nodeSrv.URL, GoURL: goSrv.URL, ForceWindow: true, AllowNoHealth: true, RPS: 1000,
@@ -272,6 +276,7 @@ func TestRunEveryVerdict(t *testing.T) {
 		0x1111: {VerdictPass, "", "", []string{}, []string{}, "apikey:member-filtered", 200, 200},
 		0x1112: {VerdictPass, "", "", []string{}, []string{}, "apikey:member-filtered", 200, 200},
 		0x1113: {VerdictNotReplayable, "node-deleted", "", []string{}, []string{}, "anon", 0, 0},
+		0x1114: {VerdictNotReplayable, "node-deleted", "", []string{}, []string{}, "anon", 0, 0},
 	}
 	if len(store.results) != len(wants) {
 		t.Fatalf("%d results, want %d", len(store.results), len(wants))
@@ -294,8 +299,10 @@ func TestRunEveryVerdict(t *testing.T) {
 	if a.nodeCalls["/api/v1/models/109"] != 0 || a.goCalls["/api/v1/models/109"] != 0 {
 		t.Error("a not_replayable case was sent")
 	}
-	if a.nodeCalls["/api/trpc/"+server.Procedure] != 0 || a.goCalls["/api/trpc/"+server.Procedure] != 0 {
-		t.Error("a node-deleted case was sent")
+	for _, proc := range []string{server.Procedure, server.ProcedureModelGetAll} {
+		if a.nodeCalls["/api/trpc/"+proc] != 0 || a.goCalls["/api/trpc/"+proc] != 0 {
+			t.Errorf("a node-deleted case was sent (%s)", proc)
+		}
 	}
 	if a.nodeCalls["/api/v1/models/101"] != 2 || a.goCalls["/api/v1/models/101"] != 1 {
 		t.Errorf("sandwich: node %d go %d", a.nodeCalls["/api/v1/models/101"], a.goCalls["/api/v1/models/101"])

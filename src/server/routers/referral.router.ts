@@ -186,7 +186,7 @@ export const referralRouter = router({
 
   redeem: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(redeemInput)
     .mutation(async ({ ctx, input }) => {
       try {
