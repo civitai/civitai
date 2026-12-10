@@ -32,7 +32,16 @@
 export type Gesture = { draftId: string; pointerId: number } & (
   | { mode: 'move'; offsetX: number; offsetY: number }
   | { mode: 'rotate'; knobBelow?: boolean }
-  | { mode: 'resize'; anchorX: number; anchorY: number; sx: number; sy: number; aspect: number }
+  | {
+      mode: 'resize';
+      anchorX: number;
+      anchorY: number;
+      sx: number;
+      sy: number;
+      aspect: number;
+      /** The artwork's anchor (`StickerAnchor`), which is the point the draft's x/y places. */
+      pin: { x: number; y: number };
+    }
 );
 
 /** Returns whether the gesture was taken; a refusal means one is already live. */

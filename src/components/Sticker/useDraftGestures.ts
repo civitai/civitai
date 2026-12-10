@@ -85,18 +85,18 @@ export function useDraftGestures(maxScale: number) {
         Math.max(Math.abs(local.x), STICKER_PLACEMENT_MIN_SCALE * bounds.width),
         maxScaleRef.current * bounds.width
       );
-      // Clamped first, then the centre is derived from the clamped size — the
+      // Clamped first, then the pinned point is derived from the clamped size — the
       // other order lets the anchor drift once a drag hits either bound.
-      const centre = rotate(
-        (active.sx * width) / 2,
-        (active.sy * width) / active.aspect / 2,
+      const pinned = rotate(
+        (active.sx / 2 + active.pin.x) * width,
+        ((active.sy / 2 + active.pin.y) * width) / active.aspect,
         current.rotation
       );
 
       move(active.draftId, {
         scale: capScaleFromWidth(width, bounds.width, maxScaleRef.current),
-        x: (active.anchorX + centre.x) / bounds.width,
-        y: (active.anchorY + centre.y) / bounds.height,
+        x: (active.anchorX + pinned.x) / bounds.width,
+        y: (active.anchorY + pinned.y) / bounds.height,
       });
     };
 

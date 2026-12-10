@@ -1,6 +1,11 @@
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { stickerArtworkStyle } from '~/components/Sticker/placement-appearance';
 import { DRAFT_STICKER_Z } from '~/components/Sticker/placement-layers';
+import {
+  stickerAnchorOrigin,
+  stickerAnchorTranslate,
+  stickerAnchorVars,
+} from '~/components/Sticker/sticker-pose-style';
 import type { ResolvedSticker } from '~/components/Sticker/sticker.util';
 import { keyIndexAt } from '~/shared/utils/sticker-track-edit';
 import type { StickerDraft } from '~/store/sticker-placement-draft.store';
@@ -43,7 +48,9 @@ export function StickerMotionGuides({
               left: `${key.x * 100}%`,
               top: `${key.y * 100}%`,
               width: `${key.s * 100}%`,
-              transform: `translate(-50%, -50%) rotate(${key.r}deg)`,
+              transform: `${stickerAnchorTranslate} rotate(${key.r}deg)`,
+              transformOrigin: stickerAnchorOrigin,
+              ...stickerAnchorVars(art.anchor),
             }}
           >
             <EdgeImage
