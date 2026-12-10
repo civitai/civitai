@@ -49,6 +49,14 @@ export async function fetchSampleBlob(air: string, workflowId: string): Promise<
   return direct ? fetchDirect(direct) : backend().sampleBlob(air, workflowId);
 }
 
+/** Whether `fetchSampleBlob` can read this sample: a consumer blob, an AIR, a bare key or a dev
+ *  stand-in. A legacy run's plain signed storage URL is none of these, and fetching it directly would
+ *  skip the run's mature placeholder. */
+export function sampleReadableThroughRun(url: string): boolean {
+  const isAbsolute = url.startsWith('http://') || url.startsWith('https://');
+  return !isAbsolute || url.includes('/v2/consumer/blobs/') || directDatasetUrl(url) !== null;
+}
+
 /** A blob-backed item's bytes as a local object URL for its preview ('' when they can't be read),
  *  with the blob's scan rating when the orchestrator sent one. */
 export function blobPreview(
