@@ -33,6 +33,8 @@
     IconPackages,
     IconPhoto,
     IconArchive,
+    IconChartLine,
+    IconFileText,
     IconRepeat,
     IconArrowLeft,
     IconBoltFilled,
@@ -55,7 +57,7 @@
   import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
   import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
-  import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
+  import { provideSignedUrls, runExtras, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -358,6 +360,7 @@
   // blob the archive could include.
   const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
   const samples = samplesZip(() => d);
+  const extras = runExtras(() => d);
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -828,11 +831,34 @@
       <Button size="sm" variant="ghost" onclick={downloadSettings} title="The run's effective training configuration as JSON">
         <IconFileDownload size={14} stroke={2} />Settings (.json)
       </Button>
+      {#if extras.available}
+        <Button size="sm" variant="ghost" disabled={extras.working !== null}
+          onclick={() => extras.run('log')}
+          title="The run's full training log as plain text">
+          <IconFileText size={14} stroke={2} />
+          {extras.working === 'log' ? 'Reading log…' : 'Log (.txt)'}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={extras.working !== null}
+          onclick={() => extras.run('loss')}
+          title="Every logged step's loss and learning rate, the loss graph's data, as CSV">
+          <IconChartLine size={14} stroke={2} />
+          {extras.working === 'loss' ? 'Reading log…' : 'Loss (.csv)'}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={extras.working !== null}
+          onclick={() => extras.run('all')}
+          title="One zip with the samples, settings, training log and loss CSV">
+          <IconArchive size={14} stroke={2} />
+          {extras.working === 'all' ? 'Zipping…' : 'Extras (.zip)'}
+        </Button>
+      {/if}
       {#if archiveError}
         <span class="font-mono text-xs text-red-400">{archiveError}</span>
       {/if}
       {#if samples.error}
         <span class="font-mono text-xs text-red-400">{samples.error}</span>
+      {/if}
+      {#if extras.error}
+        <span class="font-mono text-xs text-red-400">{extras.error}</span>
       {/if}
       {#if archiveParts.length}
         <span class="basis-full font-mono text-xs text-dark-2">
@@ -894,7 +920,7 @@
 
   {#if d.state !== 'training' && d.traces.length}
     {#key d.workflowId}
-      <RunLog traces={d.traces} name={d.name} />
+      <RunLog traces={d.traces} name={d.name} base={d.base} />
     {/key}
   {/if}
 

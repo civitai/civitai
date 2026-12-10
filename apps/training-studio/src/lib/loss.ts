@@ -1,4 +1,4 @@
-import type { LossPoint } from './trace';
+import { traceLossPoints, type LossPoint } from './trace';
 
 /** One logged step, merged across every trace line that reported it. */
 export interface Reading {
@@ -170,4 +170,23 @@ export function formatLoss(v: number): string {
   if (abs >= 10) return v.toFixed(3);
   if (abs >= 1) return v.toFixed(4);
   return v.toPrecision(4);
+}
+
+/** The loss graph's data as CSV: one row per logged step with its checkpoint and every metric the run
+ *  logged (`metricKeys` order); a metric a step didn't report is left empty. '' when nothing was logged. */
+export function lossCsv(sections: { epoch: number; lines: string[] }[]): string {
+  const readings = new Map<number, Reading>();
+  for (const { epoch, lines } of sections)
+    for (const line of lines) recordReadings(readings, epoch, traceLossPoints(line));
+  if (!readings.size) return '';
+  const sorted = [...readings].sort((a, b) => a[0] - b[0]);
+  const metrics = metricKeys(sorted);
+  const rows = sorted.map(([step, r]) =>
+    [step, r.epoch, ...metrics.map((m) => valueOf(r, m) ?? '')].join(',')
+  );
+  // A structured event names its own losses, so a name could carry a comma or quote.
+  const header = ['step', 'epoch', ...metrics].map((h) =>
+    /[",\n]/.test(h) ? `"${h.replaceAll('"', '""')}"` : h
+  );
+  return [header.join(','), ...rows].join('\n').concat('\n');
 }

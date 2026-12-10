@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setHostContext, type HostContext } from './host';
-import { samplesZip } from './run-media.svelte';
+import JSZip from 'jszip';
+import { runExtras, samplesZip } from './run-media.svelte';
 import type { TrainingDetail } from './data/trainingRows';
 
 // trainingRows loads the SDK, whose dist Node's ESM loader refuses.
@@ -92,5 +93,94 @@ describe('samplesZip', () => {
     expect(datasetBlob).not.toHaveBeenCalled();
     expect(zip.error).toBe('');
     expect(click).toHaveBeenCalledOnce();
+  });
+});
+
+describe('runExtras', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const TRACE = 'https://orch.example/trace/e1?sig=x';
+  const finished = (traces: { epoch: number; url: string; done: boolean }[]) =>
+    ({
+      ...runWith([SAMPLE]),
+      state: 'succeeded',
+      settings: { training: { steps: 100 } },
+      traces,
+    } as unknown as TrainingDetail);
+
+  function saved() {
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => (blobs.push(b as Blob), 'blob:x'));
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    return blobs;
+  }
+
+  it('is not offered while the run is still training', () => {
+    setup();
+    const extras = runExtras(() => ({ ...finished([]), state: 'training' } as TrainingDetail));
+    expect(extras.available).toBe(false);
+  });
+
+  it('zips the samples, settings, log and loss CSV of a finished run', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(
+      async () =>
+        new Response(
+          [
+            'loading model',
+            JSON.stringify({ type: 'step', step: 3, maxSteps: 10, loss: 0.5 }),
+          ].join('\n')
+        )
+    );
+    const blobs = saved();
+    const extras = runExtras(() => finished([{ epoch: 1, url: TRACE, done: true }]));
+    await extras.run('all');
+
+    expect(extras.error).toBe('');
+    const zip = await JSZip.loadAsync(await blobs[0].arrayBuffer());
+    expect(Object.keys(zip.files).sort()).toEqual([
+      'my-char-sdxl-loss.csv',
+      'my-char-sdxl-training-log.txt',
+      'my-char-sdxl-training-settings.json',
+      'samples/',
+      'samples/my-char-sdxl-epoch-01-sample-1.jpeg',
+      'samples/my-char-sdxl-epoch-01-sample-1.txt',
+    ]);
+    expect(await zip.file('my-char-sdxl-loss.csv')!.async('string')).toBe(
+      'step,epoch,loss\n3,1,0.5\n'
+    );
+    expect(await zip.file('my-char-sdxl-training-log.txt')!.async('string')).toMatch(
+      /^=== Epoch 1 ===\nloading model/
+    );
+  });
+
+  it('reads a fully read log once for every later download', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(
+      async () => new Response(JSON.stringify({ type: 'step', step: 1, maxSteps: 2, loss: 0.5 }))
+    );
+    saved();
+    const extras = runExtras(() => finished([{ epoch: 1, url: TRACE, done: true }]));
+    await extras.run('log');
+    await extras.run('loss');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('is not offered on a run with no traces, whose zip would hold no log', () => {
+    setup();
+    expect(runExtras(() => finished([])).available).toBe(false);
+  });
+
+  it('reports a log-less run instead of saving an empty file', async () => {
+    const { fetch, click } = setup();
+    fetch.mockImplementation(async () => new Response('loading model'));
+    saved();
+    const extras = runExtras(() => finished([{ epoch: 1, url: TRACE, done: true }]));
+    await extras.run('loss');
+    expect(click).not.toHaveBeenCalled();
+    expect(extras.error).toBe('No loss readings were recorded for this run.');
   });
 });
