@@ -45,7 +45,7 @@ export type RemixAsk =
       optional?: boolean;
     }
   | {
-      /** One of the viewer's own images, gated as the source is. Declarative apps only. */
+      /** One of the viewer's own images, gated as the source is. */
       kind: 'image';
       prompt: string;
       /** Answerable with '' (a Skip), which the app gets as `null`. */
