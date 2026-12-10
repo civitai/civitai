@@ -53,7 +53,6 @@ async function repo(path) {
 }
 const images = await repo('src/server/utils/model-getall-images.ts');
 const face = await repo('src/shared/utils/model-sfw-face.ts');
-const { getDisplayName } = await repo('src/utils/string-helpers.ts');
 const privacy = await repo('src/server/utils/model-metric-privacy.ts');
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -103,8 +102,7 @@ const { ilikeContains } = await repo('src/server/utils/ilike.ts');
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 
 /** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
- *  description, and a neutral model's version names, numbered among its listed versions
- *  (publicModelVersionWhere at NOW). */
+ *  description, and the .com face's blank version descriptions. */
 function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
   const model = { ...rawModel, meta };
   // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
@@ -112,18 +110,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
     kind: 'viewer',
     showSfwFace,
   });
-  const text = face.servedModelText(model, served, getDisplayName(model.type));
-  const listed =
-    served === 'neutral'
-      ? versions
-          .filter(
-            (v) =>
-              v.status === 'Published' &&
-              model.status === 'Published' &&
-              (v.publishedAt == null || new Date(v.publishedAt) <= NOW)
-          )
-          .map((v) => v.id)
-      : [];
+  const text = face.servedModelText(model, served);
   const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
   return {
     served,
@@ -135,14 +122,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
     versions: (vs) =>
       served === 'own'
         ? vs
-        : vs.map((v) => ({
-            ...v,
-            description: '',
-            ...(served === 'neutral' && {
-              name: face.neutralVersionName(listed, v.id),
-              trainedWords: [],
-            }),
-          })),
+        : vs.map((v) => ({ ...v, description: '' })),
   };
 }
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');

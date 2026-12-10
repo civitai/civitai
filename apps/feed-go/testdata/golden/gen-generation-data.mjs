@@ -381,13 +381,10 @@ function isImageMetaOnSite(m) {
 function servedFace(model, red, showSfwFace) {
   if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
   const removed = !!model.meta?.comFaceRemoved;
-  if (red) {
-    if (!showSfwFace) return 'own';
-    return model.sfwName != null && !removed ? 'face' : 'neutral';
-  }
+  if (red) return showSfwFace && model.sfwName != null && !removed ? 'face' : 'own';
   const complete =
     model.sfwName != null && model.sfwCoverImageId != null && (model.nsfwLevel & SFW_LEVELS) !== 0;
-  return showSfwFace && !removed && complete ? 'face' : 'neutral';
+  return showSfwFace && !removed && complete ? 'face' : 'own';
 }
 
 // getServedModelNames + withServedModelNames over the cached resources.
@@ -395,7 +392,6 @@ function servedResources(resources, faces, red, showSfwFace) {
   const names = new Map();
   for (const m of faces) {
     const face = servedFace(m, red, showSfwFace);
-    if (face === 'neutral') throw new Error(`model ${m.id} is served neutral`);
     if (face === 'face') names.set(m.id, m.sfwName);
   }
   if (!names.size) return resources;

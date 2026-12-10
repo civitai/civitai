@@ -42,6 +42,7 @@ import {
   isMediaName,
   sniffEntry,
   SNIFF_BYTES,
+  torchArchiveDataPkl,
   ZipRejectedError,
   type OpenedZip,
   type ZipEntry,
@@ -321,9 +322,6 @@ const AUDIO_FORMATS: Record<string, (head: Buffer) => boolean> = {
   ogg: (head) => head.subarray(0, 4).toString('latin1') === 'OggS',
 };
 
-/** Entries torch.save and torch.jit.save write, all under one root folder. */
-const TORCH_ENTRY =
-  /^[^/]+\/(data\.pkl|constants\.pkl|attributes\.pkl|version|byteorder|\.format_version|\.storage_alignment|serialization_id|\.data\/(serialization_id|version)|(data|constants)\/\d+|code\/__torch__(\/.+)?\.(py|pkl|py\.debug_pkl)|extra\/.+)$/;
 const TORCH_MAX_ENTRIES = 50_000;
 /** Tensor storage: torch.save's data/N and torch.jit.save's constants/N. */
 const TORCH_TENSOR = /^[^/]+\/(data|constants)\/\d+$/;
@@ -333,13 +331,7 @@ const ICON_LIKE = Buffer.from([0, 0, 1, 0]);
 async function isTorchArchive(file: ClaimedFinal) {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   const paths = await listZipPaths(source, TORCH_MAX_ENTRIES);
-  const roots = new Set(paths.map((path) => path.split('/')[0]));
-  if (
-    roots.size !== 1 ||
-    !paths.some((path) => /^[^/]+\/data\.pkl$/.test(path)) ||
-    !paths.every((path) => path.endsWith('/') || TORCH_ENTRY.test(path))
-  )
-    return false;
+  if (!torchArchiveDataPkl(paths)) return false;
   // Unzipped, every entry is a file of its own, and the archive is delivered without its images
   // being scanned: none may be a picture, a video or an archive. Tensor bytes are opaque, so a
   // stream is looked for only where a file of one would start, and only the image formats a

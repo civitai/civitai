@@ -180,7 +180,7 @@ export function throwActiveLimited({
 }
 
 /** User-source challenges the user currently has in Scheduled or Active status. */
-function countActiveUserChallenges(userId: number): Promise<number> {
+export function countActiveUserChallenges(userId: number): Promise<number> {
   return dbRead.challenge.count({
     where: {
       createdById: userId,

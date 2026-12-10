@@ -101,7 +101,10 @@ func publicRoutes(s *Server) []publicRoute {
 		routes = append(routes,
 			publicRoute{V1ModelsPath, http.HandlerFunc(s.ServeV1ModelsHTTP)},
 			// The subtree: `{id}`, and any deeper path, which the compute falls back on (`v1-models-path`).
-			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)})
+			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)},
+			// `GET /api/v1/model-versions/{id}` (v1modelversions.go): the subtree, whose other pages
+			// (by-hash, mini, gifts, …) the compute hands back (`v1-model-versions-path`).
+			publicRoute{V1ModelVersionsPath + "/", http.HandlerFunc(s.ServeV1ModelVersionsHTTP)})
 	}
 	if s.V1ImagesFallback != nil || s.EvalMode {
 		// The exact path: nothing under /api/v1/images/ is this route (Node's are other pages).

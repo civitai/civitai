@@ -516,6 +516,11 @@ export const serverSchema = z
     // Also accepted by /api/live, /api/ready, /api/health, /api/metrics and the event-loop watchdog
     // port only, so probes and scrapes need not carry WEBHOOK_TOKEN. Unset or blank matches nothing.
     PROBE_TOKEN: z.string().optional(),
+    // Least-privilege tokens for external integrations, each accepted only by the routes of its
+    // scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank matches nothing,
+    // and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN or another scope's.
+    WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: z.string().optional(),
+    WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: z.string().optional(),
     SYSTEM_ACCOUNT_KEY_TOKEN: z.string().optional(),
     // Header token for /api/admin/provider-download-token. Unset: the endpoint refuses everything.
     PROVIDER_DOWNLOAD_TOKEN_ADMIN_TOKEN: z.string().optional(),

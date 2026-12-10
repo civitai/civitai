@@ -194,6 +194,7 @@ export const userRouter = router({
   getUsageLimits: protectedProcedure
     .meta({ anyOfScopes: USAGE_LIMITS_SCOPES })
     .input(getUsageLimitsSchema)
+    .use(rateLimit(usageLimits('account.usage-limit-reads')))
     .query(({ ctx, input }) =>
       getUsageLimits({
         user: ctx.user,

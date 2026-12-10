@@ -14,6 +14,7 @@ import { internalOrchestratorClient } from '~/server/services/orchestrator/clien
 import {
   clamInspectedBlob,
   clamReadWholeBlob,
+  clamSignatures,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -456,6 +457,7 @@ function storedVerdictHolds(rawScanResult: Prisma.JsonValue) {
     (step) => step?.$type === 'modelClamScan'
   );
   const summary = clam?.output?.output;
+  if (clamSignatures(summary).length) return false;
   return typeof raw.size === 'number'
     ? clamReadWholeBlob(summary, raw.size)
     : clamInspectedBlob(summary);

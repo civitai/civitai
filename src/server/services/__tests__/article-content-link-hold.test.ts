@@ -14,8 +14,9 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 /**
  * A content url with no image row whose key's issuer cannot be read, or was someone else, gets no
- * row; the article is held off public until it settles. The hold table is the migration's own SQL
- * on PGlite, and the ingestion recompute is the real one, writing the article row there too.
+ * row, and the article is held off public until it settles. Once unrecorded keys are refused on
+ * save, one with no issue record at all gets no row and no hold. The hold table is the migration's
+ * own SQL on PGlite, and the ingestion recompute is the real one, writing the article row there too.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -44,6 +45,7 @@ const createReport = vi.hoisted(() => vi.fn(async () => null));
 vi.mock('~/server/services/report.service', () => ({ createReport }));
 
 const {
+  applyArticleContentChange,
   assertArticleContentUrlsUsable,
   keepOffPublicAfterLinkFailure,
   linkArticleContentImages,
@@ -307,14 +309,22 @@ function lookupsUp() {
     keys.map((k) => redis.get(k) ?? null)) as never);
   state.clickhouseDown = false;
 }
+/** A save's link; it adds every url in the content unless `added` says which. */
 const link = (
-  over: { content?: string; userId?: number; now?: Date; cleanupOnly?: boolean } = {}
+  over: {
+    content?: string;
+    userId?: number;
+    now?: Date;
+    cleanupOnly?: boolean;
+    added?: string[];
+  } = {}
 ) =>
   linkArticleContentImages({
     articleId: ARTICLE_ID,
     content: over.content ?? CONTENT,
     userId: over.userId ?? AUTHOR,
     ownerId: AUTHOR,
+    addedUrls: new Set(over.added ?? [KEY, KEY2]),
     now: over.now ?? T0,
     cleanupOnly: over.cleanupOnly,
   });
@@ -368,6 +378,48 @@ describe('linking a url whose key cannot be proved', () => {
     await link();
     expect(await rows()).toEqual([KEY]);
     expect(await hold()).toBeNull();
+  });
+
+  it('🔴 with the lookups up, links no row for a key with no issue record and holds nothing', async () => {
+    await link();
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toBeNull();
+  });
+
+  it("holds only another user's key when the same save also names a key with no record", async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
+    const content = `<p>${img(KEY)}${img(KEY2)}</p>`;
+    await givenArticle({ content });
+    await link({ content });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it('🔴 keeps a refused url refused once the record it was refused on is gone', async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
+    await link();
+    redis.clear();
+    await link({ now: at(MINUTE) });
+    expect(await rows()).toEqual([]);
+    expect((await hold())?.refused).toEqual([KEY]);
+  });
+
+  it('🔴 keeps a refused url refused through a run that cannot read its record', async () => {
+    await recordUploadKeyOwner(KEY, OTHER);
+    await link();
+    redis.clear();
+    lookupsDown();
+    await link({ now: at(MINUTE) });
+    lookupsUp();
+    await link({ now: at(2 * MINUTE) });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it('control: defers a url never refused when its record cannot be read', async () => {
+    lookupsDown();
+    await link({ now: at(MINUTE) });
+    expect(await hold()).toMatchObject({ refused: [], deferred: [KEY] });
   });
 
   it('keeps a deferred article off public over a moderator rating', async () => {
@@ -544,7 +596,21 @@ describe('content naming an existing row by url', () => {
     expect(result).toBe('BAD_REQUEST');
   });
 
+  it('🔴 links no row for a stored key with no record when a moderator saves', async () => {
+    await link({ userId: EDITOR });
+    expect(await rows()).toEqual([]);
+  });
+
+  it("links the author's row for a key the moderator's edit uploaded", async () => {
+    await recordUploadKeyOwner(KEY, EDITOR);
+    await link({ userId: EDITOR });
+    expect(await q(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY])).toEqual([
+      { userId: AUTHOR },
+    ]);
+  });
+
   it("🔴 keeps an image a moderator's edit uploads linked through the author's next save", async () => {
+    await recordUploadKeyOwner(KEY, EDITOR);
     await link({ userId: EDITOR });
     const owners = () =>
       q<{ userId: number }>(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY]);
@@ -725,6 +791,177 @@ describe('settling a held article', () => {
   });
 });
 
+// Who a hold settles against, and whose keys a save may vouch for: civitai/civitai#12204.
+describe("a held url and a later editor's save", () => {
+  const editorOf = async () =>
+    (
+      await q<{ editorId: number }>(
+        `SELECT "editorId" FROM "ArticleContentLinkHold" WHERE "articleId" = $1`,
+        [ARTICLE_ID]
+      )
+    )[0]?.editorId;
+  const both = `<p>${img(KEY)}${img(KEY2)}</p>`;
+  const save = (userId: number, content = CONTENT) =>
+    assertArticleContentUrlsUsable({
+      articleId: ARTICLE_ID,
+      content,
+      storedContent: CONTENT,
+      userId,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+
+  beforeEach(async () => {
+    lookupsDown();
+    await link();
+    lookupsUp();
+    await recordUploadKeyOwner(KEY, EDITOR);
+  });
+
+  it("🔴 refuses a moderator's save, and links no row, for an owner-held url issued to the moderator", async () => {
+    expect(await save(EDITOR)).toBe('BAD_REQUEST');
+    await link({ userId: EDITOR, added: [] });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("🔴 keeps settling against the editor who first held it, through a later editor's save", async () => {
+    lookupsDown();
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    // The later save did rewrite the hold.
+    expect((await hold())?.deferred.sort()).toEqual([KEY, KEY2]);
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).not.toContain(KEY);
+    expect((await hold())?.refused).toContain(KEY);
+  });
+
+  it("control: a hold first taken by a moderator's save settles against the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    lookupsDown();
+    await link({ userId: EDITOR });
+    expect(await editorOf()).toBe(EDITOR);
+    lookupsUp();
+    expect(await save(EDITOR)).toBe('accepted');
+  });
+
+  it("🔴 settles a stored url a moderator's save could not prove against the owner, not the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    lookupsDown();
+    // A failed lookup proves nothing either way: the save goes on, and linking defers the url.
+    expect(await save(EDITOR)).toBe('accepted');
+    await link({ userId: EDITOR, added: [] });
+    expect(await hold()).toMatchObject({ deferred: [KEY] });
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("proves a url a later editor's save adds against them, and a held one against the hold's editor", async () => {
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+    expect(await editorOf()).toBe(AUTHOR);
+  });
+
+  it("🔴 settles a stored url against the owner when a moderator's save also adds their own", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    lookupsDown();
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    expect((await hold())?.deferred.sort()).toEqual([KEY, KEY2]);
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    // The moderator's own KEY2 fails closed with it: one editor per hold.
+    expect(await rows()).toEqual([]);
+    expect((await hold())?.refused.sort()).toEqual([KEY, KEY2]);
+  });
+
+  it('🔴 keeps the first editor when a later save adds every url the hold then holds', async () => {
+    const own = `<p>${img(KEY2)}</p>`;
+    await q(`UPDATE "Article" SET content = $1`, [own]);
+    lookupsDown();
+    await link({ userId: OTHER, content: own, added: [KEY2] });
+    expect(await hold()).toMatchObject({ deferred: [KEY2] });
+    expect(await editorOf()).toBe(AUTHOR);
+  });
+
+  it("control: a moderator's save that adds every url it holds settles against the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    const own = `<p>${img(KEY2)}</p>`;
+    await q(`UPDATE "Article" SET content = $1`, [own]);
+    lookupsDown();
+    await link({ userId: EDITOR, content: own, added: [KEY2] });
+    expect(await editorOf()).toBe(EDITOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toBeNull();
+  });
+
+  it("🔴 holds a stored url against the owner when a moderator's save fails to link", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    const failed = (userId: number, addedUrls: string[]) =>
+      keepOffPublicAfterLinkFailure({
+        articleId: ARTICLE_ID,
+        content: CONTENT,
+        userId,
+        ownerId: AUTHOR,
+        addedUrls: new Set(addedUrls),
+        ingestion: 'Rescan' as never,
+        now: T0,
+      });
+    await failed(EDITOR, []);
+    expect(await editorOf()).toBe(AUTHOR);
+    // A hold already taken keeps its editor through a later failure.
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await failed(EDITOR, [KEY]);
+    expect(await editorOf()).toBe(EDITOR);
+    await failed(OTHER, [KEY]);
+    expect(await editorOf()).toBe(EDITOR);
+  });
+
+  it("🔴 a moderator's edit through the save path adopts only the url it adds", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    await recordUploadKeyOwner(KEY2, EDITOR);
+    await q(`UPDATE "Article" SET content = $1, status = 'Draft'`, [both]);
+    await applyArticleContentChange({
+      id: ARTICLE_ID,
+      userId: EDITOR,
+      content: both,
+      context: {
+        ownerId: AUTHOR,
+        title: 'A title',
+        previousContent: CONTENT,
+        coverId: null,
+        bannerId: null,
+        publication: { status: 'Draft' as never, scheduledAt: null },
+      },
+    });
+    expect(await rows()).toEqual([KEY2]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("refuses the owner's re-save of an owner-held url issued to someone else, and adopts nothing", async () => {
+    expect(await save(AUTHOR)).toBe('BAD_REQUEST');
+    await link({ added: [] });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+    expect(await editorOf()).toBe(AUTHOR);
+  });
+});
+
 describe('a deferral that does not settle', () => {
   beforeEach(async () => {
     lookupsDown();
@@ -902,10 +1139,10 @@ describe('a deferred url still unrecorded once the lookups are back', () => {
     lookupsUp();
   });
 
-  it('is refused once unrecorded keys are refused on save', async () => {
+  it('gets no row, and releases the article, once unrecorded keys are refused on save', async () => {
     await settleContentLinkHolds(at(10 * MINUTE));
     expect(await rows()).toEqual([]);
-    expect((await hold())?.refused).toEqual([KEY]);
+    expect(await hold()).toBeNull();
   });
 
   it('links before that', async () => {
@@ -920,7 +1157,9 @@ describe('a failed link', () => {
     await keepOffPublicAfterLinkFailure({
       articleId: ARTICLE_ID,
       content: CONTENT,
-      editorId: AUTHOR,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+      addedUrls: new Set([KEY]),
       ingestion: 'Rescan' as never,
       now: T0,
     });
@@ -935,7 +1174,9 @@ describe('a failed link', () => {
     keepOffPublicAfterLinkFailure({
       articleId: ARTICLE_ID,
       content: CONTENT,
-      editorId: AUTHOR,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+      addedUrls: new Set([KEY]),
       ingestion: 'Rescan' as never,
       now,
     });
@@ -956,8 +1197,8 @@ describe('a failed link', () => {
   });
 });
 
-describe('a refused url still unrecorded', () => {
-  it('stays refused on every later pass, not only the first', async () => {
+describe('a deferred url unrecorded over many passes', () => {
+  it('gets no row on every later pass, not only the first', async () => {
     lookupsDown();
     await link();
     lookupsUp();
@@ -965,7 +1206,7 @@ describe('a refused url still unrecorded', () => {
     await settleContentLinkHolds(at(20 * MINUTE));
     await link({ now: at(30 * MINUTE) });
     expect(await rows()).toEqual([]);
-    expect((await hold())?.refused).toEqual([KEY]);
+    expect(await hold()).toBeNull();
   });
 });
 
@@ -1058,7 +1299,7 @@ describe('a url whose upload is not in the image store', () => {
     expect((await hold())?.deferred).toEqual([upper]);
   });
 
-  it('links as before, not deferred, when its key has no issue record', async () => {
+  it('is not probed or deferred, and gets no row, when its key has no issue record', async () => {
     // Such a key may predate the store the probe asks, so its absence there proves nothing.
     const content = `<p>${img(KEY2)}</p>`;
     await givenArticle({ content });
@@ -1066,7 +1307,7 @@ describe('a url whose upload is not in the image store', () => {
     s3Send.mockClear();
     await link({ content });
     expect(s3Send).not.toHaveBeenCalled();
-    expect(await rows()).toEqual([KEY2]);
+    expect(await rows()).toEqual([]);
     expect(await hold()).toBeNull();
   });
 
@@ -1172,10 +1413,10 @@ describe('a url still absent past the deferral backstop', () => {
     expect(createReport).not.toHaveBeenCalled();
   });
 
-  it('links, not refused, even if its issue record is gone by then', async () => {
+  it('gets no row, and is not refused, if its issue record is gone by then', async () => {
     redis.clear();
     await settleContentLinkHolds(at(PAST));
-    expect(await rows()).toEqual([KEY2]);
+    expect(await rows()).toEqual([]);
     expect(await hold()).toBeNull();
     expect(await ingestion()).not.toBe('Blocked');
   });

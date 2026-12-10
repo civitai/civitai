@@ -76,8 +76,14 @@ type RawStep = { $type?: string; name?: string; status?: string; output?: unknow
 // wdTagging only ever returned general tags; the other categories would write tags no image had before.
 const INGESTED_TAG_CATEGORIES = new Set(['general']);
 
+export const AGE_OOD_PROBABILITY_LIMIT = 0.5;
+
+const outOfDomain = (d: ImageScanningJointAgeDetection) =>
+  d.isOod === true || (d.oodProbability ?? 0) > AGE_OOD_PROBABILITY_LIMIT || !!d.warning;
+
 // Fails closed: a flag always counts. Zero detections read as clear only when the human recognizer
-// ran and found no one; anything else short of a completed run is unknown.
+// ran and found no one; a detection the classifier could not judge, or anything else short of a
+// completed run, is unknown.
 function readAgeVerdict({
   jointAgeClassification: age,
   humanRecognition: human,
@@ -90,7 +96,7 @@ function readAgeVerdict({
   };
   if (verdict.minor || verdict.child) return { state: 'ran', ...verdict };
   if (age && skippedForNoHuman(age, human)) return { state: 'no-person', ...verdict };
-  const ran = !!age?.ran && !age.error;
+  const ran = !!age?.ran && !age.error && !(age.detections ?? []).some(outOfDomain);
   const noHuman = human?.ran === true && human.label === NO_HUMAN_LABEL;
   if (ran && ((age.detections ?? []).length > 0 || noHuman)) return { state: 'ran', ...verdict };
   return { state: 'unknown', ...verdict };

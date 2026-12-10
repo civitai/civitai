@@ -22,7 +22,6 @@ import {
   readModelVersionPrivacyViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
 import type { ModelVersionApiReturn } from '~/server/selectors/modelVersion.selector';
-import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import { getVaeFiles, holdShowcaseImages } from '~/server/services/model.service';
 import {
@@ -38,19 +37,17 @@ import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import {
-  neutralVersionText,
   resolveModelFace,
   type ServedModelNames,
-  servedVersionName,
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
-import { getDisplayName } from '~/utils/string-helpers';
 import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
   withCuratedShowcases,
 } from '~/server/services/version-showcase.service';
 import { showcaseSiteForBrowsingLevel } from '~/shared/constants/version-showcase.constants';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import {
   getShowcaseImageFilterByImageLevel,
   resolveShowcaseExclusions,
@@ -119,6 +116,7 @@ async function handler(
         mv."uploadType",
         mv."usageControl",
         mv."availability",
+        mv.flags,
         COALESCE(
           (
             SELECT json_agg(
@@ -284,8 +282,17 @@ export async function prepareModelVersionResponse(
   // `getServedModelNames` for both faces, read once by a caller shaping many versions.
   servedNames?: { served: ServedModelNames; fileServed: ServedModelNames }
 ) {
-  // `availability` and the owner only decide visibility; they are not part of the response.
-  const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
+  // `availability` and the owner only decide visibility, and `flags` (mod-only, as on the site)
+  // only the weights lock; none of them is part of the response.
+  const {
+    files,
+    model: modelRow,
+    metrics,
+    vaeId,
+    availability,
+    flags,
+    ...storedVersion
+  } = modelVersion;
   const {
     availability: modelAvailability,
     userId: ownerId,
@@ -302,24 +309,7 @@ export async function prepareModelVersionResponse(
     ...(servedName != null && { name: servedName }),
   };
   // A .com face has no per-version description; the .red one is not shown in its place.
-  let version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
-  if (served.neutral.has(modelId)) {
-    const [{ files: _files, ...neutral }] = neutralVersionText(
-      [
-        {
-          ...version,
-          trainingDetails: version.trainingDetails as TrainingDetailsObj | null,
-          files: [],
-        },
-      ],
-      getDisplayName(model.type)
-    );
-    version = {
-      ...neutral,
-      trainingDetails: neutral.trainingDetails as Prisma.JsonValue,
-      name: servedVersionName(served, modelId, version.id, version.name),
-    };
-  }
+  const version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
   const castedFiles = files as Array<
@@ -344,7 +334,7 @@ export async function prepareModelVersionResponse(
     paidAccess = toPublicPaidAccessDto(
       (await getPaidAccess('ModelVersion', [version.id]))[version.id]
     );
-  const includeDownloadUrl = model.mode !== ModelModifier.Archived;
+  const includeDownloadUrl = model.mode !== ModelModifier.Archived && !isWeightsLocked(flags);
   const includeImages = !isModelWithheld(model);
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 

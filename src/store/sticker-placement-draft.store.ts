@@ -178,6 +178,12 @@ interface StickerPlacementDraftStore {
     defaultScale?: number
   ) => void;
   /**
+   * `begin`, unless this sticker is already drafted: then that draft is selected instead. For a
+   * sticker that places once (an ornament hangs once a day), where a second draft could only be
+   * refused, and stacked on the first it shows two Place buttons with a note in only one.
+   */
+  beginOnce: StickerPlacementDraftStore['begin'];
+  /**
    * The sticker has been paid for.
    *
    * Without a draft id this clears the gate from EVERY draft of that sticker,
@@ -449,6 +455,12 @@ const createDraftStore = () =>
         // and the drag that created it is already in flight against it.
         return { drafts: [...state.drafts, draft], selectedDraftId: draft.id };
       }),
+
+    beginOnce: (cosmeticId, ...rest) => {
+      const drafted = get().drafts.find((draft) => draft.cosmeticId === cosmeticId);
+      if (drafted) get().select(drafted.id);
+      else get().begin(cosmeticId, ...rest);
+    },
 
     packPurchaseKey: (cosmeticId) => {
       const existing = get().packKeys[cosmeticId];

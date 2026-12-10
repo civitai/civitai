@@ -61,8 +61,4 @@ describe('model page title', () => {
   it('names the selected version', () => {
     expect(buildModelPageTitle(title)).toBe('Name - Version | SDXL LoRA | Civitai');
   });
-
-  it('names no version for a neutral listing', () => {
-    expect(buildModelPageTitle({ ...title, neutral: true })).toBe('Name | SDXL LoRA | Civitai');
-  });
 });

@@ -136,7 +136,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
   const sizeOpts = mapSize[legacyMobile ? 'mobile' : 'desktop'];
-  // The block's full width, padding included: `contentWidth` only re-renders on a resize.
+  // The art spans the padding, which `contentWidth` (the content box) excludes; `contentWidth` only
+  // holds the read until the first measure and re-renders on a resize.
   const phoneWidth =
     (phoneRedesign && contentWidth && sizeRef.current?.offsetWidth) ||
     constants.profile.sidebarWidth;
@@ -203,7 +204,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       <Popover
         key={award.id}
         withArrow
-        withinPortal
+        // The phone badge row scrolls sideways, which would clip an in-place dropdown.
+        withinPortal={phoneRedesign}
         width={200}
         position="top"
         onChange={(opened) =>
@@ -358,13 +360,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
-      className={clsx(
-        phoneRedesign &&
-          sidebarBackground &&
-          (colorScheme === 'dark'
-            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)]'
-            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)]')
-      )}
     >
       <ProfileSidebarName user={avatarUser} />
       {memorial && (

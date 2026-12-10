@@ -378,7 +378,8 @@ type GenerateReviewInput = {
    * title — so a faithful entry could only be scored against a theme that had drifted off it.
    */
   resourceConcept?: string;
-  creator: string;
+  /** Left out where judging is blind, so the review cannot repeat it. */
+  creator?: string;
   imageUrl: string;
   config: JudgingConfig;
   model?: AIModel;
@@ -532,7 +533,9 @@ function buildMessagesFromTemplate(input: GenerateReviewInput): SimpleMessage[] 
     content: [
       {
         type: 'text',
-        text: `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${input.theme}${themeElementsLine}${conceptLine}\nCreator: ${input.creator}`,
+        text: `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${
+          input.theme
+        }${themeElementsLine}${conceptLine}${creatorLine(input.creator)}`,
       },
       { type: 'image_url', image_url: { url: input.imageUrl } },
     ],
@@ -540,6 +543,8 @@ function buildMessagesFromTemplate(input: GenerateReviewInput): SimpleMessage[] 
 
   return messages;
 }
+
+const creatorLine = (creator?: string) => (creator === undefined ? '' : `\nCreator: ${creator}`);
 
 /** Sentinel in a judge's `reviewPrompt` marking where per-category scoring rubrics are injected. */
 const SCORING_RUBRICS_SENTINEL = '{{SCORING_RUBRICS}}';
@@ -566,7 +571,9 @@ export function buildFallbackMessages(
   const winnersLine = input.recentWinnerIdeas?.length
     ? `\nRecent winning ideas: ${JSON.stringify(input.recentWinnerIdeas)}`
     : '';
-  const userText = `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${input.theme}${themeElementsLine}${conceptLine}\nCreator: ${input.creator}${winnersLine}`;
+  const userText = `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${
+    input.theme
+  }${themeElementsLine}${conceptLine}${creatorLine(input.creator)}${winnersLine}`;
   // Response schema keys on the REAL categories: a null/empty-category challenge keeps the fixed
   // RESPONSE_SCHEMA (lowercase theme/wittiness/humor/aesthetic). The rubric block was resolved by
   // the caller (generateReview) — defaults included — so sentinel replacement never leaves a

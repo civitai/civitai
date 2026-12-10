@@ -154,6 +154,52 @@ describe('crucible entries made with a restricted model', () => {
   });
 });
 
+describe('who entered, on the grid of a running crucible', () => {
+  const ENTRANT_OF: Record<number, number> = { 1: 100, 2: 101, 3: ENTRANT, 4: 102 };
+  beforeEach(() => {
+    dbMock.dbRead.crucibleEntry.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: { in: number[] } };
+    }) =>
+      where.id.in.map((id) => ({
+        id,
+        userId: ENTRANT_OF[id],
+        user: { id: ENTRANT_OF[id], username: `user${ENTRANT_OF[id]}` },
+        image: { id: id * 10 },
+      }))) as never);
+  });
+
+  const entrants = async (viewer: { userId?: number; isModerator?: boolean }) =>
+    Object.fromEntries(
+      (
+        await getCrucibleEntries({
+          crucibleId: CRUCIBLE,
+          limit: 50,
+          browsingLevel: PG_R,
+          ...viewer,
+        })
+      ).items.map(({ id, userId }) => [id, userId])
+    );
+
+  // Pins docs/features/crucible.md § "Judging is blind while a crucible runs".
+  it("hides every entrant from the crucible's owner while judging is blind", async () => {
+    expect(await entrants({ userId: 999 })).toEqual({ 1: null, 2: null, 4: null });
+  });
+
+  it('shows an entrant their own entry only', async () => {
+    expect(await entrants({ userId: ENTRANT })).toEqual({ 1: null, 2: null, 3: ENTRANT, 4: null });
+  });
+
+  it('shows a moderator every entrant', async () => {
+    expect(await entrants({ userId: JUDGE, isModerator: true })).toEqual({
+      1: 100,
+      2: 101,
+      4: 102,
+    });
+  });
+});
+
 describe('a podium winner made with a restricted model', () => {
   // Entry 3 (restricted R) won, entry 2 (unrestricted R) came second, entry 1 (restricted PG) third.
   beforeEach(async () => {

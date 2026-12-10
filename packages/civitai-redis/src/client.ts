@@ -2599,9 +2599,6 @@ export const REDIS_SYS_KEYS = {
      */
     STEP_QUOTE: 'system:blocks:step-quote',
   },
-  DOWNLOAD: {
-    LIMITS: 'download:limits',
-  },
   GENERATION: {
     LIMITS: 'generation:limits',
     COUNT: 'generation:count',
@@ -2761,7 +2758,6 @@ export const REDIS_SYS_KEYS = {
   },
   LIMITS: {
     EMAIL_VERIFICATIONS: 'limits:email-verifications',
-    CHAT_MESSAGES: 'limits:chat-messages',
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
@@ -3041,6 +3037,9 @@ export const REDIS_SYS_KEYS = {
   },
   MESSAGE_AS_CIVITAI: {
     IDEMPOTENCY: 'message-as-civitai:idempotency',
+  },
+  BLOCK_PUBLISH_OUTPUT: {
+    IDEMPOTENCY: 'block-publish-output:idempotency',
   },
   CRUCIBLE: {
     ELO: 'crucible:elo',
@@ -3550,6 +3549,8 @@ const REDIS_KEYS_UNPREFIXED = {
     IMAGE_META: 'packed:caches:image-meta',
     IMAGE_METADATA: 'packed:caches:image-metadata',
     ANNOUNCEMENTS: 'packed:caches:announcement',
+    // Per user and live targeted-announcement set: the ids of those the user is targeted by.
+    ANNOUNCEMENT_MEMBERSHIP: 'packed:caches:announcement-membership',
     THUMBNAILS: 'packed:caches:thumbnails',
     IMAGE_METRICS: 'packed:caches:image-metrics',
     ARTICLE_STATS: 'packed:caches:article-stats',
@@ -3678,6 +3679,9 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_CREATOR: 'packed:caches:user-creator',
     // userId -> the event hat their avatar shows during the event (src/server/events/showcase-hat.ts).
     SHOWCASE_HAT: 'packed:caches:showcase-hat',
+    // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
+    // (src/server/events/tree-farm/tree-card.ts).
+    TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.
@@ -3844,6 +3848,13 @@ const REDIS_KEYS_UNPREFIXED = {
       Structure: integer (INCRBY), TTL 31d, key = `text-scan:category-retries:${articleId}`.
      */
     CATEGORY_RETRIES: 'text-scan:category-retries',
+    /*
+      Use: the text hash the last submitted category call read, so a save whose scan is skipped
+        re-asks only when the category text changed (a media-only article edit). Lost on eviction,
+        the next save of that entity sends one more call.
+      Structure: string, TTL 31d, key = `text-scan:category-sent:${entityType}:${entityId}`.
+     */
+    CATEGORY_SENT: 'text-scan:category-sent',
     /*
       Use: one moderator resolution of a re-detected poi/minor label at a time, per model and label
         (`resolveTextScanRedetection`). Expires on its own if the process dies mid-ruling.

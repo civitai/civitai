@@ -13,7 +13,7 @@
  */
 export type StickerPlacementData = {
   cosmeticId: number;
-  /** 0–1, fraction of the target's width. The sticker's centre, not its corner. */
+  /** 0–1, fraction of the target's width. Where the sticker's anchor (`StickerAnchor`) lands. */
   x: number;
   /** 0–1, fraction of the target's height. */
   y: number;

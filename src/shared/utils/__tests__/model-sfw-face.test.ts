@@ -13,9 +13,8 @@ import {
   pickCoverImageId,
   resolveModelFace,
   showsSfwFace,
-  neutralVersionName,
   withServedModelNames,
-  NEUTRAL_MODEL_NAME,
+  servedModelFace,
 } from '~/shared/utils/model-sfw-face';
 
 const model = {
@@ -71,63 +70,109 @@ describe('withServedModelNames', () => {
   const rows = [
     { modelId: 1, modelName: 'Red title', versionId: 11, versionName: 'Red v1' },
     { modelId: 2, modelName: 'No face', versionId: 21, versionName: 'v2' },
-    { modelId: 3, modelName: 'Red neutral', versionId: 31, versionName: 'Red version' },
-    { modelId: 3, modelName: 'Red neutral', versionId: 39, versionName: 'Red unlisted' },
   ];
-  const served = {
-    models: new Map([
-      [1, 'Com title'],
-      [3, NEUTRAL_MODEL_NAME],
-    ]),
-    versions: new Map([[31, 'V2']]),
-    neutral: new Set([3]),
-  };
-  const version = { id: 'versionId', name: 'versionName' } as const;
+  const served = { models: new Map([[1, 'Com title']]) };
 
-  it('renames the served models, and the versions of a neutral one by their listed place', () => {
-    expect(withServedModelNames(rows, served, version)).toEqual([
+  it('renames the served models and keeps every version name', () => {
+    expect(withServedModelNames(rows, served)).toEqual([
       { modelId: 1, modelName: 'Com title', versionId: 11, versionName: 'Red v1' },
       rows[1],
-      { modelId: 3, modelName: NEUTRAL_MODEL_NAME, versionId: 31, versionName: 'V2' },
-      { modelId: 3, modelName: NEUTRAL_MODEL_NAME, versionId: 39, versionName: 'V1' },
     ]);
-  });
-
-  it('leaves the version name alone when the row is not said to carry one', () => {
-    expect(withServedModelNames(rows, served)[2].versionName).toBe('Red version');
   });
 
   it('leaves the rows untouched for a viewer who gets every stored name', () => {
-    const none = { models: new Map(), versions: new Map(), neutral: new Set<number>() };
-    expect(withServedModelNames(rows, none, version)).toEqual(rows);
+    expect(withServedModelNames(rows, { models: new Map() })).toEqual(rows);
   });
 
   it('does not write into rows shared with a cache', () => {
-    withServedModelNames(rows, served, version);
+    withServedModelNames(rows, served);
     expect(rows[0].modelName).toBe('Red title');
-    expect(rows[2].versionName).toBe('Red version');
   });
 });
 
-describe('NEUTRAL_MODEL_NAME', () => {
-  // A wire value: the API and the og card serve it, and feed-go serves a copy of it. The wording
-  // is the one in docs/features/model-com-face.md; changing it also means regenerating modelface.json.
-  it('is the wording the product agreed', () => {
-    expect(NEUTRAL_MODEL_NAME).toBe('Mature model (hidden by your browsing settings)');
-  });
-});
+// A model shows its own title unless its creator's .com pair applies (civitai/civitai#12147 retired
+// the stand-in title, so there is no third face).
+describe('servedModelFace', () => {
+  const plain = {
+    nsfw: false,
+    nsfwLevel: 1,
+    sfwName: 'Com title',
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null, meta: null };
+  const listed = { ...mature, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 };
+  const removed = { ...listed, meta: { comFaceRemoved: true } };
+  const viewer = (showSfwFace: boolean) => ({ kind: 'viewer', showSfwFace } as const);
 
-describe('neutralVersionName', () => {
-  it('numbers a version by its place among the listed ones, the last shown V1', () => {
-    expect([30, 20, 10].map((id) => neutralVersionName([30, 20, 10], id))).toEqual([
-      'V3',
-      'V2',
-      'V1',
-    ]);
-  });
+  it.each([
+    ['a .com viewer of a mature model with no face', mature, 'com', viewer(true), 'own'],
+    ['a .red viewer with no mature levels, no face', mature, 'red', viewer(true), 'own'],
+    ['a .red viewer with no mature levels, face removed', removed, 'red', viewer(true), 'own'],
+    ['a .com viewer, face removed', removed, 'com', viewer(true), 'own'],
+    [
+      'a .com link preview of a mature model with no face',
+      mature,
+      'com',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'control: a .com viewer of a mature model listed on .com',
+      listed,
+      'com',
+      viewer(true),
+      'face',
+    ],
+    ['control: a .red viewer with no mature levels, listed', listed, 'red', viewer(true), 'face'],
+    ['a .red viewer browsing mature content', listed, 'red', viewer(false), 'own'],
+    ['a .com viewer of a non-mature model with a .com title', plain, 'com', viewer(true), 'face'],
+    [
+      'a .red viewer with no mature levels, non-mature with a .com title',
+      plain,
+      'red',
+      viewer(true),
+      'face',
+    ],
+    [
+      'a non-mature model with no .com title',
+      { ...plain, sfwName: null },
+      'com',
+      viewer(true),
+      'own',
+    ],
+    [
+      'a .red link preview of a mature model listed on .com',
+      listed,
+      'red',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'a .com link preview of a mature model listed on .com',
+      listed,
+      'com',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+    [
+      'a .red link preview of a non-mature model with a .com title',
+      plain,
+      'red',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+  ] as const)(
+    'serves %s: the stored pair unless the .com face lists it',
+    (_label, model, site, audience, expected) => {
+      expect(servedModelFace(model, site, audience)).toBe(expected);
+    }
+  );
 
-  it('names an unlisted version as if it were the only one', () => {
-    expect(neutralVersionName([30, 20], 99)).toBe('V1');
+  it('the editor read keeps the stored pair', () => {
+    expect(
+      servedModelFace(listed, 'com', { kind: 'viewer', showSfwFace: true, editorRead: true })
+    ).toBe('own');
   });
 });
 

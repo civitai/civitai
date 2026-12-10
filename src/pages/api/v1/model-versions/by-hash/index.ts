@@ -23,6 +23,7 @@ import {
 import { getPublicPaidAccessForModelVersions } from '~/server/services/paid-access.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 
 const schema = z
   .array(
@@ -55,8 +56,13 @@ export default PublicEndpoint(
 
     const browsingLevel = apiBrowsingLevel(req);
     // Versions the caller may not see are left out, as if their hashes had not matched: those above
-    // the request's level, as `[id]` refuses them, and those the visibility rules hide.
-    const atLevel = matched.filter((file) => (file.modelVersion.nsfwLevel & browsingLevel) !== 0);
+    // the request's level, as `[id]` refuses them, weights-locked ones, and those the visibility
+    // rules hide.
+    const atLevel = matched.filter(
+      (file) =>
+        (file.modelVersion.nsfwLevel & browsingLevel) !== 0 &&
+        !isWeightsLocked(file.modelVersion.flags)
+    );
     const hidden = await getHiddenModelVersionIds(
       atLevel.map((file) => file.modelVersion),
       async () =>

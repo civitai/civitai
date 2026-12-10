@@ -1,6 +1,7 @@
 package hydrate
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,14 @@ var oracleBenchCaches = []struct{ name, key string }{
 	{"user-cosmetics", KeyUserCosmetics},
 	{"image-frames", KeyImageFrames},
 	{"user-follows", KeyUserFollows},
+}
+
+// benchExcludedFixtures are golden fixtures whose distinct values stay out of the benchmark corpus:
+// they exist for the v1-models description filter, not the decoder, and would raise allocs/op by the
+// values they add. The differential tests still decode them.
+var benchExcludedFixtures = map[string]bool{
+	"list-description-images.json":      true,
+	"list-description-images-nsfw.json": true,
 }
 
 // followsRecord is a user-follows record as msgpackr writes it: {userId, follows: [n ids], cachedAt}.
@@ -45,10 +54,20 @@ func BenchmarkUnpackVsOracle(b *testing.B) {
 	// adds, with no decoder change (the allocs gate then reads the corpus as a regression).
 	byCache := map[string][][]byte{}
 	seen := map[string]bool{}
+	excluded := map[string]bool{}
 	for _, p := range allGoldenPacked(b) {
+		if name := filepath.Base(p.file); benchExcludedFixtures[name] {
+			excluded[name] = true
+			continue
+		}
 		if k := p.cache + "\x00" + string(p.b); !seen[k] {
 			seen[k] = true
 			byCache[p.cache] = append(byCache[p.cache], p.b)
+		}
+	}
+	for name := range benchExcludedFixtures {
+		if !excluded[name] {
+			b.Fatalf("benchExcludedFixtures: %s holds no packed value (renamed or removed?)", name)
 		}
 	}
 	byCache[KeyUserFollows] = [][]byte{followsRecord(2000)}

@@ -112,7 +112,8 @@ function bodyFacts(body: Bag | undefined, prefix: string): [string, string | und
 const socketCode = (bag: Bag | undefined) =>
   typeof bag?.code === 'string' ? scalar(bag.code) : undefined;
 
-const normalize = (text: string) =>
+/** Folds case, width, compatibility forms, invisible format characters and spacing, for matching. */
+export const foldForMatch = (text: string) =>
   text
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
@@ -123,14 +124,14 @@ const normalize = (text: string) =>
 // stretch of a text we sent condemns the whole line. Not redactKnownValues: the allowlist already
 // keeps whole prompts out, so what is left to catch is a fragment, which exact matching misses.
 function echoesSecret(output: string, secrets: (string | null | undefined)[]) {
-  const haystack = normalize(output);
+  const haystack = foldForMatch(output);
   // The line is short and a sent text may not be, so the line's windows are the ones indexed.
   const windows = new Set<string>();
   for (let i = 0; i + SECRET_WINDOW <= haystack.length; i++)
     windows.add(haystack.slice(i, i + SECRET_WINDOW));
   return secrets.some((secret) => {
     const text = typeof secret === 'string' ? secret.slice(0, SCAN_LIMIT) : '';
-    const needle = normalize(text).trim();
+    const needle = foldForMatch(text).trim();
     if (needle.length < SECRET_MIN) return false;
     if (needle.length <= SECRET_WINDOW) return haystack.includes(needle);
     for (let i = 0; i + SECRET_WINDOW <= needle.length; i++)

@@ -235,17 +235,17 @@ import {
   apiModelFaceSite,
   hasCompleteSfwFace,
   resolveModelFace,
-  neutralVersionText,
   servedModelFace,
   servedModelText,
-  servedVersionName,
   type ServedModelFace,
-  withServedLinkedComponentNames,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { servedModelFileName } from '~/utils/model-file-naming';
-import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
+import { servedModelDescriptions } from '~/server/services/model-description-images.service';
+import { reportListedViewerOf } from '~/server/utils/report-listed-viewer';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -351,7 +351,7 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const { site, showSfwFace } = modelFaceReader(ctx);
+    const { site, showSfwFace, browsingLevel } = modelFaceReader(ctx);
     const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
@@ -580,7 +580,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        // Only the stored .red pair shows version notes; a .com face must not carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
@@ -610,11 +610,11 @@ export const getModelHandler = async ({
           ? version.flags
           : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
-        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
+        // A weights-locked version's files and hashes: model.getById's `lockedFiles`.
         // A file's custom download name is the owner's text, like the stored model name.
-        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
-          withSfwFace ? { ...file, overrideName: null } : file
-        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
+        files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
+          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
+        >,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -656,9 +656,9 @@ export const getModelHandler = async ({
       };
     });
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    // The editor keeps what the owner linked.
     const linkedNames =
-      editorRead || servedFace === 'neutral'
+      editorRead
         ? null
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
@@ -668,7 +668,7 @@ export const getModelHandler = async ({
     const servedVersions = linkedNames
       ? mappedVersions.map((v) => ({
           ...v,
-          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+          linkedComponents: withServedModelNames(v.linkedComponents, linkedNames),
         }))
       : mappedVersions;
 
@@ -696,19 +696,42 @@ export const getModelHandler = async ({
       isOwner ? getComCoverState({ ...model, userId: model.user.id }) : Promise.resolve(null),
     ]);
 
+    const servedText = servedModelText(model, servedFace);
+    const [description, sfwDescription] = await servedModelDescriptions(
+      [
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: servedFace === 'face' && model.sfwName != null ? 'sfwDescription' : 'description',
+          text: servedText.description,
+        },
+        {
+          id: model.id,
+          ownerId: model.user.id,
+          field: 'sfwDescription',
+          text: isOwner ? model.sfwDescription : null,
+        },
+      ],
+      {
+        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        reportListed: { userId: ctx.user?.id, ...reportListedViewerOf(ctx) },
+        browsingLevel,
+      },
+      { edit: editorRead }
+    );
+
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...servedModelText(model, servedFace),
+      ...servedText,
+      description,
       servedFace,
-      titleHidden: servedFace === 'neutral',
-      // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
-      titleHiddenCanReveal: site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
-      sfwDescription: isOwner ? model.sfwDescription : null,
+      sfwDescription,
       // The listing re-check took the model off .com; the editor tells the owner. Only the kind of
       // removal: the check's own reason (`detail`) stays with moderators.
       comFaceRemoved: isOwner
@@ -764,10 +787,7 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions:
-        servedFace === 'neutral'
-          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : servedVersions,
+      modelVersions: servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1094,6 +1114,7 @@ export const upsertModelHandler = async ({
       userId,
       isModerator: ctx.user.isModerator,
       impersonatedBy: ctx.impersonatedBy,
+      reportListedViewer: reportListedViewerOf(ctx),
       gallerySettings: {
         ...gallerySettings,
         level:
@@ -1641,12 +1662,6 @@ export const getDownloadCommandHandler = async ({
       showSfwFace
     );
     const modelName = served.models.get(model.id) ?? model.name;
-    const modelVersionName = servedVersionName(
-      served,
-      model.id,
-      modelVersion.id,
-      modelVersion.name
-    );
     const nameFile = (f: (typeof files)[number]) =>
       servedModelFileName(
         { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
@@ -1667,7 +1682,7 @@ export const getDownloadCommandHandler = async ({
         hash: file.hashes[0].hash,
         name: fileName,
         modelName,
-        modelVersionName,
+        modelVersionName: modelVersion.name,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1686,7 +1701,7 @@ export const getDownloadCommandHandler = async ({
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
           modelName,
-          modelVersionName,
+          modelVersionName: modelVersion.name,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',
@@ -2629,9 +2644,22 @@ export async function getModelTemplateFieldsHandler({
     const { modelVersions, ...restModel } = model;
     const [version] = modelVersions;
 
+    // The copy starts a new model: media withheld from its owner here stays out of it.
+    const [description] = omit.has('description')
+      ? [null]
+      : await servedModelDescriptions(
+          [{ id: input.id, ownerId: userId, field: 'description', text: restModel.description }],
+          {
+            userId,
+            reportListed: { userId, ...reportListedViewerOf(ctx) },
+            browsingLevel: getRequestBrowsingLevel(ctx),
+          },
+          { ignoreRawFlag: true }
+        );
+
     return {
       ...restModel,
-      description: omit.has('description') ? null : restModel.description,
+      description,
       status: ModelStatus.Draft,
       uploadType: ModelUploadType.Created,
       tagsOnModels: omit.has('tags')
@@ -2999,6 +3027,7 @@ export const privateModelFromTrainingHandler = async ({
       user: ctx.user,
       impersonatedBy: ctx.impersonatedBy,
       tracker: ctx.track,
+      reportListedViewer: reportListedViewerOf(ctx),
     });
     if (!model) throw throwNotFoundError(`No model with id ${input.id}`);
 

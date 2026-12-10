@@ -587,18 +587,20 @@ function wireDb() {
     async ({ where }: { where: { id: string } }) => world.clients.get(where.id) ?? null
   );
   // hasEntityAccess's EntityAccess read: `(${permissions} & ea.permissions) != 0`, the ids, the
-  // entity type, the user.
+  // entity type, the user. It arrives as a tag call of the statement's flattened pieces
+  // (hot-reads-13.reads), so the values are read by where the text places them.
   dbMock.dbWrite.$queryRaw.mockImplementation(
-    async (
-      _strings: TemplateStringsArray,
-      permissionSql: { values?: unknown[] },
-      idsSql: { values: number[] },
-      _entityType: string,
-      userId: number
-    ) => {
-      const permissions = permissionSql?.values?.[0] as number | undefined;
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.reduce((acc, piece, i) => acc + (i ? `$${i - 1}` : '') + piece, '');
+      const at = (ref: string) => values[Number(ref.trim().slice(1))];
+      const permissionRef = /\((\$\d+) & ea\."permissions"\)/.exec(text)?.[1];
+      const permissions = permissionRef ? (at(permissionRef) as number) : undefined;
+      const ids = (/"accessToId" IN \(([^)]*)\)/.exec(text)?.[1] ?? '')
+        .split(',')
+        .map((ref) => at(ref) as number);
+      const userId = at(/"accessorId" = (\$\d+)/.exec(text)?.[1] ?? '$-1') as number;
       return world.grants
-        .filter((g) => g.userId === userId && idsSql.values.includes(g.versionId))
+        .filter((g) => g.userId === userId && ids.includes(g.versionId))
         .map((g) => ({
           entityId: g.versionId,
           hasAccess: permissions ? (permissions & g.permissions) !== 0 : true,

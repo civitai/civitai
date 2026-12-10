@@ -179,7 +179,6 @@ const steps = (o: { skipTakeDown?: boolean; lineOn?: boolean } = {}) => ({
 
 // Placers are numbered in tree order: tree 1's one ornament is placer 1, tree 3's start at 2.
 const PLACER_ON_TREE_3 = 2;
-const IN_PREVIEW = new Date(Date.now() + 60 * 60 * 1000);
 const rows = async (sql: string) => (await h.pg.query(sql)).rows as Record<string, unknown>[];
 const NOW = new Date(START.getTime() - 60 * 60 * 1000);
 
@@ -302,12 +301,14 @@ describe('resetTreeFarmPreview', () => {
 
   // The reset's real takedown, read by the real once-a-day check: the tester gets the day back.
   it("an ornament the reset took off no longer uses its placer's day", async () => {
+    // Read per test, not at import: a test that sets the clock must see a start after its own hang.
+    const inPreview = new Date(Date.now() + 60 * 60 * 1000);
     const hungToday = async () => {
       const [row] = await h.prisma.$queryRaw<{ hung: boolean }[]>`
         SELECT EXISTS (SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
           Prisma.sql`${PLACER_ON_TREE_3}`,
           Prisma.sql`${31}`,
-          IN_PREVIEW
+          inPreview
         )}) AS hung`;
       return row.hung;
     };

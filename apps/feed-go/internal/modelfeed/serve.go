@@ -736,7 +736,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
-	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red"}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
@@ -843,8 +843,7 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
 //
-// face is the served face's options: red is the site (modelFaceSite of the board color), now the
-// clock the neutral version numbering reads publishedAt against.
+// face is the served face's options: red is the site (modelFaceSite of the board color).
 func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
@@ -856,19 +855,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
 		ComFaceRemoved: metaComFaceRemoved(r.Meta),
 	}, face.red, showSfwFace)
-	var listed []int
-	switch served {
-	case modelface.Com:
+	if served == modelface.Com {
 		it.name = *r.SfwName
-	case modelface.Neutral:
-		it.name = modelface.NeutralModelName()
-		for _, v := range data.Versions {
-			id, _ := hydrate.Int(recField(v, "id"))
-			status, _ := recField(v, "status").(string)
-			if modelface.Listed(r.Status, status, recField(v, "publishedAt"), face.now) {
-				listed = append(listed, id)
-			}
-		}
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
@@ -934,13 +922,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
 	if served != modelface.Own {
-		// Neither the .com face nor the neutral name has a per-version description, and the neutral
-		// name hides version names and trigger words too.
+		// The .com face has no per-version description.
 		it.version = withField(it.version, "description", "")
-		if served == modelface.Neutral {
-			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
-			it.version = withField(it.version, "trainedWords", []any{})
-		}
 	}
 	it.user = userWire(r.UserID, hy)
 	if f, ok := hy.Frames[r.ID]; ok {
@@ -1028,7 +1011,6 @@ func metaComFaceRemoved(raw []byte) bool {
 // faceOptions is what buildFeedItem's served face reads from the request.
 type faceOptions struct {
 	red bool
-	now time.Time
 }
 
 func parseMetaPrivacy(raw []byte) metaPrivacy {

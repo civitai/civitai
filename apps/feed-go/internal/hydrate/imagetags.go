@@ -2,11 +2,13 @@ package hydrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -72,10 +74,13 @@ var imageTagColumns = []string{"tagId", "tagName", "tagType", "score", "upVotes"
 
 // lookupImageTags is imageTagsCache's lookupFn: per image with at least one ImageTag row,
 // `{imageId, tags}` with the rows in query order; an image with none is absent (a notFound marker).
-// One page's lookup can read many thousands of rows, so each row goes straight into its record, its
-// values taken by column position: no map per row (rowsToMaps), which held every row as a 13-key
-// map until the last one was read and dominated the live heap of a big lookup. A column the rows do
-// not carry reads as NULL, and of two columns of one name the last wins, as the map did.
+// One page's lookup can read many thousands of rows, so each row is scanned into a typed row
+// (imageTagRow: no map, no boxed value per column), and an image's tags are an imageTagRows, which
+// packs to the bytes the generic record (`[]any` of jspack.Obj) packs to. A column the rows do not
+// carry reads as NULL, and of two columns of one name the last wins.
+//
+// Every row is kept: listImageTagsForImages (Node's lookupFn) has no limit, so a cap here would drop
+// tags Node serves.
 func (s *Sources) lookupImageTags(ctx context.Context, ids []int) (map[int]jspack.Obj, error) {
 	rows, err := s.Replica.Query(ctx, sqlImageTags, ids)
 	if err != nil {
@@ -83,35 +88,29 @@ func (s *Sources) lookupImageTags(ctx context.Context, ids []int) (map[int]jspac
 	}
 	defer rows.Close()
 	idCol, cols := imageTagColumnIndexes(rows.FieldDescriptions())
-	at := func(vals []any, i int) any {
-		if i < 0 || i >= len(vals) {
-			return nil
-		}
-		return vals[i]
-	}
+	var sc imageTagScan
+	dest := sc.dest(len(rows.FieldDescriptions()), idCol, cols)
 	order := []int{}
-	perImage := map[int][]any{}
+	perImage := map[int]imageTagRows{}
 	for rows.Next() {
-		vals, err := rows.Values()
+		if idCol < 0 {
+			return nil, fmt.Errorf("image tags: row imageId %v", nil)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("image tags: %w", err)
+		}
+		if !sc.imageID.Valid {
+			return nil, fmt.Errorf("image tags: row imageId %v", nil)
+		}
+		iid := int(sc.imageID.Int64)
+		row, err := sc.row()
 		if err != nil {
 			return nil, err
-		}
-		iid, ok := Int(at(vals, idCol))
-		if !ok {
-			return nil, fmt.Errorf("image tags: row imageId %v", at(vals, idCol))
 		}
 		if _, seen := perImage[iid]; !seen {
 			order = append(order, iid)
 		}
-		rec := make(jspack.Obj, 0, len(imageTagColumns))
-		for i, k := range imageTagColumns {
-			v, err := imageTagValue(at(vals, cols[i]))
-			if err != nil {
-				return nil, fmt.Errorf("image tags: %s: %w", k, err)
-			}
-			rec = append(rec, jspack.KV{K: k, V: v})
-		}
-		perImage[iid] = append(perImage[iid], rec)
+		perImage[iid] = append(perImage[iid], row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -144,24 +143,233 @@ func imageTagColumnIndexes(fields []pgconn.FieldDescription) (int, []int) {
 	return idCol, cols
 }
 
-// imageTagValue is one ImageTag column as the JS value the Node row holds (numbers as float64 or an
-// integer, the timestamp as a Date, NULL as null).
-func imageTagValue(v any) (any, error) {
-	switch t := v.(type) {
-	case nil, string, bool, float64, time.Time:
-		return t, nil
-	case int64:
-		return t, nil
-	case int32:
-		return int64(t), nil
-	case int16:
-		return int64(t), nil
-	case int:
-		return int64(t), nil
-	case float32:
-		return float64(t), nil
+// The imageTagColumns positions, which imageTagRow holds by these indexes.
+const (
+	itTagID = iota
+	itTagName
+	itTagType
+	itScore
+	itUpVotes
+	itDownVotes
+	itTagNsfwLevel
+	itAutomated
+	itNeedsReview
+	itConcrete
+	itLastUpvote
+	itSource
+)
+
+// imageTagRow is one ImageTag row as the lookup's record holds it: each imageTagColumns member as
+// the JS value the Node row holds (the numbers as numbers, the timestamp as a Date), NULL marked in
+// null (bit i: imageTagColumns[i] is NULL; its field is then the zero value and not written).
+type imageTagRow struct {
+	tagID, upVotes, downVotes, tagNsfwLevel int64
+	score                                   float64
+	tagName, tagType, source                string
+	lastUpvote                              time.Time
+	null                                    uint16
+	automated, needsReview, concrete        bool
+}
+
+// imageTagRows are one image's tags: Pack writes them as the array of imageTagColumns-ordered objects
+// the generic record held (jspack.Packer).
+type imageTagRows []imageTagRow
+
+// AppendPack implements jspack.Packer: the bytes jspack.Pack writes for the `[]any` of jspack.Obj
+// (imageTagColumns order, NULL as nil) these rows stand for.
+func (rs imageTagRows) AppendPack(b []byte) []byte {
+	b = jspack.AppendArrayHeader(b, len(rs))
+	for i := range rs {
+		b = rs[i].appendPack(b)
 	}
-	return nil, fmt.Errorf("unexpected %T", v)
+	return b
+}
+
+func (r *imageTagRow) appendPack(b []byte) []byte {
+	b = jspack.AppendObjHeader(b, len(imageTagColumns))
+	for i, k := range imageTagColumns {
+		b = jspack.AppendString(b, k)
+		if r.null&(1<<i) != 0 {
+			b = jspack.AppendNil(b)
+			continue
+		}
+		switch i {
+		case itTagID:
+			b = jspack.AppendNumber(b, float64(r.tagID))
+		case itTagName:
+			b = jspack.AppendString(b, r.tagName)
+		case itTagType:
+			b = jspack.AppendString(b, r.tagType)
+		case itScore:
+			b = jspack.AppendNumber(b, r.score)
+		case itUpVotes:
+			b = jspack.AppendNumber(b, float64(r.upVotes))
+		case itDownVotes:
+			b = jspack.AppendNumber(b, float64(r.downVotes))
+		case itTagNsfwLevel:
+			b = jspack.AppendNumber(b, float64(r.tagNsfwLevel))
+		case itAutomated:
+			b = jspack.AppendBool(b, r.automated)
+		case itNeedsReview:
+			b = jspack.AppendBool(b, r.needsReview)
+		case itConcrete:
+			b = jspack.AppendBool(b, r.concrete)
+		case itLastUpvote:
+			b = jspack.AppendDate(b, r.lastUpvote)
+		case itSource:
+			b = jspack.AppendString(b, r.source)
+		}
+	}
+	return b
+}
+
+// imageTagScan is the per-row scan target of lookupImageTags, reused across rows: one holder per
+// imageTagColumns member, typed by its column (int4/int8 as Int8, float8, text, bool, timestamp).
+type imageTagScan struct {
+	imageID                                 pgtype.Int8
+	tagID, upVotes, downVotes, tagNsfwLevel pgtype.Int8
+	score                                   pgtype.Float8
+	tagName, tagType, source                pgtype.Text
+	automated, needsReview, concrete        pgtype.Bool
+	lastUpvote                              scanTime
+	// read marks the members the rows carry (a missing column is NULL).
+	read uint16
+}
+
+// holder is the scan target of imageTagColumns[i].
+func (sc *imageTagScan) holder(i int) any {
+	switch i {
+	case itTagID:
+		return &sc.tagID
+	case itTagName:
+		return &sc.tagName
+	case itTagType:
+		return &sc.tagType
+	case itScore:
+		return &sc.score
+	case itUpVotes:
+		return &sc.upVotes
+	case itDownVotes:
+		return &sc.downVotes
+	case itTagNsfwLevel:
+		return &sc.tagNsfwLevel
+	case itAutomated:
+		return &sc.automated
+	case itNeedsReview:
+		return &sc.needsReview
+	case itConcrete:
+		return &sc.concrete
+	case itLastUpvote:
+		return &sc.lastUpvote
+	case itSource:
+		return &sc.source
+	}
+	return nil
+}
+
+// dest is the Scan destination list of n fields: imageId's position into imageID, each carried
+// member's into its holder, every other field skipped (nil).
+func (sc *imageTagScan) dest(n, idCol int, cols []int) []any {
+	dest := make([]any, n)
+	if idCol >= 0 {
+		dest[idCol] = &sc.imageID
+	}
+	for i, j := range cols {
+		if j >= 0 {
+			dest[j] = sc.holder(i)
+			sc.read |= 1 << i
+		}
+	}
+	return dest
+}
+
+// row is the scanned row as an imageTagRow.
+func (sc *imageTagScan) row() (imageTagRow, error) {
+	var r imageTagRow
+	valid := func(i int, ok bool) bool {
+		if sc.read&(1<<i) == 0 || !ok {
+			r.null |= 1 << i
+			return false
+		}
+		return true
+	}
+	if valid(itTagID, sc.tagID.Valid) {
+		r.tagID = sc.tagID.Int64
+	}
+	if valid(itTagName, sc.tagName.Valid) {
+		r.tagName = sc.tagName.String
+	}
+	if valid(itTagType, sc.tagType.Valid) {
+		r.tagType = sc.tagType.String
+	}
+	if valid(itScore, sc.score.Valid) {
+		r.score = sc.score.Float64
+	}
+	if valid(itUpVotes, sc.upVotes.Valid) {
+		r.upVotes = sc.upVotes.Int64
+	}
+	if valid(itDownVotes, sc.downVotes.Valid) {
+		r.downVotes = sc.downVotes.Int64
+	}
+	if valid(itTagNsfwLevel, sc.tagNsfwLevel.Valid) {
+		r.tagNsfwLevel = sc.tagNsfwLevel.Int64
+	}
+	if valid(itAutomated, sc.automated.Valid) {
+		r.automated = sc.automated.Bool
+	}
+	if valid(itNeedsReview, sc.needsReview.Valid) {
+		r.needsReview = sc.needsReview.Bool
+	}
+	if valid(itConcrete, sc.concrete.Valid) {
+		r.concrete = sc.concrete.Bool
+	}
+	if valid(itLastUpvote, sc.lastUpvote.valid) {
+		if sc.lastUpvote.infinite {
+			return r, errImageTagInfinite
+		}
+		r.lastUpvote = sc.lastUpvote.t
+	}
+	if valid(itSource, sc.source.Valid) {
+		r.source = sc.source.String
+	}
+	return r, nil
+}
+
+// errImageTagInfinite is a lookup row whose lastUpvote is ±infinity (no JS Date holds one; the row
+// read through Values was refused as an unexpected type too).
+var errImageTagInfinite = errors.New("image tags: lastUpvote: an infinite timestamp")
+
+// scanTime is a nullable timestamp scan target that takes a timestamp or a timestamptz column (and,
+// through sql.Scanner, a time.Time), so the column's exact type does not decide whether the row
+// reads. infinite marks ±infinity, which no JS Date holds.
+type scanTime struct {
+	t               time.Time
+	valid, infinite bool
+}
+
+// ScanTimestamp implements pgtype.TimestampScanner.
+func (st *scanTime) ScanTimestamp(v pgtype.Timestamp) error {
+	*st = scanTime{t: v.Time, valid: v.Valid, infinite: v.InfinityModifier != pgtype.Finite}
+	return nil
+}
+
+// ScanTimestamptz implements pgtype.TimestamptzScanner.
+func (st *scanTime) ScanTimestamptz(v pgtype.Timestamptz) error {
+	*st = scanTime{t: v.Time, valid: v.Valid, infinite: v.InfinityModifier != pgtype.Finite}
+	return nil
+}
+
+// Scan implements sql.Scanner (NULL or a time.Time).
+func (st *scanTime) Scan(src any) error {
+	switch t := src.(type) {
+	case nil:
+		*st = scanTime{}
+		return nil
+	case time.Time:
+		*st = scanTime{t: t, valid: true}
+		return nil
+	}
+	return fmt.Errorf("scanTime: cannot scan %T", src)
 }
 
 // ImageTagVote is one TagsOnImageVote row of the viewer.
@@ -215,7 +423,9 @@ var imageTagRenamed = map[string]bool{"tagId": true, "tagName": true, "tagType":
 // tagName}` plus `vote` (1 for a vote > 0, else -1) when the viewer voted on that tag. An image whose
 // entry is a notFound marker, or holds no tags, is absent (Node: `tags: undefined`). An id got does not
 // answer falls back (with Sources.Compute, fillImageTags has computed the misses first), and so does an
-// entry Node's `.tags.map` would throw on (image-tags-shape).
+// entry Node's `.tags.map` would throw on (image-tags-shape). An entry decoded typed (Entry.imageTags:
+// every one read from the cache or computed) is read from its slots with the same answer
+// (imageTagRec.wire); one built in code, from its Value.
 func imageTagsFrom(imageIDs []int, got map[int]Entry, votes []ImageTagVote) (map[int][]any, error) {
 	if miss := Missing(imageIDs, got); len(miss) > 0 {
 		return nil, fallback.Safef("image-tags-miss", "%d ids", len(miss))
@@ -228,6 +438,23 @@ func imageTagsFrom(imageIDs []int, got map[int]Entry, votes []ImageTagVote) (map
 	for _, id := range imageIDs {
 		e := got[id]
 		if e.NotFound {
+			continue
+		}
+		if tv := e.imageTags; tv != nil {
+			switch tv.shape {
+			case tagsNotList:
+				return nil, fallback.Safef("image-tags-shape", "image entry")
+			case tagsNonObject:
+				return nil, fallback.Safef("image-tags-shape", "tag entry")
+			}
+			if len(tv.tags) > 0 {
+				tags := make([]any, len(tv.tags))
+				var idVal any = int64(id)
+				for i := range tv.tags {
+					tags[i] = tv.tags[i].wire(id, idVal, voteOf)
+				}
+				out[id] = tags
+			}
 			continue
 		}
 		list, ok := e.Value["tags"].([]any)

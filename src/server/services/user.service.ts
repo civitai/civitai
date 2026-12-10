@@ -31,6 +31,11 @@ import {
   recordCurrentModelOwnersSql,
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
+import { bannedUserUnpublishMeta } from '~/server/common/model-moderator-action';
+import {
+  deleteModel3DsOfUserQuery,
+  unpublishModel3DsOfBannedUser,
+} from '~/server/services/model3d.service';
 import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
 import {
   bountyUnpaidAwardTableExists,
@@ -180,6 +185,7 @@ import {
 } from '~/server/services/image.service';
 import {
   refreshHasReceivedReviews,
+  refreshHasReceivedReviewsForModels,
   refreshOwnedStickerCache,
   userContentOverviewCache,
   userModelCountCache,
@@ -1519,6 +1525,7 @@ export const deleteUser = async ({
             ),
           ]),
       dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
+      ...(removeModels ? [deleteModel3DsOfUserQuery({ userId: user.id, actorId })] : []),
       dbWrite.account.deleteMany({ where: { userId: user.id } }),
       dbWrite.session.deleteMany({ where: { userId: user.id } }),
       // Two OR elements, not one carrying two fields — that is a single ANDed
@@ -2905,12 +2912,9 @@ async function bulkUnpublishModelsForBannedUser({
 }) {
   const now = new Date();
   const unpublishedAt = now.toISOString();
-  const unpublishedMeta = JSON.stringify({
-    unpublishedReason: 'other',
-    customMessage: 'User banned',
-    unpublishedAt,
-    unpublishedBy: odRefuserId,
-  });
+  const unpublishedMeta = JSON.stringify(
+    bannedUserUnpublishMeta({ actorId: odRefuserId, unpublishedAt })
+  );
 
   // Get all models and their versions that need to be unpublished
   const modelsToUnpublish = await dbRead.model.findMany({
@@ -3318,6 +3322,16 @@ export const toggleBan = async ({
             logToAxiom({
               type: 'error',
               name: 'ban-user-bulk-unpublish',
+              message: error.message,
+              error,
+            });
+          })
+        : Promise.resolve(),
+      shouldRemoveModels
+        ? unpublishModel3DsOfBannedUser({ userId: id, actorId: userId }).catch((error) => {
+            logToAxiom({
+              type: 'error',
+              name: 'ban-user-unpublish-model3d',
               message: error.message,
               error,
             });
@@ -3947,6 +3961,12 @@ export async function toggleReview({
         },
       });
       await bustRatingTotalsCache({ modelId, modelVersionId }).catch(() => undefined);
+      // Can be the owner's first review received.
+      try {
+        await refreshHasReceivedReviewsForModels([modelId]);
+      } catch {
+        // best-effort
+      }
     }
   }
 

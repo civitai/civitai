@@ -75,6 +75,7 @@ vi.mock('~/server/services/generation/generation.service', () => ({
   getUnavailableResources: vi.fn(),
 }));
 vi.mock('~/server/services/image.service', () => ({
+  enqueueImageIngestion: vi.fn(),
   getImagesForModelVersion: vi.fn(),
   getImagesForModelVersionCache: {},
   queueImageSearchIndexUpdate: vi.fn(),
@@ -311,6 +312,36 @@ const STORED_MODERATION_META = {
 function writtenMeta() {
   return updateData().meta as Record<string, unknown>;
 }
+
+describe('privateModelFromTraining — description images', () => {
+  const KEY = '66666666-6666-4666-8666-666666666666';
+  const description = `<p><img src="https://image.civitai.com/x/${KEY}/original=true" /></p>`;
+
+  it('links an image the owner uploaded as a Pending row', async () => {
+    // The key's issue record names the owner.
+    redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+      keys.map((key) => (key.endsWith(KEY) ? String(OWNER_ID) : null))) as never);
+    mockDbWrite.image.createManyAndReturn.mockImplementation((async ({
+      data,
+    }: {
+      data: { url: string }[];
+    }) => data.map((row, i) => ({ id: 500 + i, url: row.url }))) as never);
+    mockStored({});
+
+    await privateFromTraining({ user: owner, description });
+
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ url: KEY, userId: OWNER_ID, ingestion: 'Pending' })],
+      })
+    );
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: { imageId: 500, entityType: 'Model', entityId: MODEL_ID } })
+    );
+  });
+});
 
 // A private model is SFW-only, which holds the level its gallery serves.
 describe('privateModelFromTraining — gallery settings cache', () => {

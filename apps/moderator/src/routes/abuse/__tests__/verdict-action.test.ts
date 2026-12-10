@@ -30,6 +30,7 @@ vi.mock('$lib/server/abuse-detection.service', () => ({
 // Required for the same reason `load-status.test.ts` documents: the route's import graph reaches
 // `$lib/server/db`, which demands a connection string at module scope that the config withholds.
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
+vi.mock('$app/server', () => ({ getRequestEvent: () => ({ locals: {} }) }));
 
 const mod = await import('../[runId]/+page.server');
 const { load, actions } = mod;
@@ -269,7 +270,10 @@ describe('the page is wired to the rule it is tested on', () => {
     // the buttons render unconditionally — and asserting the gate WITHIN the file that holds the
     // buttons is what stops the two being matched across a directory that happens to contain both.
     expect(RUN_PAGE()).toMatch(/canRule=\{data\.verdicts !== null\}/);
-    const withButtons = sveltesIn(RUN_PAGE_DIR).filter((s) => s.src.includes('<button'));
+    // Sources that post a verdict — `ExclusionControl` renders a button too, for a different action.
+    const withButtons = sveltesIn(RUN_PAGE_DIR).filter(
+      (s) => s.src.includes('<button') && s.src.includes('?/verdict')
+    );
     expect(
       withButtons.map((s) => s.name),
       'exactly one source should render the verdict buttons'
@@ -319,6 +323,8 @@ describe('the board executes nothing', () => {
     // it is exactly the kind of module this ledger is for — added when it was created rather than
     // left outside the set because it "only formats".
     'routes/abuse/[runId]/finding-presentation.ts',
+    'lib/server/reaction-exclusion.ts',
+    'lib/server/main-app-post.ts',
   ];
 
   const importsOf = (src: string) =>
@@ -346,6 +352,9 @@ describe('the board executes nothing', () => {
     expect([...all].sort()).toEqual([
       // The grouping rule, for the finding type the board's text is written against. A client
       // module whose only import is the verdict tuple below — it reaches no service.
+      // `main-app-post.ts`: the request in scope (for a session-authed post) and the webhook token.
+      '$app/server',
+      '$env/dynamic/private',
       '$lib/abuse-decisions',
       '$lib/abuse-verdicts',
       // Number formatting, and nothing else: `format.ts` imports nothing at all.
@@ -353,15 +362,30 @@ describe('the board executes nothing', () => {
       // The shared classifier for WHY a moderator-database read failed — a pure function over an
       // error, no imports.
       '$lib/moderator-db-status',
+      // The `ExclusionOutcome` type, from a module with no imports.
+      '$lib/reaction-exclusion',
       '$lib/server/abuse-detection.service',
+      // The page grant, re-checked by `undoExclusion`.
+      '$lib/server/access',
       '$lib/server/query',
+      // 🔴 THE BOARD'S ONE ACCOUNT WRITE, AND IT ONLY EVER LIFTS. Lifting a reaction-abuse
+      // exclusion restores an account's reactions to ranking; it is not a mute, ban or restriction.
+      // It runs only on a moderator's `fp` click or "Undo exclusion", on an account the main app
+      // says is excluded now, and never on anything a producer sends.
+      '$lib/server/reaction-exclusion',
       './$types',
       './abuse-detection-tables',
       './abuse-verdicts',
+      // `main-app-post.ts`'s URL, Host-carrying fetch (above) and error reader (below).
+      './civitai-url',
       // The shared `Decision` shape and `collapseRulings`, which `abuse-decisions.ts` now builds on
       // — a pure module with no imports at all.
       './decisions',
+      './main-app-fetch',
+      // The JSON poster alone, so the board reaches the main app without `user-actions.service`.
+      './main-app-post',
       './moderator-db',
+      './rest-error-reason',
       '@civitai/moderation',
       // A TYPE, and only a type: `BadgeVariant` is `VariantProps<typeof badgeVariants>['variant']`,
       // so `finding-presentation.ts` names the Badge variants the board may ask for instead of
@@ -382,6 +406,16 @@ describe('the board executes nothing', () => {
     ]);
   });
 
+  it('never imports the account-action service', () => {
+    // 🔴 \`user-actions.service\` holds ban, mute and content removal. The exclusion lift reaches the
+    // main app through \`main-app-post\` precisely so the board need not import it.
+    const importsService = (src: string) =>
+      importsOf(src).some((m) => /(^|\/)user-actions\.service$/.test(m));
+    // Negative control: the check sees the import a regression would add.
+    expect(importsService(`import { banUser } from './user-actions.service';`)).toBe(true);
+    for (const s of SURFACES) expect(importsService(read(s)), `${s} imports it`).toBe(false);
+  });
+
   it('names no account-action surface, on any of those files', () => {
     // Redundant with the ledger by construction, and kept because its failure message names the
     // hazard rather than showing a set diff. It is a word list and is not what holds the property.
@@ -392,6 +426,8 @@ describe('the board executes nothing', () => {
         'applyPendingReviewMute',
         'bulkBan',
         'banUser',
+        'setBanned',
+        'setMuted',
         'muted',
         'proposed_action',
       ])

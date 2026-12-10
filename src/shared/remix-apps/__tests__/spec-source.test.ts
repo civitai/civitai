@@ -61,6 +61,36 @@ const FIXTURES: { slug: string; spec: RemixDeclarativeSpec }[] = [
       ],
     },
   },
+  {
+    slug: 'image-refs',
+    spec: {
+      icon: 'camera',
+      engine: DEFAULT_ENGINE,
+      asks: [
+        { id: 'style', kind: 'image', prompt: `Style ${AWKWARD}` },
+        { id: 'note', kind: 'text', prompt: 'Anything else?', maxLength: 100, optional: true },
+        { id: 'extra', kind: 'image', prompt: 'A second reference', optional: true },
+      ],
+      steps: [
+        {
+          kind: 'image',
+          prompt: 'Blend {{note}}',
+          aspectRatio: 'source',
+          quantity: 1,
+          input: 'source',
+          references: ['extra', 'style'],
+        },
+        {
+          kind: 'image',
+          prompt: 'Refine',
+          aspectRatio: '1:1',
+          quantity: 1,
+          input: 'previous',
+          references: ['style'],
+        },
+      ],
+    },
+  },
 ].map(({ slug, spec }) => ({ slug, spec: remixDeclarativeSpecSchema.parse(spec) }));
 
 const SOURCE = { imageId: 7, url: 'https://image.example/source.png', width: 1200, height: 800 };
@@ -76,6 +106,11 @@ const RUNS = [
     ...FIXTURES.find((f) => f.slug === 'awkward-text')!,
     run: 'awkward-text-skipped',
     answer: (spec: RemixAsk) => (spec.kind === 'text' ? '' : lastOption(spec)),
+  },
+  {
+    ...FIXTURES.find((f) => f.slug === 'image-refs')!,
+    run: 'image-refs-skipped',
+    answer: (spec: RemixAsk) => (spec.kind === 'image' && spec.optional ? '' : lastOption(spec)),
   },
 ];
 
@@ -115,47 +150,31 @@ describe('remixSpecToSource', () => {
     }
   );
 
-  it('keeps spec text out of comments and identifiers, and reads the spec back exactly', () => {
-    const { spec } = FIXTURES.find((f) => f.slug === 'awkward-text')!;
-    const source = remixSpecToSource(spec);
-    const comments: Comment[] = [];
-    const identifiers = new Set<string>();
-    const walk = (node: unknown): void => {
-      if (!node || typeof node !== 'object') return;
-      if ((node as { type?: string }).type === 'Identifier')
-        identifiers.add((node as { name: string }).name);
-      Object.values(node).forEach((child) =>
-        Array.isArray(child) ? child.forEach(walk) : walk(child)
-      );
-    };
-    walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', onComment: comments }));
+  it.each(['awkward-text', 'image-refs'])(
+    '%s: keeps spec text out of comments and identifiers, and reads the spec back exactly',
+    (slug) => {
+      const { spec } = FIXTURES.find((f) => f.slug === slug)!;
+      const source = remixSpecToSource(spec);
+      const comments: Comment[] = [];
+      const identifiers = new Set<string>();
+      const walk = (node: unknown): void => {
+        if (!node || typeof node !== 'object') return;
+        if ((node as { type?: string }).type === 'Identifier')
+          identifiers.add((node as { name: string }).name);
+        Object.values(node).forEach((child) =>
+          Array.isArray(child) ? child.forEach(walk) : walk(child)
+        );
+      };
+      walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', onComment: comments }));
 
-    expect(comments.map((c) => c.value)).toEqual([' remix-app-creator template v1']);
-    // Indexed names and the runner's API only: none comes from the spec.
-    const fixed =
-      /^(?:[tco]\d+|SPEC|defineRemixApp|run|ctx|ask|workflow|source|images|Math|max|indexOf|trim|kind|prompt|maxLength|optional|options|image|scale|aspectRatio|quantity)$/;
-    expect([...identifiers].filter((name) => !fixed.test(name))).toEqual([]);
-    expect(remixSourceSpec(source)).toEqual({ spec, version: 1 });
-  });
-
-  it('refuses an image ask, which the sandbox cannot answer yet', () => {
-    const spec = remixDeclarativeSpecSchema.parse({
-      icon: 'camera',
-      engine: DEFAULT_ENGINE,
-      asks: [{ id: 'look', kind: 'image', prompt: 'Pick a reference' }],
-      steps: [
-        {
-          kind: 'image',
-          prompt: 'Use it',
-          aspectRatio: 'source',
-          quantity: 1,
-          input: 'source',
-          references: ['look'],
-        },
-      ],
-    });
-    expect(() => remixSpecToSource(spec)).toThrow('cannot ask for an image');
-  });
+      expect(comments.map((c) => c.value)).toEqual([' remix-app-creator template v1']);
+      // Indexed names and the runner's API only: none comes from the spec.
+      const fixed =
+        /^(?:[tcor]\d+|SPEC|defineRemixApp|run|ctx|ask|workflow|source|images|Math|max|indexOf|trim|kind|prompt|maxLength|optional|options|image|scale|aspectRatio|quantity)$/;
+      expect([...identifiers].filter((name) => !fixed.test(name))).toEqual([]);
+      expect(remixSourceSpec(source)).toEqual({ spec, version: 1 });
+    }
+  );
 });
 
 describe('remixSourceSpec', () => {
