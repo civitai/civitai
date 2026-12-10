@@ -298,8 +298,10 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // below keeps the same inclusive semantics in SQL (the cursor row first, then everything after
   // it in `createdAt DESC NULLS FIRST, id DESC` order), so LIMIT stays in the query.
   //
-  // MostContributors still uses Prisma's cursor: a relation `_count` cannot be keyset in a
-  // Prisma `where`, and that sort has no cursor in the public API (`/api/v1/collections` rejects it).
+  // MostContributors still uses Prisma's cursor, so it is still paginated in memory: a relation
+  // `_count` cannot be keyset in a Prisma `where`. `/api/v1/collections` rejects a cursor with
+  // that sort, but collection.getInfinite and the App Blocks `popular` (all-time) path still send
+  // one, so this branch is live and not covered by the LIMIT fix.
   let keyset: Prisma.CollectionWhereInput | undefined;
   let useKeyset = false;
   if (cursor && sort !== CollectionSort.MostContributors) {

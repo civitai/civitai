@@ -225,6 +225,13 @@ describe.skipIf(!databaseUrl)('getAllCollections cursor pages', () => {
     for (const limit of [1, 2, 3, 5, 20]) expect(await walk(limit)).toEqual(EXPECTED);
   });
 
+  it('resumes from the position of a cursor row the listing filters exclude', async () => {
+    // 113 is a T2 profile folder: its position is after 112 within the T2 tie.
+    expect((await page(3, 113)).map((r) => r.id)).toEqual([112, 109, 106]);
+    // 114 is a T3 playlist: everything from T3 down with a lower id.
+    expect((await page(2, 114)).map((r) => r.id)).toEqual([110, 112]);
+  });
+
   it('returns an empty page for a cursor id that matches no collection', async () => {
     expect(await page(3, 999)).toEqual([]);
   });
