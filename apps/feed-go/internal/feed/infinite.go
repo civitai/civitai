@@ -1706,13 +1706,65 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 		// whatever else the request says (its cursor included).
 		return page([]any{}, "", true), nil
 	}
+	// topUpFeedPage: the hydrate drops shipped trees from a CivitaiOfficial follower's Followed page,
+	// which the feed picked with them in it, so the page is made up from the feed's next pages.
+	topUp := followedOn && slices.Contains(follows, officialUserID)
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	limit = min(limit, 200)
+	items := []any{}
+	at := ""
+	for calls := 1; ; calls++ {
+		got, next, emptiedIDs, err := feedPageItems(ctx, d, fq, q, viewer, now, in, hub)
+		if err != nil || got == nil {
+			// A failed top-up answers what was gathered, with the failed call's cursor.
+			if calls > 1 && len(items) > 0 {
+				return page(items, at, false), nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return page([]any{}, "", true), nil
+		}
+		items = append(items, got...)
+		if !topUp || len(items) >= limit || next == "" || calls >= followedTreeTopUpCalls {
+			if len(items) > 0 {
+				return page(items, next, false), nil
+			}
+			if emptiedIDs == 0 {
+				return page([]any{}, next, true), nil
+			}
+			NoteEmptyHydrate(ctx, emptiedIDs)
+			// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
+			// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
+			// answers hydrate:empty with the empty page that keeps the feed's cursor.
+			if d.ServeFeedHydrateEmpty {
+				return page([]any{}, next, true), nil
+			}
+			return nil, fallback.New("feed-hydrate-empty")
+		}
+		at = next
+		fq.CursorText, fq.CursorNum = next, 0
+	}
+}
+
+// followedTreeTopUpCalls is FOLLOWED_TREE_TOP_UP_CALLS (src/server/events/tree-farm/followed-feed.ts).
+const followedTreeTopUpCalls = 3
+
+// feedPageItems is one feed call and its hydrate: the page's items in the feed's order, the encoded
+// next cursor, and how many ids the feed gave when the hydrate emptied the page. Nil items with no error
+// is a request Node answers as an empty page with no cursor.
+func feedPageItems(ctx context.Context, d *InfiniteDeps, fq feedsvc.Query, q ImagesQuery, viewer Viewer, now time.Time,
+	in *InfiniteInput, hub *feedsvc.Hub) (items []any, next string, emptiedIDs int, err error) {
 	query, refusal := feedsvc.Map(fq)
 	if refusal != nil {
 		if refusal.Rejected {
 			// answerWithoutFeed: a BAD_REQUEST (written with FEED_GO_INFINITE_ANSWER_FEED_REFUSED).
-			return nil, feedRefused(refusal.Reason)
+			return nil, "", 0, feedRefused(refusal.Reason)
 		}
-		return page([]any{}, "", true), nil // a shape the feed cannot express: an empty page
+		return nil, "", 0, nil // a shape the feed cannot express: an empty page
 	}
 	// Node's `timeout` / `error` / `status:5xx`: its 503, or a last-good page (UnavailableError); any
 	// other status is Node's empty page. Retried once when the route answers that 503 here
@@ -1720,19 +1772,18 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	// lastGoodKey reads `currentUserId`: a key user's page is never a last-good copy either.
 	ans, err := fetchInfiniteFeed(ctx, d.Feed, query, Viewer{ID: q.sessionUser()})
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 	if hub != nil && !feedsvc.HubRoutes[ans.Route] {
 		// serveFromFeed's `hub:route`: a feed build without the any-of sources answered the open feed.
 		// answerWithoutFeed serves it as an empty page.
-		return page([]any{}, "", true), nil
+		return nil, "", 0, nil
 	}
-	next := ""
 	if ans.NextCursor != "" {
 		next = feedsvc.EncodeCursor(ans.NextCursor)
 	}
 	if len(ans.IDs) == 0 {
-		return page([]any{}, next, true), nil
+		return []any{}, next, 0, nil
 	}
 	// feedHydrateQuery: the request's filters (baseModels, notPublished and scheduled included) without
 	// its paging, period, jump or model scope.
@@ -1743,34 +1794,27 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	images, _, err := fetchInfiniteRows(ctx, d, hq, viewer, now, in.hydration())
 	if err != nil {
 		if fallback.Reason(err) != "" {
-			return nil, err
+			return nil, "", 0, err
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, "", 0, ctx.Err()
 		}
-		return nil, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
+		return nil, "", 0, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
 	}
 	if len(images) == 0 {
-		NoteEmptyHydrate(ctx, len(ans.IDs))
-		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
-		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
-		// answers hydrate:empty with the empty page that keeps the feed's cursor.
-		if d.ServeFeedHydrateEmpty {
-			return page([]any{}, next, true), nil
-		}
-		return nil, fallback.New("feed-hydrate-empty")
+		return []any{}, next, len(ans.IDs), nil
 	}
 	byID := make(map[int]superjson.Object, len(images))
 	for _, img := range images {
 		byID[img.ID] = img.Wire
 	}
-	items := make([]any, 0, len(ans.IDs))
+	items = make([]any, 0, len(ans.IDs))
 	for _, id := range ans.IDs {
 		if w, ok := byID[id]; ok {
 			items = append(items, w)
 		}
 	}
-	return page(items, next, false), nil
+	return items, next, 0, nil
 }
 
 // infiniteFromDB is getAllImages for one page (no overscan, no grouping), stamped

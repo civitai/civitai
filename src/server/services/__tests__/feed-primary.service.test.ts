@@ -4,6 +4,7 @@ import {
   hydrateWithReadRescue,
   reasonLabel,
   serveFromFeed,
+  topUpFeedPage,
 } from '../feed-primary.service';
 import type { FeedAnswer } from '../feed-shadow.service';
 
@@ -262,5 +263,67 @@ describe('hydrateWithReadRescue', () => {
     const onRead = rowsOn({ read: [] });
     expect(await hydrateWithReadRescue({ dbTarget: 'read' }, onRead)).toEqual([]);
     expect(onRead).toHaveBeenCalledTimes(1);
+  });
+});
+
+// hq:feed_service_exclude_19zf: the feed picks a CivitaiOfficial follower's Followed page with
+// shipped trees in it and the hydrate drops them. Ids 30-33 stand for trees.
+describe('topUpFeedPage', () => {
+  const pages: Record<string, FeedAnswer> = {
+    '': answer([30, 31], { nextCursor: '1700000000000|31' }),
+    '1700000000000|31': answer([12, 32], { nextCursor: '1700000000000|32' }),
+    '1700000000000|32': answer([11, 33], { nextCursor: '1700000000000|33' }),
+    '1700000000000|33': answer([10], { nextCursor: '1700000000000|10' }),
+  };
+  const run = (limit: number, feed = pages) => {
+    const asked: string[] = [];
+    const deps = {
+      fetchFeed: async (query: string) => {
+        const at = new URLSearchParams(query).get('cursor') ?? '';
+        asked.push(at);
+        return feed[at] ?? answer([]);
+      },
+      hydrate: async (ids: number[]) => rows(ids.filter((id) => id < 30)),
+      topUp: true as const,
+    };
+    const served = topUpFeedPage(
+      limit,
+      undefined as unknown,
+      (cursor) => serveFromFeed({ ...base, limit, cursor }, deps),
+      3
+    );
+    return served.then((result) => ({ result, asked }));
+  };
+
+  it('makes the page up from the next pages, at most three feed calls', async () => {
+    const { result, asked } = await run(2);
+    expect(asked).toEqual(['', '1700000000000|31', '1700000000000|32']);
+    expect(result).toMatchObject({
+      ok: true,
+      page: { data: rows([12, 11]), nextCursor: 'feed:1700000000000:33' },
+    });
+  });
+
+  it('answers the short page at the cap, with the last call cursor', async () => {
+    const { result, asked } = await run(3);
+    expect(asked).toHaveLength(3);
+    expect(result).toMatchObject({
+      ok: true,
+      page: { data: rows([12, 11]), nextCursor: 'feed:1700000000000:33' },
+    });
+  });
+
+  it('answers hydrate:empty with the cursor when every call was emptied', async () => {
+    const allTrees = {
+      '': answer([30], { nextCursor: '1700000000000|30' }),
+      '1700000000000|30': answer([31], { nextCursor: '1700000000000|31' }),
+      '1700000000000|31': answer([32], { nextCursor: '1700000000000|32' }),
+    };
+    const { result } = await run(2, allTrees);
+    expect(result).toEqual({
+      ok: false,
+      reason: 'hydrate:empty',
+      nextCursor: 'feed:1700000000000:32',
+    });
   });
 });

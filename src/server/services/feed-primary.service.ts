@@ -148,6 +148,8 @@ export type FeedPrimaryDeps<T extends { id: number }> = {
   hold?: (rows: T[]) => Promise<T[]>;
   timeoutMs?: number;
   route?: FeedPrimaryRoute;
+  /** The page is being topped up (topUpFeedPage): an emptied call is counted as `topup`, not an error. */
+  topUp?: true;
 };
 
 export type DatapacketRescue = 'rescued' | 'still-empty';
@@ -385,7 +387,7 @@ async function serveFromFeedOnce<T extends { id: number }>(
   // Every id was filtered out by the hydrate's own checks or the hold (its statement timeout is
   // thrown, see feedHydrateQuery). That is not the end of the feed, so the feed's cursor travels with it.
   if (!rows.length) {
-    count('error', 'hydrate:empty');
+    count(deps.topUp ? 'topup' : 'error', 'hydrate:empty');
     return { ok: false, reason: 'hydrate:empty', nextCursor };
   }
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -394,6 +396,52 @@ async function serveFromFeedOnce<T extends { id: number }>(
     return row ? [row] : [];
   });
   return served(data);
+}
+
+/**
+ * Serves one page, asking the feed for its next page while the hydrate left it short: up to
+ * `maxCalls` calls in sequence, until `limit` rows are in hand or the feed ends. The rows of every
+ * call are kept, so a page can come back with up to one call's rows over `limit`; the cursor is the
+ * last call's. A failed top-up answers what was gathered, with the failed call's cursor.
+ */
+export async function topUpFeedPage<T, C>(
+  limit: number,
+  cursor: C,
+  serve: (cursor: C | string) => Promise<FeedPrimaryResult<T>>,
+  maxCalls: number,
+  route: FeedPrimaryRoute = 'website'
+): Promise<FeedPrimaryResult<T>> {
+  let result = await serve(cursor);
+  if (result.ok && (result.page.stale || result.page.servedSort)) return result;
+  const data: T[] = [];
+  let feedMs = 0;
+  let pageRoute: string | undefined;
+  let at: C | string = cursor;
+  for (let calls = 1; ; calls++) {
+    let next: string | undefined;
+    if (result.ok && !result.page.stale && !result.page.servedSort) {
+      data.push(...result.page.data);
+      feedMs += result.page.feedMs;
+      pageRoute ??= result.page.route;
+      next = result.page.nextCursor;
+    } else if (!result.ok && result.reason === 'hydrate:empty') {
+      next = result.nextCursor;
+    } else {
+      // A failure, or a page in another sort or from the last good copy: not this scroll's rows.
+      if (!data.length) return result;
+      next = typeof at === 'string' ? at : undefined;
+      return { ok: true, page: { data, nextCursor: next, feedMs, route: pageRoute } };
+    }
+    if (data.length >= limit || !next || calls >= maxCalls) {
+      if (data.length)
+        return { ok: true, page: { data, nextCursor: next, feedMs, route: pageRoute } };
+      if (result.ok) return result;
+      countFeedPrimary('error', 'hydrate:empty', route);
+      return { ok: false, reason: 'hydrate:empty', nextCursor: next };
+    }
+    at = next;
+    result = await serve(next);
+  }
 }
 
 export function feedPrimaryAvailable() {
