@@ -809,7 +809,8 @@ describe('shared workflow media and the app content rating', () => {
     });
   });
 
+  // Held by the blob-`NA` guard in resolveBlockMediaFetch, before any rating comparison.
   it('withholds an unrated output from another viewer', async () => {
-    expect(await asViewer(OTHER, 'x', rated('na'))).toMatchObject({ state: 'hidden' });
+    expect(await asViewer(OTHER, 'x', rated('na'))).toEqual({ state: 'hidden', reason: 'unrated' });
   });
 });

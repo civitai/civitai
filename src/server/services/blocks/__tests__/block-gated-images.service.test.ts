@@ -464,8 +464,8 @@ describe('getBlockGatedImagesByIds — video rows', () => {
   });
 });
 
-// Per the moderation ruling on published app outputs, a published row shows to others no higher
-// than the app's content rating; its author still sees their own.
+// Per the moderation ruling on published app outputs (civitai/civitai#12265), a published row
+// shows to others no higher than the app's content rating; its author still sees their own.
 describe('published outputs and the app content rating', () => {
   const MATURE_VIEWER = NsfwLevel.PG | NsfwLevel.PG13 | NsfwLevel.R | NsfwLevel.X;
   const appBlock = (contentRating: string, appId = APP) => ({ appId, contentRating });

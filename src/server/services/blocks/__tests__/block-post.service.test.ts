@@ -329,8 +329,9 @@ describe('resolveAppPublishedImages', () => {
     expect(image.url).toContain('width=450');
   });
 
-  // Per the moderation ruling on published app outputs: a Post is public, so a published output
-  // above the app's content rating is refused with a code the app can read.
+  // Per the moderation ruling on published app outputs (civitai/civitai#12265): a Post is
+  // public, so a published output above the app's content rating is refused with a code the
+  // app can read.
   it.each([
     ['above the app rating', 'g', NsfwLevel.R, true],
     ['within the app rating (control)', 'r', NsfwLevel.R, false],
@@ -1285,8 +1286,9 @@ describe('🔴 the attribution marker is NOT client-settable — a structural cl
   });
 });
 
-// Per the moderation ruling on published app outputs: a workflow output posted straight to a
-// public Post goes no higher than the app's content rating, whatever the token's ceiling.
+// Per the moderation ruling on published app outputs (civitai/civitai#12265): a workflow output
+// posted straight to a public Post goes no higher than the app's content rating, whatever the
+// token's ceiling.
 describe('a workflow output and the app content rating', () => {
   const url = 'https://orchestration.civitai.com/v2/blobs/out.jpg';
   const workflowAt = (nsfwLevel: string) => ({
