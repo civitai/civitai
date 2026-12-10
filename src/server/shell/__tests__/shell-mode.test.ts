@@ -228,3 +228,86 @@ describe('shellRefusal on the model page', () => {
     expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBe('route-kill-switch');
   });
 });
+
+/**
+ * The model page's canonical path, `/models/shell?cs=<scheme>`: the edge rewrites an eligible
+ * `/models/<id>/<slug>` there with the original URL in a header. The page shape is judged on the
+ * ORIGINAL URL, and `cs` must be the colour scheme this request renders (its cookie, else dark),
+ * because the edge cache keys on the URL and the bytes differ by scheme.
+ */
+describe('shellRefusal on the models canonical path', () => {
+  const MODELS = '/models/[id]/[[...slug]]';
+  const SESSION = '__Secure-civ-token=a.b.c; civ-shell-models=1';
+  const canonical = (orig: string | undefined, cs: string | null, cookie = SESSION) =>
+    eligible(
+      { url: cs === null ? '/models/shell' : `/models/shell?cs=${cs}` },
+      { cookie, ...(orig === undefined ? {} : { 'x-civ-shell-orig': orig }) }
+    );
+  const on = () => (flipt.on = new Set(['shell-master', 'shell-models-master']));
+
+  it('serves the shell for an id-plus-slug original and the matching scheme', async () => {
+    on();
+    // Judged on the original: `/models/shell` itself is not an id-plus-slug path.
+    expect(
+      await refusal(canonical('/models/123/lantern-glow?modelVersionId=9', 'dark'), MODELS)
+    ).toBeNull();
+    expect(
+      await refusal(
+        canonical('/models/1/a', 'light', `${SESSION}; mantine-color-scheme=light`),
+        MODELS
+      )
+    ).toBeNull();
+    expect(
+      await refusal(
+        canonical('/models/1/a', 'auto', `${SESSION}; mantine-color-scheme=auto`),
+        MODELS
+      )
+    ).toBeNull();
+    // An absent or invalid cookie renders dark, so dark is the key it must carry — including a
+    // value that only a SECOND percent-decode would turn into a scheme.
+    expect(
+      await refusal(
+        canonical('/models/1/a', 'dark', `${SESSION}; mantine-color-scheme=%256Cight`),
+        MODELS
+      )
+    ).toBeNull();
+    expect(
+      await refusal(
+        canonical('/models/1/a', 'dark', `${SESSION}; mantine-color-scheme=purple`),
+        MODELS
+      )
+    ).toBeNull();
+  });
+
+  it.each<[string, Req]>([
+    ['no cs at all', canonical('/models/1/a', null)],
+    ['cs for another scheme', canonical('/models/1/a', 'light')],
+    [
+      'cs naming the invalid cookie value',
+      canonical('/models/1/a', 'purple', `${SESSION}; mantine-color-scheme=purple`),
+    ],
+    [
+      'dark cs for a light viewer',
+      canonical('/models/1/a', 'dark', `${SESSION}; mantine-color-scheme=light`),
+    ],
+  ])('refuses %s with color-scheme', async (_, req) => {
+    on();
+    expect(await refusal(req, MODELS)).toBe('color-scheme');
+  });
+
+  it.each<[string, Req]>([
+    ['a bare-id original', canonical('/models/123', 'dark')],
+    ['no original', canonical(undefined, 'dark')],
+    ['an image original', canonical('/images/1', 'dark')],
+  ])('refuses %s with original-url', async (_, req) => {
+    on();
+    expect(await refusal(req, MODELS)).toBe('original-url');
+  });
+
+  it('the colour-scheme check is the models route only: the image canonical path ignores cs', async () => {
+    flipt.on = new Set(['shell-master']);
+    expect(
+      await refusal(eligible({ url: '/images/shell' }, { 'x-civ-shell-orig': '/images/1' }))
+    ).toBeNull();
+  });
+});

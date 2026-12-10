@@ -6,7 +6,11 @@ import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { shellRouteByName } from '~/server/shell/shell-mode';
 import { SHELL_EDGE_HEADERS, SHELL_RENDER_HEADER } from '~/shared/constants/shell.constants';
 import { appendSetCookie } from '~/server/utils/set-cookie';
-import { hasCanonicalShellPath } from '~/server/shell/shell-canonical';
+import {
+  hasCanonicalShellPath,
+  isCanonicalShellPath,
+  SHELL_CANONICAL_ROUTES,
+} from '~/server/shell/shell-canonical';
 
 /**
  * What a static shell response carries, and the route cookie that opts a viewer into it.
@@ -51,6 +55,19 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
   res.removeHeader('Set-Cookie');
 }
 
+/**
+ * Whether a shell of `route` served at `url` may be stored at the edge: only on a route with a
+ * canonical path, and — where that route keys the cache on the colour scheme — only when served AT
+ * the canonical path, whose URL carries the scheme (checked by `shellRefusal`). At the page URL the
+ * key could not tell the schemes apart.
+ */
+export function shellEdgeCacheable(route: ShellRouteName, url: string | undefined) {
+  if (!hasCanonicalShellPath(route)) return false;
+  return (
+    SHELL_CANONICAL_ROUTES[route].colorSchemeParam === null || isCanonicalShellPath(route, url)
+  );
+}
+
 /** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */
 export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
 
@@ -62,15 +79,16 @@ export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
  * so even that header can survive — and a per-viewer error page would go out edge-cacheable. `_app`
  * also strips them on every non-shell run.
  */
-export function applyShellEdgeHeaders(res: ServerResponse, route: ShellRouteName) {
+export function applyShellEdgeHeaders(
+  res: ServerResponse,
+  route: ShellRouteName,
+  url: string | undefined
+) {
   applyShellPrivateHeaders(res);
-  // Edge-cacheable only on a route with a canonical path, which only an edge rewrite of eligible
-  // requests reaches. A route without one is served at its page URL, a key that cannot tell a
-  // signed-out visitor or a viewer's colour scheme (in `pageProps`) apart, so its shell is
-  // explicitly never stored at the edge.
+  // Not storable (`shellEdgeCacheable`): an explicit `no-store`, whatever an edge rule says.
   res.setHeader(
     SHELL_CDN_CACHE_CONTROL_HEADER,
-    hasCanonicalShellPath(route) ? SHELL_CDN_CACHE_CONTROL : SHELL_BOUNCE_CDN_CACHE_CONTROL
+    shellEdgeCacheable(route, url) ? SHELL_CDN_CACHE_CONTROL : SHELL_BOUNCE_CDN_CACHE_CONTROL
   );
   res.setHeader('Cache-Tag', shellCacheTag(route));
   res.setHeader(SHELL_RENDER_HEADER, 'shell');
