@@ -10582,7 +10582,6 @@ export const blocksRouter = router({
    * appBlocks flag, and the credential is write-on-their-own-repo-only.
    */
   getMyAppRepo: protectedProcedure
-    // A push credential files versions: never minted for a personal API key.
     .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     .use(enforceAppBlocksFlag)
@@ -10775,7 +10774,6 @@ export const blocksRouter = router({
    * gets a stable publishRequestId back without depending on webhook delivery.
    */
   updateManifest: protectedProcedure
-    // Files a new version (a commit + pending publish request): never for a personal API key.
     .use(requireAppBlocksAuthorCredential)
     .use(enforceAppBlocksFlag)
     .input(
@@ -11089,8 +11087,6 @@ export const blocksRouter = router({
    * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
-    // A push credential files versions: never minted for a personal API key (`civitai login`'s
-    // token and a session only).
     .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base

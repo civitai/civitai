@@ -138,6 +138,7 @@ vi.mock('~/server/flipt/client', () => ({
 
 import handler from '~/pages/api/v1/blocks/withdraw';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 const OWNER_ID = 7;
 const PUBREQ = 'pubreq_01';
@@ -160,8 +161,7 @@ const MOD_PERSONAL_KEY_SESSION = {
   subject: { type: 'apiKey', id: 52 },
   tokenScope: TokenScope.Full,
 };
-const PERSONAL_KEY_REFUSAL =
-  "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
+const PERSONAL_KEY_REFUSAL = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
 const OTHER_CREDENTIAL_REFUSAL =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
 // An OAuth-client token WITHOUT the AppBlocksSubmit bit (TokenScope.Full excludes it).

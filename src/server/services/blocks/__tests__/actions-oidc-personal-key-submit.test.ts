@@ -21,7 +21,7 @@ import {
   verifyGithubActionsOidcToken,
 } from '~/server/services/blocks/github-actions-oidc.service';
 import { assertMayAuthorAppBlocks } from '~/server/services/oauth/enforce-token-scope';
-import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
@@ -295,7 +295,7 @@ describe('the exception unlocks the submit only', () => {
       APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
     );
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
-    expect(requireAppBlocksAuthorCredential(res as never, PERSONAL_KEY)).toBe(false);
+    expect(respondUnlessAppBlocksAuthorCredential(res as never, PERSONAL_KEY)).toBe(false);
     expect(res.status).toHaveBeenCalledWith(403);
   });
 

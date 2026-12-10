@@ -170,7 +170,10 @@ vi.mock('~/server/services/feature-flags.service', () => ({
 
 import handler from '~/pages/api/v1/blocks/submit-version';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
-import { AppBlocksAuthorCredentialRefusal } from '~/server/auth/full-user-credential';
+import {
+  AppBlocksAuthorCredentialRefusal,
+  APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+} from '~/server/auth/full-user-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // The `civitai login` token, as `getSessionFromBearerToken` resolves it: an `Access` key issued
@@ -192,8 +195,7 @@ const MOD_PERSONAL_KEY_SESSION = {
   subject: { type: 'apiKey', id: 52 },
   tokenScope: TokenScope.Full,
 };
-const PERSONAL_KEY_REFUSAL =
-  "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
+const PERSONAL_KEY_REFUSAL = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
 const OTHER_CREDENTIAL_REFUSAL =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
 // Another OAuth client's token WITHOUT the AppBlocksSubmit scope.

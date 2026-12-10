@@ -33,12 +33,20 @@ export function isFullScopeUserKey(credential: BearerCredential | null | undefin
   );
 }
 
+/**
+ * Whether a resolved credential (tRPC ctx or `getRequestCredential`) came from a bearer key or token
+ * rather than a browser session. `tokenScope` is not a marker: createContext defaults it to Full for
+ * sessions.
+ */
+export function presentsBearerCredential(
+  ctx: BearerCredential & { apiKeyId?: number | null }
+): boolean {
+  return ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
+}
+
 /** Whether the request came from a session or carries a bearer credential `isFullScopeUserKey` accepts. */
 export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: number | null }) {
-  // Unlike req.context, createContext defaults tokenScope to Full for sessions,
-  // so it is not a bearer marker.
-  const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
-  return !presentedBearer || isFullScopeUserKey(ctx);
+  return !presentsBearerCredential(ctx) || isFullScopeUserKey(ctx);
 }
 
 /**
@@ -88,31 +96,17 @@ export type AppBlocksAuthorCredential = BearerCredential & {
 };
 
 /**
- * The ONE rule for which credentials may perform App Blocks author actions (request App Blocks
- * access, submit, withdraw or publish app versions and listings, mint app repo credentials): `null`
- * when allowed, else the refusal message.
- *
- * Allowed: a browser session (no bearer credential), or an OAuth access token issued to a client
- * in `APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS` that carries `AppBlocksSubmit`. Everything else is
- * refused: a personal API key of any scope (Full included), a system key, and any other client's
- * token. API key management applies the same rule (`personalKeyRefusal` words its refusal).
- *
- * THE ONE EXCEPTION, submits from GitHub Actions: a personal API key is allowed when the credential
- * carries an `actionsSubmitGrant` (`actions-submit-grant.ts`) whose verified run is from the
- * repository the app's owner linked, matched on GitHub's numeric repository id AND owner id. Only
- * the bundle-submit route attaches a grant, after verifying the token, so this exception unlocks
- * that route and nothing else: withdrawing, listing edits, access requests and key management stay
- * refused. A grant with no link, a different repository, or one `issueActionsSubmitGrant` did not
- * make is refused.
+ * The ONE rule for which credentials may perform App Blocks author actions: `null` when allowed,
+ * else the refusal message. Allowed: a browser session, or a `civitai login` token
+ * (`isAppBlocksAuthorOauthToken`). Everything else is refused, with one exception: a personal API
+ * key carrying an `actionsSubmitGrant` whose verified GitHub Actions run is from the app's linked
+ * repository (repository id AND owner id). Only the bundle-submit route attaches a grant.
  */
 export function appBlocksAuthorCredentialRefusal(
   ctx: AppBlocksAuthorCredential,
   personalKeyRefusal: string = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
 ): string | null {
-  // Unlike req.context, createContext defaults tokenScope to Full for sessions, so it is not a
-  // bearer marker.
-  const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
-  if (!presentedBearer || isAppBlocksAuthorOauthToken(ctx)) return null;
+  if (!presentsBearerCredential(ctx) || isAppBlocksAuthorOauthToken(ctx)) return null;
   const personalKey = isPersonalUserKey(ctx);
   if (personalKey && ctx.actionsSubmitGrant !== undefined) {
     return actionsSubmitGrantRefusal(ctx.actionsSubmitGrant);

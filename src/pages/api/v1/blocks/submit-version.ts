@@ -9,7 +9,6 @@ import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client
 import {
   isAppBlocksAuthorCredentialRefusal,
   isPersonalUserKey,
-  withModeratorRightsFor,
 } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
@@ -17,7 +16,7 @@ import {
 } from '~/server/schema/blocks/publish-request.schema';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
-import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 
 type AxiomAPIRequest = NextApiRequest & { log: Logger };
@@ -112,16 +111,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   }
   const user = session.user as SessionUser;
 
-  // 1b. Credential gate — the App Blocks author credential rule
-  // (`appBlocksAuthorCredentialRefusal`): only the `civitai login` OAuth token (the first-party
-  // `civitai-cli` client, carrying `AppBlocksSubmit`) is accepted here. A personal API key of any
-  // scope, Full included, is refused 403 and told to run `civitai login`; so is any other OAuth
-  // client's token. Ordered after auth (401) and before the author gate.
-  //
-  // EXCEPT a personal API key sent with a GitHub Actions OIDC token (with the verified-submit flag
-  // on for this user): the rule's GitHub Actions exception needs the app the bundle names, so
-  // `submitVersion` decides it (`actionsSubmitCredential`) after verifying the token and before
-  // any side effect. Without a token, or with the flag off, the key is refused here as before.
+  // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`); a personal key with a GitHub Actions
+  // token (flag on) is decided by `submitVersion` once the bundle names its app.
   const rawOidcToken: unknown = req.body?.githubOidcToken;
   const personalKeyFromActions =
     isPersonalUserKey(session) &&
@@ -130,7 +121,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     !!(await (
       await import('~/server/services/blocks/github-actions-oidc.service')
     ).actionsOidcTokenForSubmit(user, rawOidcToken));
-  if (!personalKeyFromActions && !requireAppBlocksAuthorCredential(res, session)) return;
+  if (!personalKeyFromActions && !respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks authoring is capability-gated on the dedicated
   // `app-blocks-author` flag (static fallback mod-only), so a curated non-mod
@@ -218,12 +209,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      // No moderator override here. The `civitai login` token never keeps moderator rights
-      // (`withModeratorRightsFor`), and a personal key from GitHub Actions may ship only the app
-      // whose linked repository the run is from; a moderator queues a version of another owner's
-      // app from the website.
-      submitterIsModerator:
-        !personalKeyFromActions && !!withModeratorRightsFor(user, session)?.isModerator,
+      // Never a moderator override: neither credential this route accepts carries one.
+      submitterIsModerator: false,
       // A personal key from GitHub Actions: decided in the service (see step 1b).
       ...(personalKeyFromActions ? { actionsSubmitCredential: session } : {}),
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
