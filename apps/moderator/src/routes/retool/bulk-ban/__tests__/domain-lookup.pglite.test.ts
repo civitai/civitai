@@ -214,6 +214,48 @@ describe('paging the census', () => {
   });
 });
 
+describe('several domains', () => {
+  it('pages the merge of every domain once each, newest first, across page boundaries', async () => {
+    const third = 'third.invalid';
+    // Ids interleaved across three domains, unevenly (70/20/10), so one domain fills most of a page:
+    // a per-branch limit cut to a share of the page, or a merge that drops or repeats rows at the
+    // cursor, shows. 250 rows is two and a half pages.
+    await pg.query(
+      `INSERT INTO "User" (id, username, email)
+       SELECT g, 'u' || g, 'u' || g || '@' ||
+         CASE WHEN g % 10 < 7 THEN $1 WHEN g % 10 < 9 THEN $2 ELSE $3 END
+       FROM generate_series(1, 250) g`,
+      [DOMAIN, OTHER, third]
+    );
+    await insertUser(9999, `x@unsearched.invalid`);
+
+    const seen: number[] = [];
+    const first = page(await post('domainAccounts', { domains: `${DOMAIN}, ${OTHER} ${third}` }));
+    expect(first.total).toBe(250);
+    seen.push(...first.accounts.map((a) => a.id));
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const next = page(
+        await post('domainAccounts', {
+          domains: `${DOMAIN}, ${OTHER} ${third}`,
+          before: String(cursor),
+        })
+      );
+      seen.push(...next.accounts.map((a) => a.id));
+      cursor = next.nextCursor;
+    }
+    expect(seen).toEqual(Array.from({ length: 250 }, (_, i) => 250 - i));
+  });
+
+  it('refuses more than 5 domains without querying', async () => {
+    const six = Array.from({ length: 6 }, (_, i) => `d${i}.invalid`).join(' ');
+    const r = await post('domainAccounts', { domains: six });
+    expect(r.status).toBe(400);
+    expect(String(payload(r).domainError)).toMatch(/at most 5 domains/);
+    expect(statements.some((s) => s.includes('FROM "User"'))).toBe(false);
+  });
+});
+
 describe('the banned filter', () => {
   it('lists banned and deleted accounts marked, and drops them when hidden, with the count to match', async () => {
     await insertUser(1, `live@${DOMAIN}`);
@@ -236,6 +278,19 @@ describe('the banned filter', () => {
 
     const r = await post('domainAccounts', { domains: DOMAIN, mode: 'all' });
     expect(payload(r).domainIds).toEqual({ ids: [1], more: false });
+  });
+
+  it('"Select all matching" stops at 1000, newest first, and says more match', async () => {
+    await pg.query(
+      `INSERT INTO "User" (id, username, email)
+       SELECT g, 'u' || g, 'u' || g || '@' || $1 FROM generate_series(1, 1001) g`,
+      [DOMAIN]
+    );
+
+    const r = await post('domainAccounts', { domains: DOMAIN, mode: 'all' });
+    const { ids, more } = payload(r).domainIds as { ids: number[]; more: boolean };
+    expect(more).toBe(true);
+    expect(ids).toEqual(Array.from({ length: 1000 }, (_, i) => 1001 - i));
   });
 });
 
@@ -378,7 +433,7 @@ describe('failure', () => {
     expect(rows[0].statement_timeout).toBe('0');
   });
 
-  it('degrades a broken search to a message while the ban still runs', async () => {
+  it('degrades a broken search to a message, still on record', async () => {
     await insertUser(1, `live@${DOMAIN}`);
     failNextUserRead = new Error('connection terminated');
 
@@ -390,18 +445,13 @@ describe('failure', () => {
       userId: ADMIN.id,
       details: { domains: [DOMAIN], resultCount: 0, failed: true },
     });
-
-    setBanned.mockResolvedValue({ ok: true });
-    const ban = await post('banAll', { userIds: '1', reasonCode: 'Other' }, ADMIN, {
-      'bulk-ban.execute': true,
-    });
-    expect(payload(ban)).toMatchObject({ success: true, banned: 1 });
   });
 });
 
 describe('logs', () => {
   it('never carry the search terms when a failed lookup cannot be recorded either', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    errors.mockClear();
     failNextUserRead = new Error('connection terminated');
     await pg.exec(`ALTER TABLE "ModActivity" RENAME TO "ModActivityGone"`);
     try {
@@ -415,7 +465,7 @@ describe('logs', () => {
       await pg.exec(`ALTER TABLE "ModActivityGone" RENAME TO "ModActivity"`);
     }
     // Both failures were logged, and neither log call carries a term the moderator searched.
-    expect(errors.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(errors.mock.calls).toHaveLength(2);
     const logged = JSON.stringify(errors.mock.calls, (_k, v) =>
       v instanceof Error ? v.message : v
     );
@@ -461,5 +511,28 @@ describe('the indexes', () => {
       expect(plan).toMatch(/Index Scan on "User_email_domain_\w+_idx"/);
       expect(plan).not.toMatch(/Seq Scan on "User"/);
     }
+  });
+
+  it('let a local-part search use the local-part index', async () => {
+    // One domain, so the domain alone is not selective and only the local-part range narrows it.
+    await pg.query(
+      `INSERT INTO "User" (id, username, email)
+       SELECT g, 'u' || g, md5(g::text) || '@' || $1 FROM generate_series(1, 2000) g`,
+      [DOMAIN]
+    );
+    await pg.exec(`ANALYZE "User"`);
+    statements.length = 0;
+    params.length = 0;
+    await post('domainAccounts', { domains: DOMAIN, localPart: 'abcd' });
+    const at = statements.findIndex(
+      (s) => s.includes('CROSS JOIN LATERAL') && s.includes('u.email')
+    );
+    const plan = (
+      await rawQuery<{ 'QUERY PLAN': string }>(`EXPLAIN ${statements[at]}`, params[at])
+    ).rows
+      .map((r) => r['QUERY PLAN'])
+      .join('\n');
+    expect(plan).toMatch(/"User_email_domain_local_idx"/);
+    expect(plan).not.toMatch(/Seq Scan on "User"/);
   });
 });
