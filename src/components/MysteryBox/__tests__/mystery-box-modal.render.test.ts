@@ -17,6 +17,8 @@ const { state } = vi.hoisted(() => ({
     held: vi.fn(),
     shop: vi.fn(),
     openHeld: vi.fn(),
+    openAll: vi.fn(),
+    results: [] as unknown[],
     views: [] as unknown[],
     phase: 'idle' as string,
   },
@@ -65,11 +67,11 @@ vi.mock('../useMysteryBoxOpen', async (importOriginal) => ({
             replayed: false,
           }
         : undefined,
-    results: [],
+    results: state.results,
     busy: false,
     buyAndOpen: vi.fn(),
     openHeld: state.openHeld,
-    openAll: vi.fn(),
+    openAll: state.openAll,
     reset: vi.fn(),
   }),
 }));
@@ -160,7 +162,9 @@ const render = async (source: MysteryBoxSource, props: Record<string, unknown> =
 const placeButton = () => document.body.querySelector('[data-testid="box-place"]');
 
 beforeEach(() => {
-  for (const spy of [state.forEvent, state.held, state.shop, state.openHeld]) spy.mockReset();
+  for (const spy of [state.forEvent, state.held, state.shop, state.openHeld, state.openAll])
+    spy.mockReset();
+  state.results = [];
   state.views = [view()];
   state.phase = 'idle';
   container = document.createElement('div');
@@ -186,6 +190,42 @@ describe('MysteryBoxModal opened from the Inventory', () => {
     await render({ inventory: true }, { boxItemId: '502' });
 
     expect(state.openHeld).not.toHaveBeenCalled();
+  });
+
+  it('opens every held box from Open all', async () => {
+    await render({ inventory: true });
+    const button = document.body.querySelector<HTMLButtonElement>('[data-testid="box-open-all"]');
+    expect(button?.textContent).toBe('Open all (2 held)');
+    await act(async () => button!.click());
+
+    expect(state.openAll).toHaveBeenCalledTimes(1);
+    expect(state.openAll.mock.calls[0][0].heldBoxItemIds).toEqual(['501', '502']);
+  });
+
+  it('reveals an open-all as one tile per box, rarest first', async () => {
+    const tiers = [
+      { id: 7, key: 'common', name: 'Common', color: null, weight: 3, sortOrder: 0 },
+      { id: 8, key: 'epic', name: 'Epic', color: null, weight: 1, sortOrder: 2 },
+    ];
+    state.views = [view({ tiers })];
+    const pull = (boxItemId: string, tierId: number) => ({
+      boxItemId,
+      boxDefinitionId: 9,
+      boxVersion: 3,
+      tierId,
+      contentId: 2,
+      rewardDefinitionId: 102,
+      rewardType: 'cosmetic',
+      cosmeticId: 1002,
+      odds: { tierWeight: 1, eligibleWeight: 1, tierPoolSize: 2 },
+      replayed: false,
+    });
+    state.results = [pull('501', 7), pull('502', 8), pull('503', 7)];
+    state.phase = 'revealed';
+    await render({ inventory: true });
+
+    const tiles = [...document.body.querySelectorAll('[data-testid="box-grid-tile"]')];
+    expect(tiles.map((t) => t.getAttribute('data-tier'))).toEqual(['Epic', 'Common', 'Common']);
   });
 
   it('opens the box the viewer picked', async () => {

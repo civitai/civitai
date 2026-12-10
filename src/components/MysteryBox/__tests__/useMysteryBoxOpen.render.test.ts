@@ -280,6 +280,23 @@ describe('useMysteryBoxOpen', () => {
     expect(spies.open).toHaveBeenCalledTimes(1);
   });
 
+  it('still opens every box under StrictMode, which mounts, cleans up and mounts again', async () => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () =>
+      root.render(React.createElement(React.StrictMode, null, React.createElement(Harness)))
+    );
+    spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>
+      opened(boxItemId)
+    );
+
+    await act(async () => {
+      await hook.openAll(view({ heldBoxItemIds: ['801', '802', '803'] }));
+    });
+
+    expect(spies.open).toHaveBeenCalledTimes(3);
+  });
+
   it('opens at most ten held boxes in one open-all', async () => {
     const held = Array.from({ length: 12 }, (_, i) => String(600 + i));
     spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>

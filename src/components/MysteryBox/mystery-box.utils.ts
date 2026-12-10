@@ -116,7 +116,6 @@ export function boxActions(
   };
 }
 
-/** The chance the opened reward had, from the draw's own record. */
 /** Rarest first, as the box's own tier order ranks them; a tie keeps the order they opened in. */
 export function sortByRarity<R extends Pick<MysteryBoxOpenResult, 'tierId'>>(
   view: Pick<MysteryBoxView, 'tiers'>,
@@ -126,6 +125,7 @@ export function sortByRarity<R extends Pick<MysteryBoxOpenResult, 'tierId'>>(
   return [...results].sort((a, b) => rank(b.tierId) - rank(a.tierId));
 }
 
+/** The chance the opened reward had, from the draw's own record. */
 export function revealChance(odds: MysteryBoxOpenResult['odds']) {
   return odds.tierWeight / odds.eligibleWeight / odds.tierPoolSize;
 }

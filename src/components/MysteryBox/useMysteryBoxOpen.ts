@@ -36,7 +36,7 @@ const isBoxChangedError = (error: unknown) =>
 // How long each beat of the show lasts, in ms.
 const SHOW = { shaking: 1000, glowing: 500, lidOff: 450 } as const;
 
-/** The most boxes one "Open all" opens: a pack's worth, the size of the reveal grid. */
+/** The most boxes one "Open all" opens; each is its own request, one after another. */
 export const OPEN_ALL_MAX = 10;
 
 export function useMysteryBoxViews(source: MysteryBoxSource) {
@@ -70,14 +70,15 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   // Mid purchase or open. The show after it can be skipped or followed by another.
   const busy = phase === 'buying' || phase === 'opening';
   // Closing the modal stops an open-all between boxes; the rest stay held.
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  const mounted = useRef(false);
+  useEffect(() => {
+    // Set on every mount: StrictMode mounts, cleans up, then mounts again.
+    mounted.current = true;
+    return () => {
       mounted.current = false;
       timers.current.forEach(clearTimeout);
-    },
-    []
-  );
+    };
+  }, []);
 
   // checkNotifications is never refetched (staleTime: Infinity), so the menu badge is patched here.
   const addToUnopenedCount = (change: number) =>
@@ -226,8 +227,8 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   };
 
   /**
-   * Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. With
-   * `blue`, the one box all in Blue, under the daily allowance.
+   * Buys one box and opens it, or with `pack` the view's pack and opens every box it granted, its
+   * guaranteed box first. With `blue`, the one box all in Blue, under the daily allowance.
    */
   const buyAndOpen = async (
     view: MysteryBoxView,
