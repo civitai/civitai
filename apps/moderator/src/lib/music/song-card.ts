@@ -14,6 +14,9 @@ export type SongCard = {
   durationSec: number | null;
   /** Null shows the placeholder: no cover, or one the public player would not show. */
   cover: { id: number; url: string } | null;
+  /** The cover's id when it has one `cover` does not show. Only a held song card uses it, through
+   *  `/api/held-media`, which serves it only when held and audits each view. */
+  hiddenCoverId: number | null;
   lines: SongLyricLine[];
 };
 

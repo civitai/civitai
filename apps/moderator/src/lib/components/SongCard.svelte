@@ -16,7 +16,12 @@
   import EdgeImage from '$lib/components/EdgeImage.svelte';
   import TriageCard from '$lib/components/triage/TriageCard.svelte';
   import { getEdgeUrl } from '$lib/media/edge-url';
-  import { probeRetractedRefusal, RETRACTED_REFUSED, retractedMediaUrl } from '$lib/held-media';
+  import {
+    heldMediaUrl,
+    probeRetractedRefusal,
+    RETRACTED_REFUSED,
+    retractedMediaUrl,
+  } from '$lib/held-media';
   import { fetchJson } from '$lib/fetch-json';
   import { SSR_PENDING } from '$lib/ssr-pending';
   import { songCardUrl, type SongCard } from '$lib/music/song-card';
@@ -40,12 +45,14 @@
   } from '$lib/music/song-player';
 
   // Like CdnOrRetractedMedia: the public CDN first, then storage via /api/retracted-media for a song
-  // the CDN refuses (a removed one).
+  // the CDN refuses (a removed one). A `held` card (the CSAM grid) never asks the CDN: the song, and a
+  // cover the player would not show, come from /api/held-media, which audits every response.
   let {
     item,
     cardKey,
     variant = 'card',
     reports = [],
+    held = false,
     class: className,
   }: {
     item: { id: number; url: string };
@@ -55,6 +62,7 @@
     /** Reports on the song: each with a time is a marker; on the detail card, its label, the jump
      *  buttons and its lyric line's tint. `also` counts merged reporters. */
     reports?: readonly { timeSec: number | null; label: string; also?: number }[];
+    held?: boolean;
     class?: string;
   } = $props();
   const detail = $derived(variant === 'detail');
@@ -82,8 +90,14 @@
   const ownKey = $derived(cardKey ?? fallbackKey);
 
   const src = $derived(
-    mode === 'cdn' ? getEdgeUrl(item.url, { type: 'audio' }) : retractedMediaUrl(item.id)
+    held
+      ? heldMediaUrl(item.id)
+      : mode === 'cdn'
+        ? getEdgeUrl(item.url, { type: 'audio' })
+        : retractedMediaUrl(item.id)
   );
+  // The held cover that failed to load, by id, so it shows the placeholder instead.
+  let heldCoverFailed = $state<number | null>(null);
 
   function register(el: HTMLAudioElement) {
     const unregister = songPlayer.register(item.id, el, ownKey, {
@@ -99,6 +113,11 @@
 
   async function onError() {
     const id = item.id;
+    if (held) {
+      fallback = { id, mode: 'failed' };
+      reason = 'Could not load this song.';
+      return;
+    }
     if (mode === 'cdn') {
       const resume = intent.resumeAfterSwap();
       const at = intent.resumeAt();
@@ -173,6 +192,7 @@
     aria-label="Volume"
     class="h-6 max-w-24"
     trackClass="bg-dark-4"
+    disabled={mode === 'failed'}
     bind:value={() => volume, setVolume}
   />
 {/snippet}
@@ -220,8 +240,27 @@
   {/each}
 {/snippet}
 
+{#snippet coverArt(cover: SongCard['cover'], heldCoverId: number | null, fit: string)}
+  {#if heldCoverId != null}
+    <!-- Tried on the held route first even when the player would show it: a cover can be held for
+         its owner alone. A 404 means not held, so a shown cover falls back to the CDN. -->
+    <img
+      src={heldMediaUrl(heldCoverId)}
+      alt="Cover"
+      class={fit}
+      onerror={() => (heldCoverFailed = heldCoverId)}
+    />
+  {:else if cover}
+    <EdgeImage src={cover.url} width={320} alt="" class="size-full {fit}" />
+  {:else}
+    <IconMusic size={28} class="text-dark-2" aria-label="No cover" />
+  {/if}
+{/snippet}
+
 {#snippet player(song: SongCard | null, phase: 'loading' | 'loaded' | 'failed')}
   {@const cover = shownCover(song?.cover ?? null, removedCovers)}
+  {@const tryHeld = held ? (cover?.id ?? song?.hiddenCoverId ?? null) : null}
+  {@const heldCoverId = tryHeld !== heldCoverFailed ? tryHeld : null}
   {@const marks = mode === 'failed' ? [] : seekMarkers(reports, lengthOf(song))}
   {@const labels = detail ? markerLabels(marks, barWidth) : []}
   {@const next = nextReportTime(marks, time)}
@@ -232,15 +271,24 @@
       className
     )}
   >
+    {#if held && (heldCoverId != null || cover)}
+      <!-- The cover is what a held song is most likely held for, so it gets the room a thumbnail lacks. -->
+      <div
+        class={cn(
+          'flex items-center justify-center overflow-hidden rounded-md bg-dark-6',
+          detail ? 'h-96' : 'min-h-0 shrink-0 basis-2/5'
+        )}
+      >
+        {@render coverArt(cover, heldCoverId, 'max-h-full max-w-full object-contain')}
+      </div>
+    {/if}
     <div class={cn('flex flex-col gap-2', detail && PANEL)}>
       <div class="flex items-center gap-2">
-        <div class="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-dark-6">
-          {#if cover}
-            <EdgeImage src={cover.url} width={320} alt="" class="size-full object-cover" />
-          {:else}
-            <IconMusic size={28} class="text-dark-2" aria-label="No cover" />
-          {/if}
-        </div>
+        {#if !held || (heldCoverId == null && !cover)}
+          <div class="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-dark-6">
+            {@render coverArt(cover, null, 'object-cover')}
+          </div>
+        {/if}
         <div class="min-w-0 flex-1">
           <p
             class={cn('truncate font-semibold', detail ? 'text-[15px] text-white' : 'text-sm text-dark-0')}
@@ -364,7 +412,7 @@
     <!-- From storage, nothing loads until play: every response from that route is an audit row. -->
     <audio
       {src}
-      preload={mode === 'cdn' ? 'metadata' : 'none'}
+      preload={mode === 'cdn' && !held ? 'metadata' : 'none'}
       bind:this={audio}
       bind:paused
       ontimeupdate={(e) => (time = e.currentTarget.currentTime)}

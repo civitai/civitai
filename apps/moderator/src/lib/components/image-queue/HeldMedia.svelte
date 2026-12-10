@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { IconMusic } from '@tabler/icons-svelte';
   import { heldMediaUrl } from '$lib/held-media';
 
   // From storage through `/api/held-media`, never the public CDN. No download fallback: a file that
@@ -44,21 +43,6 @@
 {#if failed}
   <div class="flex flex-col items-center gap-1 p-4 text-center text-xs text-dark-2">
     <span>{item.type === 'video' ? 'This video does not play in a browser.' : 'Could not load this file.'}</span>
-    <span>{facts}</span>
-  </div>
-{:else if item.type === 'audio' && controls}
-  <audio
-    {@attach failedBeforeHydration}
-    src={heldMediaUrl(item.id)}
-    class="w-full max-w-xl"
-    controls
-    preload="metadata"
-    onerror={() => (failed = true)}
-  ></audio>
-{:else if item.type === 'audio'}
-  <!-- A tile sits inside the grid's select button or link, so a player there would take their clicks. -->
-  <div class="flex flex-col items-center gap-1 p-4 text-center text-xs text-dark-2">
-    <IconMusic size={28} />
     <span>{facts}</span>
   </div>
 {:else if item.type === 'video'}

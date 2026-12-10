@@ -89,6 +89,16 @@ describe('getSongCard', () => {
     }
   });
 
+  it("names a cover the player would not show by id alone, for the CSAM grid's audited stream", async () => {
+    for (const [song, , shown] of COVERS) {
+      const card = await getSongCard(song);
+      expect({ song, hiddenCoverId: card?.hiddenCoverId }).toEqual({
+        song,
+        hiddenCoverId: shown ? null : 100 + song,
+      });
+    }
+  });
+
   // One rule in two forms: the main app's getSongCoversForPlayer filters fetched rows with the TS
   // form, this card's SQL uses the text form.
   it('shows a cover exactly where the TS form of the public-player rule does', async () => {
@@ -119,6 +129,7 @@ describe('getSongCard', () => {
       title: 'Night drive',
       durationSec: 183.4,
       cover: null,
+      hiddenCoverId: null,
       lines: [
         { t: 0, text: '[Verse 1]' },
         { t: 1500, text: 'Headlights' },

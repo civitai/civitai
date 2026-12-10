@@ -43,15 +43,17 @@ export async function getSongCard(imageId: number): Promise<SongCard | null> {
     .where('s.type', '=', 'audio')
     .executeTakeFirst();
   if (!row) return null;
+  const cover =
+    row.coverShown && row.coverId != null && row.coverUrl
+      ? { id: row.coverId, url: row.coverUrl }
+      : null;
   return {
     id: row.id,
     url: row.url,
     title: row.title || null,
     durationSec: storedSongDurationSec(row.duration),
-    cover:
-      row.coverShown && row.coverId != null && row.coverUrl
-        ? { id: row.coverId, url: row.coverUrl }
-        : null,
+    cover,
+    hiddenCoverId: cover ? null : row.coverId,
     lines: lyricLines(row.lines),
   };
 }
