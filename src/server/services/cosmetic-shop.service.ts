@@ -1755,8 +1755,10 @@ export const purchaseCosmeticShopItem = async ({
 
   try {
     const data = await dbWrite.$transaction(async (tx) => {
-      await markClaimPaid(tx, transactionId);
+      // The holder lock before the claim row, the order claimDailyBlueItem takes them in: the
+      // reverse can deadlock a same-key retry of a daily Blue purchase against this grant.
       await lockItemHolder(tx, userId);
+      await markClaimPaid(tx, transactionId);
 
       // The ownership check above ran before the charge and outside this lock, so a mystery box
       // open may have granted the cosmetic since. Throwing here refunds the charge.
