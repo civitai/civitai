@@ -122,6 +122,7 @@ export const DowngradeFeedbackModal = ({
               <SubscribeButton
                 priceId={priceId}
                 onSuccess={handleClose}
+                isDowngrade
                 confirmed={confirmation ?? undefined}
                 disabled={previewsCharge && !confirmation}
               >

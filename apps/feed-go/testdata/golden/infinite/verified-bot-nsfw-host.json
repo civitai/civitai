@@ -19,7 +19,7 @@
   },
   "feed": [
     {
-      "query": "levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&sort=newest&limit=4",
+      "query": "levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&sort=reactions&limit=4",
       "status": 200,
       "body": {
         "items": [
