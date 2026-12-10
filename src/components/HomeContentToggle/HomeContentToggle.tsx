@@ -4,7 +4,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconCaretDown, IconPointFilled } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { navIcons } from '~/components/HomeContentToggle/nav-icons';
@@ -34,6 +34,27 @@ export function useResolvedNav() {
   );
 }
 
+/** Whether a horizontal scroller has content past its right edge. */
+function useMoreToRight(ref: React.RefObject<HTMLElement | null>, content: unknown) {
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // 1px of slack: Chromium's scroll offset can be fractional while the widths are rounded.
+    const check = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    check();
+    el.addEventListener('scroll', check, { passive: true });
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', check);
+      observer.disconnect();
+    };
+    // `content`: the row's box keeps its size when tabs change, so the observer would miss it.
+  }, [ref, content]);
+  return more;
+}
+
 export function HomeTabs() {
   const router = useRouter();
   const activePath = router.pathname.split('/')[1] || 'home';
@@ -49,6 +70,8 @@ export function HomeTabs() {
   const { data: latestChangelog } = trpc.changelog.getLatest.useQuery();
 
   const hasUnreadChangelog = (latestChangelog ?? 0) > lastSeenChangelog;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const moreToRight = useMoreToRight(rowRef, `${bar.length}:${showLabels}`);
   const isActive = (entry: NavRegistryEntry) =>
     entry.activeMatch
       ? router.pathname.startsWith(entry.activeMatch)
@@ -79,7 +102,14 @@ export function HomeTabs() {
     // second line. `basis: 0` lets both share the line and this row absorb the shortfall by
     // scrolling. `shrink-0` on the More button below is the other half: the shrink then lands on
     // the children, and More is the one that collapses — to an empty 28px circle.
-    <div className="flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white">
+    // The fade says the row scrolls on, where a page's feed filters cut it off.
+    <div
+      ref={rowRef}
+      className={clsx(
+        'flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white',
+        moreToRight && '[mask-image:linear-gradient(to_right,black_calc(100%-48px),transparent)]'
+      )}
+    >
       {bar.map((entry) => {
         const label = getDisplayName(entry.key);
         // Mantine's `disabled` only gates the Transition, not the portal — a disabled Tooltip

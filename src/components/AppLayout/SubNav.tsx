@@ -37,7 +37,9 @@ export function SubNav2({
 }) {
   const router = useRouter();
   const docked = useFeedControlsDocked();
-  const filters = !dockFilters || docked ? pageFilters : undefined;
+  // Undocked, the docked copy still holds its row on phones, so the bar keeps its height as the
+  // controls come and go; on wider screens it shares the tabs' row and takes no space.
+  const undocked = dockFilters && !docked;
   // Optional: the sub-nav also renders outside the app's providers (a page's `subNav` option).
   const features = useOptionalFeatureFlags();
   const pageOption: SubNavPageOption | undefined =
@@ -66,13 +68,21 @@ export function SubNav2({
     >
       <HomeTabs />
       <NavCustomizeNotice />
-      {filters ? (
+      {pageFilters ? (
         // Below `sm` the feed filters and the gear share ONE row under the tabs, so the tabs row
         // keeps all its width to scroll in. `contents` leaves desktop as it was.
-        <div className={PHONE_FILTER_ROW}>
-          {filters}
+        <div
+          className={clsx(
+            PHONE_FILTER_ROW,
+            undocked && '[&>:first-child]:invisible @sm:[&>:first-child]:hidden'
+          )}
+        >
+          {pageFilters}
           {/* Pushes the gear right when the group is hidden on phones (the hub pages). */}
-          <SubNavSettingsButton pageOption={pageOption} className="@max-sm:ml-auto" />
+          <SubNavSettingsButton
+            pageOption={pageOption}
+            className={undocked ? 'ml-auto' : '@max-sm:ml-auto'}
+          />
         </div>
       ) : (
         <SubNavSettingsButton pageOption={pageOption} className="ml-auto" />

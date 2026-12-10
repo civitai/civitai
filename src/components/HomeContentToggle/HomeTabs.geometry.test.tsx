@@ -49,13 +49,13 @@ vi.mock('~/components/UserSettings/hooks', () => ({ useCurrentUserSettings: () =
 vi.mock('next/router', () => ({
   useRouter: () => ({ pathname: '/leaderboard/[id]', asPath: '/' }),
 }));
-// `...actual` is the real module, so a new export cannot silently become `undefined`. `trpc` itself
-// is REPLACED rather than spread: `createTRPCNext` returns a flat Proxy over a function, which has
-// no own enumerable keys, so `{ ...actual.trpc }` copies nothing and would only look like a merge.
-// `HomeTabs` reaches for exactly one procedure; a second one fails loudly on `undefined.useQuery`.
+// Only the changelog query is named; every other procedure answers with an inert hook.
 vi.mock('~/utils/trpc', async (importOriginal) => {
-  const actual = await importOriginal<typeof TrpcModule>();
-  return { ...actual, trpc: { changelog: { getLatest: { useQuery: () => ({ data: 0 }) } } } };
+  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
+  return {
+    ...(await importOriginal<typeof TrpcModule>()),
+    trpc: makeTrpcProxy({ 'changelog.getLatest': { useQuery: () => ({ data: 0 }) } }),
+  };
 });
 
 const { HomeTabs } = await import('./HomeContentToggle');
@@ -174,6 +174,37 @@ describe('sub nav tab row geometry', () => {
     // Not exact equality: `scrollWidth`/`clientWidth` are rounded integers while Chromium's scroll
     // offset can be fractional, and a sub-pixel difference here would read as a code regression.
     expect(row.scrollLeft).toBeCloseTo(row.scrollWidth - row.clientWidth, 0);
+  });
+
+  test('fades its right edge only while more tabs lie past it', async () => {
+    const mask = (el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.getPropertyValue('-webkit-mask-image');
+    };
+    await renderAtViewport(
+      <Shell>
+        <HomeTabs />
+      </Shell>,
+      { width: 1136, height: 800 }
+    );
+    await nextLayout();
+    const row = tabRow();
+    expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
+    await vi.waitFor(() => expect(mask(row)).toContain('gradient'));
+
+    row.scrollLeft = row.scrollWidth;
+    await vi.waitFor(() => expect(mask(row)).toBe('none'));
+
+    await renderAtViewport(
+      <Shell>
+        <HomeTabs />
+      </Shell>,
+      { width: 1800, height: 800 }
+    );
+    await nextLayout();
+    const wide = tabRow();
+    expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth);
+    expect(mask(wide)).toBe('none');
   });
 
   test.each([1200, 1500])('stays a scroller at %ipx', async (width) => {

@@ -58,7 +58,7 @@ function ModelsPage() {
               icon={<IconLayoutGrid size={22} stroke={2} className="max-sm:size-[18px]" />}
               title="All models"
               action={
-                <FeedControlsAnchor className="ml-auto">
+                <FeedControlsAnchor className="ml-auto max-sm:ml-0 max-sm:basis-full">
                   <ModelFeedFilters />
                 </FeedControlsAnchor>
               }

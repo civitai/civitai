@@ -2,17 +2,10 @@ import '@mantine/core/styles.layer.css';
 import '~/styles/globals.css';
 import Router from 'next/router';
 import { useRef } from 'react';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as Trpc from '~/utils/trpc';
-
-// The site tabs read the viewer's settings over tRPC; nothing here is about them.
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy({}) };
-});
-
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { SubNav2 } from '~/components/AppLayout/SubNav';
 import { FeedControlsAnchor } from '~/components/Landing/FeedControlsDock';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
@@ -25,36 +18,45 @@ beforeEach(() => {
 function Layout({ dockFilters, anchored = true }: { dockFilters: boolean; anchored?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   return (
+    // The site tabs read the viewer's settings over tRPC; left unanswered, nothing here is about them.
     <ScrollAreaContext.Provider value={{ ref }}>
-      <div ref={ref} data-testid="scroller" style={{ height: 600, overflowY: 'auto' }}>
-        <div data-subnav="" className="sticky top-0">
-          <SubNav2 filters={<button>Sort in subnav</button>} dockFilters={dockFilters} />
+      <ScriptedTrpcNetwork answer={() => undefined}>
+        {/* The app's page is a size container; the sub-nav's phone row keys on it. */}
+        <div
+          ref={ref}
+          className="@container"
+          data-testid="scroller"
+          style={{ height: 600, overflowY: 'auto' }}
+        >
+          <div data-subnav="" className="sticky top-0">
+            <SubNav2 filters={<button>Sort in subnav</button>} dockFilters={dockFilters} />
+          </div>
+          <div style={{ height: 800 }}>Landing sections</div>
+          {anchored && (
+            <FeedControlsAnchor>
+              <button>Sort inline</button>
+            </FeedControlsAnchor>
+          )}
+          <div style={{ height: 3000 }}>Feed</div>
         </div>
-        <div style={{ height: 800 }}>Landing sections</div>
-        {anchored && (
-          <FeedControlsAnchor>
-            <button>Sort inline</button>
-          </FeedControlsAnchor>
-        )}
-        <div style={{ height: 3000 }}>Feed</div>
-      </div>
+      </ScriptedTrpcNetwork>
     </ScrollAreaContext.Provider>
   );
 }
 
-const subnavSort = () => page.getByRole('button', { name: 'Sort in subnav' });
+const subnavSort = () => page.getByRole('button', { name: 'Sort in subnav', includeHidden: true });
 const scroller = () => page.getByTestId('scroller').element() as HTMLDivElement;
 
 test('the sub-nav shows the feed controls only while the inline ones are scrolled past', async () => {
   await renderWithProviders(<Layout dockFilters />);
   await expect.element(page.getByRole('button', { name: 'Sort inline' })).toBeInTheDocument();
-  await expect.element(subnavSort()).not.toBeInTheDocument();
+  await expect.element(subnavSort()).not.toBeVisible();
 
   scroller().scrollTop = 1200;
   await expect.element(subnavSort()).toBeVisible();
 
   scroller().scrollTop = 0;
-  await expect.element(subnavSort()).not.toBeInTheDocument();
+  await expect.element(subnavSort()).not.toBeVisible();
 });
 
 test('without dockFilters the sub-nav keeps its filters wherever the page is', async () => {
@@ -69,7 +71,7 @@ test('the sub-nav drops the docked controls when the inline ones unmount', async
   await expect.element(subnavSort()).toBeVisible();
 
   await screen.rerender(<Layout dockFilters anchored={false} />);
-  await expect.element(subnavSort()).not.toBeInTheDocument();
+  await expect.element(subnavSort()).not.toBeVisible();
 });
 
 // They dock while still inside the scroller: the sub-nav already covers them, so they would
@@ -85,4 +87,24 @@ test('the controls dock once half of them is under the sub-nav', async () => {
   expect(inline.element().getBoundingClientRect().bottom).toBeGreaterThan(subnavBottom);
 
   await expect.element(subnavSort()).toBeVisible();
+});
+
+// Safari has no scroll anchoring: a bar that grew a row as the controls docked jumped the feed.
+test('on a phone the sub-nav keeps its height as the controls dock and undock', async () => {
+  await page.viewport(390, 844);
+  await renderWithProviders(<Layout dockFilters />);
+  const bar = () => document.querySelector<HTMLElement>('[data-subnav]')!.offsetHeight;
+  await expect.element(subnavSort()).not.toBeVisible();
+  const undocked = bar();
+
+  scroller().scrollTop = 1200;
+  await expect.element(subnavSort()).toBeVisible();
+  expect(bar()).toBe(undocked);
+});
+
+test('on desktop the undocked copy takes no room beside the tabs', async () => {
+  await page.viewport(1280, 900);
+  await renderWithProviders(<Layout dockFilters />);
+  await expect.element(subnavSort()).not.toBeVisible();
+  expect(subnavSort().element().getBoundingClientRect().width).toBe(0);
 });
