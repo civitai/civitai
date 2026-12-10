@@ -58,6 +58,8 @@ export type ImpersonationCheckRecord = {
   checks: Record<ImpersonationCheck, ImpersonationCheckOutcome>;
   model?: string;
   error?: string;
+  /** Set when the model was told the app is CivitaiOfficial's own (owner and submitter). */
+  ownerFact?: 'official';
   /** {@link impersonationFingerprint} of the listing the check looked at. The queue compares it
    *  with the listing as it is now; a mismatch means the check is stale. */
   fingerprint?: string;
