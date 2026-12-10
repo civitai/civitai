@@ -240,20 +240,28 @@ describe('/api/download/models/[modelVersionId] — IP blocklist', () => {
   });
 });
 
+/** The blocklist reads find nothing; the `usage-limits` row is `limits`, when given. */
+function usageLimits(limits?: object) {
+  mockFindUnique.mockImplementation((async ({ where }: { where: { key: string } }) =>
+    where.key === 'usage-limits' && limits ? { value: { version: 1, limits } } : null) as never);
+}
+/** `downloads.daily` is off by default, and nothing is counted while it is. */
+const DOWNLOADS_ON = { 'downloads.daily': { disabled: false, base: 10 } };
+
 describe('/api/download/models/[modelVersionId] — anonymous download quota bucket', () => {
-  it('keeps the download count on the cache client (moved off sysRedis in #11685)', () => {
-    expect(limiterConfigs).toEqual([expect.objectContaining({ counterStore: 'cache' })]);
+  it('seeds a cold count on the read, since counts lapse while the limit is off', () => {
+    expect(limiterConfigs).toEqual([expect.objectContaining({ fetchOnUnknown: true })]);
   });
 
   it('charges the quota to the edge-attested address for an anonymous caller', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    usageLimits(DOWNLOADS_ON);
     const { promise } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
     await promise;
     expect(chargedKey()).toBe(BLOCKED);
   });
 
   it('SECURITY: the quota bucket is a function of the derived address alone', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    usageLimits(DOWNLOADS_ON);
     const keys: string[] = [];
     for (const n of [1, 2, 3, 200]) {
       const { promise } = run({
@@ -273,7 +281,7 @@ describe('/api/download/models/[modelVersionId] — anonymous download quota buc
   });
 
   it('SECURITY: the quota is charged to the derived address, not a supplied one', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    usageLimits(DOWNLOADS_ON);
     const { promise } = run({
       'cf-ray': CF_RAY,
       'cf-connecting-ip': BLOCKED,
@@ -288,7 +296,7 @@ describe('/api/download/models/[modelVersionId] — anonymous download quota buc
   });
 
   it('an authenticated caller is still charged to the user id, not any address', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    usageLimits(DOWNLOADS_ON);
     mockGetServerAuthSession.mockResolvedValue({ user: { id: 4242 } });
     const { promise } = run({
       'cf-ray': CF_RAY,
@@ -351,24 +359,25 @@ describe('/api/download/models/[modelVersionId] — user blocklist', () => {
 
 describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
   const SIGNED_IN = { user: { id: 4242 } };
-  /** The blocklist reads find nothing; the `usage-limits` row is `limits`, when given. */
-  function usageLimits(limits?: object) {
-    mockFindUnique.mockImplementation((async ({ where }: { where: { key: string } }) =>
-      where.key === 'usage-limits' && limits ? { value: { version: 1, limits } } : null) as never);
-  }
 
-  it('refuses no download while the entry is off, whatever the count', async () => {
+  it.each([
+    ['a signed-in', SIGNED_IN],
+    ['an anonymous', null],
+  ])('neither refuses nor counts %s caller while the entry is off', async (_label, session) => {
     usageLimits();
-    mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
+    mockGetServerAuthSession.mockResolvedValue(session);
     mockGetCount.mockResolvedValue(1_000_000);
     const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
     await promise;
     expect(res.status).not.toHaveBeenCalledWith(429);
     expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
+    // No counter read or write, so no seeding query either.
+    expect(mockGetCount).not.toHaveBeenCalled();
+    expect(mockIncrement).not.toHaveBeenCalled();
   });
 
   it('refuses a signed-in caller over the limit once the usage-limits row enables it', async () => {
-    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    usageLimits(DOWNLOADS_ON);
     mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
     mockGetCount.mockResolvedValue(11);
     const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
@@ -392,7 +401,7 @@ describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
   });
 
   it('answers a browser in text, with Retry-After', async () => {
-    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    usageLimits(DOWNLOADS_ON);
     mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
     mockGetCount.mockResolvedValue(11);
     const { promise, res } = run({
@@ -409,7 +418,7 @@ describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
 
   it('serves a signed-in caller whose count could not be read', async () => {
     // createLimiter.getCount answers undefined on a store error (pinned in rate-limiting.test.ts).
-    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    usageLimits(DOWNLOADS_ON);
     mockGetServerAuthSession.mockResolvedValue(SIGNED_IN);
     mockGetCount.mockResolvedValue(undefined);
     const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
@@ -420,12 +429,13 @@ describe('/api/download/models/[modelVersionId] — downloads.daily', () => {
   });
 
   it('still serves an anonymous caller with the entry enabled', async () => {
-    usageLimits({ 'downloads.daily': { disabled: false, base: 10 } });
+    usageLimits(DOWNLOADS_ON);
     mockGetCount.mockResolvedValue(1_000_000);
     const { promise, res } = run({ 'cf-ray': CF_RAY, 'cf-connecting-ip': BLOCKED });
     await promise;
     expect(mockGetCount).not.toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalledWith(429);
     expect(res.redirect).toHaveBeenCalledWith('https://example.invalid/model.safetensors');
+    expect(mockIncrement).toHaveBeenCalledWith(BLOCKED);
   });
 });

@@ -268,7 +268,7 @@ await dbWrite.$transaction(async (tx) => {
   const allComplete = (scanned + blocked + error) === total;
 
   if (allComplete) {
-    // Update NSFW levels (cover + content images)
+    // Update NSFW levels (cover, banner and content images)
     await updateArticleNsfwLevels([articleId]);
 
     // Auto-publish: Processing → Published
@@ -283,24 +283,7 @@ await dbWrite.$transaction(async (tx) => {
 
 ### 6. NSFW Level Calculation
 
-Combines all images (cover + content):
-
-```sql
--- Uses bitwise OR to combine NSFW flags
-SELECT
-  a.id,
-  bit_or(COALESCE(cover."nsfwLevel", 0)) |
-  bit_or(COALESCE(content_imgs."nsfwLevel", 0)) AS "nsfwLevel"
-FROM "Article" a
-LEFT JOIN "Image" cover ON a."coverId" = cover.id
-  AND cover."ingestion" = 'Scanned'
-LEFT JOIN "ImageConnection" ic ON ic."entityId" = a.id
-  AND ic."entityType" = 'Article'
-LEFT JOIN "Image" content_imgs ON ic."imageId" = content_imgs.id
-  AND content_imgs."ingestion" = 'Scanned'
-WHERE a.id = ANY($1::int[])
-GROUP BY a.id
-```
+`updateArticleNsfwLevels` takes the highest of the author's level, the moderation floor and the highest counted cover, banner and body image level (`articleImageLevelText()` in `packages/civitai-db-queries/src/article-nsfw-level.db.ts`). Image levels are powers of 2, so it uses `max()`, not `bit_or`. A moderator override, when set, replaces the result.
 
 **NSFW Levels** (bitwise flags):
 - `1` = PG (suggestive content)
@@ -431,10 +414,9 @@ Both use `GREATEST` semantics (never lower, only raise) and lock `userNsfwLevel`
 
 **File**: `src/server/services/nsfwLevels.service.ts`
 
-**Function**: `updateArticleNsfwLevels()` (lines 258-296)
-- Combines cover + content images
-- Uses `GREATEST()` for user overrides
-- Only includes scanned images
+**Function**: `updateArticleNsfwLevels()`, whose image part is `articleImageLevelText()` in `packages/civitai-db-queries/src/article-nsfw-level.db.ts`
+- Combines cover, banner and content images with `GREATEST()` of the author's level and the moderation floor; a moderator override (`moderatorNsfwLevel`), when set, is written instead
+- A Blocked cover or banner counts; a body image counts only once Scanned; an image a kept delete hid never counts
 
 #### 4. Webhook Integration
 

@@ -60,6 +60,8 @@ const h = vi.hoisted(() => ({
   refundDevSessionBuzz: vi.fn(async () => undefined),
 }));
 
+// A configured request log with nothing in it: an unconfigured one is unread, not empty.
+vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: async () => [] } }));
 vi.mock('~/server/services/blocks/block-bridge-auth.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BridgeAuthModule>()),
   authorizeBlockBridgeToken: (...a: unknown[]) => h.authorize(...a),

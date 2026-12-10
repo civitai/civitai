@@ -2591,7 +2591,7 @@ export async function linkArticleContentImages({
         ...candidates.filter((url) => !wasDeferred.has(url) && recorded.has(url)),
       ];
       const { absent, present } = await probeContentUploads(probeable);
-      // Past the backstop a still-absent url is classified afresh, not held.
+      // Past the backstop a still-absent url is no longer deferred; it is classified afresh.
       const pastBackstop =
         !!previousHold?.deferredSince &&
         now.getTime() - previousHold.deferredSince.getTime() >= CONTENT_LINK_DEFERRAL_BACKSTOP_MS;

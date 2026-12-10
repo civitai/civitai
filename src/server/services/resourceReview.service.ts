@@ -48,6 +48,7 @@ import {
   bustRatingTotalsCache,
   bustRatingTotalsForRows,
 } from '~/server/services/resourceReview.cache';
+import { refreshHasReceivedReviewsForModels } from '~/server/redis/caches';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -382,6 +383,20 @@ async function syncLikedModel({
   );
 }
 
+/**
+ * A review written to a model can be its owner's first, which moves their profile's
+ * has-received-reviews off "none" (cached as such while USER_CONTENT_COUNT_CACHE_NEGATIVE is on).
+ * Best-effort: the review is already written, and a missed refresh only leaves the flag stale
+ * until its TTL.
+ */
+async function refreshOwnersReviewFlag(modelIds: number[]) {
+  try {
+    await refreshHasReceivedReviewsForModels(modelIds);
+  } catch {
+    // ignored, see above
+  }
+}
+
 export const upsertResourceReview = async ({
   userId,
   isModerator,
@@ -428,6 +443,7 @@ export const upsertResourceReview = async ({
     }).catch();
     if (data.details) queueScamScan({ entityType: 'ResourceReview', entityId: ret.id });
     void onModelReviewsChanged([{ modelId: data.modelId, userId }]);
+    await refreshOwnersReviewFlag([data.modelId]);
     await syncLikedModel({
       userId,
       modelId: data.modelId,
@@ -464,6 +480,8 @@ export const upsertResourceReview = async ({
     // The author's collection, so a moderator's exemption from its add gate must not carry over.
     const authorIsModerator = isModerator && ret.userId === userId;
     const moved = !!storedModelId && storedModelId !== ret.modelId;
+    // Moved: the review now counts for the new model's owner.
+    if (moved) await refreshOwnersReviewFlag([ret.modelId]);
     const wasLiked = !!stored?.recommended;
     await syncLikedModel({
       userId: ret.userId,
@@ -576,6 +594,7 @@ export const createResourceReview = async ({
   // The race can return a review written from a post, which is notified when that post goes live.
   if (!ret.postId) await createResourceReviewNotification({ ...ret, userId: data.userId }).catch();
   void onModelReviewsChanged([{ modelId: data.modelId, userId: data.userId }]);
+  await refreshOwnersReviewFlag([data.modelId]);
   await bustRatingTotalsCache({
     modelId: data.modelId,
     modelVersionId: data.modelVersionId,

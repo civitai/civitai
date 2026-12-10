@@ -58,7 +58,6 @@ import {
   isParticipationBanned,
 } from '~/server/services/participation-ban';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
-import { withCollectionSubmissionLimits } from '~/server/services/collection-submission-limit';
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
 import { UserHubSourceType } from '~/shared/utils/prisma/enums';
@@ -284,9 +283,49 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
 }) => {
   if (privacy && !user?.isModerator) privacy = [CollectionReadConfiguration.Public];
 
-  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }];
+  // `id` is the unique tiebreaker: `createdAt` alone leaves rows that share a timestamp in no
+  // defined order, so a page boundary between two of them could repeat or skip one.
+  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }, { id: 'desc' }];
   if (sort === CollectionSort.MostContributors)
     orderBy.unshift({ contributors: { _count: 'desc' } });
+
+  // 🔴 The newest-first cursor is a hand-written keyset, NOT Prisma's `cursor` argument.
+  // `Collection.createdAt` is nullable, and Prisma (6.x engine, `QueryArguments::
+  // requires_inmemory_processing`) treats any `cursor` combined with an orderBy on a nullable
+  // field — or with an orderBy that is not unique — as needing in-memory pagination: it drops
+  // LIMIT/OFFSET from the SQL, reads every row from the cursor to the end of the table, and
+  // applies `take` in the engine. A page-2 call returned ~46k rows to keep `limit`. The keyset
+  // below keeps the same inclusive semantics in SQL (the cursor row first, then everything after
+  // it in `createdAt DESC NULLS FIRST, id DESC` order), so LIMIT stays in the query.
+  //
+  // MostContributors still uses Prisma's cursor, so it is still paginated in memory: a relation
+  // `_count` cannot be keyset in a Prisma `where`. `/api/v1/collections` rejects a cursor with
+  // that sort, but collection.getInfinite and the App Blocks `popular` (all-time) path still send
+  // one, so this branch is live and not covered by the LIMIT fix.
+  let keyset: Prisma.CollectionWhereInput | undefined;
+  let useKeyset = false;
+  if (cursor && sort !== CollectionSort.MostContributors) {
+    useKeyset = true;
+    // The anchor is read without the listing's filters, as Prisma's cursor subquery was.
+    const anchor = await dbRead.collection.findUnique({
+      where: { id: cursor },
+      select: { createdAt: true },
+    });
+    // Postgres sorts NULLs FIRST under DESC, so a null-createdAt anchor is followed by the
+    // remaining null rows (lower ids) and then every dated row; a dated anchor by its own
+    // timestamp's lower ids and then every strictly older row (a NULL is never `lt`).
+    // A cursor id that matches no row returns an empty page, as Prisma's cursor did.
+    keyset = !anchor
+      ? { id: { in: [] } }
+      : anchor.createdAt === null
+        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+        : {
+            OR: [
+              { createdAt: anchor.createdAt, id: { lte: cursor } },
+              { createdAt: { lt: anchor.createdAt } },
+            ],
+          };
+  }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
   // pre-existing caller, so `undefined` leaves the where clause byte-identical).
@@ -296,13 +335,15 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // songs include them. A NULL type is an untyped collection, so it is matched explicitly.
   const showsPlaylists = canSeeSongs(user) || (!!user && userId === user.id);
 
+  const and: Prisma.CollectionWhereInput[] = [];
+  if (!showsPlaylists) and.push({ OR: [{ type: null }, { type: { not: CollectionType.Music } }] });
+  if (keyset) and.push(keyset);
+
   const collections = await dbRead.collection.findMany({
     take: limit,
-    cursor: cursor ? { id: cursor } : undefined,
+    cursor: cursor && !useKeyset ? { id: cursor } : undefined,
     where: {
-      AND: showsPlaylists
-        ? undefined
-        : [{ OR: [{ type: null }, { type: { not: CollectionType.Music } }] }],
+      AND: and.length > 0 ? and : undefined,
       id: ids && ids.length > 0 ? { in: ids } : undefined,
       read: privacy && privacy.length > 0 ? { in: privacy } : CollectionReadConfiguration.Public,
       type: types && types.length > 0 ? { in: types } : undefined,
@@ -1201,7 +1242,7 @@ export function upsertCollectionItemsQuery(
     managedCollectionIds: number[];
     withheld?: { csamReview: boolean };
   },
-  db: Pick<Prisma.TransactionClient, '$queryRaw'> = dbWrite
+  db: typeof dbWrite = dbWrite
 ) {
   const key = Prisma.raw(`"${itemKey}"`);
   const isCategoryTag = (collectionId: Prisma.Sql, tagId: Prisma.Sql) => Prisma.sql`EXISTS (
@@ -1623,24 +1664,19 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: ((
-    tx: Prisma.TransactionClient
-  ) => Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>)[] = [];
+  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
-    transactions.push((tx) =>
-      upsertCollectionItemsQuery(
-        {
-          itemKey,
-          data,
-          managedCollectionIds: data
-            .filter((d) => permissionsMap.get(d.collectionId)?.manage)
-            .map((d) => d.collectionId),
-          withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
-        },
-        tx
-      )
+    transactions.push(
+      upsertCollectionItemsQuery({
+        itemKey,
+        data,
+        managedCollectionIds: data
+          .filter((d) => permissionsMap.get(d.collectionId)?.manage)
+          .map((d) => d.collectionId),
+        withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
+      })
     );
   }
 
@@ -1676,8 +1712,8 @@ export const saveItemInCollections = async ({
     removedCount = removeAllowedCollectionItemIds.length;
 
     if (autoFeaturedIds.length > 0) {
-      transactions.push((tx) =>
-        tx.collectionItem.updateMany({
+      transactions.push(
+        dbWrite.collectionItem.updateMany({
           where: { id: { in: autoFeaturedIds } },
           data: {
             status: CollectionItemStatus.REJECTED,
@@ -1690,8 +1726,8 @@ export const saveItemInCollections = async ({
 
     // if we have items to remove, add a deleteMany mutation to the transaction
     if (deletableIds.length > 0) {
-      transactions.push((tx) =>
-        tx.collectionItem.deleteMany({
+      transactions.push(
+        dbWrite.collectionItem.deleteMany({
           where: { id: { in: deletableIds } },
         })
       );
@@ -1707,21 +1743,7 @@ export const saveItemInCollections = async ({
     );
   }
 
-  const limitedCollections = collections
-    .filter((c) => c.mode !== CollectionMode.Contest)
-    .map((c) => ({ id: c.id, metadata: c.metadata as CollectionMetadataSchema | null }))
-    .filter((c) => c.metadata?.maxItemsPerUser && data.some((item) => item.collectionId === c.id));
-  const [upserted] =
-    limitedCollections.length && !isModerator
-      ? await withCollectionSubmissionLimits(
-          { userId, collections: limitedCollections, items: data },
-          async (tx) => {
-            const results = [];
-            for (const transaction of transactions) results.push(await transaction(tx));
-            return results;
-          }
-        )
-      : await dbWrite.$transaction(transactions.map((transaction) => transaction(dbWrite)));
+  const [upserted] = await dbWrite.$transaction(transactions);
   const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
   const withheldCollectionIds = upsertedRows
     .filter((r) => r.outcome === 'withheld')
@@ -4456,10 +4478,6 @@ export const bulkSaveItems = async ({
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
-  articleIds = uniq(articleIds);
-  modelIds = uniq(modelIds);
-  imageIds = uniq(imageIds);
-  postIds = uniq(postIds);
   const collection = await dbRead.collection.findUnique({
     where: { id: collectionId },
     select: collectionWithoutImageSelect,
@@ -4681,14 +4699,7 @@ export const bulkSaveItems = async ({
     });
     count = savedImageIds.length;
   } else {
-    const createItems = (tx: Prisma.TransactionClient) => tx.collectionItem.createMany({ data });
-    ({ count } =
-      collection.mode === CollectionMode.Contest
-        ? await createItems(dbWrite)
-        : await withCollectionSubmissionLimits(
-            { userId, isModerator, collections: [{ id: collectionId, metadata }], items: data },
-            createItems
-          ));
+    ({ count } = await dbWrite.collectionItem.createMany({ data }));
     savedImageIds = data.map((d) => d.imageId).filter(isDefined);
   }
   await bustContestCollectionItemsCache(savedImageIds);

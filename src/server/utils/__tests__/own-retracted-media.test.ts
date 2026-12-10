@@ -155,9 +155,14 @@ describe('serveOwnRetractedMedia', () => {
     const limited = await call();
     expect(limited.statusCode).toBe(429);
     expect(limited.headers['retry-after']).toBe('3');
-    expect(JSON.parse(limited.body)).toMatchObject({
+    expect(JSON.parse(limited.body)).toEqual({
       error: 'Too many requests',
-      rateLimit: { id: 'media.own-retracted-reads', retryAfterSeconds: 3 },
+      rateLimit: {
+        id: 'media.own-retracted-reads',
+        kind: 'abuse',
+        retryAfterSeconds: 3,
+        retryAt: expect.any(String),
+      },
     });
     expect(readMedia).not.toHaveBeenCalled();
     // A counter that could not be read refuses without naming the owner's limit.
@@ -170,18 +175,22 @@ describe('serveOwnRetractedMedia', () => {
   });
 
   it("the route's limiter refuses past the max it is handed, failing closed", async () => {
-    redisMock.redis.ttl.mockResolvedValue(30);
-    redisMock.redis.incrBy.mockResolvedValue(5);
-    expect(await ownRetractedMediaRateLimit(7)(5)).toEqual({ allowed: true });
-    redisMock.redis.incrBy.mockResolvedValue(6);
-    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({
-      allowed: false,
-      retryAfterSeconds: 30,
-    });
-    expect(redisMock.redis.incrBy).toHaveBeenLastCalledWith(expect.stringContaining(':7'), 1);
-    redisMock.redis.incrBy.mockRejectedValue(new Error('down'));
-    expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({ allowed: false });
-    redisMock.redis.incrBy.mockReset();
+    try {
+      redisMock.redis.ttl.mockResolvedValue(30);
+      redisMock.redis.incrBy.mockResolvedValue(5);
+      expect(await ownRetractedMediaRateLimit(7)(5)).toEqual({ allowed: true });
+      redisMock.redis.incrBy.mockResolvedValue(6);
+      expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({
+        allowed: false,
+        retryAfterSeconds: 30,
+      });
+      expect(redisMock.redis.incrBy).toHaveBeenLastCalledWith(expect.stringContaining(':7'), 1);
+      redisMock.redis.incrBy.mockRejectedValue(new Error('down'));
+      expect(await ownRetractedMediaRateLimit(7)(5)).toMatchObject({ allowed: false });
+    } finally {
+      redisMock.redis.incrBy.mockReset();
+      redisMock.redis.ttl.mockReset();
+    }
   });
 
   it('counts against the limit the usage-limits row sets', async () => {
