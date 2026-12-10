@@ -263,7 +263,14 @@ describe('shellRefusal on the models canonical path', () => {
         MODELS
       )
     ).toBeNull();
-    // An absent or invalid cookie renders dark, so dark is the key it must carry.
+    // An absent or invalid cookie renders dark, so dark is the key it must carry — including a
+    // value that only a SECOND percent-decode would turn into a scheme.
+    expect(
+      await refusal(
+        canonical('/models/1/a', 'dark', `${SESSION}; mantine-color-scheme=%256Cight`),
+        MODELS
+      )
+    ).toBeNull();
     expect(
       await refusal(
         canonical('/models/1/a', 'dark', `${SESSION}; mantine-color-scheme=purple`),

@@ -275,6 +275,12 @@ describe('the /models/[id] shell is one object per colour scheme for every viewe
       'an invalid colour-scheme cookie',
       { ...BASE, cookies: `${BASE_COOKIES}; mantine-color-scheme=purple` },
     ],
+    // Read once through the jar the variant check reads: `%256Cight` is `%6Cight` there, so dark.
+    // A second decode would render `light` into the dark key.
+    [
+      'a colour-scheme cookie that is a scheme only after a second decode',
+      { ...BASE, cookies: `${BASE_COOKIES}; mantine-color-scheme=%256Cight` },
+    ],
     // The page URL itself (no edge rewrite): the same bytes, though never stored (see below).
     ['the page URL', { url: '/models/1/lantern-glow' }],
     ['another page URL with a query', { url: OTHER_MODEL }],
