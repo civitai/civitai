@@ -1,8 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
+import {
+  bustFetchThroughCache,
+  fetchThroughCache,
+  setFetchThroughCache,
+} from '~/server/utils/cache-helpers';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
@@ -242,6 +247,7 @@ export async function placeOrnament({
   });
 
   await bustFetchThroughCache(`${EVENT}:line:view`).catch(() => null);
+  await refreshMyReadyCount(placerId).catch(() => null);
   // The hang has committed: a failed push must not report it as failed.
   try {
     onHung?.({
@@ -279,8 +285,8 @@ export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
 /** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
-export async function getMyTreeFarm(userId: number) {
-  const rows = await dbWrite.$queryRaw<
+async function readMyOrnaments(db: typeof dbRead, userId: number) {
+  return db.$queryRaw<
     {
       cosmeticId: number;
       name: string;
@@ -300,6 +306,12 @@ export async function getMyTreeFarm(userId: number) {
       AND ${stickerOrnamentSql()}
     ORDER BY c.id, starter DESC
   `;
+}
+
+const countReady = (rows: { hungToday: boolean }[]) => rows.filter((r) => !r.hungToday).length;
+
+export async function getMyTreeFarm(userId: number) {
+  const rows = await readMyOrnaments(dbWrite, userId);
   const nextResetAt = new Date();
   nextResetAt.setUTCHours(24, 0, 0, 0);
   return {
@@ -313,7 +325,33 @@ export async function getMyTreeFarm(userId: number) {
       tier: str(data?.tier),
       hungToday,
     })),
-    readyToday: rows.filter((r) => !r.hungToday).length,
+    readyToday: countReady(rows),
     nextResetAt,
   };
+}
+
+// The site-wide event strip's count, so a replica read cached per user. The UTC date in the key
+// starts a fresh count at the daily reset whatever the TTL left.
+const READY_COUNT_TTL = 5 * 60;
+const readyCountKey = (userId: number) =>
+  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${new Date()
+    .toISOString()
+    .slice(0, 10)}` as const;
+
+/** getMyTreeFarm's `readyToday` for the event strip: ornaments owned and not hung this UTC day. */
+export function getMyReadyCount(userId: number) {
+  return fetchThroughCache(
+    readyCountKey(userId),
+    async () => countReady(await readMyOrnaments(dbRead, userId)),
+    { ttl: READY_COUNT_TTL }
+  );
+}
+
+/** After a hang, from the primary: a replica read straight after could still count the ornament. */
+export async function refreshMyReadyCount(userId: number) {
+  await setFetchThroughCache(
+    readyCountKey(userId),
+    countReady(await readMyOrnaments(dbWrite, userId)),
+    { ttl: READY_COUNT_TTL }
+  );
 }

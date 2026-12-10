@@ -3682,6 +3682,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
     // (src/server/events/tree-farm/tree-card.ts).
     TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
+    // `<prefix>:<userId>:<UTC date>` -> that player's ornaments ready to hang today, for the event
+    // strip (getMyReadyCount, src/server/events/tree-farm/tree-farm.service.ts).
+    TREE_FARM_READY_COUNT: 'packed:caches:tree-farm-ready-count',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.
