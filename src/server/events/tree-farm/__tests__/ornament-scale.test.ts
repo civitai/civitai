@@ -31,7 +31,6 @@ describe('resolveOrnamentScale', () => {
   });
 });
 
-// placeOrnament refuses above this; the tray, drag-out and handles cap at the same value.
 describe('ornamentMaxScaleFor', () => {
   const ornament = (contentScale: number) => ({
     event: TREE_FARM_2026_EVENT,

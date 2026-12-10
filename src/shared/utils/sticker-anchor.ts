@@ -25,12 +25,9 @@ export const STICKER_CONTENT_SCALE_MIN = 0.5;
 export const STICKER_CONTENT_SCALE_MAX = 2;
 
 /**
- * An ornament's art's longest side as a multiple of its image's width. `scale` is a share of the
- * target's width, so a tall image draws taller than a wide one; ornament size limits divide by this
- * so differently shaped art spans about the same length at its limit, within the placement bounds.
- * A saved `scale` still means the whole image's width, so existing placements do not move.
- * Ornaments only: the image-sticker server check (`createStickerPlacement`) does not divide, so
- * any other sticker reads 1 and its editor cap stays the creator's.
+ * An ornament's art's longest side as a multiple of its image's width. Ornaments only: the
+ * image-sticker server check (`createStickerPlacement`) does not divide by it, so any other
+ * sticker reads 1.
  */
 export function parseStickerContentScale(data: unknown): number {
   if (!isOrnamentData(data)) return 1;
