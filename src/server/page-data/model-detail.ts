@@ -47,7 +47,7 @@ export type ModelDetailResolverArgs = {
  * The server data for `/models/[id]/[[...slug]]`: its 404, access and slug-redirect decisions, what
  * it prefetches into `trpcState`, and the ad gating. The page's `getServerSideProps` and the static
  * shell's page-data endpoint both call this, so they cannot decide or prefetch differently for the
- * same viewer. Moved here unchanged from the page; only `pageData` is new.
+ * same viewer.
  *
  * Every prefetch is viewer-dependent (`model.getById` checks ownership, moderation and access), so
  * the result is never shareable between viewers.

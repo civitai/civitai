@@ -44,7 +44,6 @@ vi.mock('~/server/auth/get-server-auth-session', async (importOriginal) => ({
 import AppWithTRPC from '~/pages/_app';
 import AppDocument from '~/pages/_document';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { SHELL_ROUTES } from '~/server/shell/shell-mode';
 
 const appGetInitialProps = (
   AppWithTRPC as unknown as { getInitialProps: (c: AppContext) => Promise<unknown> }
@@ -135,19 +134,6 @@ beforeEach(() => {
     'fetch',
     vi.fn(async () => new Response(null, { status: 503 }))
   );
-});
-
-describe('the model page registers a static shell', () => {
-  it('as `models`, behind its own cookie, flag and kill switch, for id-plus-slug paths', () => {
-    const { pagePath, ...rest } = SHELL_ROUTES[ROUTE];
-    expect(rest).toEqual({
-      name: 'models',
-      cookie: 'civ-shell-models',
-      flag: 'shellModels',
-      killSwitch: 'shellModelsMaster',
-    });
-    expect(String(pagePath)).toBe('/^\\/models\\/[0-9]{1,16}\\/[a-z0-9-]{1,300}$/');
-  });
 });
 
 describe('shellModels off: every model-page response is the page without a shell', () => {

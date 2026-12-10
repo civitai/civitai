@@ -47,7 +47,7 @@ export const SHELL_ROUTES = {
     /** The page paths eligible for the shell; `null` = every path of the route. */
     pagePath: null,
   },
-  // The signed-in model page (dark: `shellModels` and `shellModelsMaster` are off).
+  // The signed-in model page.
   '/models/[id]/[[...slug]]': {
     name: 'models',
     cookie: 'civ-shell-models',
