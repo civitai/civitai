@@ -2362,6 +2362,10 @@ export const getCreatorShopReviewQueueCounts = async ({
   };
 };
 
+/** Usernames for the people named in items' histories, moderators included. */
+export const getReviewActors = ({ userIds }: { userIds: number[] }) =>
+  dbRead.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } });
+
 export const reviewCreatorShopItem = async ({
   reviewerId,
   id,

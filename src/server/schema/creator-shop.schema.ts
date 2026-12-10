@@ -879,6 +879,10 @@ export const getReviewQueueCountsSchema = reviewQueueFiltersSchema.extend({
   countTypes: z.array(reviewQueueType).max(10).default([]),
 });
 
+export const getReviewActorsSchema = z.object({
+  userIds: z.array(z.number().int().positive()).min(1).max(100),
+});
+
 export type GetManageItemsInput = z.infer<typeof getManageItemsSchema>;
 export const getManageItemsSchema = z.object({
   // Moderators may inspect another creator's shop by passing their userId.

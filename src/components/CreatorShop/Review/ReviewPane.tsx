@@ -1,9 +1,20 @@
-import { Anchor, Badge, Group, Loader, Stack, Text, Title } from '@mantine/core';
-import { IconAlertTriangle } from '@tabler/icons-react';
+import {
+  Anchor,
+  Badge,
+  Button,
+  Group,
+  Loader,
+  Stack,
+  Text,
+  Title,
+  UnstyledButton,
+} from '@mantine/core';
+import { IconAlertTriangle, IconPackage } from '@tabler/icons-react';
 import type { ComponentProps } from 'react';
 import { useMemo, useState } from 'react';
 import type { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
 import { getEdgeUrl } from '~/client-utils/edge-url';
+import { CosmeticThumb } from '~/components/CreatorShop/CosmeticThumb';
 import { MysteryPackReviewPanel } from '~/components/CreatorShop/MysteryPack/MysteryPackReviewPanel';
 import { PackContentsPanel } from '~/components/CreatorShop/Pack/PackContentsPanel';
 import { PriorReviewCard } from '~/components/CreatorShop/PriorReviewCard';
@@ -28,6 +39,7 @@ import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema'
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import { CosmeticShopItemStatus } from '~/shared/utils/prisma/enums';
 import { daysFromNow } from '~/utils/date-helpers';
+import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
@@ -40,6 +52,7 @@ type MysteryReviewQuery = {
   error: { message: string } | null;
 };
 
+const MORE_FROM_CREATOR = 12;
 const ZERO_OFFSETS: CosmeticOffsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const artUrlOf = (data: unknown) => (data as { url?: string } | null)?.url ?? null;
 const hasRealSize = (kind: ReviewKind) =>
@@ -80,11 +93,15 @@ export function ReviewPane({
   mysteryReview,
   usernameOf,
   onFindTag,
+  onShowCreator,
+  onOpenItem,
 }: {
   item: ReviewQueueItem;
   mysteryReview: MysteryReviewQuery;
   usernameOf: (userId: number) => string;
   onFindTag: (tag: string) => void;
+  onShowCreator: (creator: { id: number; username: string }) => void;
+  onOpenItem: (item: { id: number; status: CosmeticShopItemStatus | null }) => void;
 }) {
   const features = useFeatureFlags();
   const queryUtils = trpc.useUtils();
@@ -160,6 +177,23 @@ export function ReviewPane({
     }
   );
 
+  const creatorCounts = trpc.creatorShop.getReviewQueueCounts.useQuery(
+    { userId: submitter?.id, countTypes: [] },
+    { enabled: !!submitter }
+  );
+  const creatorStats = creatorCounts.data
+    ? `${numberWithCommas(creatorCounts.data.statuses.Published)} approved · ${numberWithCommas(
+        creatorCounts.data.statuses.Rejected
+      )} rejected`
+    : null;
+  const moreFromCreator = trpc.creatorShop.getReviewQueue.useQuery(
+    { userId: submitter?.id, limit: MORE_FROM_CREATOR + 1, sort: 'newest' },
+    { enabled: !!submitter }
+  );
+  const otherItems = (moreFromCreator.data?.items ?? [])
+    .filter((other) => other.id !== item.id)
+    .slice(0, MORE_FROM_CREATOR);
+
   const artNote = isPack
     ? picked
       ? `${picked.name} · ${picked.type} · already reviewed as its own listing`
@@ -206,6 +240,23 @@ export function ReviewPane({
             )}{' '}
             · submitted {daysFromNow(item.createdAt)}
           </Text>
+          {!!creatorStats && (
+            <Text size="sm" c="dimmed">
+              {creatorStats}
+            </Text>
+          )}
+          {!!submitter?.username && (
+            <Button
+              size="compact-xs"
+              variant="default"
+              radius="xl"
+              onClick={() =>
+                onShowCreator({ id: submitter.id, username: submitter.username as string })
+              }
+            >
+              Show only this creator
+            </Button>
+          )}
         </Group>
       </Stack>
 
@@ -293,10 +344,43 @@ export function ReviewPane({
               result={similarQuery.data}
               isLoading={similarQuery.isLoading}
               isError={similarQuery.isError}
+              onOpenMatch={(match) =>
+                match.shopItemId != null &&
+                onOpenItem({ id: match.shopItemId, status: match.shopStatus })
+              }
             />
           )}
           {!isPack && !!artUrl && (
             <WebImageSearch imageUrl={getEdgeUrl(artUrl, { original: true })} />
+          )}
+          {otherItems.length > 0 && (
+            <Stack gap={8}>
+              <Text fw={700}>More from @{submitter?.username ?? 'this creator'}</Text>
+              <div className="flex flex-wrap gap-2">
+                {otherItems.map((other) => {
+                  const otherStatus = statusMeta(other.status);
+                  return (
+                    <UnstyledButton
+                      key={other.id}
+                      title={other.title}
+                      onClick={() => onOpenItem({ id: other.id, status: other.status })}
+                      className="flex w-[92px] flex-col items-center gap-1 rounded-lg border border-gray-3 bg-white px-1 py-1.5 dark:border-dark-4 dark:bg-dark-6"
+                    >
+                      {other.cosmetic ? (
+                        <CosmeticThumb data={other.cosmetic.data} name={other.title} bare />
+                      ) : (
+                        <IconPackage size={28} className="my-2 text-gray-6" />
+                      )}
+                      <Text size="xs" fw={600} c={otherStatus.color}>
+                        {other.status === CosmeticShopItemStatus.RequestedChanges
+                          ? 'Changes'
+                          : otherStatus.label}
+                      </Text>
+                    </UnstyledButton>
+                  );
+                })}
+              </div>
+            </Stack>
           )}
         </Stack>
 

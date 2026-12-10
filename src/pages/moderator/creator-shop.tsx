@@ -95,8 +95,10 @@ function CreatorShopReviewPage() {
   const [search, setSearch] = useState('');
   const [query] = useDebouncedValue(search.trim(), 300);
   const [refinements, setRefinements] = useState<QueueRefinements>({});
+  const [creator, setCreator] = useState<{ id: number; username: string } | null>(null);
 
   const filters = {
+    userId: creator?.id,
     status: statusFilter === 'all' ? undefined : statusFilter,
     cosmeticTypes: typeFilter.length ? typeFilter : undefined,
     query: query || undefined,
@@ -193,8 +195,29 @@ function CreatorShopReviewPage() {
       setSearch('');
       setTypeFilter([]);
       setRefinements({});
+      setCreator(null);
       setStatusFilter('all');
     });
+
+  const showCreator = (value: { id: number; username: string }) =>
+    changeQuery(() => {
+      setCreator(value);
+      setSearch('');
+      setTypeFilter([]);
+      setStatusFilter('all');
+    });
+
+  // Opens one listing by id, on the tab it sits in, whatever the queue was showing.
+  const openItem = ({ id, status }: { id: number; status: CosmeticShopItemStatus | null }) => {
+    changeQuery(() => {
+      setSearch(`#${id}`);
+      setTypeFilter([]);
+      setRefinements({});
+      setCreator(null);
+      setStatusFilter(statusFromQuery(status, statusTabs) ?? 'all');
+    });
+    setSelectedId(id);
+  };
 
   // Mirror the two linkable filters back into the URL — shallow, so it never
   // refetches the page, and `replace` so narrowing a filter does not build a
@@ -256,6 +279,17 @@ function CreatorShopReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  const actorIds = useMemo(() => {
+    const meta = (selected?.meta ?? {}) as CosmeticShopItemMeta;
+    const ids = (meta.history ?? []).map((entry) => entry.userId);
+    if (meta.rightsAffirmation) ids.push(meta.rightsAffirmation.userId);
+    return [...new Set(ids)].filter((id) => id > 0).slice(0, 100);
+  }, [selected?.meta]);
+  const { data: actors } = trpc.creatorShop.getReviewActors.useQuery(
+    { userIds: actorIds },
+    { enabled: actorIds.length > 0 }
+  );
+
   // Fresh every time: a verdict names the edit this returns, and the creator can replace it.
   const mysteryReview = trpc.creatorShop.getMysteryPackReview.useQuery(
     { id: selected?.id as number },
@@ -303,10 +337,13 @@ function CreatorShopReviewPage() {
   if (currentUser && !currentUser.isModerator) return <NotFound />;
 
   const submitter = selected?.cosmetic?.creator ?? selected?.addedBy ?? null;
-  const usernameOf = (userId: number) =>
-    submitter && userId === submitter.id && submitter.username
-      ? `@${submitter.username}`
-      : `user #${userId}`;
+  const usernameOf = (userId: number) => {
+    const username =
+      submitter && userId === submitter.id
+        ? submitter.username
+        : actors?.find((actor) => actor.id === userId)?.username;
+    return username ? `@${username}` : `user #${userId}`;
+  };
 
   const decide = (action: ReviewInput['action'], rejectionReason?: string) => {
     if (!selected) return;
@@ -371,6 +408,8 @@ function CreatorShopReviewPage() {
         onSearchChange={setSearch}
         refinements={refinements}
         onRefinementsChange={(value) => changeQuery(() => setRefinements(value))}
+        creator={creator}
+        onClearCreator={() => changeQuery(() => setCreator(null))}
       />
       <div className="flex min-h-0 flex-1 max-md:flex-col">
         <ReviewQueue
@@ -399,6 +438,8 @@ function CreatorShopReviewPage() {
               mysteryReview={mysteryReview}
               usernameOf={usernameOf}
               onFindTag={findTag}
+              onShowCreator={showCreator}
+              onOpenItem={openItem}
             />
           ) : (
             <Center py={80}>
