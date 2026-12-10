@@ -154,7 +154,6 @@ export async function resolveBountyPoiAppeal({
     `;
     if (restored) await queueBountyIndex(bountyId, SearchIndexUpdateQueueAction.Update);
     // Back from Private, so it counts on the owner's profile again (possibly off a cached 0).
-    // Best-effort: a missed refresh only leaves the count stale until its TTL.
     if (restored && bounty?.userId)
       await userBountyCountCache.refresh(bounty.userId).catch(() => undefined);
   }

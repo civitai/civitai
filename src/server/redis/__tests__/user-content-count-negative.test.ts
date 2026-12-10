@@ -33,6 +33,7 @@ type Table = 'Bounty' | 'BountyEntry' | 'Model3D' | 'ComicProject' | 'ResourceRe
 // The per-user count each table's query answers (a user absent here gets no row).
 let counts: Record<Table, Map<number, number>>;
 let flagOn = false;
+let store: ReturnType<typeof installFakeCacheRedis>;
 
 // The table a counter query reads, from its SQL text. ResourceReview first: its query also joins Model.
 const tableOf = (sql: string): Table | undefined => {
@@ -96,7 +97,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   dbMock.dbRead.$queryRaw.mockClear();
   dbMock.dbWrite.$queryRaw.mockClear();
-  installFakeCacheRedis();
+  store = installFakeCacheRedis();
   flagOn = false;
   counts = {
     Bounty: new Map([[SOME, 1]]),
@@ -252,11 +253,35 @@ describe('user content counts: USER_CONTENT_COUNT_CACHE_NEGATIVE', () => {
     expect((await caches.getUserContentOverviewPublic([NONE]))[NONE].bountyCount).toBe(1);
   });
 
-  it('off: a review write costs no owner lookup and touches no counter cache', async () => {
+  it('off: a review write leaves the has-received-reviews cache alone and costs no owner lookup', async () => {
+    await view(); // caches SOME's "yes" (NONE's zero is not cached while off)
+    // What the owner lookup would answer, so a write that ran anyway would touch both users.
+    dbMock.dbWrite.model.findMany.mockResolvedValue([{ userId: SOME }, { userId: NONE }]);
     dbMock.dbWrite.model.findMany.mockClear();
+    const reviewEntries = () =>
+      [...store.entries()]
+        .filter(([key]) => key.includes(':hasReceivedReviews:'))
+        .map(([key, { expiresAt }]) => [key, store.peek(key), expiresAt]);
+    const before = reviewEntries();
+    expect(before.length).toBeGreaterThan(0); // the view did cache something to disturb
+    const queriedBefore = lookedUp('ResourceReview', SOME) + lookedUp('ResourceReview', NONE);
+
     await caches.refreshHasReceivedReviewsForModels([MODEL]);
+
+    expect(reviewEntries()).toEqual(before);
+    expect(lookedUp('ResourceReview', SOME) + lookedUp('ResourceReview', NONE)).toBe(queriedBefore);
     expect(dbMock.dbWrite.model.findMany).not.toHaveBeenCalled();
-    expect(lookedUp('ResourceReview', NONE)).toBe(0);
+  });
+
+  it('a failing comic-count refresh leaves the chapter publish succeeding', async () => {
+    flagOn = true;
+    const down = new Error('primary down');
+    dbMock.dbWrite.comicProject.findMany.mockRejectedValueOnce(down);
+    await expect(markComicProjectsChapterPublished([PROJECT])).resolves.toBeUndefined();
+    // The refresh really ran and rejected; the project writes before it went through.
+    expect(dbMock.dbWrite.comicProject.findMany).toHaveBeenCalledTimes(1);
+    await expect(dbMock.dbWrite.comicProject.findMany.mock.results[0].value).rejects.toBe(down);
+    expect(dbMock.dbWrite.comicProject.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it('turned off, a bounty created while the zero was cached shows on the next view', async () => {
