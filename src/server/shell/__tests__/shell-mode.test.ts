@@ -92,7 +92,7 @@ describe('shellRefusal', () => {
 
   it.each<[string, Req, string?]>([
     ['method', eligible({ method: 'HEAD' })],
-    ['route', eligible(), '/models/[id]/[[...slug]]'],
+    ['route', eligible(), '/posts/[postId]/[[...postSlug]]'],
     ['data-request', eligible({ url: '/_next/data/build/images/123.json' })],
     ['data-request', eligible({}, { 'x-nextjs-data': '1' })],
     ['bypass', eligible({ url: '/images/123?postId=5&civ-shell=0' })],

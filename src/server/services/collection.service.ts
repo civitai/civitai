@@ -58,6 +58,7 @@ import {
   isParticipationBanned,
 } from '~/server/services/participation-ban';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
+import { withCollectionSubmissionLimits } from '~/server/services/collection-submission-limit';
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
 import { UserHubSourceType } from '~/shared/utils/prisma/enums';
@@ -1200,7 +1201,7 @@ export function upsertCollectionItemsQuery(
     managedCollectionIds: number[];
     withheld?: { csamReview: boolean };
   },
-  db: typeof dbWrite = dbWrite
+  db: Pick<Prisma.TransactionClient, '$queryRaw'> = dbWrite
 ) {
   const key = Prisma.raw(`"${itemKey}"`);
   const isCategoryTag = (collectionId: Prisma.Sql, tagId: Prisma.Sql) => Prisma.sql`EXISTS (
@@ -1622,19 +1623,24 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>[] = [];
+  const transactions: ((
+    tx: Prisma.TransactionClient
+  ) => Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>)[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
-    transactions.push(
-      upsertCollectionItemsQuery({
-        itemKey,
-        data,
-        managedCollectionIds: data
-          .filter((d) => permissionsMap.get(d.collectionId)?.manage)
-          .map((d) => d.collectionId),
-        withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
-      })
+    transactions.push((tx) =>
+      upsertCollectionItemsQuery(
+        {
+          itemKey,
+          data,
+          managedCollectionIds: data
+            .filter((d) => permissionsMap.get(d.collectionId)?.manage)
+            .map((d) => d.collectionId),
+          withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
+        },
+        tx
+      )
     );
   }
 
@@ -1670,8 +1676,8 @@ export const saveItemInCollections = async ({
     removedCount = removeAllowedCollectionItemIds.length;
 
     if (autoFeaturedIds.length > 0) {
-      transactions.push(
-        dbWrite.collectionItem.updateMany({
+      transactions.push((tx) =>
+        tx.collectionItem.updateMany({
           where: { id: { in: autoFeaturedIds } },
           data: {
             status: CollectionItemStatus.REJECTED,
@@ -1684,8 +1690,8 @@ export const saveItemInCollections = async ({
 
     // if we have items to remove, add a deleteMany mutation to the transaction
     if (deletableIds.length > 0) {
-      transactions.push(
-        dbWrite.collectionItem.deleteMany({
+      transactions.push((tx) =>
+        tx.collectionItem.deleteMany({
           where: { id: { in: deletableIds } },
         })
       );
@@ -1701,7 +1707,21 @@ export const saveItemInCollections = async ({
     );
   }
 
-  const [upserted] = await dbWrite.$transaction(transactions);
+  const limitedCollections = collections
+    .filter((c) => c.mode !== CollectionMode.Contest)
+    .map((c) => ({ id: c.id, metadata: c.metadata as CollectionMetadataSchema | null }))
+    .filter((c) => c.metadata?.maxItemsPerUser && data.some((item) => item.collectionId === c.id));
+  const [upserted] =
+    limitedCollections.length && !isModerator
+      ? await withCollectionSubmissionLimits(
+          { userId, collections: limitedCollections, items: data },
+          async (tx) => {
+            const results = [];
+            for (const transaction of transactions) results.push(await transaction(tx));
+            return results;
+          }
+        )
+      : await dbWrite.$transaction(transactions.map((transaction) => transaction(dbWrite)));
   const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
   const withheldCollectionIds = upsertedRows
     .filter((r) => r.outcome === 'withheld')
@@ -4436,6 +4456,10 @@ export const bulkSaveItems = async ({
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
+  articleIds = uniq(articleIds);
+  modelIds = uniq(modelIds);
+  imageIds = uniq(imageIds);
+  postIds = uniq(postIds);
   const collection = await dbRead.collection.findUnique({
     where: { id: collectionId },
     select: collectionWithoutImageSelect,
@@ -4657,7 +4681,14 @@ export const bulkSaveItems = async ({
     });
     count = savedImageIds.length;
   } else {
-    ({ count } = await dbWrite.collectionItem.createMany({ data }));
+    const createItems = (tx: Prisma.TransactionClient) => tx.collectionItem.createMany({ data });
+    ({ count } =
+      collection.mode === CollectionMode.Contest
+        ? await createItems(dbWrite)
+        : await withCollectionSubmissionLimits(
+            { userId, isModerator, collections: [{ id: collectionId, metadata }], items: data },
+            createItems
+          ));
     savedImageIds = data.map((d) => d.imageId).filter(isDefined);
   }
   await bustContestCollectionItemsCache(savedImageIds);

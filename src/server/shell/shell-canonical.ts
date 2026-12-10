@@ -31,6 +31,11 @@ export const SHELL_CANONICAL_ROUTES = {
 
 export type ShellCanonicalRouteName = keyof typeof SHELL_CANONICAL_ROUTES;
 
+/** True when `route` has a canonical path. A shell route without one is cached per URL only. */
+export function hasCanonicalShellPath(route: string): route is ShellCanonicalRouteName {
+  return Object.prototype.hasOwnProperty.call(SHELL_CANONICAL_ROUTES, route);
+}
+
 const MAX_ORIGINAL_URL_LENGTH = 2048;
 /** Printable ASCII but `#`: no whitespace, no CR/LF, no fragment, nothing outside the query. */
 const QUERY_CHARS = /^[\x21\x22\x24-\x7E]*$/;

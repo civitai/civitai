@@ -27,7 +27,13 @@ import {
  * scrolls, a tap adds the sticker where the image is in view, and a long press
  * picks it up for the same drag a mouse gets.
  */
-export function useStickerDragOut(maxScale: number, defaultScale?: number) {
+export function useStickerDragOut(
+  maxScale: number,
+  defaultScale?: number,
+  /** Each sticker drafts once (an ornament): picking one already drafted selects that draft. */
+  oncePerSticker = false
+) {
+  const start = oncePerSticker ? 'beginOnce' : 'begin';
   // Being dragged, but not yet on the image. The only feedback during that
   // stretch, since nothing is drawn on the image until the pointer arrives.
   const [dragging, setDragging] = useState<number | null>(null);
@@ -91,7 +97,7 @@ export function useStickerDragOut(maxScale: number, defaultScale?: number) {
       if (!at) return;
       useStickerPlacementDraftStore
         .getState()
-        .begin(cosmeticId, at, maxScale, purchase, defaultScale);
+        [start](cosmeticId, at, maxScale, purchase, defaultScale);
       // Handing the drag to the layer, which owns it from here — along with
       // the pointer holding it, so the layer arms against this finger rather
       // than whichever one moves next. Armed only once the sticker exists on
@@ -156,13 +162,13 @@ export function useStickerDragOut(maxScale: number, defaultScale?: number) {
         }
         useStickerPlacementDraftStore
           .getState()
-          .begin(cosmeticId, at, maxScale, purchase, defaultScale);
+          [start](cosmeticId, at, maxScale, purchase, defaultScale);
         useStickerPlacementDraftStore.getState().setInteraction('move', pointerId);
         teardown();
       } else if (action === 'tap') {
         useStickerPlacementDraftStore
           .getState()
-          .begin(cosmeticId, centreInView(), maxScale, purchase, defaultScale);
+          [start](cosmeticId, centreInView(), maxScale, purchase, defaultScale);
         teardown();
       } else if (action === 'abort') {
         letGo();
