@@ -143,19 +143,29 @@ export async function linkModelDescriptionInTx(
   }
 ) {
   const entityType = MODEL_DESCRIPTION_CONNECTION[field];
+  const media = getContentMedia(text);
   const linked = await linkContentImagesInTx(tx, {
     entityType,
     entityId: modelId,
-    media: getContentMedia(text),
+    media,
     ownerId,
     creatable,
   });
-  const orphaned = await orphanedConnectionImageIds(
-    tx,
-    entityType,
-    modelId,
-    linked.contentImageIds
-  );
+  // A link the text still names stays, whoever owns its row: after a transfer the stored text names
+  // the previous owner's rows, which passed the ownership rule when they were linked.
+  const urls = [...new Set(media.map((medium) => medium.url))];
+  const stillNamed = urls.length
+    ? await tx.$queryRaw<{ imageId: number }[]>`
+        SELECT ic."imageId" FROM "ImageConnection" ic
+        JOIN "Image" i ON i.id = ic."imageId"
+        WHERE ic."entityType" = ${entityType} AND ic."entityId" = ${modelId}
+          AND i.url IN (${Prisma.join(urls)})
+      `
+    : [];
+  const orphaned = await orphanedConnectionImageIds(tx, entityType, modelId, [
+    ...linked.contentImageIds,
+    ...stillNamed.map((row) => row.imageId),
+  ]);
   if (orphaned.length)
     await tx.imageConnection.deleteMany({
       where: { entityType, entityId: modelId, imageId: { in: orphaned } },

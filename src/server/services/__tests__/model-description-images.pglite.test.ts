@@ -550,6 +550,25 @@ describe("the reader's rating cap", () => {
     expect(served).not.toContain(R_STALE);
   });
 
+  // After a transfer the stored description still names the previous owner's rows: a save by the
+  // new owner keeps their links, and still drops one whose url it removed.
+  it.each([
+    ['keeps a link the text still names', img(OWN_ROW), [1]],
+    ['drops one whose url was removed', '<p>none</p>', []],
+  ])('after a transfer, a save by the new owner %s', async (_, description, kept) => {
+    await connect([1]);
+    await linkModelDescriptionImages({
+      modelId: MODEL,
+      ownerId: OTHER,
+      editorId: OTHER,
+      written: { description },
+      stored: { description: img(OWN_ROW) },
+    });
+    const rows =
+      await direct`SELECT "imageId" FROM "ImageConnection" WHERE "entityId" = ${MODEL} AND "imageId" = 1`;
+    expect(rows.rows.map((r) => (r as { imageId: number }).imageId)).toEqual(kept);
+  });
+
   // The model's minor flag reaches its description images at serve time, as the gallery's sync
   // reaches its post images: a row scanned before the flag, or reused, has minor = false.
   it.each([
