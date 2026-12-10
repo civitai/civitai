@@ -1,0 +1,213 @@
+{
+  "_comment": [
+    "The owner view of a model description (servedModelDescriptions for the model's owner, as getModelsWithVersions calls it).",
+    "Each case: one description (field `description`, connection `Model`) of model `model`, owned by `owner`, the statement's rows (each over `rowDefaults`),",
+    "and `served`, the text Node serves that owner (src/server/__tests__/feed-go-description-owner.parity.test.ts holds it to Node).",
+    "`handedBack`: feed-go does not decide that case (internal/v1models/descowner.go) and hands the page back to Node instead (descowner_test.go).",
+    "Synthetic ids and uuids only."
+  ],
+  "owner": 1001,
+  "model": 7701,
+  "browsingLevel": 1,
+  "rowDefaults": {
+    "entityId": 7701,
+    "entityType": "Model",
+    "userId": 1001,
+    "ingestion": "Scanned",
+    "nsfwLevel": 1,
+    "needsReview": null,
+    "blockedFor": null,
+    "tosViolation": false,
+    "modelRestricted": false,
+    "minor": false,
+    "visible": true,
+    "modelMinor": false
+  },
+  "cases": [
+    {
+      "name": "keeps-all-but-withheld-from-author",
+      "text": "<p>Owner view</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000002/original=true/2.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000004/original=true/4.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000005/original=true/5.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000006/original=true/6.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000007/original=true/7.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000008/original=true/8.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000009/original=true/9.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000010/original=true/10.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000011/original=true/11.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000012/original=true/12.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000013/original=true/13.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000014/original=true/14.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000015/original=true/15.jpeg\" /></p><p><img src=\"https://elsewhere.example.test/picture.png\" /></p><edge-media url=\"00000000-0000-4000-8000-000000000001\" type=\"image\"></edge-media><edge-media url=\"00000000-0000-4000-8000-000000000003\" type=\"image\"></edge-media><edge-media url=\"no-uuid-here\" type=\"image\"></edge-media><edge-media url=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000002/original=true/2.jpeg\" type=\"image\"></edge-media><edge-media url=\"https://elsewhere.example.test/00000000-0000-4000-8000-000000000001/x.jpeg\" type=\"image\"></edge-media><p><a target=\"_blank\" rel=\"ugc\" href=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000004/original=true/4.jpeg\">held</a> <a href=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\">kept</a> <a href=\"https://elsewhere.example.test/page\">out</a> <a name=\"x\">bare</a></p><iframe><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000006/original=true/6.jpeg\" /><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></iframe>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        },
+        {
+          "id": 2,
+          "url": "00000000-0000-4000-8000-000000000002",
+          "ingestion": "Pending",
+          "nsfwLevel": 0
+        },
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        },
+        {
+          "id": 4,
+          "url": "00000000-0000-4000-8000-000000000004",
+          "visible": false
+        },
+        {
+          "id": 5,
+          "url": "00000000-0000-4000-8000-000000000005",
+          "ingestion": "Blocked",
+          "blockedFor": "AiNotVerified"
+        },
+        {
+          "id": 6,
+          "url": "00000000-0000-4000-8000-000000000006",
+          "ingestion": "Blocked",
+          "blockedFor": "moderated"
+        },
+        {
+          "id": 7,
+          "url": "00000000-0000-4000-8000-000000000007",
+          "ingestion": "Blocked"
+        },
+        {
+          "id": 8,
+          "url": "00000000-0000-4000-8000-000000000008",
+          "nsfwLevel": 16
+        },
+        {
+          "id": 9,
+          "url": "00000000-0000-4000-8000-000000000009",
+          "userId": 1002
+        },
+        {
+          "id": 10,
+          "url": "00000000-0000-4000-8000-000000000010",
+          "needsReview": "minor"
+        },
+        {
+          "id": 11,
+          "url": "00000000-0000-4000-8000-000000000011",
+          "tosViolation": true
+        },
+        {
+          "id": 12,
+          "url": "00000000-0000-4000-8000-000000000012",
+          "entityType": "ModelSfw",
+          "needsReview": "csam"
+        },
+        {
+          "id": 13,
+          "url": "00000000-0000-4000-8000-000000000013",
+          "ingestion": "Blocked",
+          "blockedFor": "AiNotVerified,moderated"
+        },
+        {
+          "id": 14,
+          "url": "00000000-0000-4000-8000-000000000014",
+          "nsfwLevel": 4,
+          "minor": true,
+          "modelMinor": true
+        }
+      ],
+      "served": "<p>Owner view</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000002/original=true/2.jpeg\" /></p><p></p><p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000005/original=true/5.jpeg\" /></p><p></p><p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000008/original=true/8.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000009/original=true/9.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000010/original=true/10.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000011/original=true/11.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000012/original=true/12.jpeg\" /></p><p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000014/original=true/14.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000015/original=true/15.jpeg\" /></p><p><img src=\"https://elsewhere.example.test/picture.png\" /></p><edge-media url=\"00000000-0000-4000-8000-000000000001\" type=\"image\"></edge-media><edge-media url=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000002/original=true/2.jpeg\" type=\"image\"></edge-media><p><a target=\"_blank\" rel=\"ugc\">held</a> <a href=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\">kept</a> <a href=\"https://elsewhere.example.test/page\">out</a> <a name=\"x\">bare</a></p><iframe><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></iframe>",
+      "handedBack": false
+    },
+    {
+      "name": "nothing-withheld",
+      "text": "<p>a</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p><edge-media url=\"\" type=\"image\"></edge-media><edge-media type=\"image\"></edge-media><p><img src=\"https://elsewhere.example.test/café.png\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "served": "<p>a</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p><p><img src=\"https://elsewhere.example.test/café.png\" /></p>",
+      "handedBack": false
+    },
+    {
+      "name": "key-in-prose-only",
+      "text": "<p>see 00000000-0000-4000-8000-000000000003</p>",
+      "rows": [
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p>see 00000000-0000-4000-8000-000000000003</p>",
+      "handedBack": false
+    },
+    {
+      "name": "withheld-url-not-a-bare-key",
+      "text": "<p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/legacy.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg\" /></p><p><a href=\"https://IMAGE.CIVITAI.COM/ABCDEFGHIJKLMNOPQRSTUV/00000000-0000-4000-8000-000000000003/ORIGINAL=TRUE/LEGACY.JPEG\">same</a></p>",
+      "rows": [
+        {
+          "id": 3,
+          "url": "https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/legacy.jpeg",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg\" /></p><p><a>same</a></p>",
+      "handedBack": false
+    },
+    {
+      "name": "withheld-key-spellings",
+      "text": "<p><a href=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/abcdef00%2D0000%2D4000%2D8000%2D00000000003a/original=true/3.jpeg\">enc</a></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/ABCDEF00-0000-4000-8000-00000000003A/original=true/3.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/abcdef00%09-0000-4000-8000-00000000003a/original=true/3.jpeg\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        },
+        {
+          "id": 3,
+          "url": "abcdef00-0000-4000-8000-00000000003a",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p><a>enc</a></p><p></p><p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "handedBack": false
+    },
+    {
+      "name": "character-reference-in-a-tag",
+      "text": "<p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg?a=1&amp;b=2\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        },
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "handedBack": true
+    },
+    {
+      "name": "edge-media-url-upper-case-scheme",
+      "text": "<edge-media url=\"HTTPS://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/x.jpeg\" type=\"image\"></edge-media>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "served": "<edge-media url=\"HTTPS://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/x.jpeg\" type=\"image\"></edge-media>",
+      "handedBack": true
+    },
+    {
+      "name": "non-ascii-source-with-a-withheld-image",
+      "text": "<p><img src=\"https://elsewhere.example.test/café.png\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        },
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p><img src=\"https://elsewhere.example.test/café.png\" /></p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "handedBack": true
+    }
+  ]
+}
