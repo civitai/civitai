@@ -1,11 +1,12 @@
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import {
   reconcileCdnAccess,
   retractHardDeletes,
   retryTakedownPersists,
   syncCdnAccess,
 } from '~/server/services/cdn-access.service';
+import { retryRetractedEdgePurges } from '~/server/services/retracted-edge-purge';
 import { createJob } from './job';
 
 // Both default-off: isFlipt is false for an unknown flag or an unreachable Flipt. While off, the
@@ -29,7 +30,17 @@ export const cdnAccessSync = createJob('cdn-access-sync', '* * * * *', async () 
       message: 'hard-delete retractions skipped: takedown retractions were deferred this run',
       deferred: sync.deferred,
     });
-  return { ...sync, persistRetries, hardDeletes };
+  // Its own failure, a missing table included, never costs the run above its stats.
+  const edgePurgeRetries = await retryRetractedEdgePurges().catch((error: unknown) => {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-edge-purge-retry-failed',
+      message: 'the edge purge retry failed this run',
+      error: safeError(error),
+    });
+    return 'failed' as const;
+  });
+  return { ...sync, persistRetries, hardDeletes, edgePurgeRetries };
 });
 
 export const cdnAccessReconcile = createJob('cdn-access-reconcile', '40 4 * * *', async () => {
