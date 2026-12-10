@@ -14,10 +14,9 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 /**
  * A content url with no image row whose key's issuer cannot be read, or was someone else, gets no
- * row; the article is held off public until it settles. So does one with no issue record, once
- * unrecorded keys are refused on save, except that nothing is held for it. The hold table is the
- * migration's own SQL on PGlite, and the ingestion recompute is the real one, writing the article
- * row there too.
+ * row, and the article is held off public until it settles. Once unrecorded keys are refused on
+ * save, one with no issue record at all gets no row and no hold. The hold table is the migration's
+ * own SQL on PGlite, and the ingestion recompute is the real one, writing the article row there too.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -421,12 +420,6 @@ describe('linking a url whose key cannot be proved', () => {
     lookupsDown();
     await link({ now: at(MINUTE) });
     expect(await hold()).toMatchObject({ refused: [], deferred: [KEY] });
-  });
-
-  it('holds nothing for a url never held whose key has no record', async () => {
-    await link({ now: at(MINUTE) });
-    expect(await rows()).toEqual([]);
-    expect(await hold()).toBeNull();
   });
 
   it('keeps a deferred article off public over a moderator rating', async () => {

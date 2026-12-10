@@ -11,6 +11,7 @@ import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
 import {
   allBrowsingLevelsFlag,
+  publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -114,6 +115,8 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
       site: 'com',
       showSfwFace: true,
       browsingLevel: sfwBrowsingLevelsFlag,
+      // No Host: served PG.
+      domainCap: publicBrowsingLevelsFlag,
     });
   });
 
@@ -124,6 +127,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
       site: 'red',
       showSfwFace: true,
       browsingLevel: sfwBrowsingLevelsFlag,
+      domainCap: null,
     });
   });
 
@@ -136,6 +140,7 @@ describe('POST /api/notification/getDetails — the reader’s model face', () =
       site: 'com',
       showSfwFace: false,
       browsingLevel: allBrowsingLevelsFlag,
+      domainCap: publicBrowsingLevelsFlag,
     });
   });
 });

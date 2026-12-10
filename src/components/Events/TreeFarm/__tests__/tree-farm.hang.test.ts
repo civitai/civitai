@@ -45,6 +45,18 @@ describe('startHang', () => {
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.07);
   });
 
+  // A note was lost this way (12/07): two drafts of one ornament, the note typed into one
+  // and Place pressed on the other. Do not let a second tap draft the same ornament again.
+  it('tapping an ornament already drafted selects that draft instead of adding a second', () => {
+    startHang(tree(0), 1);
+    startHang(tree(0), 2);
+    const first = useStickerPlacementDraftStore.getState().drafts[0];
+    startHang(tree(0), 1);
+    const { drafts, selectedDraftId } = useStickerPlacementDraftStore.getState();
+    expect(drafts.map((d) => d.cosmeticId)).toEqual([1, 2]);
+    expect(selectedDraftId).toBe(first.id);
+  });
+
   it('starting on another tree drops the first draft rather than keeping two', () => {
     startHang(tree(0), 1);
     startHang({ ...tree(3), imageId: 78 }, 2);

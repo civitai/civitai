@@ -508,3 +508,38 @@ func TestLoadV1ModelsServeOrigin(t *testing.T) {
 		t.Fatalf("read %q %q %q", c.BlockAllowedOrigins, c.AppsDomain, c.PreviewDomain)
 	}
 }
+
+// FEED_GO_SERVE_V1_MODEL_VERSIONS is off unless set to a true value.
+func TestLoadV1ModelsServeModelVersions(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_V1_MODEL_VERSIONS", in)
+		if got := LoadV1Models().ServeModelVersions; got != want {
+			t.Errorf("FEED_GO_SERVE_V1_MODEL_VERSIONS=%q -> %v, want %v", in, got, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_PARITY_ENDPOINT_RATES: `<endpoint>=<rate>` pairs; anything else refuses startup.
+func TestParseParityRates(t *testing.T) {
+	got, err := ParseParityRates(" v1-models=0.003, ,v1-model-versions=1,infinite=0 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"v1-models": 0.003, "v1-model-versions": 1, "infinite": 0}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+	if got, err := ParseParityRates(""); err != nil || got != nil {
+		t.Errorf("empty: %v, %v", got, err)
+	}
+	for _, bad := range []string{"v1-models", "v1-models=", "=0.1", "v1-models=1.5", "v1-models=-0.1", "v1-models=x", "a=0.1,a=0.2"} {
+		if _, err := ParseParityRates(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

@@ -46,7 +46,17 @@ describe('render-push: one payload per recipient browsing level', () => {
     resetEnv();
     setEnv({ WEBHOOK_TOKEN: TOKEN });
     dbMock.dbRead.article.findMany.mockResolvedValue([
-      { id: 11, title: TITLE, nsfwLevel: 4, user: { id: 7, username: 'author' } },
+      {
+        id: 11,
+        title: TITLE,
+        nsfwLevel: 4,
+        status: 'Published',
+        ingestion: 'Scanned',
+        tosViolation: false,
+        unlisted: false,
+        availability: 'Public',
+        user: { id: 7, username: 'author' },
+      },
     ] as never);
   });
 
