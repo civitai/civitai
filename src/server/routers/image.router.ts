@@ -251,6 +251,7 @@ export const imageRouter = router({
           isModerator: actsAsModerator(ctx),
           canViewNsfw: !!ctx.features.canViewNsfw,
           showNsfw: !!ctx.user?.showNsfw,
+          userId: ctx.user?.id,
         },
         'modelImages',
         ctx.domain

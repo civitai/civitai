@@ -4,7 +4,26 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 
 /** What the server knows of the viewer. Never read from the request input. */
-export type FeedSortViewer = { isModerator: boolean; canViewNsfw: boolean; showNsfw: boolean };
+export type FeedSortViewer = {
+  isModerator: boolean;
+  canViewNsfw: boolean;
+  showNsfw: boolean;
+  /** The session user's id. */
+  userId?: number;
+};
+
+/** The feed scope inputs `feedSortExempt` reads. */
+export type FeedSortScope = { collectionId?: number; userId?: number };
+
+/**
+ * A feed the rule does not apply to: a collection, whose menu offers every sort, and the session
+ * user's own media, which the owner pickers ask for in Newest order. apps/feed-go mirrors this in
+ * browsing.FeedSortExempt; both read the `exempt` cases of sort-availability.parity.json.
+ */
+export function feedSortExempt(scope: FeedSortScope, sessionUserId: number | undefined) {
+  if (scope.collectionId) return true;
+  return !!sessionUserId && scope.userId === sessionUserId;
+}
 
 /**
  * The sort the feed menu would have given this viewer. `sort` is a plain input, so a saved
@@ -19,14 +38,17 @@ export type FeedSortViewer = { isModerator: boolean; canViewNsfw: boolean; showN
  * allows mature content). The edge cache keys on the URL, not the region, so the caller must not
  * edge-cache that answer.
  */
-export function withViewerFeedSort<T extends { sort?: ImageSort; types?: MediaType[] }>(
+export function withViewerFeedSort<
+  T extends FeedSortScope & { sort?: ImageSort; types?: MediaType[] }
+>(
   input: T,
   viewer: FeedSortViewer,
   feed: 'infinite' | 'modelImages',
   domain: ColorDomain
 ): { input: T; byRegion: boolean } {
   // Hot has its own gates (withHotSortGate, and a refusal the feed reports as `servedSort`).
-  if (!input.sort || input.sort === ImageSort.Hot) return { input, byRegion: false };
+  if (!input.sort || input.sort === ImageSort.Hot || feedSortExempt(input, viewer.userId))
+    return { input, byRegion: false };
   const value = input.sort;
   const type =
     feed === 'modelImages'

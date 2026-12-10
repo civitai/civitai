@@ -53,3 +53,14 @@ func SortByRegion(feedType, sort string, a SortAvailability, hostCanViewNsfw boo
 	a.CanViewNsfw = false
 	return open != ResolveFeedSort(feedType, sort, a)
 }
+
+// FeedSortExempt is feedSortExempt (src/server/utils/image-feed-sort.ts): a feed the sort rule does not
+// apply to. A collection, whose menu offers every sort, and the session user's own media, which the
+// owner pickers ask for in Newest order. sessionUserID is 0 without an authorized session. Its cases are
+// the `exempt` cases of sort-availability.parity.json.
+func FeedSortExempt(collectionID, userID, sessionUserID int) bool {
+	if collectionID != 0 {
+		return true
+	}
+	return sessionUserID != 0 && userID == sessionUserID
+}

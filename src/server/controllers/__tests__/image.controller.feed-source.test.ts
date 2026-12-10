@@ -160,6 +160,29 @@ describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
     expect(open.cache).toEqual({ edgeTTL: 60, browserTTL: 60 });
   });
 
+  it("keeps Newest on the session user's own media, not on another user's", async () => {
+    const user = { id: 7, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(user, false),
+    });
+    // The owner exemption is the session's id: a guest or another user naming userId 7 gets none.
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(undefined, true),
+    });
+    const other = { id: 8, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(other, true),
+    });
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Newest',
+      'Most Reactions',
+      'Most Reactions',
+    ]);
+  });
+
   it('keeps Newest on the music feed for a signed-out viewer where mature content is viewable', async () => {
     const input = asking('Newest', { types: ['audio'] });
     await getInfiniteImagesHandler({ input, ctx: withViewer(undefined, true) });

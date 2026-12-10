@@ -8,6 +8,7 @@ import {
 import { ImageSort, ImageSortHidden, ModelSort } from '~/server/common/enums';
 import type { FilterSubTypes } from '~/providers/FiltersProvider';
 import parity from './sort-availability.parity.json';
+import { feedSortExempt } from '~/server/utils/image-feed-sort';
 
 // The three availabilities the rule distinguishes. `.green` is the domain that
 // withholds Newest and Oldest outright; SFW-by-choice (also a guest on .red)
@@ -185,6 +186,16 @@ describe('resolveFeedSort parity cases', () => {
         resolveFeedSort({ type: type as FilterSubTypes, value: sort }, availability),
         JSON.stringify({ type, sort, ...availability })
       ).toBe(want);
+    }
+  });
+});
+
+describe('feedSortExempt parity cases', () => {
+  // The `exempt` cases drive apps/feed-go's browsing.FeedSortExempt test too.
+  it('exempts every case in sort-availability.parity.json that wants it', () => {
+    expect(parity.exempt.length).toBeGreaterThan(0);
+    for (const { name, collectionId, userId, sessionUserId, want } of parity.exempt) {
+      expect(feedSortExempt({ collectionId, userId }, sessionUserId || undefined), name).toBe(want);
     }
   });
 });

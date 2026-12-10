@@ -1,1285 +1,1336 @@
 {
- "_comment": "Cases for resolveFeedSort (sort-availability.ts) and its feed-go mirror browsing.ResolveFeedSort; both tests read this file. Hot is not here: feed-go hands it to Node.",
- "cases": [
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "images",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "images",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "videos",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "videos",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "music",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "modelImages",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Newest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Newest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Oldest",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Oldest"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Reactions",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Reactions"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": false,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": false,
-   "showNsfw": true,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": false,
-   "want": "Most Comments"
-  },
-  {
-   "type": "posts",
-   "sort": "Most Comments",
-   "isModerator": true,
-   "canViewNsfw": true,
-   "showNsfw": true,
-   "want": "Most Comments"
-  }
- ]
+  "_comment": "Cases for resolveFeedSort (sort-availability.ts) and its feed-go mirror browsing.ResolveFeedSort; both tests read this file. Hot is not here: feed-go hands it to Node. The `exempt` cases are feedSortExempt (src/server/utils/image-feed-sort.ts) and browsing.FeedSortExempt; 0 is none (sessionUserId 0: signed out).",
+  "cases": [
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "images",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "images",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "videos",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Newest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Newest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Oldest",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Oldest"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Reactions",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": false,
+      "showNsfw": true,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": false,
+      "want": "Most Comments"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Comments",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Comments"
+    }
+  ],
+  "exempt": [
+    {
+      "name": "a collection, signed out",
+      "collectionId": 5,
+      "userId": 0,
+      "sessionUserId": 0,
+      "want": true
+    },
+    {
+      "name": "a collection, signed in",
+      "collectionId": 5,
+      "userId": 0,
+      "sessionUserId": 9,
+      "want": true
+    },
+    {
+      "name": "the session user's own media",
+      "collectionId": 0,
+      "userId": 9,
+      "sessionUserId": 9,
+      "want": true
+    },
+    {
+      "name": "another user's media, signed in",
+      "collectionId": 0,
+      "userId": 7,
+      "sessionUserId": 9,
+      "want": false
+    },
+    {
+      "name": "another user's media, signed out",
+      "collectionId": 0,
+      "userId": 7,
+      "sessionUserId": 0,
+      "want": false
+    },
+    {
+      "name": "no scope, signed out",
+      "collectionId": 0,
+      "userId": 0,
+      "sessionUserId": 0,
+      "want": false
+    },
+    {
+      "name": "no scope, signed in",
+      "collectionId": 0,
+      "userId": 0,
+      "sessionUserId": 9,
+      "want": false
+    }
+  ]
 }

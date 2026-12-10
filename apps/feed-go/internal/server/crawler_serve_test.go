@@ -111,6 +111,13 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		}
 		return r
 	}
+	publicAsking := func(input, host string, hdr map[string]string) *http.Request {
+		r, err := f.s.trpcRequestPolicy(computeRequest(host, input, hdr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
 	public := func(host string, hdr map[string]string) *http.Request {
 		r, err := f.s.trpcRequestPolicy(computeRequest(host, computeInput, hdr))
 		if err != nil {
@@ -137,6 +144,10 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		{"sample: a crawler from a restricted region", pgSfw, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"})},
 		{"sample: a crawler with a session", viewer, "user", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cookie": "civ-token=" + f.token(t, 42)})},
 		{"sample: a header the app does not name", pg, "anon", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "1"})},
+		// Most Reactions is served alike in every region: the one case here an edge cache may keep.
+		{"public: a browser's spoofed header, Most Reactions", pgSfw, "anon", publicAsking(
+			`{"json":{"browsingLevel":31,"sort":"Most Reactions","limit":10,"disablePoi":true}}`,
+			"red.example", map[string]string{"User-Agent": browserUA, verifiedBotHeader: "googlebot"})},
 	} {
 		f.feed.queries = nil
 		out, err := f.s.compute(context.Background(), c.r)
@@ -150,9 +161,9 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		if out.viewerClass != c.class {
 			t.Errorf("%s: viewer class %q, want %q", c.name, out.viewerClass, c.class)
 		}
-		// No case here is edge-cacheable: a crawler is never, and an anonymous Newest gallery on the NSFW
-		// host is served by region (browsing.SortByRegion).
-		if cacheable := false; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
+		// A crawler is never edge-cached, nor an anonymous Newest gallery on the NSFW host, which is served
+		// by region (browsing.SortByRegion).
+		if cacheable := c.class == "anon" && c.query == pgSfw; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
 			t.Errorf("%s: ttl %v, want edge-cacheable %v", c.name, out.ttl, cacheable)
 		}
 	}

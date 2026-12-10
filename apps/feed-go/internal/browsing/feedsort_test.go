@@ -62,3 +62,30 @@ func TestSortByRegion(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedSortExemptParity(t *testing.T) {
+	b, err := os.ReadFile(parityFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Exempt []struct {
+			Name          string `json:"name"`
+			CollectionID  int    `json:"collectionId"`
+			UserID        int    `json:"userId"`
+			SessionUserID int    `json:"sessionUserId"`
+			Want          bool   `json:"want"`
+		} `json:"exempt"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Exempt) == 0 {
+		t.Fatal("no exempt cases read")
+	}
+	for _, c := range doc.Exempt {
+		if got := FeedSortExempt(c.CollectionID, c.UserID, c.SessionUserID); got != c.Want {
+			t.Errorf("%s: got %v", c.Name, got)
+		}
+	}
+}

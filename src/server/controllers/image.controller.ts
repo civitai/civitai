@@ -567,6 +567,7 @@ export const getInfiniteImagesHandler = async ({
       isModerator: actsAsModerator(ctx),
       canViewNsfw: !!features.canViewNsfw,
       showNsfw: !!user?.showNsfw,
+      userId: user?.id,
     },
     'infinite',
     ctx.domain

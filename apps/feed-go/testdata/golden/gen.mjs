@@ -2092,12 +2092,14 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
 
 /**
  * resolveFeedSort (src/components/Filters/sort-availability.ts) as the server guard applies it
- * (withViewerFeedSort, src/server/utils/image-feed-sort.ts). Hot keeps its own gates. Fixture sessions
- * carry no showNsfw, so it reads false.
+ * (withViewerFeedSort, src/server/utils/image-feed-sort.ts). Hot keeps its own gates. A spec's session
+ * carries showNsfw only when the spec sets it (sessionOf). A collection and the session user's own media
+ * are exempt (feedSortExempt).
  */
 function viewerFeedSort(input, { user, canViewNsfw }, type) {
   const sort = input.sort;
   if (!sort || sort === 'Hot' || user?.isModerator) return input;
+  if (input.collectionId || (user?.id && Number(input.userId) === user.id)) return input;
   if (!canViewNsfw && (sort === 'Newest' || sort === 'Oldest')) return { ...input, sort: 'Most Reactions' };
   if ((type === 'images' || type === 'videos') && !user?.showNsfw && sort === 'Newest')
     return { ...input, sort: 'Most Reactions' };
@@ -3636,6 +3638,36 @@ const INFINITE = [
     host: HOST.green,
     input: { modelId: 5003, modelVersionId: 6201, browsingLevel: 1, limit: 10 },
     replies: {},
+  },
+  {
+    name: 'user-id-own-feed-mature-off',
+    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), which the feed menu would withhold elsewhere.',
+    viewer: 1001,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
+  },
+  {
+    name: 'user-id-newest-signed-out-blue',
+    description: 'A guest naming a creator’s `userId` with Newest on an NSFW host: the owner exemption is the session’s id, so the sort is served as Most Reactions.',
+    viewer: null,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
+  },
+  {
+    name: 'music-newest-signed-out-blue',
+    description: 'An audio-only feed is the music feed, whose menu offers a signed-out viewer Newest where mature content is viewable: served as asked.',
+    viewer: null,
+    host: HOST.blue,
+    input: { types: ['audio'], sort: 'Newest', browsingLevel: 31, limit: 4 },
+    replies: {
+      'levels=1&excludedTags=9901&types=audio&excludePoi=1&sort=newest&limit=4': { body: { items: [] } },
+    },
   },
   {
     name: 'user-id-own-feed',
