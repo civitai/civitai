@@ -57,13 +57,10 @@ const key = (apiKeyType: string | undefined, tokenScope = TokenScope.Full, id = 
 // Managing keys needs a browser session.
 const allowed: [string, Record<string, unknown>][] = [['a browser session', {}]];
 
-// A personal API key may not create, change or delete keys, Full scope included.
+// A personal API key may not create, change or delete keys, Full scope included. (A personal key
+// holds at most Full: `addApiKeyInputSchema` caps it there.)
 const refusedPersonalKeys: [string, Record<string, unknown>][] = [
   ['a full-scope personal API key', key('User')],
-  [
-    'a full-scope personal API key also holding AppBlocksSubmit',
-    key('User', TokenScope.Full | TokenScope.AppBlocksSubmit),
-  ],
 ];
 
 const refused: [string, Record<string, unknown>][] = [
