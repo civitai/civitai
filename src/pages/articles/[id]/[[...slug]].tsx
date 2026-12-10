@@ -27,6 +27,7 @@ import { ArticleProcessing } from '~/components/Article/ArticleProcessing';
 import { Page } from '~/components/AppLayout/Page';
 import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
+import { ModeratorContentImages } from '~/components/Article/ModeratorContentImages';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import {
@@ -487,6 +488,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
           onComplete={() => queryUtils.article.getById.invalidate({ id: article.id })}
         />
       )}
+      <ModeratorContentImages images={article.moderatorContentImages} isModerator={isModerator} />
       <OwnerRatingControls entityType="Article" entityId={article.id} isOwner={!!isActualOwner} />
       {article.status === ArticleStatus.Published && (
         <FirstPublishCard
