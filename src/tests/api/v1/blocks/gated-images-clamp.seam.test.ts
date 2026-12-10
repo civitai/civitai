@@ -216,6 +216,11 @@ describe('GET /api/v1/blocks/gated-images — the maturity clamp reaches the wir
     // it. That is what makes the next test a statement about the clamp.
     claimsBox.claims = claimsWith({ maxBrowsingLevel: MATURE_CEILING });
     queryRaw.mockResolvedValue([row(1)]);
+    // An `r` app, so its rating admits the row and only the token ceiling is under test.
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValueOnce({
+      appId: APP,
+      contentRating: 'r',
+    } as never);
 
     const { req, res } = createMocks({ query: { ids: '1' } });
     await (baseHandler as any)(req, res);

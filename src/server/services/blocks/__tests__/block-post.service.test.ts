@@ -14,6 +14,8 @@ import {
   writeBlockPost,
 } from '~/server/services/blocks/block-post.service';
 import { BLOCK_POST_MAX_IMAGES } from '~/server/services/blocks/block-post.logic';
+import { APP_RATING_EXCEEDED } from '~/server/services/blocks/app-published-rating-ceiling';
+import { NsfwLevel } from '~/server/common/enums';
 
 /**
  * The guard matrix for `blocks.createPostFromApp`'s server half. Every control
@@ -296,6 +298,7 @@ describe('resolveAppPublishedImages', () => {
       userId: VIEWER_USER_ID,
       appId: APP_ID,
       browsingLevel: BROWSING,
+      appBlockId: 'apb_test',
     });
   }
 
@@ -324,6 +327,34 @@ describe('resolveAppPublishedImages', () => {
     expect(video.url).toMatch(/[,/]transcode=true[,/]/);
     expect(image.url).not.toContain('transcode=true');
     expect(image.url).toContain('width=450');
+  });
+
+  // Per the moderation ruling on published app outputs: a Post is public, so a published output
+  // above the app's content rating is refused with a code the app can read.
+  it.each([
+    ['above the app rating', 'g', NsfwLevel.R, true],
+    ['within the app rating (control)', 'r', NsfwLevel.R, false],
+    ['with no app_blocks row (PG)', null, NsfwLevel.R, true],
+  ] as const)('a published output %s', async (_label, rating, nsfwLevel, refused) => {
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValueOnce(
+      (rating ? { appId: APP_ID, contentRating: rating } : null) as never
+    );
+    dbMock.dbRead.$queryRaw.mockResolvedValue([imageRow({ nsfwLevel, viaPublished: true })]);
+    const p = resolveAppPublishedImages({
+      imageIds: [7001],
+      userId: VIEWER_USER_ID,
+      appId: APP_ID,
+      appBlockId: 'apb_test',
+      browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+    });
+    if (refused) {
+      await expect(p).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(new RegExp(`^${APP_RATING_EXCEEDED}:`)),
+      });
+    } else {
+      expect((await p).map((i) => i.nsfwLevel)).toEqual([NsfwLevel.R]);
+    }
   });
 
   it('REFUSES (does not silently skip) an id the scoped query did not return', async () => {

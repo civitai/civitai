@@ -12,6 +12,11 @@ import {
   isWithinSfwImageCeiling,
 } from '~/server/services/blocks/block-image-upload.logic';
 import { classifyGatedImageForViewer } from '~/server/services/blocks/block-gated-images.logic';
+import {
+  APP_RATING_EXCEEDED,
+  appPublishedRatingCeiling,
+  isWithinAppRating,
+} from '~/server/services/blocks/app-published-rating-ceiling';
 import { assertBlockWorkflowTaggedForApp } from '~/server/services/blocks/block-workflow-access';
 import { blockWorkflowOwnedByAppUser } from '~/server/services/blocks/block-workflows.service';
 import {
@@ -610,6 +615,7 @@ export async function resolveAppPublishedImages(input: {
   imageIds: number[];
   userId: number;
   appId: string;
+  appBlockId: string;
   browsingLevel: number;
 }): Promise<
   Array<{
@@ -659,6 +665,9 @@ export async function resolveAppPublishedImages(input: {
   `;
 
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const appRatingCeiling = rows.some((r) => r.viaPublished === true)
+    ? await appPublishedRatingCeiling({ appId: input.appId, appBlockId: input.appBlockId })
+    : null;
   const out: Array<{
     imageId: number;
     url: string;
@@ -692,6 +701,13 @@ export async function resolveAppPublishedImages(input: {
     // Uploaded-only rows: the bytes-upload SFW ceiling, on top of the viewer clamp above.
     if (row.viaPublished !== true && !isWithinSfwImageCeiling(row.nsfwLevel)) {
       badRequest('an image is not available to post');
+    }
+    // A Post is public: a published output goes no higher than its app's content rating.
+    if (
+      row.viaPublished === true &&
+      (appRatingCeiling === null || !isWithinAppRating(row.nsfwLevel, appRatingCeiling))
+    ) {
+      badRequest(`${APP_RATING_EXCEEDED}: an image is rated above this app's content rating`);
     }
     out.push({
       imageId: row.id,
@@ -842,6 +858,7 @@ export async function resolveBlockPostSources(input: {
         imageIds: source.imageIds,
         userId: input.actor.userId,
         appId: input.actor.appId,
+        appBlockId: input.actor.appBlockId,
         browsingLevel: input.actor.browsingLevel,
       });
       for (const img of images) out.push({ kind: 'published', ...img });
