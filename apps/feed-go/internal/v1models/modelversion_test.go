@@ -416,6 +416,25 @@ func TestServeModelVersionModes(t *testing.T) {
 	}
 }
 
+// A weights-locked version lists no files and no download url, and the body never carries `flags`.
+func TestServeModelVersionWeightsLocked(t *testing.T) {
+	for _, flags := range []int64{0, weightsLockedFlag} {
+		w := newVersionWorld()
+		w.row["flags"] = flags
+		_, body, err := serveVersion(t, w, VersionRequest{RedHost: true})
+		if err != nil {
+			t.Fatalf("serve: %v (%s)", err, reason(err))
+		}
+		locked := flags != 0
+		if strings.Contains(body, `"files":[]`) != locked || strings.Contains(body, `"downloadUrl"`) == locked {
+			t.Errorf("flags %d:\n%s", flags, body)
+		}
+		if strings.Contains(body, `"flags"`) {
+			t.Errorf("flags %d: the body carries flags:\n%s", flags, body)
+		}
+	}
+}
+
 // A minor or SFW-only model's showcase is held to its gallery level (here the model's limit, PG|PG-13,
 // with a `none` gallery settings entry): the R image is left out.
 func TestServeModelVersionHeldShowcase(t *testing.T) {

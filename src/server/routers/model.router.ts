@@ -141,6 +141,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -154,7 +155,6 @@ import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readModelPoiAndOwnerViaKysely } from '~/server/services/hot-reads-6.reads';
-import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /** 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. */
@@ -290,13 +290,9 @@ const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getMod
       }),
     };
   },
-  withoutLockedEpochUrls: (data) => ({
+  lockedFiles: (data, viewer) => ({
     ...data,
-    modelVersions: data.modelVersions.map((version) =>
-      isWeightsLocked(version.flags)
-        ? { ...version, files: withoutEpochUrls(version.files) }
-        : version
-    ),
+    modelVersions: data.modelVersions.map((version) => lockedVersion(version, viewer)),
   }),
 });
 

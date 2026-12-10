@@ -18,6 +18,7 @@
  * Delete this disable once the caches below are lazy — the rule then guards them.
  */
 import { Prisma } from '@prisma/client';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
@@ -853,13 +854,18 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
       ORDER BY mv."modelId", mv.index;
     `;
 
+    // Mirrored in apps/feed-go/internal/hydrate/modeldata.go.
     const hashes = await db.$queryRaw<{ modelId: number; hash: string }[]>`
-      SELECT "modelId", hash
-      FROM "ModelHash"
+      SELECT h."modelId", h.hash
+      FROM "ModelHash" h
       WHERE
-        "modelId" IN (${Prisma.join(ids)})
-        AND "hashType" = 'SHA256'
-        AND "fileType" IN ('Model', 'Pruned Model');
+        h."modelId" IN (${Prisma.join(ids)})
+        AND h."hashType" = 'SHA256'
+        AND h."fileType" IN ('Model', 'Pruned Model')
+        AND NOT EXISTS (
+          SELECT 1 FROM "ModelVersion" lv
+          WHERE lv.id = h."modelVersionId" AND ${weightsLockedSql('lv')}
+        );
     `;
 
     const results = versions.reduce((acc, { modelId, ...version }) => {
