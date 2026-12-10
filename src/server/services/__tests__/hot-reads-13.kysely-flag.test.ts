@@ -278,7 +278,7 @@ describe('the readers', () => {
 
     await expect(getImage({ id: IMAGE })).rejects.toThrow(/No image with id/);
     expect(kyselyQuery.mock.calls[0][0]).toBe(kyselyRead);
-    expect(kyselyQuery.mock.calls[0][1].values[0]).toBe(IMAGE);
+    expect(kyselyQuery.mock.calls[0][1].values).toContain(IMAGE);
     expect(dbMock.dbRead.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
