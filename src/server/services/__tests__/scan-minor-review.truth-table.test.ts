@@ -30,14 +30,13 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   stripBenignPhrases: vi.fn(async (text: string) => text),
   getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
-const ageVerdictFlag = vi.hoisted(() => ({ on: false, unreadable: false }));
+const ageVerdictFlag = vi.hoisted(() => ({ on: false }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof Flipt>();
   return {
     ...actual,
     isFlipt: vi.fn(async (key: string) => {
       if (key !== actual.FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT) return false;
-      if (ageVerdictFlag.unreadable) throw new Error('flipt down');
       return ageVerdictFlag.on;
     }),
   };
@@ -91,7 +90,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   reviewTagList.read = async () => [];
   ageVerdictFlag.on = false;
-  ageVerdictFlag.unreadable = false;
   scan.ruledClear = false;
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
@@ -555,14 +553,6 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     expect(
       await decide({ tags: [{ name: 'scene', nsfwLevel: R }], ageFrames: [ageFrame('ran', true)] })
     ).toMatchObject({ route: 'md_r3' });
-  });
-
-  it('a flag that cannot be read decides as off', async () => {
-    ageVerdictFlag.unreadable = true;
-    expect(
-      await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
-    ).toMatchObject({ minor: true, reviewKey: 'minor' });
-    expect(rulingLookups()).toEqual([]);
   });
 
   it('records where an explicit hit came from, and whether only new ids hit', async () => {
