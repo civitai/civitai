@@ -249,31 +249,20 @@ async function resolvePriceForCustomerCurrency({
   );
 }
 
-export const createSubscribeSession = async ({
-  priceId,
-  refCode,
-  blockAttribution,
+/**
+ * Everything `createSubscribeSession` decides before it charges: the customer, the Price it will
+ * actually bill (currency-resolved), and the member's current plan. Shared with
+ * `previewSubscriptionChange` so the amount shown before an upgrade is priced from the same inputs.
+ */
+async function resolveSubscriptionChange({
+  stripe,
   customerId,
-  user,
-}: Schema.CreateSubscribeSessionInput & {
-  customerId?: string;
-  user: Schema.CreateCustomerInput;
-}) => {
-  const stripe = await getServerStripe();
-  if (!stripe) throw throwBadRequestError('Stripe is not available');
-
-  // FIN-1: re-derive the membership attribution server-side ONCE, up front,
-  // against the authenticated buyer. Stamped onto whichever Stripe path the
-  // purchase takes below (upgrade subscriptions.update OR new-sub Checkout).
-  const blockAttributionMetadata = await deriveSubscriptionAttributionMetadata({
-    blockAttribution,
-    sessionUserId: user.id,
-  });
-
-  if (!customerId) {
-    customerId = await createCustomer(user);
-  }
-
+  priceId,
+}: {
+  stripe: Stripe;
+  customerId: string;
+  priceId: string;
+}) {
   const products = await dbRead.product.findMany({});
   const membershipProducts = products.filter(({ metadata }) => {
     return !!(metadata as any)?.[env.TIER_METADATA_KEY];
@@ -324,6 +313,145 @@ export const createSubscribeSession = async ({
     constants.memberships.tierOrder.indexOf(oldTier) <
       constants.memberships.tierOrder.indexOf(newTier);
 
+  return {
+    customer,
+    price,
+    activeSubscription,
+    subscriptionItem,
+    activeProduct,
+    newTier,
+    isUpgrade,
+  };
+}
+
+/**
+ * The card a plan change bills: the customer's default source, else their first saved card (which
+ * `createSubscribeSession` makes the default before charging). `null` sends the member to add one.
+ */
+async function getCardOnFile({
+  stripe,
+  customer,
+  customerId,
+}: {
+  stripe: Stripe;
+  customer: { default_source?: unknown };
+  customerId: string;
+}) {
+  if (customer.default_source) return { setAsDefault: null };
+  const { data } = await stripe.paymentMethods.list({ customer: customerId, type: 'card' });
+  return data[0] ? { setAsDefault: data[0].id } : null;
+}
+
+/**
+ * The billing terms of an in-place plan change, shared by the charge (`subscriptions.update`) and
+ * its preview (`invoices.retrieveUpcoming`) so the amount shown is the amount charged. Upgrades
+ * restart the cycle and bill the new price now; other changes take effect at the next renewal.
+ * Removing an armed gift month's coupon (`coupon: ''`) is the only discount change either sends.
+ */
+function getPlanChangeTerms({
+  subscriptionItemId,
+  priceId,
+  isUpgrade,
+  removesGiftMonth,
+}: {
+  subscriptionItemId: string;
+  priceId: string;
+  isUpgrade: boolean;
+  removesGiftMonth: boolean;
+}) {
+  return {
+    items: [{ id: subscriptionItemId, price: priceId }],
+    billing_cycle_anchor: isUpgrade ? ('now' as const) : ('unchanged' as const),
+    proration_behavior: 'none' as const,
+    ...(removesGiftMonth ? { coupon: '' } : {}),
+  };
+}
+
+/**
+ * What upgrading the member's current plan to `priceId` would charge right now, priced by Stripe
+ * from the same `subscriptions.update` parameters `createSubscribeSession` sends (cycle reset,
+ * no proration, an armed gift month removed). Read-only: no customer, coupon or gift state changes.
+ * `chargedNow: false` for an in-place change that is not an upgrade (downgrade, or a same-tier
+ * interval switch): it bills at the next renewal. `null` when there is no in-place change.
+ */
+export const previewSubscriptionChange = async ({
+  priceId,
+  customerId,
+  userId,
+}: Schema.PreviewSubscriptionChangeInput & { customerId?: string; userId: number }) => {
+  if (!customerId) return null;
+
+  const stripe = await getServerStripe();
+  if (!stripe) throw throwBadRequestError('Stripe is not available');
+
+  const { customer, price, activeSubscription, subscriptionItem, isUpgrade } =
+    await resolveSubscriptionChange({ stripe, customerId, priceId });
+  if (!activeSubscription || !subscriptionItem) return null;
+  if (subscriptionItem.price.id === price.id) return null;
+  if (!isUpgrade) return { chargedNow: false as const };
+
+  const { hasArmedGiftMonth } = await import('~/server/services/membership-gift.service');
+  const { items, billing_cycle_anchor, proration_behavior, ...discount } = getPlanChangeTerms({
+    subscriptionItemId: subscriptionItem.id,
+    priceId: price.id,
+    isUpgrade: true,
+    removesGiftMonth: await hasArmedGiftMonth({ userId }),
+  });
+
+  const invoice = await stripe.invoices.retrieveUpcoming({
+    customer: customerId,
+    subscription: activeSubscription.id,
+    subscription_items: items,
+    subscription_billing_cycle_anchor: billing_cycle_anchor,
+    subscription_proration_behavior: proration_behavior,
+    ...discount,
+  });
+
+  const needsPaymentMethod = !(await getCardOnFile({ stripe, customer, customerId }));
+
+  return {
+    chargedNow: true as const,
+    amountDue: invoice.amount_due,
+    currency: invoice.currency,
+    needsPaymentMethod,
+  };
+};
+
+export const createSubscribeSession = async ({
+  priceId,
+  refCode,
+  blockAttribution,
+  customerId,
+  user,
+}: Schema.CreateSubscribeSessionInput & {
+  customerId?: string;
+  user: Schema.CreateCustomerInput;
+}) => {
+  const stripe = await getServerStripe();
+  if (!stripe) throw throwBadRequestError('Stripe is not available');
+
+  // FIN-1: re-derive the membership attribution server-side ONCE, up front,
+  // against the authenticated buyer. Stamped onto whichever Stripe path the
+  // purchase takes below (upgrade subscriptions.update OR new-sub Checkout).
+  const blockAttributionMetadata = await deriveSubscriptionAttributionMetadata({
+    blockAttribution,
+    sessionUserId: user.id,
+  });
+
+  if (!customerId) {
+    customerId = await createCustomer(user);
+  }
+
+  const {
+    customer,
+    price,
+    activeSubscription,
+    subscriptionItem,
+    activeProduct,
+    newTier,
+    isUpgrade,
+  } = await resolveSubscriptionChange({ stripe, customerId, priceId });
+
   if (activeSubscription) {
     if (!subscriptionItem) {
       throw throwBadRequestError(
@@ -333,27 +461,17 @@ export const createSubscribeSession = async ({
 
     const isActivePrice = subscriptionItem.price.id === price.id;
     if (!isActivePrice) {
-      // Confirm user has a default credit card:
-      if (!customer.default_source) {
-        // Attempt to get and set outselves:
-        const paymentMethods = await stripe.paymentMethods.list({
-          customer: customerId,
-          type: 'card',
+      const card = await getCardOnFile({ stripe, customer, customerId });
+      if (!card) {
+        return {
+          sessionId: null,
+          url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
+        };
+      }
+      if (card.setAsDefault) {
+        await stripe.customers.update(customerId, {
+          invoice_settings: { default_payment_method: card.setAsDefault },
         });
-
-        if (paymentMethods.data.length === 0) {
-          return {
-            sessionId: null,
-            url: `/user/account?missingPaymentMethod=true&tier=${newTier}#payment-methods`,
-          };
-        } else {
-          // Set the first card as the default:
-          await stripe.customers.update(customerId, {
-            invoice_settings: {
-              default_payment_method: paymentMethods.data[0].id,
-            },
-          });
-        }
       }
 
       const isFounder =
@@ -381,13 +499,6 @@ export const createSubscribeSession = async ({
           coupon: coupon.id,
         });
       }
-
-      const items = [
-        {
-          id: subscriptionItem.id,
-          price: price.id,
-        },
-      ];
 
       const subscriptionId = subscriptionItem.subscription as string;
 
@@ -435,9 +546,12 @@ export const createSubscribeSession = async ({
       let updated: Stripe.Subscription;
       try {
         updated = await stripe.subscriptions.update(subscriptionId, {
-          items,
-          billing_cycle_anchor: isUpgrade ? 'now' : 'unchanged',
-          proration_behavior: 'none',
+          ...getPlanChangeTerms({
+            subscriptionItemId: subscriptionItem.id,
+            priceId: price.id,
+            isUpgrade: !!isUpgrade,
+            removesGiftMonth: !!releasedGiftMonth,
+          }),
           payment_behavior: holdUntilPaid
             ? 'pending_if_incomplete'
             : isUpgrade
@@ -445,7 +559,7 @@ export const createSubscribeSession = async ({
             : undefined,
           expand: holdUntilPaid ? ['latest_invoice'] : undefined,
           ...(releasedGiftMonth
-            ? { coupon: '' }
+            ? {}
             : {
                 // @ts-ignore This is valid as per stripe's documentation
                 discounts,

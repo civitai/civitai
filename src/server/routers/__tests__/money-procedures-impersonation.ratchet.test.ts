@@ -169,6 +169,7 @@ const MONEY_ROUTERS: Spec[] = [
     refused: [
       'createCustomer',
       'createSubscriptionSession',
+      'previewSubscriptionChange',
       'createManageSubscriptionSession',
       'createCancelSubscriptionSession',
       'cancelSubscriptionWithFallback',
