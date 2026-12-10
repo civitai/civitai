@@ -17,7 +17,10 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { ReferralsProvider } from '~/components/Referrals/ReferralsProvider';
 import { SubscribeButton } from '~/components/Stripe/SubscribeButton';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
-import { PLAN_CHANGE_IN_PROGRESS_MESSAGE } from '~/shared/constants/plan-change.constants';
+import {
+  PLAN_CHANGE_IN_PROGRESS_MESSAGE,
+  PLAN_CHANGE_REFRESH_MESSAGE,
+} from '~/shared/constants/plan-change.constants';
 
 type SubscribeInput = { priceId: string; confirmedAmountDue?: number; confirmedCurrency?: string };
 
@@ -73,7 +76,7 @@ function renderButton(onSuccess?: () => void) {
 
 beforeEach(() => {
   sent = [];
-  refusalMessage = 'refused';
+  refusalMessage = PLAN_CHANGE_REFRESH_MESSAGE;
   refuse = (input) => (input.confirmedAmountDue === undefined ? 'CONFLICT' : null);
   // requireLogin (LoginPopover) swallows the click unless the page says it is signed in.
   window.isAuthed = true;
@@ -123,12 +126,16 @@ describe('SubscribeButton — a plan change sent without the amount', () => {
     expect(sent).toHaveLength(1);
   });
 
-  test('CONTROL: a CONFLICT with any other message still opens the confirm step', async () => {
-    refusalMessage = 'The amount due for this plan change could not be confirmed.';
+  test('any other CONFLICT (outcome unknown) shows its message, with no confirm step', async () => {
+    const outcomeUnknown =
+      'We could not confirm whether your plan change went through. Please check your membership page in a few minutes before trying again.';
+    refuse = () => 'CONFLICT';
+    refusalMessage = outcomeUnknown;
     renderButton();
     await userEvent.click(page.getByRole('button', { name: 'Get Gold' }));
 
-    await expect.element(page.getByText('Confirm your plan change')).toBeInTheDocument();
+    await expect.element(page.getByText(outcomeUnknown)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('Confirm your plan change');
     expect(sent).toHaveLength(1);
   });
 

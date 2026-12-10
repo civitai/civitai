@@ -12,7 +12,7 @@ import { showErrorNotification } from '~/utils/notifications';
 import { usePaddle } from '~/providers/PaddleProvider';
 import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
-import { PLAN_CHANGE_IN_PROGRESS_MESSAGE } from '~/shared/constants/plan-change.constants';
+import { PLAN_CHANGE_REFRESH_MESSAGE } from '~/shared/constants/plan-change.constants';
 import type { CheckoutEventsData } from '@paddle/paddle-js';
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { useHasPaddleSubscription, useMutatePaddle } from '~/components/Paddle/util';
@@ -43,11 +43,11 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirm
         }
       },
       async onError(error, variables) {
-        // Not for the lock's CONFLICT: another change is running, and confirming would only hit it
-        // again.
+        // Only the refusal for a change sent without the amount; the lock's and outcome-unknown
+        // CONFLICTs are shown as they are.
         if (
           error.data?.code === 'CONFLICT' &&
-          error.message !== PLAN_CHANGE_IN_PROGRESS_MESSAGE &&
+          error.message === PLAN_CHANGE_REFRESH_MESSAGE &&
           variables.confirmedAmountDue === undefined
         ) {
           openDialog(

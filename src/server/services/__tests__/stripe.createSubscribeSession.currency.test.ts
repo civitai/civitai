@@ -708,12 +708,21 @@ describe('plan change confirmation', () => {
     current = PRICES.bronzeMonth,
     status = 'active',
     pendingUpdate = false,
-  }: { current?: Fixture; status?: string; pendingUpdate?: boolean } = {}) {
+    cancelAtPeriodEnd = false,
+  }: {
+    current?: Fixture;
+    status?: string;
+    pendingUpdate?: boolean;
+    cancelAtPeriodEnd?: boolean;
+  } = {}) {
     stripeFake.subscriptions.list.mockResolvedValue({
       data: [
         {
           id: SUBSCRIPTION_ID,
           status,
+          cancel_at_period_end: cancelAtPeriodEnd,
+          cancel_at: cancelAtPeriodEnd ? 1_900_000_000 : null,
+          current_period_end: 1_900_000_000,
           pending_update: pendingUpdate ? { expires_at: 1 } : null,
           latest_invoice: OLD_INVOICE.id,
           items: {
@@ -900,6 +909,17 @@ describe('plan change confirmation', () => {
       await expect(
         change(PRICES.goldMonth, { amount: PREVIEW_DUE, currency: 'usd' })
       ).rejects.toThrow(PLAN_CHANGE_MESSAGES.paused);
+      expectNoWrites();
+    });
+
+    it('refuses a downgrade of a membership set to cancel, which Stripe cannot preview', async () => {
+      member({ current: PRICES.goldMonth, cancelAtPeriodEnd: true });
+      wants(PRICES.bronzeMonth);
+
+      await expect(change(PRICES.bronzeMonth, { amount: 0, currency: 'usd' })).rejects.toThrow(
+        PLAN_CHANGE_MESSAGES.cancelling
+      );
+      expect(stripeFake.invoices.retrieveUpcoming).not.toHaveBeenCalled();
       expectNoWrites();
     });
 
@@ -1093,6 +1113,33 @@ describe('plan change confirmation', () => {
         chargedToday: 0,
         renewal: { amount: 1000, date: 1_900_000_100 },
       });
+    });
+
+    it('tells a member set to cancel to resume before downgrading', async () => {
+      member({ current: PRICES.goldMonth, cancelAtPeriodEnd: true });
+      wants(PRICES.bronzeMonth);
+
+      await expect(
+        previewSubscriptionChange({
+          priceId: PRICES.bronzeMonth.id,
+          customerId: CUSTOMER_ID,
+          userId: USER.id,
+        })
+      ).rejects.toThrow(PLAN_CHANGE_MESSAGES.cancelling);
+      expect(stripeFake.invoices.retrieveUpcoming).not.toHaveBeenCalled();
+    });
+
+    it('CONTROL: still previews an upgrade for a member set to cancel', async () => {
+      member({ cancelAtPeriodEnd: true });
+      wants(PRICES.goldMonth);
+
+      await expect(
+        previewSubscriptionChange({
+          priceId: PRICES.goldMonth.id,
+          customerId: CUSTOMER_ID,
+          userId: USER.id,
+        })
+      ).resolves.toMatchObject({ kind: 'change', chargedToday: PREVIEW_DUE });
     });
 
     it('projects a forever coupon onto the renewal but not a once coupon', async () => {

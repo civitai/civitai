@@ -48,7 +48,10 @@ import {
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { invalidateSubscriptionCaches } from '~/server/utils/subscription.utils';
 import { userUpdateCounter } from '~/server/prom/client';
-import { PLAN_CHANGE_IN_PROGRESS_MESSAGE } from '~/shared/constants/plan-change.constants';
+import {
+  PLAN_CHANGE_IN_PROGRESS_MESSAGE,
+  PLAN_CHANGE_REFRESH_MESSAGE,
+} from '~/shared/constants/plan-change.constants';
 
 const baseUrl = getBaseUrl('green'); // Stripe lives in civitai green
 const log = createLogger('stripe', 'blue');
@@ -264,16 +267,24 @@ export const PLAN_CHANGE_MESSAGES = {
   interval:
     "Switching between monthly and yearly billing isn't available here yet. Your plan is unchanged and you have not been charged. Please contact support to change your billing period.",
   paused: 'Your membership is paused. Update your payment method to resume it, then change plans.',
+  cancelling:
+    'Your membership is set to end at the close of this billing period. Resume it from your membership page first, then change plans. You have not been charged.',
   pendingUnpaid:
     'An earlier plan change is still waiting for payment. Please check your payment method, then try again.',
-  refresh:
-    'The amount due for this plan change could not be confirmed. Please refresh the page to see the current price. You have not been charged.',
+  refresh: PLAN_CHANGE_REFRESH_MESSAGE,
   inProgress: PLAN_CHANGE_IN_PROGRESS_MESSAGE,
   outcomeUnknown:
     'We could not confirm whether your plan change went through. Please check your membership page in a few minutes before trying again.',
 } as const;
 
-type PlanChangeRefusal = 'interval' | 'paused' | 'pending' | 'missing' | 'mismatch' | 'in-progress';
+type PlanChangeRefusal =
+  | 'interval'
+  | 'paused'
+  | 'cancelling'
+  | 'pending'
+  | 'missing'
+  | 'mismatch'
+  | 'in-progress';
 
 function logPlanChangeRefusal(
   reason: PlanChangeRefusal,
@@ -585,6 +596,17 @@ async function planInPlaceChange({
   if (activeSubscription.status === 'paused') {
     logPlanChangeRefusal('paused', path, userId);
     throw throwBadRequestError(PLAN_CHANGE_MESSAGES.paused);
+  }
+
+  // A downgrade keeps the cycle, so its preview is the next renewal, and a membership ending this
+  // period has none: Stripe answers invoice_upcoming_none (measured in test mode). Upgrades preview.
+  const { cancel_at, current_period_end } = activeSubscription;
+  const endsThisPeriod =
+    activeSubscription.cancel_at_period_end ||
+    (cancel_at != null && cancel_at <= current_period_end);
+  if (!isUpgrade && endsThisPeriod) {
+    logPlanChangeRefusal('cancelling', path, userId);
+    throw throwBadRequestError(PLAN_CHANGE_MESSAGES.cancelling);
   }
 
   const { findArmedGiftMonth } = await import('~/server/services/membership-gift.service');
