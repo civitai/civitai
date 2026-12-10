@@ -4,7 +4,7 @@
 // time it's hit. The dependency-only /api/health probe marks a pod Ready as
 // soon as its DB/Redis/etc. are reachable — but at that moment every hot route
 // is still COLD. The kubelet then routes real /api/v1/images, tRPC
-// image.getInfinite / model.getAll, and SSR
+// image.getInfinite, and SSR
 // `/` traffic to the pod; the first hit pays lazy-require + JIT compilation on
 // the single event-loop thread, which pins the loop → 504/502/499 — the
 // cold-start cascade observed on every rollout.
@@ -174,11 +174,11 @@ function defaultRoutes(): string[] {
   return [
     // Hot REST route (PublicEndpoint — no token needed).
     '/api/v1/images?limit=20',
-    // Heavy tRPC procedures (image.getInfinite, model.getAll) batched into one GET, the form the
-    // web client uses. Minimal valid inputs — the schemas default the rest (limit/period/sort/etc.).
-    // Not image.getImagesAsPostsInfinite: its Node implementation is deleted, so warming it would
-    // only forward a request to the Go feed service at every pod start.
-    buildTrpcBatchUrl(['image.getInfinite', 'model.getAll'], [{ limit: 20 }, { limit: 20 }]),
+    // Heavy tRPC procedure (image.getInfinite) in the batched GET form the web client uses.
+    // Minimal valid input — the schema defaults the rest (limit/period/sort/etc.). Not
+    // image.getImagesAsPostsInfinite or model.getAll: their Node implementations are deleted, so
+    // warming them would only forward a request to the Go feed service at every pod start.
+    buildTrpcBatchUrl(['image.getInfinite'], [{ limit: 20 }]),
     // SSR catch-all — warms the SSR pool's page-render path.
     '/',
   ];

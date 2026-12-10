@@ -15,10 +15,9 @@ import {
 } from '~/server/trpc/feed-go-shadow';
 
 const PROBE_INF_URL = 'http://feed-go.test:9090/internal/probe/image.getInfinite';
-const PROBE_MODELS_URL = 'http://feed-go.test:9090/internal/probe/model.getAll';
-// The default route here is model.getAll: image.getImagesAsPostsInfinite, the default before, is
-// neither mirrored nor probed (its Node implementation is deleted).
-const PROBE_URL = PROBE_MODELS_URL;
+// The default route here is image.getInfinite: image.getImagesAsPostsInfinite and model.getAll, the
+// defaults before, are neither mirrored nor probed (their Node implementations are deleted).
+const PROBE_URL = PROBE_INF_URL;
 const PROBE_V1_IMAGES_URL = 'http://feed-go.test:9090/internal/probe/api/v1/images';
 const INPUT = '{"json":{"modelVersionId":9,"limit":20}}';
 const STARTED_AT = 1_763_200_000_123.25;
@@ -27,7 +26,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
   return {
     v1ImagesUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/images',
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
-    modelGetAllUrl: 'http://feed-go.test:9090/internal/shadow/model.getAll',
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
     v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
@@ -36,7 +34,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeInfiniteUrl: PROBE_INF_URL,
-    probeModelGetAllUrl: PROBE_MODELS_URL,
     probeRate: 1,
     ...overrides,
   };
@@ -46,7 +43,7 @@ function request(overrides: Record<string, unknown> = {}) {
   return {
     method: 'GET',
     headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t; theme=dark' },
-    query: { trpc: 'model.getAll', input: INPUT },
+    query: { trpc: 'image.getInfinite', input: INPUT },
     ...overrides,
   } as {
     method?: string;
@@ -74,9 +71,8 @@ function harness(
   const shadow = createFeedGoShadow({
     config: config(opts.config),
     enabledV1Images: () => true,
-    enabledInfinite: () => true,
     // The default route's shadow flag.
-    enabledModelGetAll: () => opts.shadow ?? true,
+    enabledInfinite: () => opts.shadow ?? true,
     enabledModelAssociated: () => true,
     enabledProbe: () => opts.probe ?? true,
     random: opts.random ?? (() => 0),
@@ -97,7 +93,7 @@ function harness(
   };
   const probeCalls = () =>
     fetchMock.mock.calls.filter(([url]) =>
-      [PROBE_URL, PROBE_INF_URL, PROBE_MODELS_URL, PROBE_V1_IMAGES_URL].includes(url)
+      [PROBE_INF_URL, PROBE_V1_IMAGES_URL].includes(url)
     );
   return { shadow, probeOutcomes, shadowOutcomes, fetchMock, probeCalls, flush, settle };
 }
@@ -149,7 +145,7 @@ describe('the Go-first probe', () => {
     ['the shadow sampler off (flag)', { shadow: false }],
     [
       'the shadow sampler off (no URL)',
-      { config: { modelGetAllUrl: undefined, probeModelGetAllUrl: undefined } },
+      { config: { infiniteUrl: undefined, probeInfiniteUrl: undefined } },
     ],
     ['the shadow sampler off (rate 0)', { config: { rate: 0 } }],
   ])('never probes with %s', async (_name, opts) => {
@@ -163,7 +159,7 @@ describe('the Go-first probe', () => {
   it.each([
     ['the probe flag off', { probe: false }],
     ['probe rate 0', { config: { probeRate: 0 } }],
-    ['no probe URL', { config: { probeModelGetAllUrl: undefined } }],
+    ['no probe URL', { config: { probeInfiniteUrl: undefined } }],
   ])('%s: the shadow comparison still runs, the probe does not', async (_name, opts) => {
     const h = harness(opts as Parameters<typeof harness>[0]);
     expect(serve(h)).toBeDefined();
@@ -239,15 +235,19 @@ describe('the Go-first probe', () => {
     expect(off.probeCalls()).toHaveLength(0);
   });
 
-  it('probes a model.getAll sample at its own probe path', async () => {
+  // model.getAll's Node implementation is deleted: it is never sampled, so never probed (no Node
+  // compute for a probe to run ahead of). The same harness probes image.getInfinite (the control).
+  it('never probes model.getAll', async () => {
     const h = harness();
     const sample = h.shadow.begin(request({ query: { trpc: 'model.getAll', input: INPUT } }));
-    expect(sample?.endpoint).toBe('model-getall');
+    expect(sample).toBeUndefined();
     h.shadow.probe(sample);
     await h.settle();
-    const calls = h.probeCalls();
-    expect(calls).toHaveLength(1);
-    expect(calls[0][0]).toBe(PROBE_MODELS_URL);
+    expect(h.probeCalls()).toHaveLength(0);
+    h.shadow.probe(h.shadow.begin(request()));
+    await h.settle();
+    expect(h.probeCalls()).toHaveLength(1);
+    expect(h.probeCalls()[0][0]).toBe(PROBE_URL);
   });
 
   // feed-go has no probe for model.getAssociatedResourcesCardData: its sample is compared, never

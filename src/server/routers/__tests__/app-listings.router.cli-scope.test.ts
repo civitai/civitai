@@ -189,6 +189,18 @@ function fullKeyCtx(userId: number) {
   };
 }
 
+// The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
+function cliCtx(userId: number, scope: bigint = CLI) {
+  return {
+    ...tokenCtx(userId, scope),
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'civitai-cli' },
+  };
+}
+
+const PERSONAL_KEY_REFUSAL =
+  "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
+
 // A third-party app's OAuth token carrying `scope`.
 function oauthCtx(userId: number, scope: bigint) {
   return {
@@ -314,7 +326,7 @@ describe('app-listings CLI scope gate — bitmask sanity', () => {
 describe('app-listings CLI scope gate — the CLI OAuth token reaches every annotated proc', () => {
   for (const { name, input, mock } of PROCS) {
     it(`${name}: CLI OAuth token (AppBlocksSubmit) passes the scope gate and reaches the proc`, async () => {
-      const caller = appListingsRouter.createCaller(tokenCtx(100, CLI) as never);
+      const caller = appListingsRouter.createCaller(cliCtx(100) as never);
       await expect(
         (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
       ).resolves.toBeDefined();
@@ -335,7 +347,7 @@ describe('app-listings CLI scope gate — the CLI OAuth token reaches every anno
 describe('🔴 app-listings CLI scope gate — a DELIBERATELY un-annotated proc still refuses the CLI token', () => {
   for (const { name, input, mock } of UNANNOTATED_PROCS) {
     it(`${name}: CLI OAuth token (AppBlocksSubmit) is REFUSED — the annotation was withdrawn`, async () => {
-      const caller = appListingsRouter.createCaller(tokenCtx(100, CLI) as never);
+      const caller = appListingsRouter.createCaller(cliCtx(100) as never);
       await expect(
         (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
       ).rejects.toMatchObject({
@@ -364,18 +376,30 @@ describe('🔴 app-listings CLI scope gate — a DELIBERATELY un-annotated proc 
   });
 });
 
-describe('app-listings CLI scope gate — a Full personal API key still reaches every proc (no regression)', () => {
-  // 🔴 INCLUDES THE UN-ANNOTATED PROC. `getAssets` worked for a Full key before this PR
-  // and must still work after the annotation was withdrawn — the withdrawal is about the
-  // scoped OAuth token ONLY. Dropping it from this arm would let a revert that broke the
-  // Full-key path pass unnoticed.
+// Personal API keys can't perform App Blocks author actions: a Full personal key passes the scope
+// gate and is refused by the author credential rule, before the service.
+describe('app-listings — a Full personal API key is refused on every author proc', () => {
   for (const { name, input, mock } of [...PROCS, ...UNANNOTATED_PROCS]) {
-    it(`${name}: Full personal API key passes the scope gate (no regression)`, async () => {
+    it(`${name}: Full personal API key is refused with the \`civitai login\` message`, async () => {
+      mock.mockClear();
       const caller = appListingsRouter.createCaller(fullKeyCtx(100) as never);
       await expect(
         (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
-      ).resolves.toBeDefined();
-      expect(mock).toHaveBeenCalledTimes(1);
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: PERSONAL_KEY_REFUSAL });
+      expect(mock).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe("app-listings — another app's token carrying AppBlocksSubmit is refused", () => {
+  for (const { name, input, mock } of [...PROCS, ...UNANNOTATED_PROCS]) {
+    it(`${name}: refused, and never reaches the service`, async () => {
+      mock.mockClear();
+      const caller = appListingsRouter.createCaller(oauthCtx(100, FULL_APP) as never);
+      await expect(
+        (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mock).not.toHaveBeenCalled();
     });
   }
 });
@@ -454,7 +478,7 @@ describe('🔴 app-listings CLI scope gate — the doctor procs are IN the matri
   });
 });
 
-describe('moderator listing-edit authority needs a session or a full-access key', () => {
+describe('moderator listing-edit authority needs a session', () => {
   const MOD_READ_PROCS = [
     {
       name: 'getAuthoringContext',
@@ -476,9 +500,9 @@ describe('moderator listing-edit authority needs a session or a full-access key'
   const MOD_EDIT_PROCS = [...MOD_READ_PROCS, ...MOD_WRITE_PROCS];
 
   for (const { name, input, mock } of MOD_EDIT_PROCS) {
-    it(`${name}: a moderator's full-scope app token (not a personal key) does not act as a moderator`, async () => {
+    it(`${name}: a moderator's full-scope civitai-cli token (not a personal key) does not act as a moderator`, async () => {
       mock.mockClear();
-      const caller = appListingsRouter.createCaller(oauthCtx(100, FULL_APP) as never);
+      const caller = appListingsRouter.createCaller(cliCtx(100, FULL_APP) as never);
       await (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input);
       expect(mock).toHaveBeenCalledWith(expect.objectContaining({ isModerator: false }));
     });
@@ -489,31 +513,20 @@ describe('moderator listing-edit authority needs a session or a full-access key'
       await (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input);
       expect(mock).toHaveBeenCalledWith(expect.objectContaining({ isModerator: true }));
     });
-
-    it(`${name}: a moderator's full-access personal key acts as a moderator`, async () => {
-      mock.mockClear();
-      const caller = appListingsRouter.createCaller({
-        ...tokenCtx(100, FULL),
-        apiKeyType: 'User',
-        subject: { type: 'apiKey' },
-      } as never);
-      await (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input);
-      expect(mock).toHaveBeenCalledWith(expect.objectContaining({ isModerator: true }));
-    });
   }
 
   // The CLI token reaches only the write procedures; the reads are refused by scope.
   for (const { name, input, mock } of MOD_WRITE_PROCS) {
     it(`${name}: a moderator's app-scoped CLI token does not act as a moderator`, async () => {
       mock.mockClear();
-      const caller = appListingsRouter.createCaller(tokenCtx(100, CLI) as never);
+      const caller = appListingsRouter.createCaller(cliCtx(100) as never);
       await (caller as never as Record<string, (i: unknown) => Promise<unknown>>)[name](input);
       expect(mock).toHaveBeenCalledWith(expect.objectContaining({ isModerator: false }));
     });
   }
 });
 
-describe('moderator listing-media authority needs a session or a full-access key', () => {
+describe('moderator listing-media authority needs a session', () => {
   const MEDIA_PROCS = [
     ...PROCS.filter((p) =>
       [
@@ -539,8 +552,8 @@ describe('moderator listing-media authority needs a session or a full-access key
   ];
 
   for (const { name, input, mock } of MEDIA_PROCS) {
-    it(`${name}: a moderator's full-scope app token (not a personal key) does not act as a moderator`, async () => {
-      await call(oauthCtx(100, FULL_APP), name, input);
+    it(`${name}: a moderator's full-scope civitai-cli token (not a personal key) does not act as a moderator`, async () => {
+      await call(cliCtx(100, FULL_APP), name, input);
       expect(mock).toHaveBeenCalledWith(...actor(false));
     });
 
@@ -548,27 +561,18 @@ describe('moderator listing-media authority needs a session or a full-access key
       await call(authedCtx(100, true), name, input);
       expect(mock).toHaveBeenCalledWith(...actor(true));
     });
-
-    it(`${name}: a moderator's full-access personal key acts as a moderator`, async () => {
-      await call(
-        { ...tokenCtx(100, FULL), apiKeyType: 'User', subject: { type: 'apiKey' } },
-        name,
-        input
-      );
-      expect(mock).toHaveBeenCalledWith(...actor(true));
-    });
   }
 
   // `getAssets` refuses the CLI token at the scope gate, so only the annotated procs run here.
   for (const { name, input, mock } of MEDIA_PROCS.filter((p) => p.name !== 'getAssets')) {
     it(`${name}: a moderator's app-scoped CLI token does not act as a moderator`, async () => {
-      await call(tokenCtx(100, CLI), name, input);
+      await call(cliCtx(100), name, input);
       expect(mock).toHaveBeenCalledWith(...actor(false));
     });
   }
 });
 
-describe('submitExternalListing: linking any OAuth client needs a moderator session or full-access key', () => {
+describe('submitExternalListing: linking any OAuth client needs a moderator session', () => {
   const input = {
     slug: 'my-app',
     name: 'My App',
@@ -578,8 +582,8 @@ describe('submitExternalListing: linking any OAuth client needs a moderator sess
   const submit = (ctx: unknown) =>
     appListingsRouter.createCaller(ctx as never).submitExternalListing(input);
 
-  it("a moderator's full-scope app token (not a personal key) does not act as a moderator", async () => {
-    await submit(oauthCtx(100, FULL_APP));
+  it("a moderator's full-scope civitai-cli token (not a personal key) does not act as a moderator", async () => {
+    await submit(cliCtx(100, FULL_APP));
     expect(mockSubmitExternalListing).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 100, isModerator: false })
     );

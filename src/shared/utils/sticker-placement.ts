@@ -117,6 +117,17 @@ export function stickerMaxScale(settings?: Record<string, unknown> | null) {
 
 export const STICKER_MAX_SCALE_KEY = 'maxScale';
 
+/**
+ * Divides a size limit (a ceiling or a default) by the art's contentScale, kept inside the
+ * placement schema's bounds.
+ */
+export function scaleForContent(scale: number, contentScale = 1) {
+  return Math.max(
+    Math.min(scale, STICKER_PLACEMENT_MIN_SCALE),
+    Math.min(scale / contentScale, Math.max(scale, STICKER_PLACEMENT_MAX_SCALE))
+  );
+}
+
 /** Re-applies the limit after dividing: `(m * w) / w` can land an ulp above `m`, and the server refuses anything strictly above. */
 export function capScaleFromWidth(width: number, boundsWidth: number, maxScale: number) {
   return Math.min(width / boundsWidth, maxScale);

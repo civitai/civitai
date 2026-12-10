@@ -358,6 +358,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable,
 		misses:          d.misses(req.Serving),
 		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}

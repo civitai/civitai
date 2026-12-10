@@ -275,9 +275,9 @@ func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 // A crawler request served with FEED_GO_SERVE_CRAWLERS on is captured for the eval corpus as the app's
 // route sees it after its policy: the decided crawler's header set and the crawler class (T2 and T3),
 // and a browser's spoofed header removed (a signed-out visitor). The serve-parity replay itself still
-// sends the request to Node as it came, so Node decides the header again. Driven on model.getAll, the
-// other route FEED_GO_SERVE_CRAWLERS serves: image.getImagesAsPostsInfinite is no longer replayed (its
-// Node implementation is deleted).
+// sends the request to Node as it came, so Node decides the header again. Driven on image.getInfinite,
+// the FEED_GO_SERVE_CRAWLERS route still replayed: image.getImagesAsPostsInfinite's and model.getAll's
+// Node implementations are deleted, so neither is replayed.
 func TestEvalCaptureServedCrawler(t *testing.T) {
 	signedOut := func(ctx context.Context, r *http.Request) (*computed, error) {
 		if _, err := (&auth.Resolver{}).Resolve(auth.WithResolved(ctx, nil, nil), r); err != nil {
@@ -296,16 +296,16 @@ func TestEvalCaptureServedCrawler(t *testing.T) {
 		rec := &fakeRecorder{}
 		s, _ := paritySrv(reg, signedOut, node)
 		s.ServeCrawlers = true
-		s.ServeModelGetAll, s.computeModelsFn = true, signedOut
+		s.ServeInfinite, s.computeInfiniteFn = true, signedOut
 		s.EvalCapture = &EvalCapture{Recorder: rec, ServeRate: 1, Queue: make(chan struct{}, 4), Random: func() float64 { return 0 }}
-		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureModelGetAll+"?input=%7B%7D", nil)
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureInfinite+"?input=%7B%7D", nil)
 		r.Header.Set("Origin", "https://site.example")
 		r.Header.Set("User-Agent", c.ua)
 		r.Header.Set("Cf-Connecting-Ip", googlebotAddr)
 		if c.sent != "" {
 			r.Header.Set(verifiedBotHeader, c.sent)
 		}
-		s.ServeModelGetAllHTTP(httptest.NewRecorder(), r)
+		s.ServeInfiniteHTTP(httptest.NewRecorder(), r)
 		s.shadows.Wait()
 		got := rec.got()
 		if len(got) != 2 {

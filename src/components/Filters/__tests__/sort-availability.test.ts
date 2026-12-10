@@ -8,8 +8,8 @@ import {
 import { ImageSort, ImageSortHidden, ModelSort } from '~/server/common/enums';
 
 // The three availabilities the rule distinguishes. `.green` is the domain that
-// withholds Newest and Oldest outright; SFW-by-choice withholds Newest on the
-// images feed alone; a moderator is offered everything.
+// withholds Newest and Oldest outright; SFW-by-choice (also a guest on .red)
+// withholds Newest on the images and videos feeds; a moderator is offered everything.
 const green = { isModerator: false, canViewNsfw: false, showNsfw: false };
 const sfwByChoice = { isModerator: false, canViewNsfw: true, showNsfw: false };
 const moderator = { isModerator: true, canViewNsfw: false, showNsfw: false };
@@ -38,6 +38,26 @@ describe('resolveFeedSort', () => {
     expect(resolveFeedSort({ type: 'images', value: ImageSort.Oldest }, sfwByChoice)).toBe(
       ImageSort.Oldest
     );
+  });
+
+  // hq:newest_sort_withheld_vg9h: /videos answers Newest the way /images does.
+  it('withholds Newest on videos exactly where it does on images', () => {
+    const matureOn = { isModerator: false, canViewNsfw: true, showNsfw: true };
+    for (const type of ['images', 'videos'] as const) {
+      expect(isSortAvailable({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(false);
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(
+        ImageSort.MostReactions
+      );
+      expect(withheldSortReason({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(
+        'Newest needs mature content turned on.'
+      );
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, matureOn), type).toBe(
+        ImageSort.Newest
+      );
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, moderator), type).toBe(
+        ImageSort.Newest
+      );
+    }
   });
 
   it('does not touch a feed that is not made of images', () => {
