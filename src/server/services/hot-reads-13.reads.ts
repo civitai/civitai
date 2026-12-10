@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { dbRead, dbWrite } from '~/server/db/client';
+import type { dbRead, dbWrite } from '~/server/db/client';
 import { kyselyMatching } from '~/server/db/db-lag-helpers';
 import { isPgInt4, queryPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
