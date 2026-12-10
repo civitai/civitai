@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { ScriptedTrpcNetwork, scriptedError } from '../../../test/scriptedTrpcNetwork';
@@ -63,7 +63,7 @@ function renderModal(provider: PaymentProvider) {
         </PaddleProvider>
       </ReferralsProvider>
     </ScriptedTrpcNetwork>,
-    { user: { id: 1, email: 'member@example.test', tier: 'gold' } }
+    { user: { id: 1, email: 'member@example.test', tier: 'gold', refresh: async () => null } }
   );
   dialogStore.trigger({
     component: DowngradeFeedbackModal,
@@ -73,6 +73,8 @@ function renderModal(provider: PaymentProvider) {
 
 beforeEach(() => {
   asked = [];
+  // requireLogin (LoginPopover) swallows the click unless the page says it is signed in.
+  window.isAuthed = true;
 });
 afterEach(() => dialogStore.closeAll());
 
@@ -80,7 +82,10 @@ describe('DowngradeFeedbackModal by payment provider', () => {
   test('a Paddle member gets the Downgrade button with no Stripe preview', async () => {
     renderModal(PaymentProvider.Paddle);
 
-    await expect.element(page.getByRole('button', { name: 'Downgrade' })).toBeEnabled();
+    await userEvent.click(page.getByRole('button', { name: 'Downgrade' }));
+
+    // A preview fired at any point before the click would reach the network ahead of this.
+    await vi.waitFor(() => expect(asked).toContain('paddle.updateSubscription'));
     expect(asked).not.toContain('stripe.previewSubscriptionChange');
   });
 
