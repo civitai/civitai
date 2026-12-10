@@ -58,6 +58,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { modelSearchIndexSelect } from '../selectors/model.selector';
 import { withoutUserImage } from '~/server/search-index/search-index-user';
 import { hasCompleteSfwFace, hoistCoverImage } from '~/shared/utils/model-sfw-face';
@@ -662,7 +663,9 @@ const transformData = async ({ models, tags, cosmetics, images }: PullDataResult
               .filter(isDefined)
           ),
         ],
-        hashes: hashes.map((hash) => hash.hash.toLowerCase()),
+        hashes: hashes
+          .filter((hash) => !isWeightsLocked(hash.modelVersion.flags))
+          .map((hash) => hash.hash.toLowerCase()),
         tags:
           tags[model.id]?.tags.map((x) => ({
             id: x.id,

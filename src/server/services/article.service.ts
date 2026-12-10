@@ -80,6 +80,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -1048,6 +1049,23 @@ export const getArticleById = async ({
       const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
       return withoutMinorFlag(viewed);
     });
+    let moderatorContentImages: { id: number; url: string | null; ingestion: string }[] | undefined;
+    if (isModerator) {
+      const reportListed = await getReportListedHiddenImageIds(
+        bodyImages.map((image) => image.id),
+        SIGNED_OUT_REPORT_LISTED
+      );
+      moderatorContentImages = bodyImages
+        // Without the csamReports grant a report-listed image is not shown at all, id included.
+        .filter((image) => reportListedViewer.seesReportListed || !reportListed.has(image.id))
+        .map((image) => {
+          const csamMarked =
+            isCsamHeldBodyImage(image) ||
+            blockedForNamesCsam(image.blockedFor) ||
+            reportListed.has(image.id);
+          return { id: image.id, url: csamMarked ? null : image.url, ingestion: image.ingestion };
+        });
+    }
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
@@ -1104,6 +1122,7 @@ export const getArticleById = async ({
       content,
       contentJson,
       contentImages,
+      moderatorContentImages,
       metadata: (article.metadata as ArticleMetadata) ?? null,
     };
   } catch (error) {

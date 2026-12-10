@@ -29,6 +29,7 @@ import {
   trainingDataOwnerView,
   trainingDataPublicView,
   mayCarryEpochUrls,
+  lockedVersionFiles,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -64,11 +65,11 @@ const fileUrlsForOwner = ownerOnlyFileUrls<
     const files = trainingDataOwnerView(data.files);
     return { ...data, files: (await withheld(data)) ? withoutEpochUrls(files) : files };
   },
-  withoutLockedEpochUrls: async (data) => {
-    if (!data || !mayCarryEpochUrls(data.files)) return data;
+  lockedFiles: async (data, viewer) => {
+    if (!data?.files.length) return data;
     const version = await versionModel(data, data.modelVersionId);
     return version && isWeightsLocked(version.flags)
-      ? { ...data, files: withoutEpochUrls(data.files) }
+      ? { ...data, files: lockedVersionFiles(data.files, viewer) }
       : data;
   },
 });

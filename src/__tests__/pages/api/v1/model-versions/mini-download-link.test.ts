@@ -450,6 +450,7 @@ describe('mini/[id] on a weights-locked version', () => {
     const { body, headers } = await call({ authorization: 'Bearer orch-key', row: locked });
     expect(body?.weightsLocked).toBe(true);
     expect(body?.downloadUrls).toEqual([expect.stringContaining(`/download/models/${VERSION_ID}`)]);
+    expect(body?.hashes).toEqual({ SHA256: 'D'.repeat(64) });
     expect(headers['cache-control']).toBe('private, no-store');
   });
 
@@ -472,10 +473,12 @@ describe('mini/[id] on a weights-locked version', () => {
     ['the owner', 'Bearer owner-key'],
     ['another user', 'Bearer other-key'],
     ['an anonymous caller', undefined],
-  ])('hands %s no url', async (_label, authorization) => {
+  ])('hands %s no url and no file details', async (_label, authorization) => {
     const { body, headers } = await call({ authorization, row: locked });
     expect(body?.weightsLocked).toBe(true);
     expect(body?.downloadUrls).toEqual([]);
+    expect(body).toMatchObject({ hashes: null, size: null, fileName: null });
+    expect(JSON.stringify(body)).not.toContain('D'.repeat(64));
     expect(headers['cache-control']).toBe('private, no-store');
   });
 
@@ -486,5 +489,6 @@ describe('mini/[id] on a weights-locked version', () => {
     });
     expect(body?.weightsLocked).toBe(false);
     expect(body?.downloadUrls).toHaveLength(1);
+    expect(body?.hashes).toEqual({ SHA256: 'D'.repeat(64) });
   });
 });

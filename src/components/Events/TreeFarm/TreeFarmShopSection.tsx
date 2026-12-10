@@ -8,6 +8,7 @@ export const TreeFarmShopSection = memo(function TreeFarmShopSection() {
   return (
     <EventShop
       event={TREE_FARM_EVENT}
+      id="shop"
       color="red"
       boxColor="var(--mantine-color-red-6)"
       subtitle={(boxListed) =>

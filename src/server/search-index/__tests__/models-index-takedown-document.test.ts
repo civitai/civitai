@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ResourceInsight from '~/server/services/resource-insight';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { ModelModifier } from '~/shared/utils/prisma/enums';
 
 /**
@@ -175,5 +176,22 @@ describe("a model's search document, built by the real transform", () => {
     expect(doc.images.map((i) => i.id)).toEqual(expect.arrayContaining([101, 102, 103]));
     expect(doc.coverImageId).toBe(102);
     expect(doc.sfwCoverImageId).toBe(101);
+  });
+});
+
+describe("a model's search document hashes", () => {
+  it("lists an unlocked version's hashes and not a weights-locked version's", async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        ...modelRow(null),
+        hashes: [
+          { hash: 'OPEN', modelVersion: { flags: 0 } },
+          { hash: 'LOCKED', modelVersion: { flags: ModelVersionFlag.WeightsLocked | 2 } },
+        ],
+      },
+    ] as never);
+    const [doc] = await getModelSearchIndexRecords([MODEL]);
+
+    expect((doc as unknown as { hashes: string[] }).hashes).toEqual(['open']);
   });
 });

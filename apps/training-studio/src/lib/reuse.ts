@@ -1,4 +1,4 @@
-import { backend, navigate } from '$lib/host';
+import { backend, hostConfig, navigate } from '$lib/host';
 import type { DatasetItem } from '$lib/data/trainingRows';
 import { trainingBlobKey } from '$lib/train-core';
 
@@ -42,10 +42,13 @@ export async function fetchRunBlob(air: string, workflowId: string): Promise<Blo
   return direct ? fetchDirect(direct) : (await backend().datasetBlob(air, workflowId)).blob;
 }
 
+/** A sample the dev preview fetches directly; null outside it, whatever the URL's host. */
+const sampleStandIn = (url: string) => (hostConfig().devPreview ? directDatasetUrl(url) : null);
+
 /** One of the run's samples: a dev stand-in fetches directly, anything else through `sampleBlob`, never
  *  `datasetBlob`. */
 export async function fetchSampleBlob(air: string, workflowId: string): Promise<Blob> {
-  const direct = directDatasetUrl(air);
+  const direct = sampleStandIn(air);
   return direct ? fetchDirect(direct) : backend().sampleBlob(air, workflowId);
 }
 
@@ -54,7 +57,7 @@ export async function fetchSampleBlob(air: string, workflowId: string): Promise<
  *  skip the run's mature placeholder. */
 export function sampleReadableThroughRun(url: string): boolean {
   const isAbsolute = url.startsWith('http://') || url.startsWith('https://');
-  return !isAbsolute || url.includes('/v2/consumer/blobs/') || directDatasetUrl(url) !== null;
+  return !isAbsolute || url.includes('/v2/consumer/blobs/') || sampleStandIn(url) !== null;
 }
 
 /** A blob-backed item's bytes as a local object URL for its preview ('' when they can't be read),

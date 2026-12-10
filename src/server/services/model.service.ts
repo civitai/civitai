@@ -1,3 +1,4 @@
+import { getLockedVersionIds } from '~/server/services/weights-lock.service';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -1859,6 +1860,7 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
         {
           modelVersions: {
             some: {
+              id: { notIn: await getLockedVersionIds() },
               files: query
                 ? {
                     some: {
