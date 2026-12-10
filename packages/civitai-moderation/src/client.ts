@@ -1,3 +1,4 @@
+import { signRequest } from '@civitai/shared/request-signing';
 import {
   MOD_ACTION,
   abuseReportInput,
@@ -30,6 +31,7 @@ import {
   type ImageTagModerateResult,
   type ModActionName,
   type RelabelBuildBatchInput,
+  ACTOR_SIGNATURE_HEADERS,
 } from './schema';
 
 export type ModeratorClientConfig = {
@@ -42,6 +44,9 @@ export type ModeratorClientConfig = {
    * The fallback is kept only so an existing caller does not change shape on this commit — it is
    * not a working default, and a new integrator should not rely on it. */
   token?: string;
+  /** Signs every request (`@civitai/shared/request-signing`, ACTOR_SIGNATURE_HEADERS), which the spoke
+   *  requires on ACTOR_ACTIONS once it holds the same key. Only the main app holds it. */
+  actorSigningKey?: string;
   /** Override fetch (tests / non-global-fetch runtimes). */
   fetch?: typeof fetch;
   /** Per-request timeout in ms. Default 15s. */
@@ -82,10 +87,27 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
     const endpoint = (config.endpoint ?? process.env.MODERATOR_APP_URL ?? '').replace(/\/$/, '');
     const token = config.token ?? process.env.WEBHOOK_TOKEN;
     try {
+      // Signed as the string fetch sends; both encode it as UTF-8.
+      const payload = JSON.stringify(body);
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token ?? ''}`,
+      };
+      const key = config.actorSigningKey?.trim();
+      if (key) {
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        headers[ACTOR_SIGNATURE_HEADERS.timestamp] = timestamp;
+        headers[ACTOR_SIGNATURE_HEADERS.signature] = signRequest(key, {
+          method: 'POST',
+          path,
+          timestamp,
+          body: payload,
+        });
+      }
       const res = await doFetch(`${endpoint}${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token ?? ''}` },
-        body: JSON.stringify(body),
+        headers,
+        body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
