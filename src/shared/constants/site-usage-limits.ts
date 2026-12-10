@@ -19,6 +19,8 @@ const HOUR = 60 * 60;
 const DAY = 24 * HOUR;
 const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', seconds });
 
+const BLOCK_USER_MESSAGE = "You're blocking users too quickly. Please try again later.";
+
 export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
 
 /**
@@ -60,6 +62,39 @@ export const siteUsageLimitDefs = [
     base: 10,
     ...listed('user:completeOnboardingStep'),
     message: 'Too many attempts. Please wait a few minutes and try again.',
+  },
+  {
+    // `user.getUsageLimits` and `GET /api/v1/me/limits` share this bucket. Product, so the
+    // `usage-limits` row can disable it; hidden, since its row would sit on the page it limits.
+    id: 'account.usage-limit-reads',
+    area: 'account',
+    kind: 'product',
+    label: 'Usage limit reads per minute',
+    window: rolling(60),
+    base: 60,
+    bucketKey: 'user:getUsageLimits',
+    display: 'hidden',
+  },
+  {
+    // Only block attempts count; unblocks and the other hidden kinds are unmetered.
+    id: 'account.user-blocks-minute',
+    area: 'account',
+    kind: 'abuse',
+    label: 'User blocks per minute',
+    window: rolling(60),
+    base: 10,
+    ...listed('block-user'),
+    message: BLOCK_USER_MESSAGE,
+  },
+  {
+    id: 'account.user-blocks-daily',
+    area: 'account',
+    kind: 'abuse',
+    label: 'User blocks per day',
+    window: rolling(DAY),
+    base: 50,
+    ...listed('block-user'),
+    message: BLOCK_USER_MESSAGE,
   },
   {
     id: 'account.hidden-model-search',
@@ -362,8 +397,7 @@ export const siteUsageLimitDefs = [
     ...listed('imageSearchUpload:search'),
   },
   {
-    // Counted for moderators too, who are this feature's users, so never listed: `/me/limits`
-    // shows a moderator "No limit" for a bucket row.
+    // Counts moderators too, so it is not listed.
     id: 'search.image-uploads-user-daily',
     area: 'search',
     kind: 'abuse',
@@ -786,7 +820,6 @@ export const siteUsageLimitDefs = [
     reportsCounts: true,
   },
   {
-    // Sized from the per-user daily peak of auto-labelled items.
     // Reserved and given back by the auto-label service, per UTC day.
     id: 'auto-label.daily-items',
     area: 'training',

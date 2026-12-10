@@ -85,7 +85,6 @@ describe('buildUsageLimitConfig', () => {
   });
 
   // Moderator caps hand out value: an override may raise them at most 3x, never switch them off.
-  // Moderation Lead, civitai/civitai#11485.
   describe.each([
     ['moderation.creator-score-grants', 20],
     ['moderation.membership-codes', 10],
@@ -100,6 +99,8 @@ describe('buildUsageLimitConfig', () => {
     it.each([
       ['disabled', { disabled: true }],
       ['above 3x', { base: 3 * base + 1 }],
+      ['above 3x through a tier multiplier', { byTier: { member: { multiplier: 4 } } }],
+      ['above 3x through a tier limit', { byTier: { gold: { limit: 3 * base + 1 } } }],
       ['a non-integer', { base: base + 0.5 }],
       ['an extra key', { base, window: { type: 'utc-day' } }],
     ])('refuses %s', (_, override) => {
@@ -216,7 +217,6 @@ describe('semantic search per minute', () => {
         .map((def) => resolveUsageLimitValues(def, caller).limit)
     );
 
-  // Before the registry, one fixed rule list did this per period: 20 signed out, 60 signed in.
   it('holds a signed-out caller to 20 and a signed-in one to 60', () => {
     expect(limitFor({})).toBe(20);
     expect(limitFor({ id: 1 })).toBe(60);
