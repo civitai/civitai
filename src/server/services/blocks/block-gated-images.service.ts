@@ -116,6 +116,8 @@ export type BlockGatedImage =
       contentRating?: OffsiteRatingValue;
       /** Present ONLY on the viewer's OWN not-yet-rated image. */
       ratingPending?: true;
+      /** Present ONLY on the viewer's OWN published image above the app's rating; others get `hidden`. */
+      reason?: 'above_app_rating';
     }
   | { imageId: number; status: 'hidden' };
 
@@ -295,12 +297,10 @@ export async function getBlockGatedImagesByIds(input: {
       continue;
     }
     // The app's content rating bounds what its published outputs show to others; the author
-    // still sees their own.
-    if (
-      !uploadOnly &&
-      row.userId !== input.userId &&
-      !isWithinAppRating(row.nsfwLevel, input.appRatingCeiling)
-    ) {
+    // still sees their own, told why nobody else does.
+    const aboveAppRating =
+      !uploadOnly && !isWithinAppRating(row.nsfwLevel, input.appRatingCeiling);
+    if (aboveAppRating && row.userId !== input.userId) {
       images.push({ imageId: id, status: 'hidden' });
       continue;
     }
@@ -309,6 +309,7 @@ export async function getBlockGatedImagesByIds(input: {
       status: 'visible',
       nsfwLevel: row.nsfwLevel,
       contentRating: contentRatingFromNsfwLevel(row.nsfwLevel),
+      ...(aboveAppRating && { reason: 'above_app_rating' as const }),
       // A gated edge url for the (scanned, within-ceiling, unflagged) image — the
       // raw key (`row.url`) NEVER leaves the server.
       ...gatedMedia(row),
