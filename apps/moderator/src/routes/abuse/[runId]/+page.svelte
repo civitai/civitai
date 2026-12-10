@@ -41,8 +41,8 @@
       data.exclusionUncheckedIds.includes(id)
     );
 
-  const notExcluded = $derived<number[]>(
-    form && 'notExcluded' in form ? (form.notExcluded ?? []) : []
+  const notExcluded = $derived<number[] | null>(
+    form && 'notExcluded' in form ? (form.notExcluded ?? null) : []
   );
   const exclusionNote = $derived(
     form && 'exclusion' in form ? exclusionMessage(form.exclusion) : null
@@ -133,7 +133,12 @@
   <p class="mb-4 text-rose-400">{form.error}</p>
 {/if}
 
-{#if notExcluded.length}
+{#if notExcluded === null}
+  <p class="mb-4 text-amber-400">
+    Could not check whether the ruled accounts are excluded from reaction metrics. A "tp" ruling
+    does not re-apply an exclusion.
+  </p>
+{:else if notExcluded.length}
   <p class="mb-4 text-amber-400">
     Not excluded from reaction metrics: account {notExcluded.join(', ')}. A "tp" ruling does not
     re-apply an exclusion.

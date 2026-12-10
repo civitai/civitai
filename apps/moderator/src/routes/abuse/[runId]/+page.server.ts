@@ -140,7 +140,8 @@ export const actions: Actions = {
       let exclusion: ExclusionOutcome = { state: 'none' };
       // `tp` never re-applies an exclusion (that is the detector's job), so a `tp` on an account that
       // is not excluded — e.g. one an earlier `fp` lifted — says so rather than implying it is.
-      let notExcluded: number[] = [];
+      // `null`: the exclusion state could not be read, so the page cannot say either way.
+      let notExcluded: number[] | null = [];
       if (verdict !== 'skip') {
         try {
           const run = await getAbuseRun(runId);
@@ -153,15 +154,15 @@ export const actions: Actions = {
               );
             else {
               const state = await getExclusionState(userIds);
-              if (state)
-                notExcluded = userIds.filter(
-                  (id) => !state.excluded.has(id) && !state.unchecked.includes(id)
-                );
+              notExcluded = state
+                ? userIds.filter((id) => !state.excluded.has(id) && !state.unchecked.includes(id))
+                : null;
             }
           }
         } catch (e) {
           console.error('[abuse-detection] exclusion step after verdict failed', e);
           if (verdict === 'fp') exclusion = { state: 'unknown' };
+          else notExcluded = null;
         }
       }
       return {

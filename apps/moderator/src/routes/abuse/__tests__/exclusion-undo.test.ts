@@ -160,6 +160,15 @@ describe('an fp verdict on a reaction-abuse finding', () => {
     expect(unexcludeCalls()).toEqual([]);
   });
 
+  it('tp says the state is unknown (null) when the exclusion list cannot be read', async () => {
+    mainApp.listFails = true;
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'tp' });
+
+    expect(out.notExcluded).toBeNull();
+    expect(unexcludeCalls()).toEqual([]);
+  });
+
   it('refuses the card undo with a message when run membership cannot be read', async () => {
     isUserInRun.mockRejectedValue(new Error('db down'));
 
