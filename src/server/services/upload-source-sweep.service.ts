@@ -295,6 +295,14 @@ export async function sweepUploadSources(
         deps.db,
         entries.filter((e) => done.includes(outcomes.get(e.entityId)!)).map((e) => e.entityId)
       );
+      // An entry another store still names is next due a day from now, so it neither ages into
+      // the overdue alert nor is re-read ahead of newer entries every run.
+      const kept = entries.filter((e) => outcomes.get(e.entityId) === 'content_held');
+      if (kept.length)
+        await deps.db.$executeRaw`
+          UPDATE "JobQueue" SET "createdAt" = ${new Date(deps.now())}
+          WHERE ${QUEUE} AND "entityId" = ANY(${kept.map((e) => e.entityId)}::integer[])
+        `;
     }
 
     for (const outcome of outcomes.values()) {

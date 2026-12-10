@@ -460,8 +460,8 @@ export async function deleteImageRows(
       cdnTakedown
         ? sql`,
     holds AS (
-      -- The takedown holds the row's client upload key from this statement on, so nothing that
-      -- deletes stored keys can act before the CDN sync has run.
+      -- The takedown's hold on the row's client upload key, from this statement on: the key is
+      -- served denied and is not copied again.
       INSERT INTO "UploadSourceBlockHold" (key, "imageId")
       SELECT "uploadSourceKey", id FROM deleted WHERE "uploadSourceKey" IS NOT NULL
       ON CONFLICT (key, "imageId") DO NOTHING

@@ -2,6 +2,7 @@ import { CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-
 import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JOB_QUEUE_OVERDUE_MINUTES } from '@civitai/shared/job-queue';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
   sweepUploadSources,
@@ -79,12 +80,14 @@ let objects: Map<string, StoredObject>;
 let failDeletes: boolean;
 let failCopies: boolean;
 let onDelete: null | (() => Promise<unknown>) = null;
+let heads = 0;
 let failHeads: boolean;
 
 const notFound = () => Object.assign(new Error('NotFound'), { name: 'NotFound' });
 const bucket = {
   async send(command: unknown) {
     if (command instanceof HeadObjectCommand) {
+      heads++;
       if (failHeads) throw new Error('storage down');
       const o = objects.get(command.input.Key!);
       if (!o) throw notFound();
@@ -173,6 +176,13 @@ async function queued({
   return key;
 }
 
+/** Every sweep entry, made due again as if a day had passed. */
+const ageEntries = () =>
+  prisma.$executeRaw`
+    UPDATE "JobQueue" SET "createdAt" = ${new Date(Date.now() - 25 * HOUR)}
+    WHERE type = 'UploadSourceDelete'
+  `;
+
 async function entry(imageId: number) {
   const [row] = await prisma.$queryRaw<{ data: UploadSourceEntry['data'] }[]>`
     SELECT data FROM "JobQueue" WHERE type = 'UploadSourceDelete' AND "entityId" = ${imageId}
@@ -203,6 +213,7 @@ beforeEach(async () => {
   objects = new Map();
   failDeletes = false;
   onDelete = null;
+  heads = 0;
   failCopies = false;
   failHeads = false;
   await prisma.$executeRawUnsafe(
@@ -307,6 +318,32 @@ describe('sweepUploadSources', () => {
     expect(await entry(1)).toEqual(store === 'image' ? undefined : expect.anything());
   });
 
+  it('re-dates kept entries: none reads overdue, and the next run reads only newer entries', async () => {
+    const kept: string[] = [];
+    for (let id = 1; id <= 3; id++) {
+      const key = await queued({ imageId: id, ageHours: 8 * 24 });
+      await prisma.$executeRaw`INSERT INTO "Feedback" (context) VALUES (${JSON.stringify({
+        screenshotId: key,
+      })}::jsonb)`;
+      kept.push(key);
+    }
+    await sweepUploadSources(deps('on'));
+    const [{ oldest }] = await prisma.$queryRaw<{ oldest: Date }[]>`
+      SELECT min("createdAt") AS oldest FROM "JobQueue" WHERE type = 'UploadSourceDelete'
+    `;
+    expect((Date.now() - oldest.getTime()) / 60_000).toBeLessThan(
+      JOB_QUEUE_OVERDUE_MINUTES.UploadSourceDelete
+    );
+    expect(oldest.getTime()).toBeGreaterThan(Date.now() - HOUR);
+
+    const fresh = await queued({ imageId: 4 });
+    heads = 0;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(fresh)).toBe(false);
+    expect(heads).toBe(1);
+    expect(kept.every((k) => objects.has(k))).toBe(true);
+  });
+
   it('deletes a key once the store that named it lets go of it', async () => {
     const key = await queued({ imageId: 1 });
     await prisma.$executeRaw`INSERT INTO "Feedback" (context) VALUES (${JSON.stringify({
@@ -316,6 +353,11 @@ describe('sweepUploadSources', () => {
     expect(objects.has(key)).toBe(true);
 
     await prisma.$executeRaw`DELETE FROM "Feedback"`;
+    // The kept entry was re-dated: it is next read a day later, not on every run.
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+
+    await ageEntries();
     await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(false);
     expect(await entry(1)).toBeUndefined();
@@ -350,6 +392,7 @@ describe('sweepUploadSources', () => {
     expect(await entry(1)).toBeDefined();
 
     await prisma.$executeRaw`UPDATE "Article" SET content = '<p>edited</p>'`;
+    await ageEntries();
     await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(false);
   });
