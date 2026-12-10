@@ -126,13 +126,14 @@ describe('shellRefusal', () => {
 
 /**
  * The canonical path (`~/server/shell/shell-canonical`): the edge rewrites every eligible
- * `/images/<id>` there and passes the original URL in a header. The same refusals hold, judged on
- * the ORIGINAL URL as well as the canonical one, and a missing or invalid original refuses.
+ * `/images/<id>` to `/images/shell?cs=<scheme>` and passes the original URL in a header. The same
+ * refusals hold, judged on the ORIGINAL URL as well as the canonical one, and a missing or invalid
+ * original refuses. (No scheme cookie renders dark, so `cs=dark` is this viewer's key.)
  */
 describe('shellRefusal on the canonical path', () => {
   const canonical = (orig: string | undefined, headers: Record<string, string> = {}) =>
     eligible(
-      { url: '/images/shell' },
+      { url: '/images/shell?cs=dark' },
       { ...(orig === undefined ? {} : { 'x-civ-shell-orig': orig }), ...headers }
     );
 
@@ -309,10 +310,74 @@ describe('shellRefusal on the models canonical path', () => {
     expect(await refusal(req, MODELS)).toBe('original-url');
   });
 
-  it('the colour-scheme check is the models route only: the image canonical path ignores cs', async () => {
+  it('the image canonical path checks cs too: one without it is refused', async () => {
     flipt.on = new Set(['shell-master']);
-    expect(
-      await refusal(eligible({ url: '/images/shell' }, { 'x-civ-shell-orig': '/images/1' }))
-    ).toBeNull();
+    const req = eligible({ url: '/images/shell' }, { 'x-civ-shell-orig': '/images/1' });
+    expect(await refusal(req)).toBe('color-scheme');
+  });
+});
+
+/**
+ * The image page's canonical path, `/images/shell?cs=<scheme>`: as for models, `cs` must be the
+ * colour scheme this request renders (its cookie, else dark), because the edge cache keys on the
+ * URL and the shell's bytes differ by scheme.
+ */
+describe('shellRefusal on the images canonical path: the colour scheme', () => {
+  const SESSION = '__Secure-civ-token=a.b.c; civ-shell-images=1';
+  const canonical = (cs: string | null, cookie = SESSION, orig = '/images/123?postId=5') =>
+    eligible(
+      { url: cs === null ? '/images/shell' : `/images/shell?cs=${cs}` },
+      { cookie, 'x-civ-shell-orig': orig }
+    );
+  const on = () => (flipt.on = new Set(['shell-master']));
+
+  it.each<[string, Req]>([
+    ['no scheme cookie, dark', canonical('dark')],
+    ['a light cookie, light', canonical('light', `${SESSION}; mantine-color-scheme=light`)],
+    ['an auto cookie, auto', canonical('auto', `${SESSION}; mantine-color-scheme=auto`)],
+    ['a dark cookie, dark', canonical('dark', `${SESSION}; mantine-color-scheme=dark`)],
+    // An invalid cookie renders dark, so dark is the key it must carry — including a value that
+    // only a SECOND percent-decode would turn into a scheme (the jar decodes once).
+    ['an invalid cookie, dark', canonical('dark', `${SESSION}; mantine-color-scheme=purple`)],
+    [
+      'a cookie that is a scheme only after a second decode, dark',
+      canonical('dark', `${SESSION}; mantine-color-scheme=%256Cight`),
+    ],
+  ])('serves the shell for %s', async (_, req) => {
+    on();
+    expect(await refusal(req)).toBeNull();
+    expect(await resolveShellMode(req as never, ROUTE)).toBe('images');
+  });
+
+  it.each<[string, Req]>([
+    ['no cs at all', canonical(null)],
+    ['an empty cs', canonical('')],
+    ['cs for another scheme', canonical('light')],
+    [
+      'cs naming the invalid cookie value',
+      canonical('purple', `${SESSION}; mantine-color-scheme=purple`),
+    ],
+    ['dark cs for a light viewer', canonical('dark', `${SESSION}; mantine-color-scheme=light`)],
+    ['dark cs for an auto viewer', canonical('dark', `${SESSION}; mantine-color-scheme=auto`)],
+    ['light cs for an auto viewer', canonical('light', `${SESSION}; mantine-color-scheme=auto`)],
+    [
+      'light cs for a cookie that is light only after a second decode',
+      canonical('light', `${SESSION}; mantine-color-scheme=%256Cight`),
+    ],
+    // Only the canonical URL's own `cs` counts, never one in the original URL.
+    ['cs only in the original URL', canonical(null, SESSION, '/images/123?cs=dark')],
+  ])('refuses %s with color-scheme', async (_, req) => {
+    on();
+    expect(await refusal(req)).toBe('color-scheme');
+    expect(await resolveShellMode(req as never, ROUTE)).toBeNull();
+  });
+
+  it('a real image URL is not checked: it carries no scheme and is never stored', async () => {
+    on();
+    const req = eligible(
+      { url: '/images/123?cs=light' },
+      { cookie: '__Secure-civ-token=a.b.c; civ-shell-images=1' }
+    );
+    expect(await refusal(req)).toBeNull();
   });
 });
