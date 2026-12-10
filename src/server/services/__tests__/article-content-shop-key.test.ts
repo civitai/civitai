@@ -116,6 +116,7 @@ describe('linkArticleContentImages', () => {
       content: `<p>${img(SHOP_KEY)}${img(FREE_KEY)}</p>`,
       userId: 7,
       ownerId: 7,
+      addedUrls: new Set(),
     });
 
     const created = createManyAndReturn.mock.calls[0][0].data.map((row) => row.url);

@@ -159,7 +159,10 @@ export async function probeContentUploads(
   return { absent, present };
 }
 
-/** The hold to store after linking found `refused` and `deferred`, carrying over what still applies. */
+/**
+ * The hold to store after linking found `refused` and `deferred`, carrying over what still applies.
+ * It settles against the editor whose save first held the article, whoever saves after.
+ */
 export function nextContentLinkHold(
   previous: ContentLinkHold | null,
   { refused, deferred, editorId }: { refused: string[]; deferred: string[]; editorId: number },
@@ -170,7 +173,7 @@ export function nextContentLinkHold(
   return {
     deferred,
     refused,
-    editorId,
+    editorId: previous?.editorId ?? editorId,
     deferredSince: deferred.length ? (stillDeferred && previous?.deferredSince) || now : null,
     reportedAt: (stillDeferred && previous?.reportedAt) || null,
   };
@@ -225,10 +228,7 @@ export async function writeContentLinkHold(
   return written > 0;
 }
 
-/**
- * Adds `urls` to the article's deferred urls, keeping what its hold already holds and whom it
- * settles against; `editorId` only when it has none.
- */
+/** Adds `urls` to the article's deferred urls, keeping what its hold already holds. */
 export async function deferContentUrls({
   articleId,
   content,
@@ -251,7 +251,7 @@ export async function deferContentUrls({
       {
         refused: previous?.refused ?? [],
         deferred: [...new Set([...(previous?.deferred ?? []), ...urls])],
-        editorId: previous?.editorId ?? editorId,
+        editorId,
       },
       now
     ),

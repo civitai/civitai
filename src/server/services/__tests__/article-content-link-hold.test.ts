@@ -309,14 +309,22 @@ function lookupsUp() {
     keys.map((k) => redis.get(k) ?? null)) as never);
   state.clickhouseDown = false;
 }
+/** A save's link; it adds every url in the content unless `added` says which. */
 const link = (
-  over: { content?: string; userId?: number; now?: Date; cleanupOnly?: boolean } = {}
+  over: {
+    content?: string;
+    userId?: number;
+    now?: Date;
+    cleanupOnly?: boolean;
+    added?: string[];
+  } = {}
 ) =>
   linkArticleContentImages({
     articleId: ARTICLE_ID,
     content: over.content ?? CONTENT,
     userId: over.userId ?? AUTHOR,
     ownerId: AUTHOR,
+    addedUrls: new Set(over.added ?? [KEY, KEY2]),
     now: over.now ?? T0,
     cleanupOnly: over.cleanupOnly,
   });
@@ -786,6 +794,72 @@ describe('settling a held article', () => {
     await settleContentLinkHolds(at(10 * MINUTE));
     expect(await rows()).toEqual([]);
     expect((await hold())?.deferred).toEqual([KEY]);
+  });
+});
+
+describe("a held url and a later editor's save", () => {
+  const editorOf = async () =>
+    (
+      await q<{ editorId: number }>(
+        `SELECT "editorId" FROM "ArticleContentLinkHold" WHERE "articleId" = $1`,
+        [ARTICLE_ID]
+      )
+    )[0]?.editorId;
+  const both = `<p>${img(KEY)}${img(KEY2)}</p>`;
+  const save = (userId: number, content = CONTENT) =>
+    assertArticleContentUrlsUsable({
+      articleId: ARTICLE_ID,
+      content,
+      storedContent: CONTENT,
+      userId,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+
+  beforeEach(async () => {
+    lookupsDown();
+    await link();
+    lookupsUp();
+    await recordUploadKeyOwner(KEY, EDITOR);
+  });
+
+  it("🔴 refuses a moderator's save, and links no row, for an owner-held url issued to the moderator", async () => {
+    expect(await save(EDITOR)).toBe('BAD_REQUEST');
+    await link({ userId: EDITOR, added: [] });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+  });
+
+  it("🔴 keeps settling against the editor who first held it, through a later editor's save", async () => {
+    lookupsDown();
+    await q(`UPDATE "Article" SET content = $1`, [both]);
+    await link({ userId: EDITOR, content: both, added: [KEY2] });
+    // The later save did rewrite the hold.
+    expect((await hold())?.deferred.sort()).toEqual([KEY, KEY2]);
+    expect(await editorOf()).toBe(AUTHOR);
+    lookupsUp();
+    await settleContentLinkHolds(at(10 * MINUTE));
+    expect(await rows()).not.toContain(KEY);
+    expect((await hold())?.refused).toContain(KEY);
+  });
+
+  it("control: a hold first taken by a moderator's save settles against the moderator", async () => {
+    await q(`TRUNCATE "ArticleContentLinkHold"`);
+    lookupsDown();
+    await link({ userId: EDITOR });
+    expect(await editorOf()).toBe(EDITOR);
+    lookupsUp();
+    expect(await save(EDITOR)).toBe('accepted');
+  });
+
+  it("refuses the owner's re-save of an owner-held url issued to someone else, and adopts nothing", async () => {
+    expect(await save(AUTHOR)).toBe('BAD_REQUEST');
+    await link({ added: [] });
+    expect(await rows()).toEqual([]);
+    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [] });
+    expect(await editorOf()).toBe(AUTHOR);
   });
 });
 
