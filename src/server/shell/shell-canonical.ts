@@ -52,18 +52,17 @@ export const SHELL_CANONICAL_ROUTES = {
     fallback: '/images',
     /**
      * The canonical URL's query parameter that must carry the request's colour scheme
-     * (`shellColorScheme`), or `null` when the origin does not check it.
+     * (`shellColorScheme`). REQUIRED: the shell's bytes differ by colour scheme and the edge cache
+     * key is the URL, so a canonical request without the right value is refused (and bounced, never
+     * stored) rather than rendered into a cache entry another scheme would be served.
      */
-    colorSchemeParam: null,
+    colorSchemeParam: 'cs',
   },
   models: {
     /** Not a model id: `/models/[id]` serves only numeric ids (anything else is a 404). */
     canonicalPath: '/models/shell',
     originalPath: MODEL_SHELL_PAGE_PATH,
     fallback: '/models',
-    // REQUIRED here: the shell's bytes differ by colour scheme and the edge cache key is the URL,
-    // so a canonical request without the right `cs` is refused (and bounced, never stored) rather
-    // than rendered into a cache entry another scheme would be served.
     colorSchemeParam: 'cs',
   },
 } as const;

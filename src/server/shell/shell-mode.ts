@@ -168,7 +168,7 @@ export async function shellRefusal(
   if (urls.length > 1 && hasCanonicalShellPath(route.name)) {
     const param = SHELL_CANONICAL_ROUTES[route.name].colorSchemeParam;
     const scheme = shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]);
-    if (param && queryParam(urls[0]!, param) !== scheme) return 'color-scheme';
+    if (queryParam(urls[0]!, param) !== scheme) return 'color-scheme';
   }
 
   // The proxy redirects these first; refused here too so the shell never depends on that order.
