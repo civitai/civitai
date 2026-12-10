@@ -4,7 +4,7 @@ import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { getMonitoredAnnouncementImageRefs } from '~/server/services/announcement.service';
-import { getB2ImageS3Client } from '~/utils/s3-utils';
+import { getB2ImageS3Client, isNotFoundError } from '~/utils/s3-utils';
 import { createLogger } from '~/utils/logging';
 import { createJob } from './job';
 
@@ -176,13 +176,6 @@ export async function evaluateAnnouncementMedia(
 
 const UPLOADS_BUCKET = () => env.S3_IMAGE_B2_BUCKET ?? 'civitai-media-uploads';
 
-function isNotFound(e: unknown) {
-  const err = e as { name?: string; $metadata?: { httpStatusCode?: number } };
-  return (
-    err?.name === 'NotFound' || err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404
-  );
-}
-
 /**
  * Existence check against the uploads bucket the app actually writes to and deletes
  * from. Note the legacy DigitalOcean image client cannot be used for this — it points
@@ -196,7 +189,7 @@ async function objectExistsInUploads(key: string): Promise<boolean | null> {
     await getB2ImageS3Client().send(new HeadObjectCommand({ Bucket: UPLOADS_BUCKET(), Key: key }));
     return true;
   } catch (e) {
-    if (isNotFound(e)) return false;
+    if (isNotFoundError(e)) return false;
     // Permission/transient/network — do not turn an infrastructure hiccup into a page.
     return null;
   }
