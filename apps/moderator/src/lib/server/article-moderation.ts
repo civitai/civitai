@@ -128,6 +128,7 @@ export async function clearArticleViolation(input: {
           details: {
             to: status,
             unpublishedReason: before.unpublishedReason ?? null,
+            customMessage: before.customMessage ?? null,
             unpublishedBy: before.unpublishedBy ?? null,
             ...(reason ? { reason } : {}),
           },
@@ -146,7 +147,7 @@ export async function clearArticleViolation(input: {
 
 async function notifyViolationCleared(
   id: number,
-  { ownerId, title }: { ownerId: number; title: string | null }
+  { ownerId, title, status }: { ownerId: number; title: string | null; status: ArticleStatus }
 ): Promise<void> {
   try {
     await getNotifications().createNotification({
@@ -157,7 +158,9 @@ async function notifyViolationCleared(
       details: {
         message: `Your article${
           title ? ` "${title}"` : ''
-        } is no longer removed. It is unpublished: edit it and publish it again when it is ready.`,
+        } is no longer removed. It is back with you as ${
+          status === ArticleStatus.Draft ? 'a draft' : 'unpublished'
+        }: edit it and publish it again when it is ready.`,
         url: `/articles/${id}/edit`,
       },
     });

@@ -100,7 +100,7 @@ describe("a moderator clearing an article's violation", () => {
 
     const row = await article();
     expect(row.status).toBe('Unpublished');
-    // The violation keys gone, so the main app's owner lock and the queue's Restore no longer apply.
+    // Without unpublishedBy the queue's Restore no longer offers to publish it.
     expect(row.metadata).toEqual({ unpublishedAt: '2026-02-01T00:00:00Z' });
     expect(row.publishedAt).toEqual(new Date(PUBLISHED_AT));
     expect(await activity()).toEqual([
@@ -111,6 +111,7 @@ describe("a moderator clearing an article's violation", () => {
         details: {
           to: 'Unpublished',
           unpublishedReason: 'other',
+          customMessage: 'Fix it',
           unpublishedBy: MODERATOR,
           reason: 'fixable',
         },
@@ -122,6 +123,18 @@ describe("a moderator clearing an article's violation", () => {
       type: 'system-message',
       details: { url: `/articles/${ARTICLE}/edit` },
     });
+    expect(createNotification.mock.calls[0][0].details).toMatchObject({
+      message: expect.stringContaining('back with you as unpublished'),
+    });
+  });
+
+  it('keeps only the first 1000 characters of the internal reason', async () => {
+    await seed('UnpublishedViolation', VIOLATION);
+
+    expect(await clear('x'.repeat(1500))).toEqual({ ok: true });
+
+    const [row] = await activity();
+    expect((row.details as { reason: string }).reason).toHaveLength(1000);
   });
 
   it('returns a blocked draft to Draft, and drops its schedule', async () => {
@@ -134,6 +147,9 @@ describe("a moderator clearing an article's violation", () => {
     expect(await clear()).toEqual({ ok: true });
 
     expect(await article()).toMatchObject({ status: 'Draft', scheduledAt: null, metadata: {} });
+    expect(createNotification.mock.calls[0][0].details).toMatchObject({
+      message: expect.stringContaining('back with you as a draft'),
+    });
   });
 
   // A first publish blocked while Processing records 'Published' but never got a publishedAt; as
@@ -149,7 +165,7 @@ describe("a moderator clearing an article's violation", () => {
 
     expect(await clear()).toEqual({ ok: true });
 
-    expect(await article()).toMatchObject({ status: 'Draft', publishedAt: null });
+    expect(await article()).toMatchObject({ status: 'Draft', publishedAt: null, metadata: {} });
   });
 
   it('never publishes, whatever the block recorded as the status before it', async () => {
