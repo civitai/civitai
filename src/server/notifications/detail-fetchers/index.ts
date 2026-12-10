@@ -40,6 +40,7 @@ export const offSiteReader = (recipient: OffSiteRecipient | null | undefined) =>
   ({
     site: 'com',
     showSfwFace: true,
+    offSite: true,
     browsingLevel: recipient?.browsingLevel
       ? getServerBrowsingLevel({ canViewNsfw: true, user: recipient })
       : 0,

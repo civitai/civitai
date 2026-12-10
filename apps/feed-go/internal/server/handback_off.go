@@ -229,6 +229,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointInfinite:           "FEED_GO_FALLBACK_URL",
 	EndpointV1Models:           "FEED_GO_V1_FALLBACK_URL",
 	EndpointV1ModelsID:         "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1ModelVersions:    "FEED_GO_V1_FALLBACK_URL",
 	EndpointV1Images:           "FEED_GO_V1_IMAGES_FALLBACK_URL",
 	EndpointSearch:             "FEED_GO_SEARCH_FALLBACK_URL",
 	EndpointHomeBlock:          "FEED_GO_FALLBACK_URL",

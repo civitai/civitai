@@ -956,6 +956,7 @@ func RequestFallbackReasons() map[string][]string {
 		EndpointModelGetAll:        modelGetAll,
 		EndpointV1Models:           v1Models,
 		EndpointV1ModelsID:         v1ModelsID,
+		EndpointV1ModelVersions:    sortedUnion(V1ModelVersionsRequestReasons),
 		EndpointV1Images:           v1Images,
 		EndpointSearch:             search,
 		EndpointHomeBlock:          homeBlock,
@@ -1004,7 +1005,7 @@ func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
 	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointDonationGoal && endpoint != EndpointPlacementSpace && endpoint != EndpointCheckNotifications && endpoint != EndpointGenerationData &&
-		(endpoint != EndpointV1ModelsID || mode == "shadow")
+		endpoint != EndpointV1ModelVersions && (endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
 // outcomeReachable reports whether the mode's path can count outcome for endpoint.
@@ -1020,9 +1021,9 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 	case OutcomeFeedUnavailable:
 		return mode == "serve" && endpoint == EndpointInfinite
 	case OutcomeNotFound:
-		return mode == "serve" && endpoint == EndpointV1ModelsID
+		return mode == "serve" && (endpoint == EndpointV1ModelsID || endpoint == EndpointV1ModelVersions)
 	case OutcomeTrainingDataOmitted:
-		return mode == "serve" && (endpoint == EndpointV1Models || endpoint == EndpointV1ModelsID)
+		return mode == "serve" && (endpoint == EndpointV1Models || endpoint == EndpointV1ModelsID || endpoint == EndpointV1ModelVersions)
 	case OutcomeFixedAnswer:
 		// Every public route (site search's is the profanity refusal, FEED_GO_SEARCH_SERVE_PROFANITY).
 		return mode == "serve"
@@ -1113,7 +1114,7 @@ func (m *Metrics) seedOutcomes() {
 // storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
 // user.getEngagedModelsByIds, modelVersion.donationGoal, placement.getSpace, user.checkNotifications and
 // image.getGenerationData. Not every one is in Endpoints: those last fifteen have no shadow, so no shadow series.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData}
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1ModelVersions, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool

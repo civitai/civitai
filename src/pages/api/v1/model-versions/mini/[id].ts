@@ -873,7 +873,12 @@ async function handler(
     versionFiles: files,
   };
   // An epoch response downloads the epoch, not the file this summary describes.
-  const tensorSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const storedSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const tensorSummary =
+    storedSummary?.format !== 'PickleTensor' ||
+    (await isFlipt(FLIPT_FEATURE_FLAGS.UPSCALER_PICKLE_ARCHITECTURE))
+      ? storedSummary
+      : null;
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,

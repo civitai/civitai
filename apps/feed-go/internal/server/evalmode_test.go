@@ -82,6 +82,7 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		"/api/trpc/" + ProcedureInfinite:           "infinite-off",
 		V1ModelsPath:                               "v1-models-off",
 		V1ModelsPath + "/":                         "v1-models-off",
+		V1ModelVersionsPath + "/":                  "v1-model-versions-off",
 		V1ImagesPath:                               "v1-images-off",
 		SearchPath + "/":                           "search-off",
 		"/api/trpc/" + ProcedureHomeBlock:          "home-block-off",

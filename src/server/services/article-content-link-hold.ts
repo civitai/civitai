@@ -26,7 +26,7 @@ export type ContentLinkHold = {
   reportedAt: Date | null;
 };
 
-/** A deferral older than this goes to moderators, or, for a still-absent upload, links as before. */
+/** A deferral older than this goes to moderators, or, for a still-absent upload, is classified afresh. */
 export const CONTENT_LINK_DEFERRAL_BACKSTOP_MS = 24 * 60 * 60 * 1000;
 
 /** Each issuer lookup takes a bounded number of keys; an article can hold more images than that. */
@@ -68,26 +68,29 @@ export async function getContentLinkHold(
 
 /**
  * Sorts `urls` (content urls with no `Image` row) by what their keys' issue records say: issued to
- * someone other than `ownerId` and `editorId` is refused; unresolved while either issue store could
- * not be read is deferred. The rest may be linked.
+ * someone other than `ownerId` and `editorId` is refused; otherwise unresolved while either issue
+ * store could not be read is deferred. Once unrecorded keys are refused on save, a url with no record
+ * that was refused before stays refused, even through an unreadable store; one never refused is
+ * `unrecorded` (no row and no hold) when both stores were read. The rest may be linked.
  */
 export async function classifyUnlinkedContentUrls({
   urls,
   ownerId,
   editorId,
-  wasHeld = new Set(),
+  wasRefused = new Set(),
   now,
 }: {
   urls: string[];
   ownerId: number;
   editorId: number;
-  /** Urls held before: once unrecorded keys are refused on save, one still unrecorded stays refused. */
-  wasHeld?: Set<string>;
+  /** A refusal outlives the record it was made on: an issue record expires. */
+  wasRefused?: ReadonlySet<string>;
   now: Date;
 }) {
   const refuseUnrecorded = now >= UNRECORDED_KEYS_ACCEPTED_UNTIL;
   const refused: string[] = [];
   const deferred: string[] = [];
+  const unrecordedUrls: string[] = [];
   for (let i = 0; i < urls.length; i += URLS_PER_LOOKUP) {
     const chunk = urls.slice(i, i + URLS_PER_LOOKUP);
     const issuers = await keyIssuers({ urls: chunk, userId: ownerId, alsoIssuedTo: editorId });
@@ -109,17 +112,18 @@ export async function classifyUnlinkedContentUrls({
       const keys = keysIn(url);
       const anyUnrecorded = keys.some((key) => unrecorded.has(key));
       if (keys.some((key) => others.has(key))) refused.push(url);
+      else if (anyUnrecorded && refuseUnrecorded && wasRefused.has(url)) refused.push(url);
       else if (anyUnrecorded && lookupFailed) deferred.push(url);
-      else if (anyUnrecorded && refuseUnrecorded && wasHeld.has(url)) refused.push(url);
+      else if (anyUnrecorded && refuseUnrecorded) unrecordedUrls.push(url);
     }
   }
-  return { refused, deferred };
+  return { refused, deferred, unrecorded: unrecordedUrls };
 }
 
 const UPLOAD_PROBE_CONCURRENCY = 4;
 /**
  * Bounds a link's probes: the settle job re-links each held article every run. The rest are not
- * probed: new urls link as before, deferred ones stay deferred.
+ * probed: new urls are classified as usual, deferred ones stay deferred.
  */
 export const MAX_UPLOAD_PROBES = 32;
 /** No probe starts past this, so a slow store costs a save at most this plus one probe deadline. */
