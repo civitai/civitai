@@ -68,13 +68,25 @@ describe('validateRemixDraft', () => {
     expect(!result.ok && result.problems.map((p) => p.path)).toEqual([['steps', 0, 'prompt']]);
   });
 
-  it('refuses an image ask, which a generated app cannot answer yet', async () => {
+  it('accepts an image ask a step references, with a clean dry run', async () => {
     const result = await validateRemixDraft({
       ...SPEC,
       asks: [{ id: 'ref', kind: 'image', prompt: 'A reference?' }],
       steps: [{ ...SPEC.steps[0], prompt: 'Redraw it', references: ['ref'] }],
     });
-    expect(result.ok).toBe(false);
+    if (!result.ok) throw new Error(JSON.stringify(result.problems));
+    expect(result.source).toContain('kind: "image"');
+    expect(result.issues).toEqual([]);
+  });
+
+  it('refuses a reference to an ask that is not an image ask, at that reference', async () => {
+    const result = await validateRemixDraft({
+      ...SPEC,
+      steps: [{ ...SPEC.steps[0], references: ['note'] }],
+    });
+    expect(!result.ok && result.problems.map((p) => p.path)).toEqual([
+      ['steps', 0, 'references', 0],
+    ]);
   });
 });
 
