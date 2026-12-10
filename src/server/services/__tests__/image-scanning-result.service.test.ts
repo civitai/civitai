@@ -498,7 +498,6 @@ describe('parseImageScanningSteps', () => {
         false,
         false,
       ],
-      // PR #12002 security review: a detection the classifier could not judge is not a clear verdict.
       ...(
         [
           ['an out-of-domain detection', { isOod: true }],
@@ -506,7 +505,7 @@ describe('parseImageScanningSteps', () => {
             'an ood probability over the limit',
             { oodProbability: AGE_OOD_PROBABILITY_LIMIT + 0.01 },
           ],
-          ['a detection warning', { warning: 'low_quality' }],
+          ['a detection warning', { warning: 'fixture_warning' }],
         ] as const
       ).map(([name, fields]) => [
         `${name}, otherwise clear`,
@@ -569,9 +568,7 @@ describe('parseImageScanningSteps', () => {
       ).toEqual([expect.objectContaining({ state: 'unknown', skipReason: 'too_small' })]);
     });
 
-    // Decision (Mod Lead, scan-age-verdict pre-flip): the OOD limit holds for every age band. An
-    // unjudged detection only withholds a clean read, so the tag rule still decides; exempting the
-    // minor bands would read this frame clean and fail open.
+    // Decision (Mod Lead, scan-age-verdict pre-flip): change only with Mod Lead sign-off.
     it('reads an unflagged out-of-domain minor-band detection as unknown, so a minor tag still marks it', () => {
       const ageFrames = verdictOf(
         ran({ detections: [{ ...detection('13-17', false), isOod: true }] })
