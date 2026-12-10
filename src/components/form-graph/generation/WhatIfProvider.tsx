@@ -104,6 +104,9 @@ export function useWhatIfFromStore({
         store.getComputedKeys()
       );
     prevRelevantRef.current = buildRelevant();
+    // Children's mount effects (remix, deep link, model write-back) write the store before this
+    // subscribes, so the first render may have parsed state that is already stale.
+    incrementRevision();
     return store.subscribe(() => {
       const relevant = buildRelevant();
       if (!isEqual(relevant, prevRelevantRef.current)) {
