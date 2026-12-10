@@ -77,7 +77,7 @@ export const VALIDATION_SOURCE: RemixAppSource = {
   height: 1024,
 };
 
-/** The image a dry run answers an `image` ask with beside the stand-in, handed over as a user app gets one. */
+/** The image a dry run answers an `image` ask with, besides the stand-in. */
 export const VALIDATION_REFERENCE_ID = 2;
 const VALIDATION_REFERENCES: RemixReferences = new Map([
   [VALIDATION_REFERENCE_ID, { url: remixImageHandle(1), width: 1024, height: 1024 }],
