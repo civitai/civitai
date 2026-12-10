@@ -101,6 +101,8 @@ func TestComputeInfiniteVerifiedCrawler(t *testing.T) {
 		{"a crawler on the SFW host", sampled(map[string]string{"host": "green.example", verifiedBotHeader: "googlebot"}), pg, false},
 		{"a crawler from a restricted region", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"}), pg, false},
 		{"a crawler with a session", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cookie": "civ-token=" + f.token(t, 42)}), viewer, false},
+		// A banned session is signed out to the sort rule too: its saved showNsfw is not read.
+		{"a banned session with mature content on", sampled(map[string]string{"host": "red.example", "cookie": "civ-token=" + f.token(t, 43)}), pg, false},
 		{"a header the app does not name", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "1"}), pg, true},
 		{"no header (control)", sampled(map[string]string{"host": "red.example"}), pg, true},
 		{"a public request's spoofed header", public("red.example", map[string]string{verifiedBotHeader: "googlebot", "User-Agent": browserUA}), pg, true},
@@ -120,6 +122,8 @@ func TestComputeInfiniteVerifiedCrawler(t *testing.T) {
 		switch {
 		case c.name == "a crawler with a session":
 			wantClass = "user"
+		case c.name == "a banned session with mature content on":
+			wantClass = "banned"
 		case !c.cacheable:
 			wantClass = "crawler"
 		}

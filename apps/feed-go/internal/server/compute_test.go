@@ -80,7 +80,7 @@ func newComputeFixture(t *testing.T) *computeFixture {
 	for id, v := range map[int]map[string]any{
 		42: {"id": 42, "username": "viewer-a"},
 		7:  {"id": 7, "username": "mod-a", "isModerator": true},
-		43: {"id": 43, "username": "viewer-b", "bannedAt": time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)},
+		43: {"id": 43, "username": "viewer-b", "bannedAt": time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), "showNsfw": true},
 	} {
 		b, err := msgpack.Marshal(v)
 		if err != nil {

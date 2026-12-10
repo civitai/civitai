@@ -1168,7 +1168,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
 	// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
 	cap := browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw)
-	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: user != nil && user.ShowNsfw}
+	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: authorized && user.ShowNsfw}
 	in.SortByRegion = browsing.SortByRegion(browsing.FeedModelImages, in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
 	in.Sort = browsing.ResolveFeedSort(browsing.FeedModelImages, in.Sort, sortFor)
 
@@ -1277,7 +1277,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
-	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: user != nil && user.ShowNsfw}
+	sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: authorized && user.ShowNsfw}
 	in.SortByRegion = browsing.SortByRegion(infiniteFeedType(in.Types), in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
 	in.Sort = browsing.ResolveFeedSort(infiniteFeedType(in.Types), in.Sort, sortFor)
 	req := feed.InfiniteRequest{
