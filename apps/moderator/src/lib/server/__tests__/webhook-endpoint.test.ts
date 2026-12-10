@@ -202,14 +202,14 @@ describe('authenticateWebhookToken', () => {
     );
   });
 
-  // 🔴 DORMANT: 'both variables set to the SAME value attribute to the LEGACY class'. The ambiguous
-  // case needs TWO accepted classes to exist, so it cannot be written today. It pinned the
-  // last-match-wins shape of the match loop against a tidier-looking first-match-wins rewrite, and the
-  // direction of that bias was the point: one shared value is indistinguishable on the wire, so
-  // attribution has to pick, and picking the most LEGACY class can only overstate legacy use — a
-  // migration proof erring toward "still in use" is safe, one erring toward zero authorises a removal
-  // that 401s every delegated moderation action. The property is recorded on ACCEPTED_CREDENTIALS in
-  // webhook-endpoint.ts; restore this test if a second class is added.
+  it('a value set in two variables is accepted under neither name', () => {
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND, MOD_CASES_TOKEN: INBOUND });
+    const bearer = { authorization: `Bearer ${INBOUND}` };
+    expect(refusalOf(authenticateWebhookToken(eventWith(bearer))).status).toBe(503);
+    expect(
+      refusalOf(authenticateWebhookToken(eventWith(bearer, '/api/mod/case-intake'))).status
+    ).toBe(503);
+  });
 
   it('REGRESSION: EVERY accepted class is reachable — no class can be listed but never attributable', () => {
     // The ledger guard. A class added to ACCEPTED_CREDENTIALS but not read in `acceptedTokens` would

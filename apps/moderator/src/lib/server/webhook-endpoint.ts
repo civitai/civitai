@@ -24,9 +24,8 @@ import { logAxiomError } from './axiom';
 // ACCEPTED_CREDENTIALS lists what is accepted inbound, and CREDENTIAL_SCOPE where each is accepted:
 // `credentialMay` is the one answer to "may this credential make this request", asked by the hook to
 // pick the candidates and again by every token-callable endpoint wrapper. Outside its scope a credential
-// is an unknown token and gets the 401. MOD_INBOUND_TOKEN is inbound-only — this app never presents it
-// outbound — which is what lets a service that only calls IN hold something narrower than the shared
-// token it used to need.
+// is an unknown token and gets the 401 (or the 503 when the path's own credential is not configured).
+// MOD_INBOUND_TOKEN is inbound-only: this app never presents it outbound.
 //
 // 🔴 WEBHOOK_TOKEN IS NO LONGER ACCEPTED INBOUND, AND IS STILL REQUIRED. Those are two different
 // facts and collapsing them breaks this app. It was dropped from `acceptedTokens` once the runtime
@@ -69,14 +68,11 @@ function bearerToken(request: Request): Buffer {
 }
 
 /**
- * The credential VARIABLE NAMES this app accepts inbound, in the order the match loop resolves a shared
- * value: the general credential first, the scoped ones last.
+ * The credential VARIABLE NAMES this app accepts inbound.
  *
- * The ordering decides which name a request carries when a deployment sets two variables to the SAME
- * value: the match loop below is last-match-wins. The scoped classes are last, so a shared value resolves
- * to the NARROWER scope and the general endpoints refuse it: a misconfiguration fails closed rather than
- * widening a scoped credential. It is also the order the 503 body lists them in. A DISTINCT_VALUE_ONLY credential's
- * value shared with any other class never reaches the loop: `acceptedTokens` drops it.
+ * 🔴 Each needs its own value. A value set in two of these variables is accepted by NEITHER (and logged
+ * by `acceptedTokens`): the scopes are disjoint, so accepting it under each name would hand every
+ * holder the union of both scopes.
  *
  * A credential class is a variable NAME, never a value. Nothing derived from a token's bytes — not a
  * prefix, a length, or a hash — may leave this module.
@@ -92,7 +88,6 @@ export const ACCEPTED_CREDENTIALS = [
 
 export type AcceptedCredential = (typeof ACCEPTED_CREDENTIALS)[number];
 
-/** The mod actions MOD_INBOUND_TOKEN may call: the main app's own. */
 export const INBOUND_ACTIONS: ReadonlySet<ModActionName> = new Set([
   MOD_ACTION.imageModerate,
   MOD_ACTION.abuseReport,
@@ -133,7 +128,6 @@ export function credentialMay(
   return paths.includes(request.path) || prefixes.some((p) => request.path.startsWith(p));
 }
 
-/** Whether the credential the hook verified may make THIS request. */
 export function tokenMay(event: { locals: App.Locals; request: Request; url: URL }): boolean {
   const credential = event.locals.tokenCredential;
   return (
@@ -141,13 +135,6 @@ export function tokenMay(event: { locals: App.Locals; request: Request; url: URL
     credentialMay(credential, { method: event.request.method, path: event.url.pathname })
   );
 }
-
-// Each of these is dropped (and logged) when its value equals another class's.
-const DISTINCT_VALUE_ONLY: ReadonlySet<AcceptedCredential> = new Set([
-  'MOD_CASES_READ_TOKEN',
-  'MOD_CASE_DETAIL_TOKEN',
-  'XGUARD_INBOUND_TOKEN',
-]);
 
 type RequestLine = { method: string; path: string };
 
@@ -185,7 +172,6 @@ function acceptedTokens(request: RequestLine): AcceptedToken[] {
     .map((credential) => ({ credential, value: valueOf(credential) }))
     .filter(({ value }) => value.length > 0)
     .filter(({ credential, value }) => {
-      if (!DISTINCT_VALUE_ONLY.has(credential)) return true;
       const shared = ACCEPTED_CREDENTIALS.filter((c) => c !== credential && valueOf(c) === value);
       if (shared.length === 0) return true;
       void logAxiomError(new Error(`${credential} shares its value with ${shared.join(', ')}`), {
@@ -226,7 +212,6 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
     return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
 
   const request = { method: event.request.method, path: event.url.pathname };
-  // No credential is accepted on this request at all: a token here is refused like a wrong one.
   if (inScope(request).length === 0)
     return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
 
@@ -258,10 +243,6 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   // 🔴 Recording WHICH candidate matched must not reintroduce that signal: this is the same single
   // assignment the boolean flag used to be, in the same branch, with no `break` and no `else`. Do not
   // add either.
-  //
-  // No `else` also means LAST MATCH WINS: a deployment holding the same value in two variables
-  // attributes to the later, narrower class. One shared value is indistinguishable on the wire,
-  // and resolving it to the narrower scope fails closed (the general endpoints then refuse it).
   let matched: AcceptedCredential | null = null;
   for (const candidate of accepted) {
     if (bearer.length === candidate.secret.length && timingSafeEqual(bearer, candidate.secret))
@@ -280,9 +261,7 @@ export function WebhookEndpoint<E extends RequestEvent, R>(
   handler: (event: E) => R
 ): (event: E) => R {
   return (event) => {
-    // The hook already verified the token; this re-asks `credentialMay` for THIS request. A signed-in
-    // moderator hitting it is refused too — like the main app's WebhookEndpoint, these are service
-    // endpoints, and there is no user behind one.
+    // A signed-in moderator is refused too: no user is behind a service endpoint.
     if (!tokenMay(event)) error(401, SEND_A_TOKEN);
     return handler(event);
   };

@@ -174,15 +174,4 @@ describe('one candidate per request, with several classes configured', () => {
     expect(result.kind).toBe('refused');
     expect(timingSafeEqualSpy).toHaveBeenCalledTimes(1);
   });
-
-  it('a value shared by two variables resolves to the class whose scope covers the path', () => {
-    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_TOKEN: INBOUND_SECRET });
-    expect(authenticateWebhookToken(requestPresenting(INBOUND_SECRET))).toEqual({
-      kind: 'authenticated',
-      credential: 'MOD_INBOUND_TOKEN',
-    });
-    expect(
-      authenticateWebhookToken(requestPresenting(INBOUND_SECRET, '/api/mod/case-intake'))
-    ).toEqual({ kind: 'authenticated', credential: 'MOD_CASES_TOKEN' });
-  });
 });
