@@ -23,7 +23,10 @@
 {#key data.item.id}
   <div
     class="flex justify-center"
-    use:shown={{ video: data.item.type === 'video', onshown: recordOpened }}
+    use:shown={{
+      video: data.item.type === 'video' || data.item.type === 'audio',
+      onshown: recordOpened,
+    }}
   >
     <HeldMedia item={data.item} class="max-h-[90vh] max-w-full object-contain" controls />
   </div>

@@ -5,8 +5,8 @@ type Played = Parameters<typeof playedFraction>[0];
 
 /**
  * `use:shown`: calls `onshown` once the media inside `node` is on screen: an image whose pixels
- * loaded, or a video WATCHED_FRACTION played. Listened for in the capture phase, since media events
- * do not bubble.
+ * loaded, or a video or song (`video: true`) WATCHED_FRACTION played. Listened for in the capture
+ * phase, since media events do not bubble.
  */
 export function shown(node: EventTarget, options: { video: boolean; onshown: () => void }) {
   let done = false;
