@@ -18,6 +18,8 @@ import {
 import { addUserNote } from '$lib/server/moderation-memory.service';
 import {
   getAccountsOnDomains,
+  getBannableIdsOnDomains,
+  validateDomainSearch,
   getAccountsOnIps,
   getBanCandidates,
   getEmailDomains,
@@ -25,7 +27,9 @@ import {
   getTippersTo,
   resolveUsernamesToIds,
 } from '$lib/server/bulk-ban.service';
-import type { DomainAccounts, IpAccounts } from '$lib/server/bulk-ban.service';
+import type { IpAccounts } from '$lib/server/bulk-ban.service';
+import { insertModActivity } from '$lib/server/mod-activity';
+import { EMAIL_DOMAIN_LOOKUP_ACTIVITY } from '$lib/mod-activity';
 
 // The pasted list is in the URL so a moderator can hand a colleague the exact set they are about to
 // ban, and so the preflight survives a reload.
@@ -36,6 +40,8 @@ const querySchema = z.object({
   // Marking already-banned accounts instead of hiding them means the list never drains, so this is
   // the only way past the 500 cap. See `getAccountsOnIps`.
   ipOffset: z.coerce.number().int().min(0).catch(0),
+  // Pre-fills the domain panel only. The search itself is the `domainAccounts` action: it writes an
+  // audit row, and a GET would write one on every link preload.
   domains: z.string().trim().catch(''),
   // Retool's GetUsers, parameterised. `minAccountId` defaults to its hardcoded 5400000 so the finder
   // opens on "recently created accounts" rather than on every supporter a creator has ever had.
@@ -71,7 +77,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   const fromNames = names ? await resolveUsernamesToIds(splitList(names)) : [];
   const userIds = [...new Set([...parseIdList(ids.replace(/[\s\n]+/g, ',')), ...fromNames])];
 
-  // Three of these six read ClickHouse, and a `Promise.all` made the whole page 500 when it was
+  // Three of these five read ClickHouse, and a `Promise.all` made the whole page 500 when it was
   // unreachable — including the pure-Postgres halves that are the actual ban path. Losing the IP
   // clustering is a degraded investigation; losing the candidate list and the ban button on a page
   // whose job is stopping a ring is an outage. Each ClickHouse source now fails to empty and says so.
@@ -79,7 +85,6 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   // queries, so either half failing lands here. The banner names the source rather than the store.
   const sourcesDown: string[] = [];
   const NO_IP_ACCOUNTS: IpAccounts = { accounts: [], total: 0, offset: 0, limit: 500 };
-  const NO_DOMAIN_ACCOUNTS: DomainAccounts = { accounts: [], total: 0 };
   const degrade = <T>(label: string, p: Promise<T>, fallback: T) =>
     p.catch((e) => {
       console.error(`[bulk-ban] ${label} unavailable`, e);
@@ -87,33 +92,29 @@ export const load: PageServerLoad = async ({ url, locals }) => {
       return fallback;
     });
 
-  const [candidates, registrationIps, domains, ipAccounts, domainAccounts, tippers] =
-    await Promise.all([
-      getBanCandidates(userIds),
-      degrade('registration IPs', getRegistrationIps(userIds), []),
-      getEmailDomains(userIds),
-      ips
-        ? degrade(
-            'accounts on IPs',
-            getAccountsOnIps(splitList(ips), { offset: ipOffset }),
-            NO_IP_ACCOUNTS
-          )
-        : Promise.resolve(NO_IP_ACCOUNTS),
-      domainTerms
-        ? getAccountsOnDomains(splitList(domainTerms))
-        : Promise.resolve(NO_DOMAIN_ACCOUNTS),
-      tippedTo
-        ? degrade(
-            'tippers',
-            getTippersTo(parseIdList(tippedTo.replace(/[\s\n]+/g, ',')), {
-              minAmount: minTip,
-              minAccountId,
-              days: tipDays,
-            }),
-            []
-          )
-        : Promise.resolve([]),
-    ]);
+  const [candidates, registrationIps, domains, ipAccounts, tippers] = await Promise.all([
+    getBanCandidates(userIds),
+    degrade('registration IPs', getRegistrationIps(userIds), []),
+    getEmailDomains(userIds),
+    ips
+      ? degrade(
+          'accounts on IPs',
+          getAccountsOnIps(splitList(ips), { offset: ipOffset }),
+          NO_IP_ACCOUNTS
+        )
+      : Promise.resolve(NO_IP_ACCOUNTS),
+    tippedTo
+      ? degrade(
+          'tippers',
+          getTippersTo(parseIdList(tippedTo.replace(/[\s\n]+/g, ',')), {
+            minAmount: minTip,
+            minAccountId,
+            days: tipDays,
+          }),
+          []
+        )
+      : Promise.resolve([]),
+  ]);
 
   return {
     ids,
@@ -121,7 +122,6 @@ export const load: PageServerLoad = async ({ url, locals }) => {
     ips,
     ipOffset,
     domainTerms,
-    domainAccounts,
     tippedTo,
     minTip,
     minAccountId,
@@ -140,6 +140,17 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 };
 
 const actionFail = (message: string) => fail(400, { error: message });
+const domainFail = (status: number, message: string) => fail(status, { domainError: message });
+
+const domainSearchSchema = z.object({
+  domains: z.string().max(2000),
+  localPart: z.string().max(200).optional(),
+  usernamePrefix: z.string().max(200).optional(),
+  hideBanned: checkboxField,
+  before: z.coerce.number().int().positive().optional(),
+  // `all` is "Select all matching": ids only, bannable only, up to one `banAll` run.
+  mode: z.enum(['page', 'all']).default('page'),
+});
 
 /**
  * NOT a concurrency bound, though it paces the loop. `toggleBan` writes `bannedAt` first and runs its
@@ -243,6 +254,77 @@ export const actions: Actions = {
         : undefined,
     };
   }),
+
+  /**
+   * The email-domain census. An action, not part of `load`: paging must not re-run the five other
+   * sources, a failure here must leave the page and the ban button standing, and the audit row is a
+   * write that a link preload would otherwise make.
+   *
+   * 🔴 FAILS CLOSED ON THE AUDIT ROW. Accounts and their emails are returned only after the row naming
+   * who searched what has been written; a lookup that cannot be recorded shows nothing.
+   */
+  domainAccounts: async ({ request, locals }) => {
+    // The hook already gates this path; checked here too so the refusal does not depend on the hook.
+    if (!canAccess(locals.user, '/retool/bulk-ban')) return domainFail(403, 'Not permitted.');
+
+    const input = parseForm(domainSearchSchema, await request.formData());
+    if (typeof input === 'string') return domainFail(400, input);
+    const search = validateDomainSearch({
+      domains: splitList(input.domains),
+      includeBanned: !input.hideBanned,
+      localPart: input.localPart,
+      usernamePrefix: input.usernamePrefix,
+      before: input.before ?? null,
+    });
+    if ('refused' in search) return domainFail(400, search.refused);
+
+    let result: Awaited<ReturnType<typeof getAccountsOnDomains | typeof getBannableIdsOnDomains>>;
+    try {
+      result =
+        input.mode === 'all'
+          ? await getBannableIdsOnDomains(search)
+          : await getAccountsOnDomains(search);
+    } catch (e) {
+      console.error('[bulk-ban] email-domain search unavailable', e);
+      return domainFail(
+        503,
+        'The domain search is unavailable right now. The rest of Bulk Ban still works.'
+      );
+    }
+
+    const timedOut = 'refused' in result;
+    let resultCount = 0;
+    if ('ids' in result) resultCount = result.ids.length;
+    else if ('accounts' in result) resultCount = result.total ?? result.accounts.length;
+    try {
+      await insertModActivity({
+        userId: locals.user.id,
+        // Not a real entity type, and no id: the row cannot read as an action on an account.
+        entityType: 'emailDomain',
+        entityId: null,
+        activity: EMAIL_DOMAIN_LOOKUP_ACTIVITY,
+        details: {
+          domains: search.domains,
+          localPart: search.localPart ?? null,
+          usernamePrefix: search.usernamePrefix ?? null,
+          includeBanned: search.includeBanned,
+          before: search.before ?? null,
+          mode: input.mode,
+          resultCount,
+          ...(timedOut ? { timedOut: true } : {}),
+        },
+      });
+    } catch (e) {
+      console.error('[bulk-ban] email-domain lookup audit row not written', e);
+      return domainFail(
+        503,
+        'This lookup could not be recorded, so no results are shown. Try again.'
+      );
+    }
+
+    if ('refused' in result) return domainFail(400, result.refused);
+    return 'ids' in result ? { domainIds: result } : { domainPage: result };
+  },
 
   /**
    * Retool's `button2` ("Add Notes"), which triggered `UserNotes` ALONE — it did not ban. Two things
