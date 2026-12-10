@@ -138,10 +138,6 @@ import { TrackView } from '~/components/TrackView/TrackView';
 import { env } from '~/env/client';
 import { moderatorModelLookupPath } from '~/shared/constants/moderator-app';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
-import {
-  TitleHiddenNotice,
-  TitleHiddenPill,
-} from '~/components/Model/TitleHiddenNotice/TitleHiddenNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import useIsClient from '~/hooks/useIsClient';
@@ -177,7 +173,13 @@ import {
   showWarningNotification,
 } from '~/utils/notifications';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { getDisplayName, servedModelUrl, removeTags, splitUppercase } from '~/utils/string-helpers';
+import {
+  getDisplayName,
+  getModelUrl,
+  removeTags,
+  slugit,
+  splitUppercase,
+} from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
 import classes from './[[...slug]].module.scss';
@@ -615,24 +617,15 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   useEffect(() => {
     if (loadingModel || !selectedVersion || selectedVersion.id === modelVersionId) return;
     router.replace(
-      servedModelUrl({
+      getModelUrl({
         modelId: id,
         modelName: storedModel?.name,
-        servedFace: storedModel?.servedFace,
         modelVersionId: selectedVersion.id,
       }),
       undefined,
       { shallow: true }
     );
   }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
-
-  // A masked model is given no slug. The server cannot redirect it away: a browser that cached the
-  // 308 from the bare id to a slug (seen while the model was served another face) would loop.
-  useEffect(() => {
-    if (loadingModel || storedModel?.servedFace !== 'neutral' || !router.query.slug?.length) return;
-    const search = router.asPath.split('?')[1];
-    router.replace(`/models/${id}${search ? `?${search}` : ''}`, undefined, { shallow: true });
-  }, [id, storedModel?.servedFace, loadingModel, router]);
 
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
@@ -758,7 +751,6 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
         versionName: selectedVersion?.name,
         ecosystemName: selectedEcosystemName,
         typeName: getDisplayName(model.type),
-        neutral: model.servedFace === 'neutral',
       }),
       description: buildModelMetaDescription({
         name: model.name,
@@ -776,7 +768,6 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
               versionName: selectedVersion?.name,
               ecosystemName: selectedEcosystemName,
               typeName: getDisplayName(model.type),
-              neutral: model.linkPreview.face === 'neutral',
             }),
             description: buildModelMetaDescription({
               name: model.linkPreview.name,
@@ -792,11 +783,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
       ogOnViewedHost: true,
-      canonical: servedModelUrl({
-        modelId: model.id,
-        modelName: model.name,
-        servedFace: model.servedFace,
-      }),
+      canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
@@ -845,7 +832,6 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                       <ModelTitle ds={ds} className={classes.title}>
                         {model?.name}
                       </ModelTitle>
-                      {model.titleHidden && <TitleHiddenPill />}
                       <StatHoverCard
                         label="Unique Reviews"
                         value={model.rank?.thumbsUpCountAllTime ?? 0}
@@ -1346,12 +1332,6 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                       </Menu>
                     </PageGroup>
                   </PageGroup>
-                  <TitleHiddenNotice
-                    titleHidden={model.titleHidden}
-                    canReveal={model.titleHiddenCanReveal}
-                    signedIn={!!currentUser}
-                    returnUrl={router.asPath}
-                  />
                   <PageGroup ds={ds} gap={4}>
                     <UpdatedText ds={ds}>Updated: {formatDate(model.updatedAt)}</UpdatedText>
                     {category && (
@@ -1489,10 +1469,9 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                   onVersionClick={(version) => {
                     if (version.id !== selectedVersion?.id) {
                       router.replace(
-                        servedModelUrl({
+                        getModelUrl({
                           modelId: model.id,
                           modelName: storedModel?.name ?? model.name,
-                          servedFace: (storedModel ?? model).servedFace,
                           modelVersionId: version.id,
                         }),
                         undefined,

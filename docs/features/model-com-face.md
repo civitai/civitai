@@ -12,24 +12,18 @@ The editor presents the two faces as the model's civitai.red card and its civita
 
 The face follows the viewer's browsing level, not only the site:
 
-- A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
-  anyone signed out, and a civitai.red viewer who has mature content turned off. On civitai.red
-  such a viewer sees a mature model that has no .com title, or one the listing re-check took off
-  .com, under a neutral name instead. The name is `NEUTRAL_MODEL_NAME`, "Mature model (hidden by your browsing settings)" (Go reads it from
-  `modelface.json`); a model page under it shows a notice saying why (`titleHidden`), uses the bare
-  `/models/<id>` as its URL and canonical rather than a slug of the stand-in, and a notification
-  for it names the model type, never the title.
+- A viewer whose browsing level has no mature levels sees the .com face where the model has one:
+  everyone on civitai.com, anyone signed out, and a civitai.red viewer who has mature content
+  turned off. A model with no .com title, or one the listing re-check took off .com, shows its own
+  title and description to everyone.
 - Everyone else sees the .red listing.
 - Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
   .red listing, as built meta text only: the title and a description cut to 155 characters, never
   the raw description, so a viewer whose own face is .com is never sent the .red HTML. A signed-out
   page carries that preview pair for crawlers, which cannot be told apart from a signed-out visitor;
   a signed-in viewer's page carries only their own face.
-- Under a neutral name the versions carry no stored text either: they are numbered in display
-  order, and files and linked components are named by type.
-- On civitai.com a mature model never shows its .red text outside the editor read below: it shows
-  its .com face only while that face lists it there, and otherwise a neutral name
-  (`servedModelFace`).
+- On civitai.com a mature model shows its .com face only while that face lists it there, and
+  otherwise its own title (`servedModelFace`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 
@@ -148,8 +142,7 @@ When the owner saves the face, edits the .red title, description, version names 
 or adds a version to a model with a .com face, a job (`model-com-face-recheck.service.ts`) checks it again. The version names and
 trigger words, which .com shows unchanged, are rated as the .com title is; a mature rating takes the
 face off .com: the .com cover is cleared, the .com title and description stay, and
-`meta.comFaceRemoved` records it. A civitai.red viewer with no mature levels then gets the neutral name
-too, as on .com. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
+`meta.comFaceRemoved` records it. A viewer then gets the model's own title, on either site. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
 on .com, it says only that the .com cover was removed.
 
 The marker goes when the owner sets a .com cover again (through the save checks), turns the face

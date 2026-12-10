@@ -160,7 +160,7 @@ func TestDescriptionOwnerHandedBack(t *testing.T) {
 	}
 }
 
-// The .com face filters sfwDescription against ModelSfw links; the neutral face serves none.
+// The .com face filters sfwDescription against ModelSfw links.
 func TestDescriptionFaces(t *testing.T) {
 	sfw := `<img src="` + cdn(keptKey) + `" />`
 	d, _ := descDeps(false)

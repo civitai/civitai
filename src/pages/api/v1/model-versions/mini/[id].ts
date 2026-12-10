@@ -66,7 +66,7 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
@@ -882,12 +882,7 @@ async function handler(
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
-    versionName: servedVersionName(
-      served,
-      modelVersion.modelId,
-      modelVersion.id,
-      modelVersion.versionName
-    ),
+    versionName: modelVersion.versionName,
     modelName,
     userId: modelVersion.modelUserId,
     baseModel: modelVersion.baseModel,
@@ -896,7 +891,7 @@ async function handler(
     size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
     // A viewer gets the name the download route serves under its face. The orchestrator is not a
-    // viewer, and neutral names repeat across models, so it keeps the stored-name download name.
+    // viewer, so it keeps the stored-name download name.
     fileName: withholdLockedUrl
       ? null
       : safeDecodeURIComponent(

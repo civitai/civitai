@@ -488,7 +488,7 @@ func TestServeAnswer(t *testing.T) {
 	}
 }
 
-// The model faces: a .com face renames, an empty one keeps the stored name, a neutral one hands back;
+// The model faces: a .com face renames, an empty one and a removed one keep the stored name;
 // the red site for a viewer not shown the SFW face reads none; an unreadable level hands back.
 func TestServeFaces(t *testing.T) {
 	e := newEnv()
@@ -500,8 +500,8 @@ func TestServeFaces(t *testing.T) {
 
 	e = newEnv()
 	e.faces = [][]any{{int32(51001), "Glow", "LORA", true, int32(4), "Soft Glow", nil, `{"comFaceRemoved": true}`}}
-	if _, err := e.serve(t); fallback.Reason(err) != ReasonModelNeutral {
-		t.Errorf("a removed face: %v, want %s", err, ReasonModelNeutral)
+	if v, err := e.serve(t); err != nil || !strings.Contains(plain(t, v), `"modelName":"Glow"`) {
+		t.Errorf("a removed face: %v, %v; want the stored name", err, v)
 	}
 
 	e = newEnv()

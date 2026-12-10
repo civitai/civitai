@@ -8706,10 +8706,7 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
     site,
     showSfwFace
   );
-  const resources = withServedModelNames(cachedResources, servedNames, {
-    id: 'modelVersionId',
-    name: 'versionName',
-  }).map((r) => ({
+  const resources = withServedModelNames(cachedResources, servedNames).map((r) => ({
     imageId: r.imageId,
     modelVersionId: r.modelVersionId,
     strength: r.strength,

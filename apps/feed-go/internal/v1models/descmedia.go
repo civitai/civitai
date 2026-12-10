@@ -151,13 +151,10 @@ func (img descriptionImage) servable() bool {
 
 // servedDescription is where an item's served description lives, the connection type that links
 // its images and the rating cap its images are served under (browsingLevel; the .com face's, within
-// .com's too): none under the neutral face, which serves no description.
+// .com's too).
 func servedDescription(r *rawItem, browsingLevel int) (*string, string, int) {
-	switch r.face {
-	case modelface.Com:
+	if r.face == modelface.Com {
 		return r.row.SfwDescription, "ModelSfw", browsingLevel & sfwLevels
-	case modelface.Neutral:
-		return nil, "", 0
 	}
 	return r.row.Description, "Model", browsingLevel
 }

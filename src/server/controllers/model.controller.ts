@@ -235,16 +235,14 @@ import {
   apiModelFaceSite,
   hasCompleteSfwFace,
   resolveModelFace,
-  neutralVersionText,
   servedModelFace,
   servedModelText,
-  servedVersionName,
   type ServedModelFace,
-  withServedLinkedComponentNames,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { servedModelFileName } from '~/utils/model-file-naming';
-import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { servedModelDescriptions } from '~/server/services/model-description-images.service';
 import { reportListedViewerOf } from '~/server/utils/report-listed-viewer';
@@ -582,7 +580,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        // Only the stored .red pair shows version notes; a .com face must not carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
@@ -658,9 +656,9 @@ export const getModelHandler = async ({
       };
     });
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    // The editor keeps what the owner linked.
     const linkedNames =
-      editorRead || servedFace === 'neutral'
+      editorRead
         ? null
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
@@ -670,7 +668,7 @@ export const getModelHandler = async ({
     const servedVersions = linkedNames
       ? mappedVersions.map((v) => ({
           ...v,
-          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+          linkedComponents: withServedModelNames(v.linkedComponents, linkedNames),
         }))
       : mappedVersions;
 
@@ -728,9 +726,6 @@ export const getModelHandler = async ({
       ...servedText,
       description,
       servedFace,
-      titleHidden: servedFace === 'neutral',
-      // .red's viewer can turn on a mature level to see the title; .com forces SFW, so it cannot.
-      titleHiddenCanReveal: site === 'red',
       // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
@@ -792,10 +787,7 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions:
-        servedFace === 'neutral'
-          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : servedVersions,
+      modelVersions: servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1670,12 +1662,6 @@ export const getDownloadCommandHandler = async ({
       showSfwFace
     );
     const modelName = served.models.get(model.id) ?? model.name;
-    const modelVersionName = servedVersionName(
-      served,
-      model.id,
-      modelVersion.id,
-      modelVersion.name
-    );
     const nameFile = (f: (typeof files)[number]) =>
       servedModelFileName(
         { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
@@ -1696,7 +1682,7 @@ export const getDownloadCommandHandler = async ({
         hash: file.hashes[0].hash,
         name: fileName,
         modelName,
-        modelVersionName,
+        modelVersionName: modelVersion.name,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1715,7 +1701,7 @@ export const getDownloadCommandHandler = async ({
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
           modelName,
-          modelVersionName,
+          modelVersionName: modelVersion.name,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',
