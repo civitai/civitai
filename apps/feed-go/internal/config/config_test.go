@@ -2256,6 +2256,69 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 	}
 }
 
+// FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is off by default, and the app's two thresholds are then never
+// read; on, each is read as the app's server schema reads it (blank: unset, 0; an integer of at least 2;
+// anything else refuses startup), and Load refuses it without FEED_GO_BEARER_AUTH.
+func TestLoadRecordAPIKeyClientSignal(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", "4")
+	t.Setenv("API_KEY_REJECTED_CLIENT_THRESHOLD", " 7 ")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "")
+	if c, err := Load(); err != nil || c.RecordAPIKeyClientSignal || c.APIKeyClientAccountsThreshold != 0 || c.APIKeyRejectedClientThreshold != 0 {
+		t.Fatalf("default: %+v, %v; want off, the thresholds unread", c, err)
+	}
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "true")
+	if c, err := Load(); err != nil || !c.RecordAPIKeyClientSignal || c.APIKeyClientAccountsThreshold != 4 || c.APIKeyRejectedClientThreshold != 7 {
+		t.Fatalf("on: %+v, %v; want on with thresholds 4 and 7", c, err)
+	}
+	t.Setenv("API_KEY_REJECTED_CLIENT_THRESHOLD", "")
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsThreshold != 4 || c.APIKeyRejectedClientThreshold != 0 {
+		t.Fatalf("one blank: %+v, %v; want 4 and unset", c, err)
+	}
+	for _, bad := range []string{"1", "0", "-3", "two", "2.5"} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "API_KEY_CLIENT_ACCOUNTS_THRESHOLD must be an integer of at least 2") {
+			t.Fatalf("threshold %q: %v, want the refusal", bad, err)
+		}
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", "2")
+	// API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS, as the app's schema reads it: unset or empty is the hour
+	// (0 here); otherwise whole minutes from 60 to 3600.
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("window unset: %v, %v; want 0", c.APIKeyClientAccountsWindow, err)
+	}
+	for _, w := range []struct {
+		v    string
+		want time.Duration
+	}{{"60", time.Minute}, {"600", 10 * time.Minute}, {" 3600 ", time.Hour}} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", w.v)
+		if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != w.want {
+			t.Fatalf("window %q: %v, %v; want %v", w.v, c.APIKeyClientAccountsWindow, err, w.want)
+		}
+	}
+	for _, bad := range []string{"0", "59", "90", "3660", "-60", "ten", " "} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS must be a whole number of minutes from 60 to 3600") {
+			t.Fatalf("window %q: %v, want the refusal", bad, err)
+		}
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "")
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "59")
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("switch off: %v, %v; want the window unread", c, err)
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "true")
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH") {
+		t.Fatalf("without bearer auth: %v, want the refusal", err)
+	}
+}
+
 // The gallery's `scheduled` port is off unless set.
 func TestLoadGalleryScheduledPortDefaultOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

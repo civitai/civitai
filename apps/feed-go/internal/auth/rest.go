@@ -146,7 +146,12 @@ func (r *Resolver) DetailCredentialWith(ctx context.Context, req *http.Request, 
 	if strings.Contains(token, ":") || k.isOrchestratorServiceToken(token) {
 		return nil
 	}
-	_, err = k.readPrincipal(ctx, SecretHash(token, k.Secret), k.now())
+	ctx = r.withSignalClient(ctx, req)
+	apiKey, err := k.readPrincipal(ctx, SecretHash(token, k.Secret), k.now())
+	if err == nil {
+		// withBlockScope's getSessionFromBearerToken reads the key's user; this route does not need it.
+		r.noteKey(ctx, apiKey, false, nil, nil)
+	}
 	return err
 }
 
@@ -301,12 +306,15 @@ func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, op
 // principal is still read exactly once). A failed user read (`session-cache-miss`,
 // `bearer-system-account`, ...) is returned as the error, with the class.
 func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opts ListOptions) (ListKey, error) {
+	ctx = r.withSignalClient(ctx, req)
 	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken)
 	if err != nil {
 		return ListKey{Class: class}, err
 	}
 	if class == ListKeyScoped {
 		if !opts.ScopedUser {
+			// getSessionFromBearerToken reads the key's user; the signed-out body does not need it.
+			r.noteKey(ctx, apiKey, false, nil, nil)
 			return ListKey{Class: class}, nil
 		}
 		k := ListKey{Class: class, Scope: apiKey.scope, ScopedRead: true}
@@ -314,6 +322,7 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 			return k, nil
 		}
 		u, err := r.keyUser(ctx, apiKey)
+		r.noteKey(ctx, apiKey, true, u, err)
 		if err != nil {
 			return ListKey{Class: class}, err
 		}
@@ -324,9 +333,11 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 		return ListKey{Class: class}, nil
 	}
 	if !opts.SignedIn {
+		// Handed back: the app resolves the key, and records it, itself.
 		return ListKey{Class: ListKeyFull}, fallback.New("v1-models-key-full")
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	switch {
 	case err != nil:
 		return ListKey{Class: ListKeyFull}, err
