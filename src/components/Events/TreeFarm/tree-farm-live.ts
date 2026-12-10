@@ -339,6 +339,27 @@ export async function refreshShippedList(queryClient: QueryClient) {
   dropPushedShipped(pending);
 }
 
+type TreesPerHour = { hour: string; shipped: number }[];
+
+/**
+ * Adds `count` ships to `hour` ("2026-12-09T19", UTC), appending it when the series ends earlier. An
+ * empty series stays empty: before the start the server counts no ship.
+ */
+export function addShipsToHour(series: TreesPerHour, hour: string, count: number): TreesPerHour {
+  const last = series[series.length - 1];
+  if (!last || last.hour > hour) return series;
+  if (last.hour === hour) return [...series.slice(0, -1), { hour, shipped: last.shipped + count }];
+  return [...series, { hour, shipped: count }];
+}
+
+function applyShipsToPerHour(queryClient: QueryClient, count: number) {
+  const hour = new Date().toISOString().slice(0, 13);
+  queryClient.setQueriesData(
+    { queryKey: getQueryKey(trpc.treeFarm.getTreesPerHour), exact: false },
+    (series: TreesPerHour | undefined) => series && addShipsToHour(series, hour, count)
+  );
+}
+
 /**
  * Applies a line push: its count and shipped trees now, the re-reads it asks for spread over time.
  * Returns it, or null when it is not this event's.
@@ -347,6 +368,7 @@ export function applyLinePush(queryClient: QueryClient, raw: unknown, browsingLe
   const push = readLinePush(raw, TREE_FARM_EVENT);
   if (!push) return null;
   if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
+  if (push.shipped?.length) applyShipsToPerHour(queryClient, push.shipped.length);
   // Before the line's re-read drops the shipped trees from the cache.
   const added =
     !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);

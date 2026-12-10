@@ -327,6 +327,18 @@ describe('reviewFlaggedEntry', () => {
     }
   );
 
+  it('refuses a withdrawal that read the entry before a concurrent withdrawal detached its image', async () => {
+    dbMock.dbWrite.crucibleEntry.findUnique.mockResolvedValueOnce({
+      crucibleId: 7,
+      userId: 43,
+      imageId: 102,
+    } as never);
+    await h.prisma.$executeRaw`UPDATE "CrucibleEntry" SET "imageId" = NULL WHERE id = 12`;
+    await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
+      'Entry not found'
+    );
+  });
+
   describe('a Remove that fails part-way, on an entry with a fee', () => {
     const setEnd = (interval: string) =>
       h.pg.exec(`UPDATE "Crucible" SET "endAt" = now() + interval '${interval}' WHERE id = 7`);
@@ -361,7 +373,6 @@ describe('reviewFlaggedEntry', () => {
       await expect(withdrawCrucibleEntry({ entryId: 12, userId: 43 })).rejects.toThrow(
         'Entry not found'
       );
-      // Retrying the Remove finishes it: the fee leaves the pool with the entry.
       await review(12, 'remove');
       expect(await poolOf7()).toBe(50);
       expect(await detailOf(12)).toBeUndefined();

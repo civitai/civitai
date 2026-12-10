@@ -339,7 +339,7 @@ export function edgeCacheIt({ ttl = 60 * 3, expireAt, tags }: EdgeCacheItProps =
     // ctx.cache is null when the call comes through createServerSideHelpers.
     if (!ctx.cache) return await next();
     if (!!ctx.req?.query?.batch) {
-      // Batched calls never reach the edge by design; at prod volume a log per call is only noise.
+      // Batched calls never reach the edge by design.
       if (!isProd) console.log(`Content not cached: ${path}`);
       return await next();
     }

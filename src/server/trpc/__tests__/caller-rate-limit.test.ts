@@ -44,6 +44,7 @@ import {
   CALLER_LIMIT_SCRIPT,
   CALLER_RATE_LIMIT_MESSAGE,
   CALLER_RATE_LIMITS,
+  IMAGE_DETAIL_PROCEDURES,
   callerRateLimitMode,
   runCallerRateLimit,
 } from '~/server/trpc/caller-rate-limit';
@@ -186,6 +187,30 @@ describe('which buckets a call is counted in', () => {
         '{u:41}:account:image_detail:60',
       ]);
     }
+  });
+
+  it('the image group is exactly these procedures', () => {
+    // A ledger: adding or dropping a procedure from the image group must change this list.
+    expect([...IMAGE_DETAIL_PROCEDURES].sort()).toEqual([
+      'image.get',
+      'image.getDetail',
+      'image.getGenerationData',
+      'image.getPublicProcessData',
+      'image.getResources',
+      'image.getStats',
+    ]);
+  });
+
+  it("an image's resources read counts in the image group", async () => {
+    await call(sessionCtx, 'image.getResources');
+    expect(keysOfCall()).toEqual([
+      '{u:41}:session:general:60',
+      '{u:41}:session:general:10',
+      '{u:41}:account:general:60',
+      '{u:41}:session:image_detail:60',
+      '{u:41}:session:image_detail:10',
+      '{u:41}:account:image_detail:60',
+    ]);
   });
 
   it("a window's counter expires a little after its window", async () => {
@@ -351,6 +376,18 @@ describe('a call over a limit, enforced', () => {
     seed = (key) => (key.includes(':session:image_detail:10:') ? 150 : 0);
     const { error } = await refusal(sessionCtx, 'image.getGenerationData');
     expect(rateLimitMetaOf(error)?.retryAfterSeconds).toBe(3);
+  });
+
+  it("a session over the image group's burst window is refused an image's resources", async () => {
+    seed = (key) => (key.includes(':session:image_detail:10:') ? 150 : 0);
+    const { next, error } = await refusal(sessionCtx, 'image.getResources');
+    expect(next).not.toHaveBeenCalled();
+    expect(error.code).toBe('TOO_MANY_REQUESTS');
+    expect(rateLimitMetaOf(error)?.retryAfterSeconds).toBe(3);
+    expect(countTrpcCallerLimited).toHaveBeenCalledWith(
+      { group: 'image_detail', caller: 'session', scope: 'caller', mode: 'enforce' },
+      true
+    );
   });
 
   it('the general cap applies to any procedure', async () => {

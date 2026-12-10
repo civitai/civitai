@@ -30,6 +30,8 @@ import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useIsFrontLayer } from '~/components/Dialog/dialogId';
+import { previewBudget } from '~/components/EdgeMedia/previewBudget';
+import { usePreviewHealth } from '~/components/EdgeMedia/usePreviewHealth';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
 type VideoProps = Omit<
@@ -353,18 +355,36 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
 
     const [canPlay, setCanPlay] = useState(false);
     const isPreview = !controls && !html5Controls;
+    // Held across re-runs of the observer effect below: `loaded` flips after the slot is granted,
+    // and releasing then would hand the slot on while this preview keeps playing.
+    const slotRef = useRef<(() => void) | undefined>(undefined);
+    const releaseSlot = () => {
+      slotRef.current?.();
+      slotRef.current = undefined;
+    };
+    useEffect(() => releaseSlot, [videoUrl]);
+
     useEffect(() => {
       const videoElem = ref.current;
-      if (!videoElem || !options?.anim || autoPlay) return;
+      if (!videoElem || !options?.anim || autoPlay) return releaseSlot();
       let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
+          // Holding a slot (granted or still queued) and still in view, e.g. a ratio crossing: keep it.
+          if (inView && isPreview && slotRef.current) return;
+          releaseSlot();
           if (!inView || !isPreview) return setCanPlay(inView);
           // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
           // video covers would start each one it passes, so only one the viewer stops on plays.
-          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
+          dwell = setTimeout(() => {
+            slotRef.current = previewBudget.request(
+              intersectionRatio,
+              () => setCanPlay(true),
+              () => setCanPlay(false)
+            );
+          }, PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
@@ -375,6 +395,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         observer.disconnect();
       };
     }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
+
+    usePreviewHealth(ref, isPreview && !!options?.anim && !autoPlay && canPlay, videoUrl);
 
     useEffect(() => {
       const videoElem = ref.current;
