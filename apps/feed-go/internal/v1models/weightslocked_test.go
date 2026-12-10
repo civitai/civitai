@@ -25,7 +25,7 @@ func TestShapeVersionWeightsLocked(t *testing.T) {
 		}
 	}
 	model := nameModel{name: "Model", typ: "Checkpoint"}
-	face := fileFace{face: modelface.Own, stored: map[int]nameVersion{}}
+	face := fileFace{face: modelface.Own}
 	for _, detail := range []bool{false, true} {
 		o := shapeOptions{detail: detail, downloadBase: "https://civitai.com"}
 		shaped := func(flags int64) string {
