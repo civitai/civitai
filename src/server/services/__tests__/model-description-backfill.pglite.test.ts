@@ -231,6 +231,18 @@ describe('model description backfill rollback', () => {
     expect(await connections()).toEqual([]);
   });
 
+  it('restores it when a description image is rated safe as well', async () => {
+    await backfillAndScan(4);
+    await h.prisma.$executeRawUnsafe(
+      `UPDATE "Image" SET "nsfwLevel" = 2 WHERE id = (SELECT min(id) FROM "Image")`
+    );
+    const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
+    await updateModelNsfwLevels([1]);
+    expect(await level()).toBe(1 | 4);
+    await rollbackModels({ start: 0, end: 10, dryRun: false });
+    expect(await level()).toBe(1);
+  });
+
   it('keeps a later rise', async () => {
     await backfillAndScan(4);
     await h.prisma.$executeRawUnsafe(`UPDATE "Model" SET "nsfwLevel" = 1 | 4 | 8 WHERE id = 1`);

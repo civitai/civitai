@@ -31,7 +31,7 @@ export const MODEL_DESCRIPTION_IMAGE_UNAVAILABLE_MESSAGE =
 export const MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE =
   "Images from other websites can't be used in a model description. Upload the image with the editor's image button instead, then save again.";
 
-/** At most this many keys a model save adds are looked up; the rest stay unlinked. */
+/** At most this many keys each description field of a model save adds are looked up; the rest stay unlinked. */
 export const MODEL_ADDED_KEY_LOOKUPS = 100;
 
 type Tx = Prisma.TransactionClient;
@@ -68,9 +68,10 @@ const contentMediaUrls = (content: string | null | undefined) =>
  *
  * Both kinds refuse an added url another user's row has, or a deal file's. An article also refuses
  * an added key whose issue record names someone else or nobody, a link to a site image with no row,
- * and a stored url issued to someone else. A model refuses only on evidence the image is someone
- * else's (an added key issued to another user), and an added off-site `img`; an unrecorded key or
- * a link with no row is saved and stays hidden from readers until linked.
+ * and a stored url issued to someone else. A model also refuses an added key issued to another user,
+ * an added unfinished upload or shop-artwork key (`assertClientImageUrlsUsable`), and an added
+ * off-site `img`; an unrecorded key or a link with no row is saved and stays hidden from readers
+ * until linked.
  */
 export async function assertContentUrlsUsable({
   content,

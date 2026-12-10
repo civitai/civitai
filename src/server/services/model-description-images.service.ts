@@ -170,7 +170,7 @@ export async function linkModelDescriptionInTx(
 /**
  * After a model description write: links each written field's images. A url this save added with
  * no row gets a Pending row owned by the model's owner when its key was issued to the owner or the
- * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up); any other url with no row stays unlinked,
+ * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up per field); any other url with no row stays unlinked,
  * and hidden from readers, until the backfill or a later save links it. Returns the Pending rows to
  * ingest and whether the model's level may have changed. A failure is logged, never thrown: the
  * save stands.
@@ -234,7 +234,6 @@ export async function linkModelDescriptionImages({
   }
 }
 
-/** Whether a description may show media the reader filter has to decide on. */
 function mayHoldDescriptionMedia(text: string | null | undefined): text is string {
   return !!text && (/<img|<edge-media/i.test(text) || keysInText(text).length > 0);
 }

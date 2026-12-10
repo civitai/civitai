@@ -42,7 +42,6 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
   getResourceData: vi.fn(async () => []),
   resolveCanGenerateForVersions: vi.fn(async () => new Map()),
 }));
-// The description filter applies: the raw flag is off.
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: vi.fn(async () => false),

@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -14,23 +15,24 @@ import (
 	xhtml "golang.org/x/net/html"
 )
 
-// The description filter is servedModelDescriptions
-// (src/server/services/model-description-images.service.ts) for a reader: the only viewer this route
-// serves it to, since a signed-in owner of a listed model with description media is handed back
-// (errDescriptionOwner) and a moderator never reaches it (ListViewer). It fails closed where the two
-// runtimes could read a source differently: Node keeps a site image in any spelling its URL parser
-// resolves, this port only a plain image-CDN URL (descriptionImageURL), so an unusual spelling is
-// removed here and kept there. For the sanitized HTML a description is stored as, the two agree byte
-// for byte (the golden harness pins it): Node re-serializes the body, this port copies every byte but
-// the media it removes and the `href` it drops.
+// Port of servedModelDescriptions (src/server/services/model-description-images.service.ts) for a
+// reader. It fails closed where the runtimes resolve an image source differently: Node keeps a site
+// image in any spelling its URL parser resolves, this port only a bare uuid or a plain image-CDN URL
+// (descriptionImageURL). For sanitized stored HTML the two are meant to agree byte for byte; the
+// golden fixture list-description-images pins it for `img` and `a` markup.
 
 // DescriptionMediaRawFlag is FLIPT_FEATURE_FLAGS.MODEL_DESCRIPTION_MEDIA_RAW: on, a description is
 // served as stored. Unread, unknown or stale it reads off, and the filter applies.
 const DescriptionMediaRawFlag = "model-description-media-raw"
 
+// A signed-in owner's page goes back to Node for the owner view; a moderator never reaches this
+// filter (ListViewer).
 var errDescriptionOwner = fallback.New("v1-models-description-owner")
 
 var (
+	percentEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+	// urlDropped removes what a url parser drops (decodedForms' compacted).
+	urlDropped  = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 	uuidPattern = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	mediaTag    = regexp.MustCompile(`(?i)<img|<edge-media`)
 	// escapedDash is a dash as a JSON or HTML escape writes it (image-url-ownership.ts ESCAPED_DASH).
@@ -43,8 +45,8 @@ var (
 // civitaiImageHosts is CIVITAI_IMAGE_HOSTS (src/server/schema/blocks/civitai-image-url.ts).
 var civitaiImageHosts = []string{"civitai.com", "civitai.red", "civitai.green"}
 
-// mayHoldDescriptionMedia is mayHoldDescriptionMedia's precheck, read wider: every text Node filters
-// passes, and a text with nothing to remove comes out unchanged.
+// mayHoldDescriptionMedia is mayHoldDescriptionMedia's precheck, read at least as wide: every text
+// Node filters passes, and a text with nothing to remove comes out unchanged.
 func mayHoldDescriptionMedia(text string) bool {
 	if text == "" {
 		return false
@@ -55,13 +57,21 @@ func mayHoldDescriptionMedia(text string) bool {
 	return len(uuidsInForms(escapedDash.ReplaceAllString(text, "-"))) > 0
 }
 
-// uuidsInForms is every uuid, lower-cased, in s and in each percent- and entity-decoding of it.
+// uuidsInForms is every uuid, lower-cased, in s, its entity decoding, and each form decodedForms
+// (src/server/services/image-url-ownership.ts) reads: tab, CR and LF removed, each %XX decoded on its
+// own, up to 8 passes.
 func uuidsInForms(s string) []string {
-	forms := []string{s, html.UnescapeString(s)}
-	cur := s
+	cur := urlDropped.Replace(s)
+	forms := []string{s, html.UnescapeString(s), cur}
 	for range 8 {
-		next, err := url.PathUnescape(cur)
-		if err != nil || next == cur {
+		if !strings.Contains(cur, "%") {
+			break
+		}
+		next := urlDropped.Replace(percentEscape.ReplaceAllStringFunc(cur, func(m string) string {
+			b, _ := strconv.ParseUint(m[1:], 16, 8)
+			return string(rune(b))
+		}))
+		if next == cur {
 			break
 		}
 		forms = append(forms, next)
@@ -76,7 +86,6 @@ func uuidsInForms(s string) []string {
 	return out
 }
 
-// descriptionImage is one row of descriptionImagesSQL.
 type descriptionImage struct {
 	modelID, imageID, userID, nsfwLevel int
 	entityType, url, ingestion          string
@@ -94,8 +103,7 @@ FROM "ImageConnection" ic
 JOIN "Image" i ON i.id = ic."imageId"
 WHERE ic."entityType" IN ('Model', 'ModelSfw') AND ic."entityId" = ANY($1::int[])`
 
-// servable is isServableBodyImage: scanned, rated, not held, blocked or a violation, not a mature
-// image of a restricted base model, not a minor-flagged image the minor content rule restricts.
+// servable ports isServableBodyImage (src/server/utils/article-body-media.ts); keep the two in step.
 func (img descriptionImage) servable() bool {
 	const blocked, mature = 32, 4 | 8 | 16
 	if img.ingestion != "Scanned" || img.nsfwLevel == 0 || img.nsfwLevel == blocked {
@@ -191,10 +199,7 @@ func deref(s *string) string {
 	return *s
 }
 
-// readerDescription is servedBody for a reader (readerArticleBody with dropOffSiteImages): images
-// linked here that are visible, servable and owned by ownerID are kept; every other `img` and
-// `edge-media` leaves, and a link naming a linked image not kept, or a site image not kept, loses its
-// href.
+// readerDescription is servedBody for a reader (readerArticleBody with dropOffSiteImages).
 func readerDescription(text string, linked []descriptionImage, ownerID int, imageHost string) string {
 	kept, withheld := map[string]bool{}, map[string]bool{}
 	for _, img := range linked {

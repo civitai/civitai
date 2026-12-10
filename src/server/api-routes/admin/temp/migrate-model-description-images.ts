@@ -17,6 +17,7 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { createLogger } from '~/utils/logging';
+import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { booleanString } from '~/utils/zod-helpers';
 
 /*
@@ -307,7 +308,8 @@ export async function runBackfill(
 /**
  * Removes the range's description connections. A model with a Published version is recomputed; one
  * without gets its prior level back when its level is still what the backfill made it (the prior
- * level with its scanned description images' levels), so a later rise is kept.
+ * level with the mature levels of its scanned description images, as `updateModelNsfwLevels` adds
+ * them), so a later rise is kept.
  */
 export async function rollbackModels({
   start,
@@ -341,7 +343,7 @@ export async function rollbackModels({
           AND ic."entityId" = m.id
           AND i.ingestion = 'Scanned'
           AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
-      ), 0) AS "descriptionLevel"
+      ), 0) & ${nsfwBrowsingLevelsFlag} AS "descriptionLevel"
     FROM "Model" m
     WHERE m.id >= ${start} AND m.id <= ${end}
       AND EXISTS (

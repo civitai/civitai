@@ -459,10 +459,7 @@ import { pgDbRead } from '~/server/db/pgDb';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { SYSTEM_NSFW_LOCK_META_KEY } from '@civitai/shared/rating-review';
 
-/**
- * Links a model description save's images (`linkModelDescriptionImages`), ingests the new ones and
- * recomputes the model's level when a link may have changed it. Never throws: the save stands.
- */
+/** Also recomputes the model's level when the link may have changed it. Never throws: the save stands. */
 async function linkAndIngestModelDescriptionImages(
   args: Parameters<typeof linkModelDescriptionImages>[0]
 ) {

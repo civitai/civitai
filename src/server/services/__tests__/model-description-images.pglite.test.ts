@@ -364,7 +364,7 @@ describe('the link core', () => {
 });
 
 describe('off-site images', () => {
-  it('refuses one a save adds, with the text the Lead approved', async () => {
+  it('refuses one a save adds, with MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE', async () => {
     await expect(
       save({ description: img(OWN_ROW) + OFF_SITE, stored: img(OWN_ROW) })
     ).rejects.toMatchObject({ message: MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE });

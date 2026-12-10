@@ -9,7 +9,6 @@ vi.mock('~/server/services/image.service', () => ({
 vi.mock('~/server/redis/caches', () => ({
   modelTagCache: { fetch: vi.fn(async () => ({})) },
 }));
-// The description filter applies (the raw flag is off) and the model has no linked images.
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isFlipt: vi.fn(async () => false),

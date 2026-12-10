@@ -112,6 +112,24 @@ func TestDescriptionEncodedLink(t *testing.T) {
 	}
 }
 
+// Keys decodedForms reads (each escape on its own, tab/CR/LF dropped) reach the filter too.
+func TestDescriptionDecodedLink(t *testing.T) {
+	for _, key := range []string{
+		strings.ReplaceAll(pendingKey, "-", "%2D"),
+		pendingKey[:8] + "\n" + pendingKey[8:],
+	} {
+		text := `<p>100%</p><a href="https://image.civitai.com/acct_1/` + key + `/x.jpeg">x</a>`
+		d, n := descDeps(false)
+		item := descItem(text)
+		if err := d.filterDescriptions(context.Background(), []*rawItem{item}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if *n != 1 || *item.row.Description != `<p>100%</p><a>x</a>` {
+			t.Fatalf("%q: %d statements, served %q", key, *n, *item.row.Description)
+		}
+	}
+}
+
 // The owner's own listed model is handed back to Node, which serves the owner's view.
 func TestDescriptionOwnerHandedBack(t *testing.T) {
 	d, _ := descDeps(false)

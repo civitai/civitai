@@ -216,7 +216,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
-  // Model description images scan on the backfill lane too (their backfill is ~60k legacy images).
+  // Model description images scan on the backfill lane too: their legacy backfill is bulk.
   const images = loadedImages.map((img) =>
     img.isModelDescription ? { ...img, isBackfill: true } : img
   );

@@ -702,7 +702,8 @@ export async function updateModelNsfwLevels(modelIds: number[]) {
             AND i."acceptableMinor" = FALSE
             AND i."tosViolation" = FALSE
             AND i.ingestion = 'Scanned'
-            -- Fails closed: every .com face description image is scanned and within .com's level.
+            -- Fails closed: every image linked to the .com face description (ModelSfw) is scanned and within
+            -- .com's level. An image with no linked row is not checked here.
             AND NOT EXISTS (
               SELECT 1
               FROM "ImageConnection" fc
