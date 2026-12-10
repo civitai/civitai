@@ -889,8 +889,18 @@ describe("a held url and a later editor's save", () => {
     expect(await editorOf()).toBe(AUTHOR);
     lookupsUp();
     await settleContentLinkHolds(at(10 * MINUTE));
-    expect(await rows()).not.toContain(KEY);
-    expect((await hold())?.refused).toContain(KEY);
+    // The moderator's own KEY2 fails closed with it: one editor per hold.
+    expect(await rows()).toEqual([]);
+    expect((await hold())?.refused.sort()).toEqual([KEY, KEY2]);
+  });
+
+  it('🔴 keeps the first editor when a later save adds every url the hold then holds', async () => {
+    const own = `<p>${img(KEY2)}</p>`;
+    await q(`UPDATE "Article" SET content = $1`, [own]);
+    lookupsDown();
+    await link({ userId: OTHER, content: own, added: [KEY2] });
+    expect(await hold()).toMatchObject({ deferred: [KEY2] });
+    expect(await editorOf()).toBe(AUTHOR);
   });
 
   it("control: a moderator's save that adds every url it holds settles against the moderator", async () => {
