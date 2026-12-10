@@ -176,3 +176,55 @@ describe('shellRefusal on the canonical path', () => {
     expect(await refusal(req)).toBeNull();
   });
 });
+
+/**
+ * The model page's shell: on top of `shell-master`, its own kill switch (`shell-models-master`,
+ * read with no user), and only the canonical page shape — an id plus one slug segment. A bare id
+ * always redirects (when the name has a slug), so it gets the full render directly.
+ */
+describe('shellRefusal on the model page', () => {
+  const MODELS = '/models/[id]/[[...slug]]';
+  const model = (url: string, headers: Record<string, string> = {}) =>
+    eligible({ url }, { cookie: '__Secure-civ-token=a.b.c; civ-shell-models=1', ...headers });
+
+  it('serves the shell with both switches on, for an id and one slug segment', async () => {
+    flipt.on = new Set(['shell-master', 'shell-models-master']);
+    expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBeNull();
+    expect(await refusal(model('/models/123/lantern-glow?modelVersionId=9'), MODELS)).toBeNull();
+    expect(await resolveShellMode(model('/models/9/a-1') as never, MODELS)).toBe('models');
+  });
+
+  it.each([
+    ['a bare id', '/models/123'],
+    ['a bare id with a query', '/models/123?modelVersionId=9'],
+    ['a trailing slash', '/models/123/'],
+    ['two slug segments', '/models/123/lantern-glow/extra'],
+    ['an uppercase slug', '/models/123/Lantern-Glow'],
+    ['an encoded slug', '/models/123/lantern%20glow'],
+    ['a non-numeric id', '/models/abc/lantern-glow'],
+  ])('refuses %s with page-path, before any cookie or flag is read', async (_, url) => {
+    flipt.on = new Set(['shell-master', 'shell-models-master']);
+    flipt.entities = [];
+    expect(await refusal(model(url), MODELS)).toBe('page-path');
+    // Decided from the URL alone: the kill switch was never evaluated.
+    expect(flipt.entities).toEqual([]);
+    // ...and before the cookies: with none at all it is still page-path.
+    expect(await refusal(model(url, { cookie: '' }), MODELS)).toBe('page-path');
+  });
+
+  it('refuses with route-kill-switch while shell-models-master is off', async () => {
+    flipt.on = new Set(['shell-master', 'shell-models']);
+    expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBe('route-kill-switch');
+  });
+
+  it('shell-master off still refuses first, with kill-switch', async () => {
+    flipt.on = new Set(['shell-models-master']);
+    expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBe('kill-switch');
+  });
+
+  it('the model switch does not touch the image shell', async () => {
+    flipt.on = new Set(['shell-master']);
+    expect(await refusal(eligible())).toBeNull();
+    expect(await refusal(model('/models/123/lantern-glow'), MODELS)).toBe('route-kill-switch');
+  });
+});

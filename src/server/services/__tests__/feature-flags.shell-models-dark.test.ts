@@ -60,3 +60,33 @@ describe('shellModels is dark until Flipt turns it on', () => {
     expect((await getFeatureFlagsAsync({ user: modelsTester })).shellModels).toBe(true);
   });
 });
+
+/**
+ * `shellModelsMaster` is the model shell's own kill switch, read with no user (`shellRefusal`
+ * evaluates flags for the host alone). Dark and fail-closed: absent from Flipt, it is off.
+ */
+describe('shellModelsMaster is dark until Flipt turns it on', () => {
+  afterEach(() => {
+    mocks.isFliptSync.mockReset();
+    mocks.isFliptSync.mockImplementation(() => null);
+  });
+
+  it('is off with no user and for a moderator when Flipt has no answer', async () => {
+    expect(
+      (await getFeatureFlagsAsync({ host: 'shell-models-master-1.test' })).shellModelsMaster
+    ).toBeUndefined();
+    const mod = { id: 9411, isModerator: true, tier: 'free' } as SessionUser;
+    expect((await getFeatureFlagsAsync({ user: mod })).shellModelsMaster).toBeUndefined();
+  });
+
+  it('is on only for its own key, and shell-master does not turn it on', async () => {
+    mocks.isFliptSync.mockImplementation((key: string) => key === 'shell-master' || null);
+    const masterOnly = await getFeatureFlagsAsync({ host: 'shell-models-master-2.test' });
+    expect(masterOnly.shellMaster).toBe(true);
+    expect(masterOnly.shellModelsMaster).toBeUndefined();
+    mocks.isFliptSync.mockImplementation((key: string) => key === 'shell-models-master' || null);
+    expect(
+      (await getFeatureFlagsAsync({ host: 'shell-models-master-3.test' })).shellModelsMaster
+    ).toBe(true);
+  });
+});
