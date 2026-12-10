@@ -57,7 +57,7 @@ beforeAll(async () => {
   html = (props) => render(HeldMedia, { props }).body;
 });
 
-const SONG = { id: 7, type: 'audio', mimeType: 'audio/mpeg', size: '3145728', duration: '184.4' };
+const SONG = { id: 7, type: 'audio', mimeType: 'audio/mpeg', size: '3000000', duration: '184.4' };
 
 describe('HeldMedia', () => {
   it('plays a held song from storage where controls are offered', () => {
@@ -72,7 +72,7 @@ describe('HeldMedia', () => {
     expect(out).not.toContain('<audio');
     expect(out).not.toContain('<img');
     expect(out).toContain('data-icon="music"');
-    expect(out).toContain('audio/mpeg · 3.0 MB · 184 s');
+    expect(out).toContain('audio/mpeg · 2.9 MB · 184 s');
   });
 
   it('still draws a held image and a held video as before', () => {
