@@ -1681,6 +1681,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
         db: dbRead,
         credential: actionsSubmitCredential,
         appBlockId: existingApp?.id ?? null,
+        appOwnerUserId: existingApp?.app?.userId ?? null,
+        submittedByUserId,
         run: actionsRunSource,
       });
     } else {

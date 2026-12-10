@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { issueActionsSubmitGrant } from '~/server/auth/actions-submit-grant';
 import {
+  ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
   ACTIONS_SUBMIT_REPOSITORY_MISMATCH,
   ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
   APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
@@ -63,13 +64,26 @@ const OTHER_REPO = {
   repositoryOwnerId: '9000123',
 };
 
-/** A personal (`User`) key as `getSessionFromBearerToken` resolves it, narrow scope. */
+/**
+ * A personal (`User`) key as `getSessionFromBearerToken` resolves it: narrow, but carrying the Apps
+ * submit permission (the least a key needs to submit apps).
+ */
 const PERSONAL_KEY = {
   user: { id: 4417, isModerator: false },
   apiKeyId: 8801,
   apiKeyType: 'User' as const,
   subject: { type: 'apiKey' as const, id: 8801 },
-  tokenScope: TokenScope.UserRead,
+  tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+};
+/** The app's owner (who made the link); the key above is theirs. */
+const OWNER_ID = PERSONAL_KEY.user.id;
+const PREVIOUS_OWNER_ID = 3003;
+
+const AUTH_ARGS = {
+  credential: PERSONAL_KEY,
+  appBlockId: APP_BLOCK_ID,
+  appOwnerUserId: OWNER_ID,
+  submittedByUserId: OWNER_ID,
 };
 
 let signingKey: CryptoKey;
@@ -134,7 +148,10 @@ async function sign(
 }
 
 /** The link read's raw-SQL double: the app's stored link row, or none. */
-function linkDb(row: typeof LINKED | null): ActionsRepositoryLinkReadClient {
+function linkDb(
+  row: typeof LINKED | null,
+  linkedByUserId: number = OWNER_ID
+): ActionsRepositoryLinkReadClient {
   return {
     $queryRaw: vi.fn(async () =>
       row
@@ -143,7 +160,7 @@ function linkDb(row: typeof LINKED | null): ActionsRepositoryLinkReadClient {
               repositoryId: row.repositoryId,
               repositoryOwnerId: row.repositoryOwnerId,
               repository: row.repository,
-              linkedByUserId: PERSONAL_KEY.user.id,
+              linkedByUserId,
               linkedAt: new Date(),
             },
           ]
@@ -156,15 +173,21 @@ function linkDb(row: typeof LINKED | null): ActionsRepositoryLinkReadClient {
  * The submit decision as `submitVersion` makes it for a personal key: verify the token (for real,
  * through GitHub's remote key set), then `authorizeActionsRunSubmit` with the app's link.
  */
-async function decide(token: string, link: typeof LINKED | null) {
+async function decide(
+  token: string,
+  link: typeof LINKED | null,
+  opts: { credential?: typeof PERSONAL_KEY; linkedByUserId?: number } = {}
+) {
   const run = await verifyGithubActionsOidcToken(token, {
     manifestVersion: VERSION,
     sourceCommit: SHA,
   });
   await authorizeActionsRunSubmit({
-    db: linkDb(link),
-    credential: PERSONAL_KEY,
+    db: linkDb(link, opts.linkedByUserId),
+    credential: opts.credential ?? PERSONAL_KEY,
     appBlockId: APP_BLOCK_ID,
+    appOwnerUserId: OWNER_ID,
+    submittedByUserId: PERSONAL_KEY.user.id,
     run,
   });
   return run;
@@ -181,6 +204,7 @@ async function rejection(p: Promise<unknown>): Promise<unknown> {
 
 beforeEach(() => {
   redisMock.redis.set.mockClear();
+  redisMock.redis.hSet.mockClear();
 });
 
 describe('personal API key + GitHub Actions OIDC token on submit', () => {
@@ -197,10 +221,10 @@ describe('personal API key + GitHub Actions OIDC token on submit', () => {
     const err = await rejection(decide(await sign(claims(OTHER_REPO)), LINKED));
     expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
     expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_MISMATCH);
-    expect(redisMock.redis.set).toHaveBeenCalledWith(
+    expect(redisMock.redis.hSet).toHaveBeenCalledWith(
       `blocks:actions-repository-proposal:${APP_BLOCK_ID}`,
-      expect.stringContaining(`"repositoryId":"${OTHER_REPO.repositoryId}"`),
-      { EX: 7 * 24 * 60 * 60 }
+      OTHER_REPO.repositoryId,
+      expect.stringContaining(`"repositoryId":"${OTHER_REPO.repositoryId}"`)
     );
   });
 
@@ -217,14 +241,36 @@ describe('personal API key + GitHub Actions OIDC token on submit', () => {
     expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_MISMATCH);
   });
 
+  it('a personal key too narrow to submit apps (UserRead only): refused even from the linked repository', async () => {
+    const narrow = { ...PERSONAL_KEY, tokenScope: TokenScope.UserRead };
+    const err = await rejection(decide(await sign(claims(LINKED)), LINKED, { credential: narrow }));
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_KEY_SCOPE_REFUSED);
+  });
+
+  it('a Full Access key from the linked repository: allowed', async () => {
+    const full = { ...PERSONAL_KEY, tokenScope: TokenScope.Full };
+    await expect(
+      decide(await sign(claims(LINKED)), LINKED, { credential: full })
+    ).resolves.toBeTruthy();
+  });
+
+  it("a link the app's previous owner made (an ownership transfer): refused as not linked", async () => {
+    const err = await rejection(
+      decide(await sign(claims(LINKED)), LINKED, { linkedByUserId: PREVIOUS_OWNER_ID })
+    );
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+  });
+
   it('no linked repository: refused, and the verified repository is offered to the owner', async () => {
     const err = await rejection(decide(await sign(claims(LINKED)), null));
     expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
     expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
-    expect(redisMock.redis.set).toHaveBeenCalledWith(
+    expect(redisMock.redis.hSet).toHaveBeenCalledWith(
       `blocks:actions-repository-proposal:${APP_BLOCK_ID}`,
-      expect.stringContaining(`"repositoryOwnerId":"${LINKED.repositoryOwnerId}"`),
-      { EX: 7 * 24 * 60 * 60 }
+      LINKED.repositoryId,
+      expect.stringContaining(`"repositoryOwnerId":"${LINKED.repositoryOwnerId}"`)
     );
   });
 
@@ -234,7 +280,7 @@ describe('personal API key + GitHub Actions OIDC token on submit', () => {
     const token = await sign(claims(LINKED), { iat: now - 900, exp: now - 600 });
     const err = await rejection(
       verifyGithubActionsOidcToken(token, { manifestVersion: VERSION }).then((run) =>
-        authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
+        authorizeActionsRunSubmit({ db, ...AUTH_ARGS, run })
       )
     );
     expect(err).toBeInstanceOf(GithubActionsOidcRefusal);
@@ -338,15 +384,11 @@ describe('the exception unlocks the submit only', () => {
       manifestVersion: VERSION,
     });
     const err = await rejection(
-      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: null, run })
+      authorizeActionsRunSubmit({ db, ...AUTH_ARGS, appBlockId: null, run })
     );
     expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
     expect(db.$queryRaw).not.toHaveBeenCalled();
-    expect(redisMock.redis.set).not.toHaveBeenCalledWith(
-      expect.stringContaining('actions-repository-proposal'),
-      expect.anything(),
-      expect.anything()
-    );
+    expect(redisMock.redis.hSet).not.toHaveBeenCalled();
   });
 
   it('the link cannot be read: 503, never an allow', async () => {
@@ -354,9 +396,7 @@ describe('the exception unlocks the submit only', () => {
       manifestVersion: VERSION,
     });
     const db = { $queryRaw: vi.fn(async () => Promise.reject(new Error('connection reset'))) };
-    const err = await rejection(
-      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
-    );
+    const err = await rejection(authorizeActionsRunSubmit({ db, ...AUTH_ARGS, run }));
     expect(err).toMatchObject({ reason: 'unavailable', status: 503 });
   });
 
@@ -369,9 +409,7 @@ describe('the exception unlocks the submit only', () => {
         Promise.reject(Object.assign(new Error('column does not exist'), { code: '42703' }))
       ),
     };
-    const err = await rejection(
-      authorizeActionsRunSubmit({ db, credential: PERSONAL_KEY, appBlockId: APP_BLOCK_ID, run })
-    );
+    const err = await rejection(authorizeActionsRunSubmit({ db, ...AUTH_ARGS, run }));
     expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
   });
 });

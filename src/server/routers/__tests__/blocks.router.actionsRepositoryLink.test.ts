@@ -61,15 +61,21 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockResolvedValue([]);
   dbMock.dbWrite.$executeRaw.mockReset();
   dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
-  redisMock.redis.get.mockReset();
-  redisMock.redis.get.mockResolvedValue(
-    JSON.stringify({
+  redisMock.redis.hGetAll.mockReset();
+  redisMock.redis.hGetAll.mockResolvedValue({
+    '640022117': JSON.stringify({
       repositoryId: '640022117',
       repositoryOwnerId: '7700112',
       repository: 'owner-co/router-app',
-      proposedAt: '2026-12-02T00:00:00.000Z',
-    })
-  );
+      ownerLogin: 'owner-co',
+      workflowRef: 'owner-co/router-app/.github/workflows/release.yml@refs/tags/v1.0.0',
+      ref: 'refs/tags/v1.0.0',
+      sha: '1f2e3d4c5b6a79881726354433221100ffeeddcc',
+      runId: '5550001',
+      proposedByUserId: OWNER.id,
+      proposedAt: new Date(Date.now() - 3600_000).toISOString(),
+    }),
+  } as never);
 });
 
 describe('the GitHub Actions repository link procedures: browser session only', () => {
@@ -80,7 +86,7 @@ describe('the GitHub Actions repository link procedures: browser session only', 
     ).resolves.toMatchObject({
       available: true,
       linked: null,
-      proposal: { repositoryId: '640022117' },
+      proposals: [{ repositoryId: '640022117', proposedByOwner: true }],
     });
     await expect(
       caller.confirmActionsRepositoryLink({ appBlockId: APP_BLOCK_ID, repositoryId: '640022117' })

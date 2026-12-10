@@ -7,8 +7,10 @@ import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import {
+  ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
   isAppBlocksAuthorCredentialRefusal,
   isPersonalUserKey,
+  personalKeyScopeMaySubmitApps,
 } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
@@ -18,6 +20,7 @@ import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+import type { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 
 type AxiomAPIRequest = NextApiRequest & { log: Logger };
 
@@ -78,6 +81,15 @@ export const config = {
   },
 };
 
+/** A GitHub Actions OIDC token refusal: its status, code and reason, never the token. */
+function sendOidcRefusal(res: NextApiResponse, err: GithubActionsOidcRefusal): void {
+  res.status(err.status).json({
+    message: err.message,
+    code: 'github_oidc_token_rejected',
+    reason: err.reason,
+  });
+}
+
 function clientIp(req: NextApiRequest): string {
   const xff = req.headers['x-forwarded-for'];
   const first = Array.isArray(xff) ? xff[0] : xff?.split(',')[0];
@@ -113,15 +125,32 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
 
   // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`); a personal key with a GitHub Actions
   // token (flag on) is decided by `submitVersion` once the bundle names its app.
+  // The verified-submit flag is read once, here: off, a sent token is ignored everywhere below.
+  // (The verifier module is loaded only when a token was sent.)
   const rawOidcToken: unknown = req.body?.githubOidcToken;
-  const personalKeyFromActions =
-    isPersonalUserKey(session) &&
-    typeof rawOidcToken === 'string' &&
-    rawOidcToken.length > 0 &&
-    !!(await (
-      await import('~/server/services/blocks/github-actions-oidc.service')
-    ).actionsOidcTokenForSubmit(user, rawOidcToken));
-  if (!personalKeyFromActions && !respondUnlessAppBlocksAuthorCredential(res, session)) return;
+  const oidc =
+    typeof rawOidcToken === 'string' && rawOidcToken.length > 0
+      ? {
+          token: rawOidcToken,
+          ...(await import('~/server/services/blocks/github-actions-oidc.service')),
+        }
+      : null;
+  const oidcFlagOn = !!oidc && !!(await oidc.actionsOidcTokenForSubmit(user, oidc.token));
+  const personalKeyFromActions = oidc !== null && oidcFlagOn && isPersonalUserKey(session);
+  if (personalKeyFromActions && oidc) {
+    if (!personalKeyScopeMaySubmitApps(session)) {
+      res.status(403).json({ message: ACTIONS_SUBMIT_KEY_SCOPE_REFUSED });
+      return;
+    }
+    // Check the token before the submit quota below is spent, so a key without a valid token
+    // cannot use up its account's submits.
+    try {
+      await oidc.preverifyGithubActionsOidcToken(oidc.token);
+    } catch (err) {
+      if (oidc.isGithubActionsOidcRefusal(err)) return sendOidcRefusal(res, err);
+      throw err;
+    }
+  } else if (!respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks authoring is capability-gated on the dedicated
   // `app-blocks-author` flag (static fallback mod-only), so a curated non-mod
@@ -224,14 +253,9 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
       // The developer's "What's new"; optional, screened and stored by the service.
       changelog: parsed.data.changelog,
-      // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
-      // for this submitter, so with the flag off it is never verified or stored.
-      // (The verifier module is loaded only when a token was sent.)
-      githubOidcToken: parsed.data.githubOidcToken
-        ? await (
-            await import('~/server/services/blocks/github-actions-oidc.service')
-          ).actionsOidcTokenForSubmit(user, parsed.data.githubOidcToken)
-        : undefined,
+      // GitHub Actions OIDC token: dropped unless the flag read in step 1b is on, so with the flag
+      // off it is never verified or stored.
+      githubOidcToken: oidcFlagOn ? parsed.data.githubOidcToken : undefined,
     });
     // The service returns a richer object; the CLI contract is the stable subset (plus the
     // listing readiness, so `civitai app submit` can say what a moderator will need).
@@ -285,14 +309,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const { isGithubActionsOidcRefusal } = await import(
       '~/server/services/blocks/github-actions-oidc-refusal'
     );
-    if (isGithubActionsOidcRefusal(err)) {
-      res.status(err.status).json({
-        message: err.message,
-        code: 'github_oidc_token_rejected',
-        reason: err.reason,
-      });
-      return;
-    }
+    if (isGithubActionsOidcRefusal(err)) return sendOidcRefusal(res, err);
     const [
       { isStorageMigrationRefusal },
       { isStorageHookRefusal },

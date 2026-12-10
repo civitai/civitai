@@ -2,7 +2,8 @@ import {
   AppDeveloperTermsNotAcceptedError,
   appDeveloperTermsRefusalMessage,
 } from '~/shared/constants/app-developer-terms.constants';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, describe, it, expect, vi, beforeEach } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 
 // Minimal NextApiRequest/Response stand-in (avoids node-mocks-http), mirroring
@@ -171,6 +172,7 @@ vi.mock('~/server/services/feature-flags.service', () => ({
 import handler from '~/pages/api/v1/blocks/submit-version';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 import {
+  ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
   AppBlocksAuthorCredentialRefusal,
   APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
 } from '~/server/auth/full-user-credential';
@@ -1032,22 +1034,132 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
 
   // A personal API key with a GitHub Actions OIDC token: the credential rule's one exception,
   // decided by the service once the bundle names its app (`actionsSubmitCredential`).
+  // The route checks a personal key's token's signature before the submit quota (only `fetch` of
+  // GitHub's key set is replaced): these tokens are signed by a key served there.
+  const JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
+  let actionsToken: string;
+  let strangerToken: string;
+  beforeAll(async () => {
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    const jwk = {
+      ...(await exportJWK(pair.publicKey)),
+      kid: 'route-key-3',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const url = input instanceof URL ? input.href : String(input);
+        if (url !== JWKS_URL) throw new Error(`unexpected fetch: ${url}`);
+        return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+      })
+    );
+    const sign = (key: CryptoKey) => {
+      const now = Math.floor(Date.now() / 1000);
+      return new SignJWT({ repository: 'route-co/route-app', jti: 'route-jti-1' })
+        .setProtectedHeader({ alg: 'RS256', kid: 'route-key-3' })
+        .setIssuer('https://token.actions.githubusercontent.com')
+        .setAudience('civitai.com')
+        .setIssuedAt(now - 10)
+        .setExpirationTime(now + 290)
+        .sign(key);
+    };
+    actionsToken = await sign(pair.privateKey);
+    strangerToken = await sign((await generateKeyPair('RS256')).privateKey);
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('personal key + token, flag ON: passed to the service as actionsSubmitCredential, without moderator rights', async () => {
     mockIsFlipt.mockResolvedValue(true);
     mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
-      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+      body: { ...goodBody, githubOidcToken: actionsToken },
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(200);
     expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
     const params = mockSubmitVersion.mock.calls[0][0];
     expect(params.actionsSubmitCredential).toBe(MOD_PERSONAL_KEY_SESSION);
-    expect(params.githubOidcToken).toBe(OIDC_TOKEN);
+    expect(params.githubOidcToken).toBe(actionsToken);
     // A moderator's key from GitHub Actions ships only the app its linked repository names.
     expect(params.submitterIsModerator).toBe(false);
+    // The verified-submit flag is read once for the request.
+    expect(
+      mockIsFlipt.mock.calls.filter(([flag]) => flag === 'app-blocks-oidc-verified-submit')
+    ).toHaveLength(1);
   });
+
+  it('the civitai login token + a token: the flag is read once too', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer cli-token' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].githubOidcToken).toBe(OIDC_TOKEN);
+    expect(
+      mockIsFlipt.mock.calls.filter(([flag]) => flag === 'app-blocks-oidc-verified-submit')
+    ).toHaveLength(1);
+  });
+
+  it('a personal key too narrow to submit apps: refused 403 before the quota, even with a valid token', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce({
+      ...MOD_PERSONAL_KEY_SESSION,
+      tokenScope: TokenScope.UserRead,
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: actionsToken },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(res._getJSONData()).toEqual({ message: ACTIONS_SUBMIT_KEY_SCOPE_REFUSED });
+    expect(mockRedis.multi).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('a personal key with AppBlocksSubmit (not Full) and a valid token reaches the service', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    const narrowSubmitKey = {
+      ...MOD_PERSONAL_KEY_SESSION,
+      tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+    };
+    mockGetSession.mockResolvedValueOnce(narrowSubmitKey);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: actionsToken },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].actionsSubmitCredential).toBe(narrowSubmitKey);
+  });
+
+  it.each([
+    ['malformed', () => 'not-a-jwt', 'malformed'],
+    ['signed by a key GitHub does not publish', () => strangerToken, 'signature'],
+  ])(
+    'a personal key whose token is %s: refused before the submit quota is spent',
+    async (_, token, reason) => {
+      mockIsFlipt.mockResolvedValue(true);
+      mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+      const { req, res } = createMocks({
+        headers: { authorization: 'Bearer personal-key' },
+        body: { ...goodBody, githubOidcToken: token() },
+      });
+      await handler(req as never, res as never);
+      expect(res._getStatusCode()).toBe(400);
+      expect(res._getJSONData()).toMatchObject({ code: 'github_oidc_token_rejected', reason });
+      expect(mockRedis.multi).not.toHaveBeenCalled();
+      expect(mockSubmitVersion).not.toHaveBeenCalled();
+    }
+  );
 
   it('personal key + token, flag OFF: refused 403 at the gate, the service never runs', async () => {
     mockIsFlipt.mockResolvedValue(false);
@@ -1095,7 +1207,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
-      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+      body: { ...goodBody, githubOidcToken: actionsToken },
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(403);

@@ -80,6 +80,10 @@ export const ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED =
 export const ACTIONS_SUBMIT_REPOSITORY_MISMATCH =
   "This workflow's GitHub repository isn't the one linked to this app, so a personal API key can't submit it from here. Submit from the linked repository, or have the app's owner change the link on the app's edit page.";
 
+/** The refusal for a personal API key too narrow to submit apps, even from GitHub Actions. */
+export const ACTIONS_SUBMIT_KEY_SCOPE_REFUSED =
+  "This API key can't submit apps from GitHub Actions. Use a Full Access key, or one with the Apps submit permission.";
+
 /** The refusal for any other bearer credential (another app's token, a system key). */
 export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
@@ -99,8 +103,9 @@ export type AppBlocksAuthorCredential = BearerCredential & {
  * The ONE rule for which credentials may perform App Blocks author actions: `null` when allowed,
  * else the refusal message. Allowed: a browser session, or a `civitai login` token
  * (`isAppBlocksAuthorOauthToken`). Everything else is refused, with one exception: a personal API
- * key carrying an `actionsSubmitGrant` whose verified GitHub Actions run is from the app's linked
- * repository (repository id AND owner id). Only the bundle-submit route attaches a grant.
+ * key whose scope may submit apps (`personalKeyScopeMaySubmitApps`), carrying an
+ * `actionsSubmitGrant` whose verified GitHub Actions run is from the app's linked repository
+ * (repository id AND owner id). Only the bundle-submit route attaches a grant.
  */
 export function appBlocksAuthorCredentialRefusal(
   ctx: AppBlocksAuthorCredential,
@@ -109,6 +114,7 @@ export function appBlocksAuthorCredentialRefusal(
   if (!presentsBearerCredential(ctx) || isAppBlocksAuthorOauthToken(ctx)) return null;
   const personalKey = isPersonalUserKey(ctx);
   if (personalKey && ctx.actionsSubmitGrant !== undefined) {
+    if (!personalKeyScopeMaySubmitApps(ctx)) return ACTIONS_SUBMIT_KEY_SCOPE_REFUSED;
     return actionsSubmitGrantRefusal(ctx.actionsSubmitGrant);
   }
   return personalKey ? personalKeyRefusal : APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED;
@@ -137,6 +143,17 @@ export function isAppBlocksAuthorCredentialRefusal(
   err: unknown
 ): err is AppBlocksAuthorCredentialRefusal {
   return err instanceof AppBlocksAuthorCredentialRefusal;
+}
+
+/**
+ * Whether a key's scope may submit apps at all: Full Access, or a scope carrying `AppBlocksSubmit`
+ * (which `Full` excludes). The GitHub Actions exception requires it on top of the linked repository.
+ */
+export function personalKeyScopeMaySubmitApps(credential: BearerCredential): boolean {
+  const scope = credential.tokenScope ?? null;
+  return (
+    scope === TokenScope.Full || (scope !== null && hasScope(scope, TokenScope.AppBlocksSubmit))
+  );
 }
 
 /** Whether the credential is a personal (`User`) API key not issued to an OAuth client. */

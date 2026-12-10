@@ -187,6 +187,41 @@ function mapJoseError(err: unknown): GithubActionsOidcRefusal {
   );
 }
 
+/** The token's payload once jose checked its signature, issuer, audience, expiry and age. */
+async function verifiedPayload(
+  token: string,
+  nowMs: number,
+  deps: ActionsOidcVerifyDeps
+): Promise<JWTPayload> {
+  try {
+    const { payload } = await jwtVerify(token, deps.getKey ?? githubActionsJwks(), {
+      issuer: GITHUB_ACTIONS_OIDC_ISSUER,
+      audience: CIVITAI_ACTIONS_OIDC_AUDIENCE,
+      algorithms: ['RS256'],
+      clockTolerance: CLOCK_TOLERANCE_SECONDS,
+      maxTokenAge: MAX_TOKEN_AGE_SECONDS,
+      requiredClaims: ['exp', 'iat', 'jti'],
+      currentDate: new Date(nowMs),
+    });
+    return payload;
+  } catch (err) {
+    throw mapJoseError(err);
+  }
+}
+
+/**
+ * The signature, issuer, audience, expiry and age checks of {@link verifyGithubActionsOidcToken},
+ * without the run checks or spending the one-use `jti`: for the submit route to refuse a personal
+ * key with a bad token before it spends the submit quota. Throws {@link GithubActionsOidcRefusal}.
+ * The full verification still runs in `submitVersion`.
+ */
+export async function preverifyGithubActionsOidcToken(
+  token: string,
+  deps: ActionsOidcVerifyDeps = {}
+): Promise<void> {
+  await verifiedPayload(token, (deps.now ?? Date.now)(), deps);
+}
+
 /**
  * Verify a GitHub Actions OIDC token for an App submit and return the run facts to store.
  * Throws {@link GithubActionsOidcRefusal} on any failure.
@@ -203,20 +238,7 @@ export async function verifyGithubActionsOidcToken(
   deps: ActionsOidcVerifyDeps = {}
 ): Promise<ActionsRunSource> {
   const nowMs = (deps.now ?? Date.now)();
-  let payload: JWTPayload;
-  try {
-    ({ payload } = await jwtVerify(token, deps.getKey ?? githubActionsJwks(), {
-      issuer: GITHUB_ACTIONS_OIDC_ISSUER,
-      audience: CIVITAI_ACTIONS_OIDC_AUDIENCE,
-      algorithms: ['RS256'],
-      clockTolerance: CLOCK_TOLERANCE_SECONDS,
-      maxTokenAge: MAX_TOKEN_AGE_SECONDS,
-      requiredClaims: ['exp', 'iat', 'jti'],
-      currentDate: new Date(nowMs),
-    }));
-  } catch (err) {
-    throw mapJoseError(err);
-  }
+  const payload = await verifiedPayload(token, nowMs, deps);
 
   const source: ActionsRunSource = {
     repository: stringClaim(payload, 'repository'),

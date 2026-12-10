@@ -64,7 +64,25 @@ export type ActionsRepositoryLink = ActionsRepository & {
   linkedAt: Date | null;
 };
 
-export type ActionsRepositoryProposal = ActionsRepository & { proposedAt: string };
+/**
+ * A refused, verified run's repository, offered to the owner with the run's facts so they can tell
+ * their own workflow from someone else's: the owner login, the workflow file, the tag, the run.
+ */
+export type ActionsRepositoryProposal = ActionsRepository & {
+  /** The repository owner's GitHub login when the run happened (`repository`'s first half). */
+  ownerLogin: string;
+  workflowRef: string;
+  /** The full ref the run was for, `refs/tags/<tag>`. */
+  ref: string;
+  sha: string;
+  runId: string;
+  /** The Civitai user whose API key made the refused submit (the owner or a collaborator). */
+  proposedByUserId: number;
+  proposedAt: string;
+};
+
+/** At most this many different repositories wait at once; a further one is not recorded. */
+export const ACTIONS_REPOSITORY_MAX_PROPOSALS = 5;
 
 /** Raw surfaces: a replica, the primary, a transaction client or a test double. */
 export type ActionsRepositoryLinkReadClient = {
@@ -187,59 +205,135 @@ export async function clearActionsRepositoryLink(
 const proposalKey = (appBlockId: string) =>
   `${REDIS_KEYS.BLOCKS.ACTIONS_REPOSITORY_PROPOSAL}:${appBlockId}` as const;
 
-/** Record a verified run's repository for the owner to confirm. Best-effort: never throws. */
-export async function recordActionsRepositoryProposal(
-  appBlockId: string,
-  run: Pick<ActionsRunSource, 'repositoryId' | 'repositoryOwnerId' | 'repository'>
-): Promise<void> {
-  if (!wellFormed(run)) return;
-  const proposal: ActionsRepositoryProposal = {
-    repositoryId: run.repositoryId,
-    repositoryOwnerId: run.repositoryOwnerId,
-    repository: run.repository,
-    proposedAt: new Date().toISOString(),
-  };
+function parseProposal(raw: unknown): ActionsRepositoryProposal | null {
+  if (typeof raw !== 'string') return null;
   try {
-    await redis.set(proposalKey(appBlockId), JSON.stringify(proposal), {
-      EX: ACTIONS_REPOSITORY_PROPOSAL_TTL_SECONDS,
-    });
-  } catch (err) {
-    noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
-  }
-}
-
-/** The pending proposal, or null (none, expired, malformed, or Redis did not answer). */
-export async function readActionsRepositoryProposal(
-  appBlockId: string
-): Promise<ActionsRepositoryProposal | null> {
-  let raw: string | null;
-  try {
-    raw = (await redis.get(proposalKey(appBlockId))) as string | null;
-  } catch (err) {
-    noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
-    return null;
-  }
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!wellFormed(parsed) || typeof parsed.proposedAt !== 'string') return null;
+    const p = JSON.parse(raw) as Record<string, unknown>;
+    if (!wellFormed(p)) return null;
+    const strings = ['ownerLogin', 'workflowRef', 'ref', 'sha', 'runId', 'proposedAt'] as const;
+    if (!strings.every((k) => typeof p[k] === 'string')) return null;
+    if (typeof p.proposedByUserId !== 'number' || !/^[0-9]{1,20}$/.test(p.runId as string)) {
+      return null;
+    }
     return {
-      repositoryId: parsed.repositoryId,
-      repositoryOwnerId: parsed.repositoryOwnerId,
-      repository: parsed.repository,
-      proposedAt: parsed.proposedAt,
+      repositoryId: p.repositoryId,
+      repositoryOwnerId: p.repositoryOwnerId,
+      repository: p.repository,
+      ownerLogin: p.ownerLogin as string,
+      workflowRef: p.workflowRef as string,
+      ref: p.ref as string,
+      sha: p.sha as string,
+      runId: p.runId as string,
+      proposedByUserId: p.proposedByUserId,
+      proposedAt: p.proposedAt as string,
     };
   } catch {
     return null;
   }
 }
 
-export async function clearActionsRepositoryProposal(appBlockId: string): Promise<void> {
+function unexpired(p: ActionsRepositoryProposal, nowMs: number): boolean {
+  const at = Date.parse(p.proposedAt);
+  return Number.isFinite(at) && nowMs - at < ACTIONS_REPOSITORY_PROPOSAL_TTL_SECONDS * 1000;
+}
+
+/**
+ * The unexpired proposals, oldest first, one per repository. Empty when there are none, or Redis
+ * did not answer.
+ */
+export async function readActionsRepositoryProposals(
+  appBlockId: string,
+  nowMs: number = Date.now()
+): Promise<ActionsRepositoryProposal[]> {
+  let raw: Record<string, unknown>;
   try {
-    await redis.del(proposalKey(appBlockId));
+    raw = ((await redis.hGetAll(proposalKey(appBlockId))) ?? {}) as Record<string, unknown>;
+  } catch (err) {
+    noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
+    return [];
+  }
+  return Object.entries(raw)
+    .map(([field, value]) => {
+      const p = parseProposal(value);
+      return p && p.repositoryId === field && unexpired(p, nowMs) ? p : null;
+    })
+    .filter((p): p is ActionsRepositoryProposal => p !== null)
+    .sort((a, b) => a.proposedAt.localeCompare(b.proposedAt));
+}
+
+/**
+ * Record a refused, verified run's repository for the owner to confirm. Best-effort: never throws.
+ *
+ * One entry per repository: a later run from the SAME repository refreshes its entry, and a run from
+ * a DIFFERENT repository is added beside it, never in its place, so a newer proposal cannot hide an
+ * older one. At most `ACTIONS_REPOSITORY_MAX_PROPOSALS` repositories wait at once.
+ */
+export async function recordActionsRepositoryProposal(
+  appBlockId: string,
+  run: ActionsRunSource,
+  proposedByUserId: number,
+  nowMs: number = Date.now()
+): Promise<void> {
+  if (!wellFormed(run)) return;
+  const proposal: ActionsRepositoryProposal = {
+    repositoryId: run.repositoryId,
+    repositoryOwnerId: run.repositoryOwnerId,
+    repository: run.repository,
+    ownerLogin: run.repository.split('/')[0],
+    workflowRef: run.workflowRef,
+    ref: run.ref,
+    sha: run.sha,
+    runId: run.runId,
+    proposedByUserId,
+    proposedAt: new Date(nowMs).toISOString(),
+  };
+  try {
+    const waiting = await readActionsRepositoryProposals(appBlockId, nowMs);
+    const known = waiting.some((p) => p.repositoryId === proposal.repositoryId);
+    if (!known && waiting.length >= ACTIONS_REPOSITORY_MAX_PROPOSALS) return;
+    const key = proposalKey(appBlockId);
+    await redis.hSet(key, proposal.repositoryId, JSON.stringify(proposal));
+    await redis.expire(key, ACTIONS_REPOSITORY_PROPOSAL_TTL_SECONDS);
   } catch (err) {
     noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
   }
+}
+
+/** Drop one repository's proposal, or all of them. Best-effort. */
+export async function clearActionsRepositoryProposals(
+  appBlockId: string,
+  repositoryId?: string
+): Promise<void> {
+  try {
+    if (repositoryId) await redis.hDel(proposalKey(appBlockId), repositoryId);
+    else await redis.del(proposalKey(appBlockId));
+  } catch (err) {
+    noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
+  }
+}
+
+/**
+ * Inside the ownership-transfer transaction: remove the link, so a repository the previous owner
+ * linked never submits for the new one. Checks the column first, so a database without the
+ * manual-apply migration skips it instead of failing (and aborting) the transaction.
+ */
+export async function clearActionsRepositoryLinkInTransaction(
+  tx: ActionsRepositoryLinkReadClient & ActionsRepositoryLinkWriteClient,
+  appBlockId: string
+): Promise<void> {
+  const columns = (await tx.$queryRaw`SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'app_blocks'
+        AND column_name = 'actions_repository_id'
+      LIMIT 1`) as unknown[] | null | undefined;
+  if (!Array.isArray(columns) || columns.length === 0) return;
+  await tx.$executeRaw`UPDATE "app_blocks" SET
+      "actions_repository_id" = NULL,
+      "actions_repository_owner_id" = NULL,
+      "actions_repository" = NULL,
+      "actions_repository_linked_by_user_id" = NULL,
+      "actions_repository_linked_at" = NULL
+    WHERE "id" = ${appBlockId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,15 +353,18 @@ export async function authorizeActionsRunSubmit(args: {
   db: ActionsRepositoryLinkReadClient;
   credential: AppBlocksAuthorCredential;
   appBlockId: string | null;
+  /** The app's current owner (`OauthClient.userId`): a link someone else made does not count. */
+  appOwnerUserId: number | null;
+  /** The Civitai user whose key made the submit, recorded on a proposal. */
+  submittedByUserId: number;
   /** The run of a token `verifyGithubActionsOidcToken` returned. */
   run: ActionsRunSource;
 }): Promise<void> {
-  const { db, credential, appBlockId, run } = args;
+  const { db, credential, appBlockId, appOwnerUserId, submittedByUserId, run } = args;
   let link: ActionsRepositoryLink | null = null;
   if (appBlockId) {
     try {
-      const read = await readActionsRepositoryLink(db, appBlockId);
-      link = read === 'unavailable' ? null : read;
+      link = currentOwnersLink(await readActionsRepositoryLink(db, appBlockId), appOwnerUserId);
     } catch (err) {
       noteDegradedRead(ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT, err);
       throw new GithubActionsOidcRefusal(
@@ -280,20 +377,48 @@ export async function authorizeActionsRunSubmit(args: {
   const actionsSubmitGrant = issueActionsSubmitGrant(run, link);
   const refusal = appBlocksAuthorCredentialRefusal({ ...credential, actionsSubmitGrant });
   if (refusal === null) return;
-  if (appBlockId) await recordActionsRepositoryProposal(appBlockId, run);
+  if (appBlockId) await recordActionsRepositoryProposal(appBlockId, run, submittedByUserId);
   throw new AppBlocksAuthorCredentialRefusal(refusal);
+}
+
+/**
+ * The link as it counts now: only one the app's CURRENT owner made. An ownership transfer clears
+ * the link; this also ignores one a transfer left behind (or the columns being absent).
+ */
+function currentOwnersLink(
+  read: ActionsRepositoryLink | null | 'unavailable',
+  appOwnerUserId: number | null
+): ActionsRepositoryLink | null {
+  if (!read || read === 'unavailable') return null;
+  return appOwnerUserId !== null && read.linkedByUserId === appOwnerUserId ? read : null;
 }
 
 // ---------------------------------------------------------------------------
 // The owner's side (blocks router, browser session only)
 // ---------------------------------------------------------------------------
 
-/** What the app's edit page shows: the link, the proposal waiting for the owner, and availability. */
+/** A waiting proposal as the edit page shows it. */
+export type ActionsRepositoryProposalView = ActionsRepositoryProposal & {
+  /** Whether the app's owner made the refused submit with their own key (else a collaborator's). */
+  proposedByOwner: boolean;
+  /**
+   * Whether the repository's GitHub owner is the GitHub account the owner signed in to Civitai
+   * with: null when they have none linked. An organization's repository never matches.
+   */
+  ownedByYourGitHubAccount: boolean | null;
+};
+
+/** What the app's edit page shows. */
 export type ActionsRepositoryLinkState = {
   /** False until the manual-apply migration is applied: nothing can be linked yet. */
   available: boolean;
   linked: ActionsRepository | null;
-  proposal: ActionsRepositoryProposal | null;
+  /** Repositories other than the linked one whose runs were refused, oldest first. */
+  proposals: ActionsRepositoryProposalView[];
+  /** More than one repository has tried to submit this app. */
+  multipleRepositories: boolean;
+  /** The app is linked, and a run from another repository tried to submit it. */
+  usedFromUnlinkedRepository: boolean;
 };
 
 /**
@@ -311,44 +436,62 @@ async function assertActionsRepositoryLinkOwner(appBlockId: string, userId: numb
   }
 }
 
+/** The GitHub user id of the account `userId` signs in with, or null. */
+async function linkedGithubAccountId(userId: number): Promise<string | null> {
+  const account = await dbRead.account.findFirst({
+    where: { userId, provider: 'github' },
+    select: { providerAccountId: true },
+  });
+  return account?.providerAccountId ?? null;
+}
+
 export async function getActionsRepositoryLinkState(
   appBlockId: string,
   userId: number
 ): Promise<ActionsRepositoryLinkState> {
   await assertActionsRepositoryLinkOwner(appBlockId, userId);
   const read = await readActionsRepositoryLink(dbRead, appBlockId);
-  const linked =
-    read && read !== 'unavailable'
-      ? {
-          repositoryId: read.repositoryId,
-          repositoryOwnerId: read.repositoryOwnerId,
-          repository: read.repository,
-        }
-      : null;
-  const proposal = await readActionsRepositoryProposal(appBlockId);
+  const current = currentOwnersLink(read, userId);
+  const linked = current
+    ? {
+        repositoryId: current.repositoryId,
+        repositoryOwnerId: current.repositoryOwnerId,
+        repository: current.repository,
+      }
+    : null;
+  const all = await readActionsRepositoryProposals(appBlockId);
+  const githubId = all.length > 0 ? await linkedGithubAccountId(userId) : null;
+  // A proposal for the repository already linked is nothing to confirm.
+  const proposals = all
+    .filter((p) => !(linked && sameActionsRepository(linked, p)))
+    .map((p) => ({
+      ...p,
+      proposedByOwner: p.proposedByUserId === userId,
+      ownedByYourGitHubAccount: githubId === null ? null : githubId === p.repositoryOwnerId,
+    }));
   return {
     available: read !== 'unavailable',
     linked,
-    // A proposal for the repository already linked is nothing to confirm.
-    proposal: proposal && !(linked && sameActionsRepository(linked, proposal)) ? proposal : null,
+    proposals,
+    multipleRepositories: new Set(all.map((p) => p.repositoryId)).size > 1,
+    usedFromUnlinkedRepository: linked !== null && proposals.length > 0,
   };
 }
 
 export const ACTIONS_REPOSITORY_PROPOSAL_GONE =
   'That repository is no longer waiting to be linked. Re-run the GitHub Actions workflow, then try again.';
 
-/**
- * Link the repository a refused, verified run proposed. `repositoryId` must be the proposal's (the
- * one the owner was shown), so a proposal replaced in between is not linked by mistake.
- */
+/** Link the repository one of the waiting proposals names (by its id, the one the owner chose). */
 export async function confirmActionsRepositoryLink(
   appBlockId: string,
   userId: number,
   repositoryId: string
 ): Promise<ActionsRepository> {
   await assertActionsRepositoryLinkOwner(appBlockId, userId);
-  const proposal = await readActionsRepositoryProposal(appBlockId);
-  if (!proposal || proposal.repositoryId !== repositoryId) {
+  const proposal = (await readActionsRepositoryProposals(appBlockId)).find(
+    (p) => p.repositoryId === repositoryId
+  );
+  if (!proposal) {
     throw new TRPCError({ code: 'CONFLICT', message: ACTIONS_REPOSITORY_PROPOSAL_GONE });
   }
   const repository: ActionsRepository = {
@@ -357,13 +500,14 @@ export async function confirmActionsRepositoryLink(
     repository: proposal.repository,
   };
   await writeActionsRepositoryLink(dbWrite, appBlockId, repository, userId);
-  await clearActionsRepositoryProposal(appBlockId);
+  // Only the linked one: any other repository's proposal stays, so the owner keeps seeing it.
+  await clearActionsRepositoryProposals(appBlockId, repositoryId);
   return repository;
 }
 
-/** Remove the link (and any proposal): a personal key can no longer submit the app from Actions. */
+/** Remove the link and every proposal: a personal key can no longer submit the app from Actions. */
 export async function unlinkActionsRepository(appBlockId: string, userId: number): Promise<void> {
   await assertActionsRepositoryLinkOwner(appBlockId, userId);
   await clearActionsRepositoryLink(dbWrite, appBlockId);
-  await clearActionsRepositoryProposal(appBlockId);
+  await clearActionsRepositoryProposals(appBlockId);
 }

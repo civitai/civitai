@@ -1,12 +1,15 @@
-import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
-import { IconBrandGithub } from '@tabler/icons-react';
+import { Alert, Anchor, Badge, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
+import { IconAlertTriangle, IconBrandGithub } from '@tabler/icons-react';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
+const TAG_PREFIX = 'refs/tags/';
+
 /**
  * The app owner's GitHub Actions link: the GitHub repository whose workflows may submit this app
- * with a personal API key (the `civitai/app-submit-action` Action). A refused submit from another
- * repository shows up here as a proposal the owner can link.
+ * with a personal API key (the `civitai/app-submit-action` Action). Each refused run from another
+ * repository is listed with its run facts, so the owner can tell their own workflow from someone
+ * else's before linking it.
  *
  * Owner only: for anyone else the query is refused and the panel renders nothing.
  */
@@ -27,7 +30,8 @@ export function ActionsRepositoryLinkPanel({ appBlockId }: { appBlockId: string 
   });
 
   if (!query.data) return null;
-  const { available, linked, proposal } = query.data;
+  const { available, linked, proposals, multipleRepositories, usedFromUnlinkedRepository } =
+    query.data;
 
   return (
     <Card withBorder>
@@ -62,28 +66,73 @@ export function ActionsRepositoryLinkPanel({ appBlockId }: { appBlockId: string 
             ) : (
               <Text size="sm">No repository is linked.</Text>
             )}
-            {proposal && (
-              <Alert color="yellow" variant="light">
-                <Stack gap="xs">
-                  <Text size="sm">
-                    A GitHub Actions run of <code>{proposal.repository}</code> (repository id{' '}
-                    {proposal.repositoryId}) tried to submit this app with your API key and was
-                    refused. Link it only if this is your repository.
+            {usedFromUnlinkedRepository && (
+              <Alert color="red" variant="light" icon={<IconAlertTriangle size={16} />}>
+                An API key on this account was used from a repository you did not link. If you
+                don&apos;t recognise it, revoke your API keys.
+              </Alert>
+            )}
+            {multipleRepositories && (
+              <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />}>
+                More than one GitHub repository has tried to submit this app. Link only the one you
+                own, and revoke your API keys if you don&apos;t recognise the others.
+              </Alert>
+            )}
+            {proposals.map((p) => (
+              <Alert key={p.repositoryId} color="yellow" variant="light">
+                <Stack gap={4}>
+                  <Text size="sm" fw={600}>
+                    <code>{p.repository}</code>
                   </Text>
+                  <Text size="xs">
+                    GitHub owner <code>{p.ownerLogin}</code> · repository id {p.repositoryId}
+                  </Text>
+                  <Text size="xs">
+                    Workflow <code>{p.workflowRef.split('@')[0]}</code> · tag{' '}
+                    <code>
+                      {p.ref.startsWith(TAG_PREFIX) ? p.ref.slice(TAG_PREFIX.length) : p.ref}
+                    </code>{' '}
+                    ·{' '}
+                    <Anchor
+                      href={`https://github.com/${p.repository}/actions/runs/${p.runId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      size="xs"
+                    >
+                      the run
+                    </Anchor>
+                  </Text>
+                  <Text size="xs">
+                    Tried to submit {new Date(p.proposedAt).toLocaleString()} with{' '}
+                    {p.proposedByOwner ? 'your API key' : 'a collaborator’s API key'}, and was
+                    refused.
+                  </Text>
+                  {p.ownedByYourGitHubAccount !== null && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color={p.ownedByYourGitHubAccount ? 'green' : 'gray'}
+                    >
+                      {p.ownedByYourGitHubAccount
+                        ? 'Owned by your GitHub account'
+                        : 'Not owned by your GitHub account'}
+                    </Badge>
+                  )}
                   <Group>
                     <Button
                       size="xs"
                       loading={confirm.isPending}
-                      onClick={() =>
-                        confirm.mutate({ appBlockId, repositoryId: proposal.repositoryId })
-                      }
+                      onClick={() => confirm.mutate({ appBlockId, repositoryId: p.repositoryId })}
                     >
-                      Link {proposal.repository}
+                      Link {p.repository}
                     </Button>
                   </Group>
+                  <Text size="xs" c="dimmed">
+                    Link it only if this is your repository and you recognise the run.
+                  </Text>
                 </Stack>
               </Alert>
-            )}
+            ))}
           </>
         )}
       </Stack>

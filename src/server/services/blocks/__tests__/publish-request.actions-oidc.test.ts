@@ -53,6 +53,7 @@ vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOri
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const { submitVersion } = await import('~/server/services/blocks/publish-request.service');
 const { GithubActionsOidcRefusal } = await import(
@@ -204,7 +205,7 @@ const PERSONAL_KEY = {
   apiKeyId: 5120,
   apiKeyType: 'User' as const,
   subject: { type: 'apiKey' as const, id: 5120 },
-  tokenScope: 1n,
+  tokenScope: TokenScope.Full,
 };
 const EXISTING_APP = {
   id: 'ab_tide_chart_04',
