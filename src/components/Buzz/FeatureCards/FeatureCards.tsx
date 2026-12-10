@@ -31,6 +31,7 @@ import dayjs from '~/shared/utils/dayjs';
 import { Countdown } from '~/components/Countdown/Countdown';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ContainerGrid2 } from '~/components/ContainerGrid/ContainerGrid';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { getAccountTypeLabel } from '~/utils/buzz';
@@ -42,7 +43,8 @@ import type { BuzzAccountType, BuzzSpendType } from '~/shared/constants/buzz.con
 
 const getEarnings = (
   accountType: BuzzAccountType,
-  buzzConfig?: ReturnType<typeof useBuzzCurrencyConfig>
+  buzzConfig?: ReturnType<typeof useBuzzCurrencyConfig>,
+  features?: ReturnType<typeof useFeatureFlags>
 ): (FeatureCardProps & { key: string })[] => {
   const isGreen = accountType === 'green';
   return [
@@ -76,6 +78,7 @@ const getEarnings = (
     },
     {
       key: 'crucibles',
+      disabled: !features?.crucible,
       icon: <IconSwords size={32} />,
       title: 'Crucibles',
       description:
@@ -102,6 +105,7 @@ const getEarnings = (
           },
           {
             key: 'knights-of-new',
+            disabled: !features?.newOrderGame,
             icon: <IconSword size={32} />,
             title: 'Knights of New',
             description: 'Rate images as a Knight and earn Buzz for every correct judgment.',
@@ -136,7 +140,8 @@ export const EarningBuzz = ({
   columns,
 }: Props) => {
   const buzzConfig = useBuzzCurrencyConfig(accountType);
-  const earnings = getEarnings(accountType, buzzConfig);
+  const features = useFeatureFlags();
+  const earnings = getEarnings(accountType, buzzConfig, features);
   const accountTypeLabel = getAccountTypeLabel(accountType);
 
   return (
