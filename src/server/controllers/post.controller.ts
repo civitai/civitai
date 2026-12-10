@@ -78,7 +78,7 @@ import type {
   UpdatePostImageInput,
 } from './../schema/post.schema';
 import {
-  afterPostsUnpublish,
+  revertRefusedPublish,
   addPostImage,
   addPostTag,
   addResourceToPostImage,
@@ -464,11 +464,12 @@ export const updatePostHandler = async ({
         return await bulkSaveItems(args);
       } catch (error) {
         if (error instanceof CollectionSubmissionLimitError) {
-          await dbWrite.post.update({
-            where: { id: updatedPost.id },
-            data: { publishedAt: post?.publishedAt ?? null },
+          await revertRefusedPublish({
+            id: updatedPost.id,
+            publishedAt: post?.publishedAt ?? null,
+            stamps:
+              'clearedUnpublishStamps' in updatedPost ? updatedPost.clearedUnpublishStamps : {},
           });
-          await afterPostsUnpublish([{ postId: updatedPost.id, userId: updatedPost.userId }]);
         }
         throw error;
       }
