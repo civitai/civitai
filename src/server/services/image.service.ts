@@ -77,7 +77,7 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
+import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -4302,8 +4302,7 @@ async function serveImagesFromFeedService(
   const served = await withSpan('image:feedPrimary', () =>
     topUp
       ? topUpFeedPage(
-          // The feed's own page size (mapSearchInputToFeedQuery).
-          searchInput.limit && searchInput.limit > 0 ? Math.min(searchInput.limit, 200) : 100,
+          feedPageLimit(searchInput.limit),
           searchInput.cursor,
           (cursor) => serve(cursor, cursor !== searchInput.cursor),
           FOLLOWED_TREE_TOP_UP_CALLS,

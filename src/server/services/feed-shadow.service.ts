@@ -90,6 +90,11 @@ export const FEED_MAX_LIMIT = 200;
 export { encodeFeedCursor, parseFeedCursor };
 
 /** The candidate's query for a search input, or the first reason it cannot be expressed. */
+/** The feed's page size for a request's `limit`: 100 when unset, at most 200. */
+export function feedPageLimit(limit: unknown) {
+  return typeof limit === 'number' && limit > 0 ? Math.min(limit, 200) : 100;
+}
+
 export function mapSearchInputToFeedQuery(
   input: CapturableSearchInput,
   mode: FeedQueryMode = 'shadow',
@@ -242,9 +247,7 @@ export function mapSearchInputToFeedQuery(
   const days = PERIOD_DAYS[period];
   // Hot is always all time: its score already decays with age.
   if (days && sort !== HOT_FEED_SORT) params.set('periodDays', String(days));
-  const limit =
-    typeof input.limit === 'number' && input.limit > 0 ? Math.min(input.limit, 200) : 100;
-  params.set('limit', String(limit));
+  params.set('limit', String(feedPageLimit(input.limit)));
   if (keyset) params.set('cursor', keyset);
   else if (offset) params.set('offset', String(offset));
   // The site freezes a paged set at the first page's minute only for Newest; the other

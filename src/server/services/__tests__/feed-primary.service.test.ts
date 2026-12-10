@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ImageSort } from '~/server/common/enums';
 import {
   feedHydrateQuery,
   hydrateWithReadRescue,
@@ -323,6 +324,48 @@ describe('topUpFeedPage', () => {
       nextCursor: 'feed:1700000000000:30',
     });
   });
+
+  it('answers the gathered rows on the failed call cursor when a later top-up fails', async () => {
+    const failsThird = {
+      '': answer([30], { nextCursor: '1700000000000|30' }),
+      '1700000000000|30': answer([12], { nextCursor: '1700000000000|12' }),
+    };
+    const { result, asked } = await run(2, failsThird);
+    expect(asked).toEqual(['', '1700000000000|30', '1700000000000|12']);
+    expect(result).toMatchObject({
+      ok: true,
+      page: { data: rows([12]), nextCursor: 'feed:1700000000000:12' },
+    });
+  });
+
+  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions }])(
+    'drops a %o page mid-scroll and answers the gathered rows on its cursor',
+    async (mark) => {
+      const page = (data: number[], nextCursor: string) => ({
+        ok: true as const,
+        page: { data, nextCursor, feedMs: 5 },
+      });
+      const answers = [
+        page([1], 'c1'),
+        { ...page([99], 'c2'), page: { ...page([99], 'c2').page, ...mark } },
+      ];
+      const asked: unknown[] = [];
+      const result = await topUpFeedPage(
+        2,
+        'c0',
+        async (cursor) => {
+          asked.push(cursor);
+          return answers[asked.length - 1];
+        },
+        3
+      );
+      expect(asked).toEqual(['c0', 'c1']);
+      expect(result).toEqual({
+        ok: true,
+        page: { data: [1], nextCursor: 'c1', feedMs: 5, route: undefined },
+      });
+    }
+  );
 
   it('answers hydrate:empty with the cursor when every call was emptied', async () => {
     const allTrees = {

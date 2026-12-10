@@ -93,4 +93,17 @@ func TestServeInfiniteFollowedTopUp(t *testing.T) {
 			t.Fatalf("ids %v next %v, want the empty page on feed:1700000000000:31", got, j["nextCursor"])
 		}
 	})
+
+	// A failed top-up after a page that gave rows answers those rows, on the failed call's cursor so
+	// the next scroll retries it.
+	t.Run("a failed top-up after gathered rows", func(t *testing.T) {
+		f, j := serve(t, []int{officialUserID, 5}, map[string]feedsvc.Answer{first: pages[first], second: pages[second]},
+			infRow(12, 100))
+		if len(f.feed.queries) != 3 {
+			t.Fatalf("feed calls = %v, want three", f.feed.queries)
+		}
+		if got := itemIDs(j); !reflect.DeepEqual(got, []float64{12}) || j["nextCursor"] != "feed:1700000000000:32" {
+			t.Fatalf("ids %v next %v, want [12] on feed:1700000000000:32", got, j["nextCursor"])
+		}
+	})
 }
