@@ -15,6 +15,25 @@
  * the two, and never between either and `forgejoCommitSha`.
  */
 
+/**
+ * The shape of a GitHub `owner/repo` name, as the token's `repository` claim carries it. The one
+ * definition for the server (verify, store, link) and the client (review links).
+ */
+export const GITHUB_REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/** The prefix of a git tag ref: `refs/tags/<tag>`. */
+export const TAG_REF_PREFIX = 'refs/tags/';
+
+/** The tag a `refs/tags/<tag>` ref names, or null for any other ref (a branch, a PR). */
+export function tagOfTagRef(ref: string): string | null {
+  return ref.startsWith(TAG_REF_PREFIX) ? ref.slice(TAG_REF_PREFIX.length) : null;
+}
+
+/** For display: the tag a `refs/tags/<tag>` ref names; any other ref unchanged. */
+export function tagFromRef(ref: string): string {
+  return tagOfTagRef(ref) ?? ref;
+}
+
 /** The run facts stored on a publish request (`app_block_publish_requests.actions_run_*`). */
 export type ActionsRunSource = {
   /** `owner/repo`, from the token's `repository` claim. */
