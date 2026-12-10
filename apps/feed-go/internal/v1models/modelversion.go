@@ -554,13 +554,8 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 			if f.vis != "Public" || !listing.listed(f.obj) {
 				continue
 			}
-			var name string
-			if fileFaceOf == modelface.Neutral {
-				// The handler names the destructured copy, which has no metadata: no variant suffix of its own.
-				own := nameFileOf(f)
-				own.size, own.fp, own.qt = nil, nil, nil
-				name = headerSafeName(neutralVersionFileName(modelType, own, nameFiles))
-			} else if name, err = resolveFileName(nm, ver, nameFileOf(f), nameFiles); err != nil {
+			name, err := resolveFileName(nm, ver, nameFileOf(f), nameFiles)
+			if err != nil {
 				return nil, err
 			}
 			out := omit(f.obj, "hashes", "url", "visibility", "metadata", "modelVersionId")

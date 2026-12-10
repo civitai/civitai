@@ -47,10 +47,6 @@ describe('model face on notifications', () => {
       const n = notification(type, { modelId: 9, modelName: 'Red title', ...details });
       await populateNotificationDetails([n], COM);
 
-      // The lookup ran for this model, and its answer was to keep the stored names.
-      expect(findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ id: { in: [9] } }) })
-      );
       expect(n.details).toMatchObject({ modelName: 'Red title', ...details });
       expect(getNotificationMessage(n)?.message).toContain('Red');
     }

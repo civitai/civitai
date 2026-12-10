@@ -90,7 +90,16 @@ describe('withServedModelNames', () => {
   });
 });
 
+// A model shows its own title unless its creator's .com pair applies (civitai/civitai#12147 retired
+// the stand-in title, so there is no third face).
 describe('servedModelFace', () => {
+  const plain = {
+    nsfw: false,
+    nsfwLevel: 1,
+    sfwName: 'Com title',
+    sfwCoverImageId: null,
+    meta: null,
+  };
   const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null, meta: null };
   const listed = { ...mature, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 };
   const removed = { ...listed, meta: { comFaceRemoved: true } };
@@ -101,13 +110,64 @@ describe('servedModelFace', () => {
     ['a .red viewer with no mature levels, no face', mature, 'red', viewer(true), 'own'],
     ['a .red viewer with no mature levels, face removed', removed, 'red', viewer(true), 'own'],
     ['a .com viewer, face removed', removed, 'com', viewer(true), 'own'],
-    ['a .com link preview of a mature model with no face', mature, 'com', { kind: 'linkPreview' }, 'own'],
-    ['control: a .com viewer of a mature model listed on .com', listed, 'com', viewer(true), 'face'],
+    [
+      'a .com link preview of a mature model with no face',
+      mature,
+      'com',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'control: a .com viewer of a mature model listed on .com',
+      listed,
+      'com',
+      viewer(true),
+      'face',
+    ],
     ['control: a .red viewer with no mature levels, listed', listed, 'red', viewer(true), 'face'],
     ['a .red viewer browsing mature content', listed, 'red', viewer(false), 'own'],
-  ] as const)('serves %s: the stored pair unless the .com face lists it', (_label, model, site, audience, expected) => {
-    expect(servedModelFace(model, site, audience)).toBe(expected);
-  });
+    ['a .com viewer of a non-mature model with a .com title', plain, 'com', viewer(true), 'face'],
+    [
+      'a .red viewer with no mature levels, non-mature with a .com title',
+      plain,
+      'red',
+      viewer(true),
+      'face',
+    ],
+    [
+      'a non-mature model with no .com title',
+      { ...plain, sfwName: null },
+      'com',
+      viewer(true),
+      'own',
+    ],
+    [
+      'a .red link preview of a mature model listed on .com',
+      listed,
+      'red',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'a .com link preview of a mature model listed on .com',
+      listed,
+      'com',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+    [
+      'a .red link preview of a non-mature model with a .com title',
+      plain,
+      'red',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+  ] as const)(
+    'serves %s: the stored pair unless the .com face lists it',
+    (_label, model, site, audience, expected) => {
+      expect(servedModelFace(model, site, audience)).toBe(expected);
+    }
+  );
 
   it('the editor read keeps the stored pair', () => {
     expect(
