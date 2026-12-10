@@ -10,8 +10,8 @@ import { logAxiomError } from './axiom';
 //
 //   export const POST = WebhookEndpoint(async (event) => ok(await doTheThing()));
 //
-// The token is read from `?token=` (what the main app sends) or `Authorization: Bearer` (what
-// @civitai/moderation sends); either works, except for the credentials in BEARER_ONLY.
+// The token is read from `Authorization: Bearer` only. A request carrying `?token=` is refused, so a
+// token never travels in a URL.
 //
 // The token is VERIFIED in hooks.server.ts, not here: the hook can check it without knowing which
 // endpoint the request is for, and an invalid token is refused before any handler runs. This wrapper
@@ -60,19 +60,12 @@ import { logAxiomError } from './axiom';
  * Deliberately does NOT name a variable. Which credentials a deployment accepts is a deployment
  * detail, and the caller does not need it to fix a bad token.
  */
-export const SEND_A_TOKEN =
-  'Send a valid service token as `?token=` or `Authorization: Bearer <token>`.';
+export const SEND_A_TOKEN = 'Send a valid service token as `Authorization: Bearer <token>`.';
 
 function bearerToken(request: Request): Buffer {
   const header = (request.headers.get('authorization') ?? '').trim();
   const scheme = header.slice(0, 7).toLowerCase();
   return Buffer.from(scheme === 'bearer ' ? header.slice(7).trim() : '');
-}
-
-function presentedToken(event: { url: URL; request: Request }): Buffer {
-  const query = event.url.searchParams.get('token');
-  if (query) return Buffer.from(query.trim());
-  return bearerToken(event.request);
 }
 
 /**
@@ -82,7 +75,7 @@ function presentedToken(event: { url: URL; request: Request }): Buffer {
  * The ordering decides which name a request carries when a deployment sets two variables to the SAME
  * value: the match loop below is last-match-wins. The scoped classes are last, so a shared value resolves
  * to the NARROWER scope and the general endpoints refuse it: a misconfiguration fails closed rather than
- * widening a scoped credential. It is also the order the 503 body lists them in. A Bearer-only credential's
+ * widening a scoped credential. It is also the order the 503 body lists them in. A DISTINCT_VALUE_ONLY credential's
  * value shared with any other class never reaches the loop: `acceptedTokens` drops it.
  *
  * A credential class is a variable NAME, never a value. Nothing derived from a token's bytes — not a
@@ -149,8 +142,8 @@ export function tokenMay(event: { locals: App.Locals; request: Request; url: URL
   );
 }
 
-// A request carrying `?token=` as well as a header is refused on these credentials' scope.
-const BEARER_ONLY: ReadonlySet<AcceptedCredential> = new Set([
+// Each of these is dropped (and logged) when its value equals another class's.
+const DISTINCT_VALUE_ONLY: ReadonlySet<AcceptedCredential> = new Set([
   'MOD_CASES_READ_TOKEN',
   'MOD_CASE_DETAIL_TOKEN',
   'XGUARD_INBOUND_TOKEN',
@@ -170,7 +163,7 @@ type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
  * blaming the caller.
  *
  * 🔴 EMPTY IS NOT CONFIGURED. A variable that is set but blank is dropped rather than accepted, so a
- * caller presenting `?token=` with no value cannot match it — without this filter, blanking the
+ * caller presenting an empty Bearer token cannot match it — without this filter, blanking the
  * secret would turn every wrapped endpoint into an open one, which is the opposite of the
  * fail-closed behaviour the 503 below exists to provide.
  */
@@ -192,7 +185,7 @@ function acceptedTokens(request: RequestLine): AcceptedToken[] {
     .map((credential) => ({ credential, value: valueOf(credential) }))
     .filter(({ value }) => value.length > 0)
     .filter(({ credential, value }) => {
-      if (!BEARER_ONLY.has(credential)) return true;
+      if (!DISTINCT_VALUE_ONLY.has(credential)) return true;
       const shared = ACCEPTED_CREDENTIALS.filter((c) => c !== credential && valueOf(c) === value);
       if (shared.length === 0) return true;
       void logAxiomError(new Error(`${credential} shares its value with ${shared.join(', ')}`), {
@@ -229,6 +222,9 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   if (!event.url.searchParams.has('token') && !event.request.headers.has('authorization'))
     return { kind: 'none' };
 
+  if (event.url.searchParams.has('token'))
+    return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
+
   const request = { method: event.request.method, path: event.url.pathname };
   // No credential is accepted on this request at all: a token here is refused like a wrong one.
   if (inScope(request).length === 0)
@@ -253,14 +249,6 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
     };
   }
 
-  if (
-    inScope(request).some((c) => BEARER_ONLY.has(c)) &&
-    event.url.searchParams.has('token') &&
-    event.request.headers.has('authorization')
-  )
-    return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
-
-  const provided = presentedToken(event);
   const bearer = bearerToken(event.request);
   // Every candidate is compared with no early exit on a match, so WHICH credential matched is not
   // revealed by how long the comparison takes. (It does not hide how many candidates share the
@@ -276,11 +264,7 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   // and resolving it to the narrower scope fails closed (the general endpoints then refuse it).
   let matched: AcceptedCredential | null = null;
   for (const candidate of accepted) {
-    const presented = BEARER_ONLY.has(candidate.credential) ? bearer : provided;
-    if (
-      presented.length === candidate.secret.length &&
-      timingSafeEqual(presented, candidate.secret)
-    )
+    if (bearer.length === candidate.secret.length && timingSafeEqual(bearer, candidate.secret))
       matched = candidate.credential;
   }
 

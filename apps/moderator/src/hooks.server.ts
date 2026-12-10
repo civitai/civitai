@@ -128,7 +128,7 @@ export const CREDENTIAL_ATTRIBUTION_EVENT = 'webhook credential presented';
  * 🔴 NOTHING DERIVED FROM THE TOKEN'S BYTES GOES IN THE RECORD — no value, prefix, suffix, length or
  * hash. Any of those is a credential oracle on a log stream that is far more widely readable than the
  * secret store. The class NAME is the whole payload. `pathname` specifically, never `url.href` or
- * `url.search`: callers may present the token as `?token=`, so the full URL carries the secret.
+ * `url.search`: a refused caller may still put a token in `?token=`, so the full URL can carry a secret.
  *
  * `userAgent` and `method` are here because the migration's question is not only WHETHER the legacy
  * credential is still presented but BY WHOM — a count with no way to reach the caller cannot be acted

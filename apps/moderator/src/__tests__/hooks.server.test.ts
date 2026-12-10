@@ -152,7 +152,7 @@ afterEach(() => setEnv(saved));
 
 describe('inbound credential attribution', () => {
   it('records MOD_INBOUND_TOKEN, with exactly the fields the migration read needs and nothing else', async () => {
-    const { resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    const { resolve } = await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
 
     expect(resolve).toHaveBeenCalledTimes(1);
     // An EXACT match, not a `toMatchObject`: the strongest available guard against a future edit
@@ -174,7 +174,7 @@ describe('inbound credential attribution', () => {
     // emitted, its count could never fall to zero and would read as ongoing use forever — the signal
     // this whole mechanism exists to provide would be permanently stuck. `beforeEach` still SETS the
     // variable (four outbound callers need it), so this is a statement about the accepted set.
-    await run(eventFor({ query: LEGACY_SECRET }));
+    await run(eventFor({ authorization: `Bearer ${LEGACY_SECRET}` }));
     expect(emitted()).toEqual([]);
   });
 
@@ -182,27 +182,28 @@ describe('inbound credential attribution', () => {
   // when a retiring class's count read zero, so EVERY accepted class emits. Asserted as a SET, so two
   // lines naming the same class cannot satisfy it.
   it('both accepted classes emit from one deployment', async () => {
-    await run(eventFor({ query: INBOUND_SECRET }));
-    await run(eventFor({ query: CASES_SECRET, path: '/api/mod/case-intake' }));
+    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
+    await run(eventFor({ authorization: `Bearer ${CASES_SECRET}`, path: '/api/mod/case-intake' }));
     expect(new Set(emitted().map((e) => e.credential))).toEqual(
       new Set(['MOD_INBOUND_TOKEN', 'MOD_CASES_TOKEN'])
     );
   });
 
-  it('attributes a Bearer-presented credential the same as a query-presented one', async () => {
-    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
-    expect(emitted()).toHaveLength(1);
-    expect(emitted()[0].credential).toBe('MOD_INBOUND_TOKEN');
+  it('refuses a valid credential presented as ?token=, and records nothing', async () => {
+    const { response, resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    expect(response.status).toBe(401);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(emitted()).toEqual([]);
   });
 
-  it('🔴 carries NOTHING derived from the token bytes, even when the token is in the URL', async () => {
-    // `?token=` is how the main app calls in, so `url.href`/`url.search` would put the live secret on
-    // a log stream far more readable than the secret store. `pathname` is what keeps it out.
+  it('🔴 carries NOTHING derived from the token bytes', async () => {
+    // The record must not let the live secret onto a log stream far more readable than the secret
+    // store: `pathname`, never `url.href`/`url.search`, and nothing from the header.
     //
     // 🔴 Driven with the ACCEPTED secret deliberately. Presenting the retired one emits nothing, so
     // every assertion below would run against an EMPTY array and pass without testing anything — a
     // vacuous green on the one test here that guards a secret.
-    await run(eventFor({ query: INBOUND_SECRET }));
+    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
     expect(emitted()).toHaveLength(1); // the record exists, so the assertions below have a subject
     const serialized = JSON.stringify(emitted());
     expect(serialized).not.toContain(INBOUND_SECRET);
@@ -232,7 +233,7 @@ describe('what must NOT be recorded', () => {
 
   it('the 503 no-secret-configured path is unchanged, and records nothing', async () => {
     setEnv({});
-    const { response, resolve } = await run(eventFor({ query: LEGACY_SECRET }));
+    const { response, resolve } = await run(eventFor({ authorization: `Bearer ${LEGACY_SECRET}` }));
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
       message: 'MOD_INBOUND_TOKEN is not configured on this deployment.',
@@ -242,7 +243,9 @@ describe('what must NOT be recorded', () => {
   });
 
   it('a non-/api/ path is not treated as token ingress even when a token is presented', async () => {
-    const { response } = await run(eventFor({ query: INBOUND_SECRET, path: '/reports/abc' }));
+    const { response } = await run(
+      eventFor({ authorization: `Bearer ${INBOUND_SECRET}`, path: '/reports/abc' })
+    );
     expect(guardCheck).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(302);
     expect(logToAxiom).not.toHaveBeenCalled();
@@ -259,13 +262,16 @@ describe('locals.tokenClient stays exactly "webhook"', () => {
    * `toBe` on the literal, not a truthiness check: `'webhook:legacy'` is truthy too.
    */
   it('for MOD_INBOUND_TOKEN', async () => {
-    const event = eventFor({ query: INBOUND_SECRET });
+    const event = eventFor({ authorization: `Bearer ${INBOUND_SECRET}` });
     await run(event);
     expect(event.locals.tokenClient).toBe('webhook');
   });
 
   it("is 'cases' for MOD_CASES_TOKEN, which the general wrappers refuse", async () => {
-    const event = eventFor({ query: CASES_SECRET, path: '/api/mod/case-intake' });
+    const event = eventFor({
+      authorization: `Bearer ${CASES_SECRET}`,
+      path: '/api/mod/case-intake',
+    });
     await run(event);
     expect(event.locals.tokenClient).toBe('cases');
   });
@@ -274,13 +280,13 @@ describe('locals.tokenClient stays exactly "webhook"', () => {
     // The mirror of the case above. A refused credential must leave `tokenClient` unset, so nothing
     // downstream can treat a retired token as a webhook caller — `WebhookEndpoint` and
     // `defineWebhookEndpoint` gate on this field, and a stale `'webhook'` here would wave it through.
-    const event = eventFor({ query: LEGACY_SECRET });
+    const event = eventFor({ authorization: `Bearer ${LEGACY_SECRET}` });
     await run(event);
     expect(event.locals.tokenClient).toBeUndefined();
   });
 
   it('and grants are emptied on token ingress, so nothing reached this way inherits a permission', async () => {
-    const event = eventFor({ query: INBOUND_SECRET });
+    const event = eventFor({ authorization: `Bearer ${INBOUND_SECRET}` });
     await run(event);
     expect(event.locals.grants).toEqual({});
     expect(event.locals.user).toBeUndefined();
@@ -294,7 +300,9 @@ describe('attribution never breaks a request', () => {
     logToAxiom.mockImplementation(() => {
       throw new Error('logger constructed badly');
     });
-    const { response, resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    const { response, resolve } = await run(
+      eventFor({ authorization: `Bearer ${INBOUND_SECRET}` })
+    );
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(204);
   });

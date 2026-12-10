@@ -4,7 +4,7 @@ import { authenticateWebhookToken } from '$lib/server/webhook-endpoint';
 const KNIGHTS = 'knights-tag-review-token';
 const INBOUND = 'inbound-only-token';
 const saved = { ...process.env };
-const ev = (path: string, token: string, how: 'query' | 'header' = 'query') => {
+const ev = (path: string, token: string, how: 'query' | 'header' = 'header') => {
   const url = new URL(`https://moderator.civitai.com${path}`);
   if (how === 'query') url.searchParams.set('token', token);
   const headers = how === 'header' ? { authorization: `Bearer ${token}` } : undefined;

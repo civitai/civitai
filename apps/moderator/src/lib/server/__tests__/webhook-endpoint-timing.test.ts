@@ -49,8 +49,8 @@ const SCOPED_PATH = '/api/mod/image-tag-moderate';
 
 function requestPresenting(token: string, path = '/api/mod/abuse-report') {
   const url = new URL(`https://moderator.civitai.com${path}`);
-  url.searchParams.set('token', token);
-  return { url, request: new Request(url, { method: 'POST' }) };
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  return { url, request: new Request(url, { method: 'POST', headers }) };
 }
 
 function setEnv(vars: {
