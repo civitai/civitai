@@ -21,6 +21,10 @@ const { WEBHOOK_TOKEN_SCOPES, matchScopedWebhookToken } = await import(
 );
 const { distinctAdminToken, configuredTokenValues } = await import('~/server/utils/admin-token');
 // Real route modules: a refused call answers before the handler, so none of them touches the db.
+// The helpdesk client is built when its module loads, and refuses to without these.
+setEnv({ FRESHDESK_DOMAIN: 'http://localhost', FRESHDESK_TOKEN: 'test-helpdesk-token' });
+const { default: helpdeskWebhook } = await import('~/pages/api/webhooks/freshdesk');
+// Moderator tooling, in no scope: kept here to show neither scoped token opens them.
 const { default: cancelSubscription } = await import(
   '~/server/api-routes/admin/cancel-subscription'
 );
@@ -90,7 +94,7 @@ const deskRoute = WebhookEndpoint(ok, { scopes: ['support-desk'] });
 const unscopedRoute = WebhookEndpoint(ok);
 const probeRoute = ProbeEndpoint(ok);
 
-const SUPPORT_DESK_MODULES = [cancelSubscription, updateFreshdeskCustomer, resetSubscriptionCaches];
+const MODERATOR_MODULES = [cancelSubscription, updateFreshdeskCustomer, resetSubscriptionCaches];
 
 beforeEach(() => {
   resetEnv();
@@ -202,6 +206,26 @@ describe('a scoped token', () => {
     expect(ok).not.toHaveBeenCalled();
   });
 
+  it('when ignored for equality, warns once naming the env var, never the value', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const shared = 'q'.repeat(40);
+      setEnv({ JOB_TOKEN: shared, WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: shared });
+      expect(matchScopedWebhookToken(shared, ['support-desk'])).toBeUndefined();
+      expect(matchScopedWebhookToken(shared, ['support-desk'])).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0][0]);
+      expect(line).toContain('WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK');
+      expect(line).not.toContain(shared);
+      // A distinct value is accepted and warns nothing.
+      setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK });
+      expect(matchScopedWebhookToken(DESK, ['support-desk'])).toBe('scoped:support-desk');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('equal to WEBHOOK_TOKEN or WEBHOOK_TOKEN_PREVIOUS, never matches as a scoped slot', () => {
     setEnv({ WEBHOOK_TOKEN_PREVIOUS: PREVIOUS });
     for (const broad of [CURRENT, PREVIOUS]) {
@@ -235,45 +259,59 @@ describe('WEBHOOK_TOKEN on a scoped route', () => {
 });
 
 describe('the real routes', () => {
-  it('refuse the user-lookup token on every support-desk route, whatever URL is claimed', async () => {
-    // The scope is bound to the handler Next routed to, so no spelling of the URL moves it.
-    const spoofs = [
-      '/api/auth/user-from-token',
-      '/api/auth/user-from-token?x=1',
-      '/api/auth/user-from-token/',
-      '/API/AUTH/USER-FROM-TOKEN',
-      '/api/auth/user-from-token%2F',
-      '/api/auth/%75ser-from-token',
-      '/auth/user-from-token',
-    ];
-    for (const route of SUPPORT_DESK_MODULES) {
-      for (const url of spoofs) {
-        expect(await call(route, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
-        expect(await call(route, url, { bearer: LOOKUP })).toEqual(UNAUTHORIZED);
-      }
+  // The scope is bound to the handler Next routed to, so no spelling of the URL moves it.
+  const spoofs = (route: string) => [
+    route,
+    `${route}?x=1`,
+    `${route}/`,
+    route.toUpperCase(),
+    `${route}%2F`,
+    route.replace('/api/', '/api/%2e/'),
+    route.replace(/^\/api/, ''),
+  ];
+
+  it('refuse the user-lookup token on the helpdesk webhook, whatever URL is claimed', async () => {
+    for (const url of spoofs('/api/auth/user-from-token')) {
+      expect(await call(helpdeskWebhook, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
+      expect(await call(helpdeskWebhook, url, { bearer: LOOKUP })).toEqual(UNAUTHORIZED);
     }
   });
 
   it('refuse the support-desk token on user-from-token, whatever URL is claimed', async () => {
-    for (const url of [
-      '/api/admin/cancel-subscription',
-      '/api/admin/cancel-subscription/',
-      '/API/ADMIN/CANCEL-SUBSCRIPTION',
-      '/admin/cancel-subscription?token=x',
-    ]) {
+    for (const url of spoofs('/api/webhooks/freshdesk')) {
       expect(await call(userFromToken, url, { header: DESK })).toEqual(UNAUTHORIZED);
+      expect(await call(userFromToken, url, { bearer: DESK })).toEqual(UNAUTHORIZED);
     }
   });
 
+  it('refuse both scoped tokens on the moderator routes, whatever URL is claimed', async () => {
+    for (const route of MODERATOR_MODULES) {
+      for (const url of [
+        ...spoofs('/api/webhooks/freshdesk'),
+        ...spoofs('/api/auth/user-from-token'),
+      ]) {
+        expect(await call(route, url, { header: DESK })).toEqual(UNAUTHORIZED);
+        expect(await call(route, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
+      }
+    }
+  });
+
+  it('refuse the support-desk token in the helpdesk webhook query string', async () => {
+    expect(await call(helpdeskWebhook, '/api/webhooks/freshdesk', { query: DESK })).toEqual(
+      UNAUTHORIZED
+    );
+  });
+
   it('let their own scope token past auth (positive control)', async () => {
-    // GET: user-from-token and cancel-subscription answer 405 to anything but POST, after auth and
-    // without the db. The other two support-desk routes reach the db at once, so their opting in is
-    // pinned by the ledger below instead.
+    // GET: both routes answer 405 to anything but POST, after auth and without the db.
     expect(
       await call(userFromToken, '/api/auth/user-from-token', { header: LOOKUP }, 'GET')
     ).toEqual({ status: 405, body: 'Method Not Allowed' });
     expect((await call(userFromToken, '/whatever', { header: LOOKUP }, 'GET')).status).toBe(405);
-    expect((await call(cancelSubscription, '/x', { header: DESK }, 'GET')).status).toBe(405);
+    expect(await call(helpdeskWebhook, '/api/webhooks/freshdesk', { header: DESK }, 'GET')).toEqual(
+      { status: 405, body: { error: 'Method not allowed' } }
+    );
+    expect((await call(helpdeskWebhook, '/x', { bearer: DESK }, 'GET')).status).toBe(405);
   });
 });
 
@@ -290,7 +328,49 @@ describe('admin tokens', () => {
 // The routes each scope may open are declared once, in WEBHOOK_TOKEN_SCOPES; the routes that accept a
 // scope are the `WebhookEndpoint(handler, { scopes })` calls. This pins the two to each other, both
 // ways: a route opting into a scope it is not declared for fails, and so does a declared route that
-// no longer opts in.
+// no longer opts in. Every use of `WebhookEndpoint` in src is inspected, not only the ones that spell
+// `scopes:`: its options must be absent or an inline object whose `scopes`, if present, is an inline
+// array of string literals. Anything the ledger cannot read statically (a variable, a shorthand
+// property, a spread, a call, an alias or a re-export) fails as unreadable.
+type LedgerReading = { scopes: string[]; unreadable: string[] };
+
+function readWebhookEndpointUses(file: string, source: string): LedgerReading {
+  const reading: LedgerReading = { scopes: [], unreadable: [] };
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const unreadable = (node: ts.Node) =>
+    reading.unreadable.push(`${file}: ${node.getText(sf).replace(/\s+/g, ' ').slice(0, 120)}`);
+
+  const readOptions = (options: ts.Expression) => {
+    if (!ts.isObjectLiteralExpression(options)) return unreadable(options);
+    for (const property of options.properties) {
+      if (!ts.isPropertyAssignment(property) || ts.isComputedPropertyName(property.name))
+        return unreadable(options);
+      if (property.name.getText(sf).replace(/['"]/g, '') !== 'scopes') continue;
+      const value = property.initializer;
+      if (!ts.isArrayLiteralExpression(value) || !value.elements.every(ts.isStringLiteral))
+        return unreadable(options);
+      for (const element of value.elements) reading.scopes.push((element as ts.StringLiteral).text);
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node) && node.text === 'WebhookEndpoint') {
+      const parent = node.parent;
+      const isDeclaration = ts.isFunctionDeclaration(parent) && parent.name === node;
+      const isPlainImport =
+        ts.isImportSpecifier(parent) && !parent.propertyName && parent.name === node;
+      const call = ts.isCallExpression(parent) && parent.expression === node ? parent : undefined;
+      if (call) {
+        if (call.arguments.length > 2) unreadable(call);
+        else if (call.arguments.length === 2) readOptions(call.arguments[1]);
+      } else if (!isDeclaration && !isPlainImport) unreadable(parent);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return reading;
+}
+
 describe('scope ledger', () => {
   const REPO_ROOT = path.resolve(__dirname, '../../../..');
   const SRC = path.join(REPO_ROOT, 'src');
@@ -320,39 +400,21 @@ describe('scope ledger', () => {
     return `<not a route: ${file}>`;
   }
 
-  /** Every `scopes` option a file passes, and whether it passes one the ledger cannot read. */
-  function scopesIn(file: string, source: string): string[] {
-    const found: string[] = [];
-    const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-    const visit = (node: ts.Node) => {
-      if (ts.isPropertyAssignment(node) && node.name.getText(sf) === 'scopes') {
-        const call = node.parent?.parent;
-        const literal =
-          ts.isArrayLiteralExpression(node.initializer) &&
-          node.initializer.elements.every(ts.isStringLiteral);
-        const onWebhookEndpoint =
-          !!call &&
-          ts.isCallExpression(call) &&
-          call.expression.getText(sf) === 'WebhookEndpoint' &&
-          call.arguments[1] === node.parent;
-        if (!literal || !onWebhookEndpoint) found.push(`<unreadable: ${node.getText(sf)}>`);
-        else
-          for (const element of (node.initializer as ts.ArrayLiteralExpression).elements)
-            found.push((element as ts.StringLiteral).text);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
-    return found;
-  }
-
   it('the routes that accept each scope are exactly the routes it declares', () => {
     const accepted: Record<string, string[]> = {};
+    const unreadable: string[] = [];
+    let files = 0;
     for (const file of sourceFiles()) {
       const source = fs.readFileSync(path.join(SRC, file), 'utf8');
-      if (!/\bscopes\s*:/.test(source) || !/\bWebhookEndpoint\b/.test(source)) continue;
-      for (const scope of scopesIn(file, source)) (accepted[scope] ??= []).push(routeOf(file));
+      if (!/\bWebhookEndpoint\b/.test(source)) continue;
+      const reading = readWebhookEndpointUses(file, source);
+      files += 1;
+      unreadable.push(...reading.unreadable);
+      for (const scope of reading.scopes) (accepted[scope] ??= []).push(routeOf(file));
     }
+    // Positive control on the scan itself: it reaches the routes, not an empty set.
+    expect(files).toBeGreaterThan(50);
+    expect(unreadable, 'WebhookEndpoint options the scope ledger cannot read').toEqual([]);
     for (const routes of Object.values(accepted)) routes.sort();
 
     const declared = Object.fromEntries(
@@ -362,11 +424,7 @@ describe('scope ledger', () => {
     // Literal, so a change to the registry is a visible change to this test too.
     expect(declared).toEqual({
       'user-lookup': ['/api/auth/user-from-token'],
-      'support-desk': [
-        '/api/admin/cancel-subscription',
-        '/api/admin/update-freshdesk-customer',
-        '/api/mod/reset-user-subscription-caches',
-      ],
+      'support-desk': ['/api/webhooks/freshdesk'],
     });
     expect(
       Object.fromEntries(Object.entries(WEBHOOK_TOKEN_SCOPES).map(([s, v]) => [s, v.env]))
@@ -374,6 +432,31 @@ describe('scope ledger', () => {
       'user-lookup': 'WEBHOOK_TOKEN_SCOPE_USER_LOOKUP',
       'support-desk': 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',
     });
+  });
+
+  it('reads inline options and refuses every shape it cannot read', () => {
+    const read = (source: string) => readWebhookEndpointUses('x.ts', source);
+    expect(read(`export default WebhookEndpoint(h);`)).toEqual({ scopes: [], unreadable: [] });
+    expect(read(`export default WebhookEndpoint(h, { audit: 'a' });`).unreadable).toEqual([]);
+    expect(read(`export default WebhookEndpoint(h, { scopes: ['a', "b"] });`).scopes).toEqual([
+      'a',
+      'b',
+    ]);
+    for (const bypass of [
+      `const scopes = ['a'] as const; export default WebhookEndpoint(h, { scopes });`,
+      `const s = ['a'] as const; export default WebhookEndpoint(h, { scopes: s });`,
+      `import { OPTS } from './o'; export default WebhookEndpoint(h, OPTS);`,
+      `export default WebhookEndpoint(h, { ...OPTS });`,
+      `export default WebhookEndpoint(h, opts());`,
+      `export default WebhookEndpoint(h, { scopes: [...S] });`,
+      `export default WebhookEndpoint(h, { ['scopes']: ['a'] });`,
+      `export default WebhookEndpoint(h, {}, extra);`,
+      `import { WebhookEndpoint as W } from 'e'; export default W(h, { scopes: ['a'] });`,
+      `const W = WebhookEndpoint; export default W(h, OPTS);`,
+      `export { WebhookEndpoint } from 'e';`,
+    ]) {
+      expect(read(bypass).unreadable, bypass).toHaveLength(1);
+    }
   });
 
   it('only endpoint-helpers matches a scoped token', () => {

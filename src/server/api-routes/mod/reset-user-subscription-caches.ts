@@ -7,15 +7,12 @@ const schema = z.object({
   userId: z.coerce.number(),
 });
 
-export default WebhookEndpoint(
-  async (req: NextApiRequest, res: NextApiResponse) => {
-    const { userId } = schema.parse(req.query);
+export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse) => {
+  const { userId } = schema.parse(req.query);
 
-    await invalidateSubscriptionCaches(userId);
+  await invalidateSubscriptionCaches(userId);
 
-    res.status(200).json({
-      userId,
-    });
-  },
-  { scopes: ['support-desk'] }
-);
+  res.status(200).json({
+    userId,
+  });
+});

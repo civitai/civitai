@@ -21,7 +21,8 @@ export type WebhookTokenSlot = 'current' | 'previous';
  * A scoped token is read from `x-webhook-token` or `Authorization: Bearer`, never from `?token=`.
  * Unset or blank, it matches nothing. A value equal (trimmed) to `WEBHOOK_TOKEN`,
  * `WEBHOOK_TOKEN_PREVIOUS`, `PROBE_TOKEN`, `JOB_TOKEN` or another scope's token also matches nothing:
- * it would not be least-privilege, so it is ignored rather than accepted under a narrower name.
+ * it would not be least-privilege, so it is ignored rather than accepted under a narrower name, and
+ * one warning naming the env var (never the value) is logged per ignored value per process.
  */
 export const WEBHOOK_TOKEN_SCOPES = {
   // The chat integration resolves a signed-in user from an integration token.
@@ -29,14 +30,10 @@ export const WEBHOOK_TOKEN_SCOPES = {
     env: 'WEBHOOK_TOKEN_SCOPE_USER_LOOKUP',
     routes: ['/api/auth/user-from-token'],
   },
-  // The support desk automations: membership cancellation, cache reset and the desk contact sync.
+  // The helpdesk automations, which post ticket events to the support webhook.
   'support-desk': {
     env: 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',
-    routes: [
-      '/api/admin/cancel-subscription',
-      '/api/admin/update-freshdesk-customer',
-      '/api/mod/reset-user-subscription-caches',
-    ],
+    routes: ['/api/webhooks/freshdesk'],
   },
 } as const satisfies Record<string, { env: keyof typeof env; routes: readonly string[] }>;
 
@@ -84,9 +81,22 @@ function scopedTokenValue(scope: WebhookTokenScope): string | undefined {
       (other) => env[WEBHOOK_TOKEN_SCOPES[other].env]
     ),
   ];
-  return others.some((other) => isConfiguredSecret(other) && other.trim() === trimmed)
-    ? undefined
-    : value;
+  if (!others.some((other) => isConfiguredSecret(other) && other.trim() === trimmed)) return value;
+  warnIgnoredScopedToken(scope, trimmed);
+  return undefined;
+}
+
+// Keyed by scope and value: each ignored value is reported once per process, and a different
+// ignored value again. Reported on the first request that checks the scope, not at startup.
+const ignoredScopedTokensWarned = new Set<string>();
+
+function warnIgnoredScopedToken(scope: WebhookTokenScope, value: string) {
+  const key = `${scope}\0${value}`;
+  if (ignoredScopedTokensWarned.has(key)) return;
+  ignoredScopedTokensWarned.add(key);
+  console.warn(
+    `[webhook-token] ${WEBHOOK_TOKEN_SCOPES[scope].env} is ignored: it equals another configured token. Set a distinct value.`
+  );
 }
 
 /** The first of `scopes` whose token `presented` is, compared in constant time. */
