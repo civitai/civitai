@@ -27,6 +27,17 @@ export const STUDIO_EPOCH_ARCHIVE_RATE_LIMIT = {
   rules: usageLimits('training.epoch-archive-reads'),
 } satisfies { key: string; rules: UsageLimitRef };
 
+/** One rate-limit attempt per part: each part is its own archive step on the site credential. */
+export async function claimArchiveAttempts(
+  parts: number,
+  claim: () => Promise<() => Promise<unknown>>
+) {
+  for (let i = 0; i < parts; i++) {
+    const record = await claim();
+    await record();
+  }
+}
+
 type WorkflowLike = {
   tags?: string[] | null;
   steps?: Array<{ $type?: string; output?: unknown } | null> | null;

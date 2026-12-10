@@ -1,4 +1,5 @@
 import {
+  claimArchiveAttempts,
   createStudioEpochArchive,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
 } from '~/server/services/training-studio-epoch-archive.service';
@@ -19,13 +20,14 @@ export default AuthedEndpoint(
     try {
       const input = studioEpochArchiveSchema.safeParse(req.body);
       if (!input.success) return res.status(400).json({ error: 'Invalid archive request.' });
-      const record = await claimRateLimitAttempt({
-        rules: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.rules,
-        keyName: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.key,
-        user,
-        req,
-      });
-      await record();
+      await claimArchiveAttempts(input.data.parts.length, () =>
+        claimRateLimitAttempt({
+          rules: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.rules,
+          keyName: STUDIO_EPOCH_ARCHIVE_RATE_LIMIT.key,
+          user,
+          req,
+        })
+      );
       return res.json(
         await createStudioEpochArchive({
           ...input.data,

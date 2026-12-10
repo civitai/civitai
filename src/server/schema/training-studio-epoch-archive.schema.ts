@@ -1,10 +1,11 @@
 import * as z from 'zod';
+import { TRAINING_RUN_ID_PATTERN } from '@civitai/shared/training-options';
 import { MAX_BLOB_ARCHIVE_ENTRIES } from '~/server/services/orchestrator/blobArchive';
 
 const MAX_PARTS = 10;
 
 export const studioEpochArchiveSchema = z.object({
-  workflowId: z.string().min(1).max(64),
+  workflowId: z.string().regex(TRAINING_RUN_ID_PATTERN),
   parts: z
     .array(
       z.object({

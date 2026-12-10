@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
+  claimArchiveAttempts,
   createStudioEpochArchive,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
 } from '~/server/services/training-studio-epoch-archive.service';
@@ -142,6 +143,21 @@ describe('a withheld run', () => {
 });
 
 describe('the rate limit', () => {
+  it('counts one attempt per part, and stops at the refused one', async () => {
+    let left = 3;
+    const recorded: number[] = [];
+    const claim = vi.fn(async () => {
+      if (left === 0) throw new Error('TOO_MANY_REQUESTS');
+      left--;
+      return async () => recorded.push(left);
+    });
+    await claimArchiveAttempts(2, claim);
+    expect(recorded).toHaveLength(2);
+    await expect(claimArchiveAttempts(10, claim)).rejects.toThrow('TOO_MANY_REQUESTS');
+    expect(claim).toHaveBeenCalledTimes(4);
+    expect(recorded).toHaveLength(3);
+  });
+
   it('is a bucket claimRateLimitAttempt accepts', async () => {
     // A key that isn't the rules' own bucket throws before counting, failing every request.
     await expect(
@@ -156,6 +172,15 @@ describe('the rate limit', () => {
 });
 
 describe('studioEpochArchiveSchema', () => {
+  it("refuses a workflow id outside the Studio's run-id charset", () => {
+    for (const workflowId of ['wf/../x', 'wf 1', 'wf?x=1', ''])
+      expect(
+        studioEpochArchiveSchema.safeParse({ workflowId, parts: [part('ckpt-1.safetensors')] })
+          .success,
+        workflowId
+      ).toBe(false);
+  });
+
   it('takes a run and archive parts, never a step or another credential', () => {
     const parsed = studioEpochArchiveSchema.parse({
       workflowId: 'wf-1',
