@@ -24,7 +24,10 @@ import {
   type ReviewBuildFailureSource,
 } from '~/server/services/blocks/review-build-failure';
 import {
+  BUILD_FAILURE_TRUNCATION_MARKER,
+  buildFailureDeployDetail,
   INTERNAL_HOST_PLACEHOLDER,
+  MAX_BUILD_FAILURE_REASON_CHARS,
   redactBuildFailureExcerpt,
 } from '~/server/services/blocks/build-failure-reason';
 import {
@@ -509,6 +512,114 @@ describe('redactBuildFailureExcerpt — what may be stored and shown', () => {
     expect(redactBuildFailureExcerpt(`${ESC}[31mnpm error x${ESC}[0m`)).toBe('npm error x');
     expect(redactBuildFailureExcerpt('   ')).toBeUndefined();
     expect(redactBuildFailureExcerpt(42)).toBeUndefined();
+  });
+
+  // Container-sandbox details an author's own build script can print into its log. Expected
+  // outputs are pinned literally, whole-string.
+  const CONTAINER_ID = '0123456789abcdef'.repeat(4);
+
+  it('removes cgroup paths, build pod names, platform env names and uid from npm output', () => {
+    const raw = [
+      'npm error code 1',
+      'npm error path /workspace/source',
+      'npm error command failed',
+      'npm error cwd=/workspace/source host=abc123-build-pod uid=0',
+      'npm error cgroup=0::/kubepods.slice/kubepods-besteffort.slice/' +
+        'kubepods-besteffort-pod1a2b3c4d_5e6f_7a8b_9c0d_1e2f3a4b5c6d.slice/' +
+        `cri-containerd-${CONTAINER_ID}.scope|netif=lo,eth0`,
+      'npm error envkeys=KUBERNETES_SERVICE_PORT,KUBERNETES_PORT,HOSTNAME,HOME,' +
+        'TEKTON_RESULTS_DIR,FOO_SERVICE_HOST,FOO_PORT_80_TCP_ADDR,PATH',
+      'npm error retried on abc123-push-pod-retry2',
+    ].join('\n');
+    expect(redactBuildFailureExcerpt(raw)).toBe(
+      [
+        'npm error code 1',
+        'npm error path /workspace/source',
+        'npm error command failed',
+        'npm error cwd=/workspace/source host=<build-host> uid=<redacted>',
+        'npm error <cgroup>|netif=lo,eth0',
+        'npm error envkeys=<platform-env>,<platform-env>,HOSTNAME,HOME,' +
+          '<platform-env>,<platform-env>,<platform-env>,PATH',
+        'npm error retried on <build-host>',
+      ].join('\n')
+    );
+  });
+
+  it('removes each container-runtime marker token: crio-, docker-<64 hex>', () => {
+    expect(redactBuildFailureExcerpt(`npm error at /crio-${CONTAINER_ID}.scope end`)).toBe(
+      'npm error at <cgroup> end'
+    );
+    expect(
+      redactBuildFailureExcerpt(`npm error at /system.slice/docker-${CONTAINER_ID}.scope`)
+    ).toBe('npm error at <cgroup>');
+  });
+
+  it('removes a pod UID after pod / pods/, in either separator, outside a cgroup token', () => {
+    expect(
+      redactBuildFailureExcerpt(
+        [
+          'npm error stat /var/lib/kubelet/pods/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d/volumes failed',
+          'npm error slice pod1a2b3c4d_5e6f_7a8b_9c0d_1e2f3a4b5c6d',
+        ].join('\n')
+      )
+    ).toBe(
+      [
+        'npm error stat /var/lib/kubelet/pods/<uid>/volumes failed',
+        'npm error slice pod<uid>',
+      ].join('\n')
+    );
+  });
+
+  it('removes the sandbox details from compiler / bundler / node error shapes', () => {
+    const raw = [
+      'src/index.ts(1,1): error TS2322: host=abc-review-demo-1a2b3c4d-9f8e7d-build-pod',
+      'src/index.ts(1,1): error TS2322: envkeys=HOME,PATH,KUBERNETES_SERVICE_HOST,KUBERNETES_PORT_443_TCP_ADDR',
+      'src/index.ts(1,1): error TS2322: id=uid=0(root) gid=0(root) groups=0(root),1(bin)',
+      'X [ERROR] Could not resolve "x-abc-review-demo-1a2b3c4d-9f8e7d-build-pod"',
+      "Error: Cannot find module './x-abc-review-demo-1a2b3c4d-9f8e7d-build-pod-uid0-0____'",
+    ].join('\n');
+    expect(redactBuildFailureExcerpt(raw)).toBe(
+      [
+        'src/index.ts(1,1): error TS2322: host=<build-host>',
+        'src/index.ts(1,1): error TS2322: envkeys=HOME,PATH,<platform-env>,<platform-env>',
+        'src/index.ts(1,1): error TS2322: id=uid=<redacted> gid=<redacted> groups=<redacted>',
+        'X [ERROR] Could not resolve "<build-host>"',
+        "Error: Cannot find module './<build-host>____'",
+      ].join('\n')
+    );
+  });
+
+  it('leaves ordinary npm / vite / tsc error text unchanged (negative control)', () => {
+    const raw = [
+      '> my-app@1.0.0 build',
+      '> tsc -b && vite build',
+      'npm error code ERESOLVE',
+      'npm error ERESOLVE unable to resolve dependency tree',
+      'npm error Found: react@18.2.0',
+      'npm error peer react@"^17.0.0" from some-ui-kit@2.1.0',
+      '[vite]: Rollup failed to resolve import "@/components/Button" from "/workspace/source/src/App.tsx".',
+      'error during build:',
+      "Error: ENOENT: no such file or directory, open '/tmp/build-cache/3f2a9c1e-8b7d-4e6f-a1b2-c3d4e5f6a7b8.json'",
+      'Error: Missing env var VITE_API_URL (set NODE_OPTIONS and API_PORT in .env.production)',
+      "src/main.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+      'npm error notarget No matching version found for podium@^9.0.0.',
+      'npm error 404 Not Found - GET https://registry.npmjs.org/ci-build-podman - Not found',
+      'npm error A complete log of this run can be found in: /root/.npm/_logs/2026-01-01T00_00_00_000Z-debug-0.log',
+    ].join('\n');
+    expect(redactBuildFailureExcerpt(raw)).toBe(raw);
+  });
+
+  it('stays within the length cap when placeholders are longer than what they replace', () => {
+    const out = redactBuildFailureExcerpt('uid=0\n'.repeat(1000)) as string;
+    expect(out.length).toBe(MAX_BUILD_FAILURE_REASON_CHARS);
+    expect(out.endsWith(BUILD_FAILURE_TRUNCATION_MARKER)).toBe(true);
+    expect(out.startsWith('uid=<redacted>\nuid=<redacted>\n')).toBe(true);
+  });
+
+  it('the build callback’s stored deploy_detail takes the same redaction', () => {
+    expect(
+      buildFailureDeployDetail('failed', 'npm error host=abc123-build-pod uid=0 KUBERNETES_PORT')
+    ).toBe('Build failed\n\nnpm error host=<build-host> uid=<redacted> <platform-env>');
   });
 });
 
