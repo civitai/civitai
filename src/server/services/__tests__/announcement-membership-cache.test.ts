@@ -157,18 +157,23 @@ describe('getCurrentAnnouncements: ANNOUNCEMENT_MEMBERSHIP_CACHE', () => {
   it('on: a cache read failure falls back to the query', async () => {
     flagOn = true;
     await seedList([{ id: TARGETED, updatedAt: minutesAgo(60) }]);
-    const { getCurrentAnnouncements, announcementMembershipKey } = await loadService();
+    const { getCurrentAnnouncements } = await loadService();
     const getMock = redisMock.redis.get as unknown as Mock;
     const realGet = getMock.getMockImplementation();
+    const down = new Error('down');
     getMock.mockImplementation(async (key: string) => {
-      if (key.startsWith(REDIS_KEYS.CACHES.ANNOUNCEMENT_MEMBERSHIP)) throw new Error('down');
+      if (key.startsWith(REDIS_KEYS.CACHES.ANNOUNCEMENT_MEMBERSHIP)) throw down;
       return realGet?.(key);
     });
     membershipFindMany.mockResolvedValue([{ announcementId: TARGETED }]);
     expect(ids(await getCurrentAnnouncements({ userId: USER }))).toEqual([1, TARGETED]);
-    expect(
-      announcementMembershipKey(USER, [{ id: TARGETED, updatedAt: minutesAgo(60) }])
-    ).toContain(`${REDIS_KEYS.CACHES.ANNOUNCEMENT_MEMBERSHIP}:${USER}:${TARGETED}.`);
+    // The fake fired: the membership read was attempted and rejected, and the query answered.
+    const membershipReads = getMock.mock.calls
+      .map(([key], i) => ({ key: key as string, result: getMock.mock.settledResults[i] }))
+      .filter(({ key }) => key.startsWith(`${REDIS_KEYS.CACHES.ANNOUNCEMENT_MEMBERSHIP}:${USER}:`));
+    expect(membershipReads).toHaveLength(1);
+    expect(membershipReads[0].result).toEqual({ type: 'rejected', value: down });
+    expect(membershipFindMany).toHaveBeenCalledTimes(1);
   });
 
   it('anonymous requests never reach the flag or the membership', async () => {

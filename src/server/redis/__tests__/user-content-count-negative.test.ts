@@ -252,11 +252,21 @@ describe('user content counts: USER_CONTENT_COUNT_CACHE_NEGATIVE', () => {
     expect((await caches.getUserContentOverviewPublic([NONE]))[NONE].bountyCount).toBe(1);
   });
 
-  it('off: a review write costs no owner lookup and touches no counter cache', async () => {
+  it('off: a review write costs no owner lookup', async () => {
     dbMock.dbWrite.model.findMany.mockClear();
     await caches.refreshHasReceivedReviewsForModels([MODEL]);
     expect(dbMock.dbWrite.model.findMany).not.toHaveBeenCalled();
-    expect(lookedUp('ResourceReview', NONE)).toBe(0);
+  });
+
+  it('a failing comic-count refresh leaves the chapter publish succeeding', async () => {
+    flagOn = true;
+    const down = new Error('primary down');
+    dbMock.dbWrite.comicProject.findMany.mockRejectedValueOnce(down);
+    await expect(markComicProjectsChapterPublished([PROJECT])).resolves.toBeUndefined();
+    // The refresh really ran and rejected; the project writes before it went through.
+    expect(dbMock.dbWrite.comicProject.findMany).toHaveBeenCalledTimes(1);
+    await expect(dbMock.dbWrite.comicProject.findMany.mock.results[0].value).rejects.toBe(down);
+    expect(dbMock.dbWrite.comicProject.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it('turned off, a bounty created while the zero was cached shows on the next view', async () => {

@@ -16,12 +16,10 @@ export async function markComicProjectsChapterPublished(projectIds: number[], no
     where: { id: { in: projectIds }, publishedAt: null },
     data: { publishedAt: now },
   });
-  // A live chapter is what makes a project count on its owner's profile, so the counts move off 0
-  // here. Best-effort: the chapter is already live, and a missed refresh only leaves the count
-  // stale until its TTL.
+  // A live chapter is what makes a project count on its owner's profile.
   try {
     await refreshUserComicCountsForProjects(projectIds);
   } catch {
-    // ignored, see above
+    // best-effort
   }
 }

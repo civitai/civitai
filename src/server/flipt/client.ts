@@ -206,20 +206,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call, on every feed page.
   FRAME_CACHE_NEGATIVE = 'frame-cache-negative',
-  // ON caches "this user has none" for the profile-overview counters most users have none of
-  // (bounty, bounty entry, 3D model and comic counts, and has-received-reviews; ~/server/redis/caches)
-  // for an hour, instead of re-querying for every zero on every profile view. OFF reads them
-  // uncached, as before, and ignores any marker written while it was on. Boolean, evaluated with no
-  // entity id, once per counter-cache fetch.
+  // ON caches "user has none" for the profile counters (bounty, bounty entry, 3D model, comic,
+  // has-received-reviews) for an hour. OFF ignores any marker written while on.
   //
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call, on every profile view.
   USER_CONTENT_COUNT_CACHE_NEGATIVE = 'user-content-count-cache-negative',
-  // ON caches a signed-in user's targeted-announcement membership (including "member of none") in
-  // Redis, keyed by the live targeted announcements' ids and `updatedAt`, so a target change reads
-  // fresh with no bust (`getCurrentAnnouncements` in ~/server/services/announcement.service). OFF
-  // queries membership on every request while a targeted announcement is live, as before.
-  // Boolean, evaluated with no entity id, only on a request that would run the membership query.
+  // ON caches a signed-in user's targeted-announcement membership ("member of none" included),
+  // versioned by the live targeted announcements, so a target change reads fresh. OFF queries it
+  // on every request while a targeted announcement is live.
   //
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call while a targeted announcement is live.
