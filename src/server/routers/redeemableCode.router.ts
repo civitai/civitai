@@ -51,7 +51,7 @@ export const redeemableCodeRouter = router({
   }),
   consume: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(consumeRedeemableCodeSchema)
     .mutation(async ({ input, ctx }) => {
       const attempts = await redemptionCounter.incrementBy(ctx.user.id);

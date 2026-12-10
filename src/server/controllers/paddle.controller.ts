@@ -5,7 +5,6 @@ import { paddleCancellationEmail } from '~/server/email/templates';
 import {
   getPaddleCustomerSubscriptions,
   getPaddleSubscription,
-  getTransactionById,
 } from '~/server/paddle/client';
 import { verifyCaptchaToken } from '~/server/recaptcha/client';
 import type { GetByIdStringInput } from '~/server/schema/base.schema';
@@ -17,9 +16,9 @@ import type {
 import type { SubscriptionProductMetadata } from '~/server/schema/subscriptions.schema';
 import {
   cancelSubscriptionPlan,
+  completePaddleBuzzPurchase,
   createBuzzPurchaseTransaction,
   createCustomer,
-  processCompleteBuzzTransaction,
   purchaseBuzzWithSubscription,
   refreshSubscription,
   updateSubscriptionPlan,
@@ -68,10 +67,11 @@ export const processCompleteBuzzTransactionHandler = async ({
   ctx: ProtectedContext;
   input: GetByIdStringInput;
 }) => {
-  // Get the transaction:
-  const transaction = await getTransactionById(input.id);
-  // Process the transaction
-  await processCompleteBuzzTransaction(transaction);
+  try {
+    await completePaddleBuzzPurchase({ transactionId: input.id, userId: ctx.user.id });
+  } catch (e) {
+    throw getTRPCErrorFromUnknown(e);
+  }
 };
 
 export const updateSubscriptionPlanHandler = async ({

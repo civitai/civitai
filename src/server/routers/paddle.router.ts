@@ -28,7 +28,7 @@ export const paddleRouter = router({
     .mutation(createBuzzPurchaseTransactionHandler),
   processCompleteBuzzTransaction: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(getByIdStringSchema)
     .mutation(processCompleteBuzzTransactionHandler),
   updateSubscription: protectedProcedure
@@ -43,7 +43,7 @@ export const paddleRouter = router({
     .mutation(cancelEmailHandler),
   purchaseBuzzWithSubscription: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(transactionWithSubscriptionCreateSchema)
     .mutation(purchaseBuzzWithSubscriptionHandler),
   getManagementUrls: protectedProcedure
