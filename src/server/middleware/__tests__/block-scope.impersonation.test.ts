@@ -1,0 +1,318 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '~/__tests__/setup';
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+
+const { isFliptMock } = vi.hoisted(() => ({
+  isFliptMock: vi.fn(async (flag: string) => flag === 'app-blocks-runtime-enabled'),
+}));
+vi.mock('~/server/flipt/client', () => ({ isFlipt: isFliptMock }));
+
+import { blockPerCallBudget, verifyBlockToken, withBlockScope } from '../block-scope.middleware';
+import { BlockTokenService } from '~/server/services/block-token.service';
+import { storageDocOp } from '~/server/services/apps/doc-store-api';
+
+const MOD = 5;
+const USER = 4242;
+const SESSION_CUT = 'session:user-cut';
+
+let markers: Record<string, string> = {};
+
+async function mint(opts: {
+  scopes: string[];
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string } | null;
+  buzzBudget?: number;
+}) {
+  return BlockTokenService.sign({
+    userId: USER,
+    blockId: 'blk_imp',
+    appId: 'app_imp',
+    appBlockId: 'apb_imp',
+    blockInstanceId: 'page_apb_imp',
+    scopes: opts.scopes,
+    ctx: {},
+    maxBrowsingLevel: 1,
+    domain: 'green',
+    buzzBudget: opts.buzzBudget,
+    impersonation:
+      opts.impersonation === null
+        ? undefined
+        : opts.impersonation ?? {
+            impersonatedBy: MOD,
+            impExp: Date.now() + 60 * 60_000,
+            impId: 'imp-1',
+          },
+  });
+}
+
+async function handSign(extra: Record<string, unknown>, ttl = 120): Promise<string> {
+  const { decodeProtectedHeader, importPKCS8, SignJWT } = await import('jose');
+  const { env } = await import('~/env/server');
+  const kid = decodeProtectedHeader((await mint({ scopes: [], impersonation: null })).token).kid;
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    blockId: 'blk_imp',
+    appId: 'app_imp',
+    appBlockId: 'apb_imp',
+    blockInstanceId: 'page_apb_imp',
+    scopes: ['user:read:self'],
+    ctx: {},
+    maxBrowsingLevel: 1,
+    ...extra,
+  })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT', kid: kid as string })
+    .setIssuer('civitai')
+    .setAudience('civitai-app-block')
+    .setSubject(`user:${USER}`)
+    .setJti('jti-imp')
+    .setIssuedAt(now)
+    .setExpirationTime(now + ttl)
+    .sign(await importPKCS8(env.BLOCK_TOKEN_PRIVATE_KEY as string, 'RS256'));
+}
+
+const imp = (over: Record<string, unknown> = {}) => ({
+  impersonatedBy: MOD,
+  impExp: Date.now() + 60 * 60_000,
+  impId: 'imp-1',
+  ...over,
+});
+
+function makeRes() {
+  const res = {
+    statusCode: 0,
+    body: undefined as unknown,
+    headers: {} as Record<string, unknown>,
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload: unknown) {
+      this.body = payload;
+      return this;
+    },
+    send() {
+      return this;
+    },
+    end() {
+      return this;
+    },
+    setHeader(k: string, v: unknown) {
+      this.headers[k.toLowerCase()] = v;
+      return this;
+    },
+    removeHeader() {
+      return this;
+    },
+    writeHead() {
+      return this;
+    },
+    getHeader(k: string) {
+      return this.headers[k.toLowerCase()];
+    },
+    on() {
+      return this;
+    },
+  };
+  return res as unknown as NextApiResponse & { statusCode: number; body: unknown };
+}
+
+function makeReq(
+  token: string,
+  method: string,
+  path: string[],
+  query: Record<string, string> = {}
+) {
+  return {
+    method,
+    headers: { authorization: `Bearer ${token}` },
+    query: { path, ...query },
+    body: {},
+    url: `/api/v1/blocks/storage/${path.join('/')}`,
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as NextApiRequest;
+}
+
+function route(requiredScope: string, docOp?: (req: NextApiRequest) => string | undefined) {
+  const handler = vi.fn(async (_req: NextApiRequest, res: NextApiResponse) => {
+    res.status(200).json({ reached: true });
+  });
+  return {
+    handler,
+    wrapped: withBlockScope(handler as never, {
+      endpoint: 'storage_read' as never,
+      requiredScope,
+      allowOpaqueOrigin: true,
+      extraCorsMethods: ['PUT', 'DELETE'],
+      docOp,
+    }),
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  markers = {};
+  isFliptMock.mockImplementation(async (flag: string) => flag === 'app-blocks-runtime-enabled');
+  redisMock.sysRedis.get.mockImplementation(async (k: string) => markers[k] ?? null);
+});
+
+describe('an impersonated block token', () => {
+  it('verifies with its marker, read scopes only, and ends no later than the impersonation', async () => {
+    const impExp = Date.now() + 5 * 60_000;
+    const { token } = await mint({ scopes: ['user:read:self'], impersonation: imp({ impExp }) });
+    const claims = await verifyBlockToken(token);
+    expect(claims).toMatchObject({ impersonatedBy: MOD, impExp, impId: 'imp-1' });
+    expect(claims!.exp * 1000).toBeLessThanOrEqual(impExp);
+  });
+
+  it('the same token without the marker verifies too (control)', async () => {
+    const { token } = await mint({ scopes: ['user:read:self'], impersonation: null });
+    expect(await verifyBlockToken(token)).not.toBeNull();
+  });
+
+  it.each([
+    ['impId missing', { impersonatedBy: MOD, impExp: Date.now() + 3_600_000 }],
+    ['impExp missing', { impersonatedBy: MOD, impId: 'x' }],
+    ['impersonatedBy missing', { impExp: Date.now() + 3_600_000, impId: 'x' }],
+    ['impersonatedBy not a positive integer', imp({ impersonatedBy: 0 })],
+    ['impersonatedBy a string', imp({ impersonatedBy: '5' })],
+    ['impId empty', imp({ impId: '' })],
+    ['staffActAs not true', imp({ staffActAs: 'yes' })],
+    ['staffActAs alone', { staffActAs: true }],
+    ['outlives the impersonation', imp({ impExp: Date.now() + 30_000 })],
+    ['with dev', imp({ dev: true })],
+    ['on an editor private run', imp({ privateRun: true, privateRunAudience: 'editor' })],
+    ['carrying a write scope', imp({ scopes: ['user:read:self', 'apps:storage:write'] })],
+    ['carrying spend', imp({ scopes: ['ai:write:budgeted'], buzzBudget: 50 })],
+  ])('is refused when %s', async (_name, extra) => {
+    expect(await verifyBlockToken(await handSign(extra))).toBeNull();
+  });
+
+  it('an owner private run under impersonation verifies (control for the editor case)', async () => {
+    const t = await handSign(imp({ privateRun: true, privateRunAudience: 'owner' }));
+    expect(await verifyBlockToken(t)).not.toBeNull();
+  });
+
+  it('a hand-signed write scope verifies without the marker (control)', async () => {
+    const t = await handSign({ scopes: ['user:read:self', 'apps:storage:write'] });
+    expect(await verifyBlockToken(t)).not.toBeNull();
+  });
+});
+
+describe('the cut check', () => {
+  it('a cut by the moderator at or after the mint refuses the token', async () => {
+    const { token } = await mint({ scopes: ['user:read:self'] });
+    markers[`${SESSION_CUT}:impersonator:${MOD}`] = String(Date.now());
+    expect(await verifyBlockToken(token)).toBeNull();
+  });
+
+  it('a cut of the user refuses it, as does the global cutoff', async () => {
+    const { token } = await mint({ scopes: ['user:read:self'] });
+    markers[`${SESSION_CUT}:${USER}`] = String(Date.now());
+    expect(await verifyBlockToken(token)).toBeNull();
+    markers = { 'session:all': new Date(Date.now() + 1000).toISOString() };
+    expect(await verifyBlockToken(token)).toBeNull();
+  });
+
+  it('a token minted a second after a cut is accepted (iat in s, marker in ms)', async () => {
+    markers[`${SESSION_CUT}:impersonator:${MOD}`] = String(Date.now() - 1500);
+    const { token } = await mint({ scopes: ['user:read:self'] });
+    expect(await verifyBlockToken(token)).not.toBeNull();
+  });
+
+  it('an unreadable cut store refuses an impersonated token and only that', async () => {
+    redisMock.sysRedis.get.mockRejectedValue(new Error('down'));
+    const imp1 = await mint({ scopes: ['user:read:self'] });
+    const own = await mint({ scopes: ['user:read:self'], impersonation: null });
+    expect(await verifyBlockToken(imp1.token)).toBeNull();
+    expect(await verifyBlockToken(own.token)).not.toBeNull();
+  });
+});
+
+describe('the runtime belts', () => {
+  it('the per-call Buzz ceiling is 0 for an impersonated token', () => {
+    expect(
+      blockPerCallBudget({ buzzBudget: 5000, impersonatedBy: MOD }, { pricesAuthorFee: false })
+    ).toBe(0);
+    expect(blockPerCallBudget({ buzzBudget: 5000 }, { pricesAuthorFee: false })).toBe(5000);
+  });
+
+  it('a route requiring a write scope refuses an impersonated token at the binding', async () => {
+    const { token } = await mint({ scopes: ['user:read:self'] });
+    const claims = (await verifyBlockToken(token))!;
+    const { enforceContextBinding } = await import('../block-scope.middleware');
+    expect(() =>
+      enforceContextBinding(
+        { ...claims, scopes: ['apps:storage:write'] },
+        makeReq(token, 'POST', []),
+        'apps:storage:write'
+      )
+    ).toThrow('impersonation_refused');
+    const { impersonatedBy: _drop, ...own } = claims;
+    expect(() =>
+      enforceContextBinding(
+        { ...own, scopes: ['apps:storage:write'] },
+        makeReq(token, 'POST', []),
+        'apps:storage:write'
+      )
+    ).not.toThrow();
+  });
+});
+
+describe('the document store under impersonation', () => {
+  const storage = () => route('apps:storage', storageDocOp);
+
+  it.each([
+    ['info', 'GET', []],
+    ['list', 'GET', ['notes']],
+    ['get', 'GET', ['notes', 'k1']],
+    ['getMine', 'GET', ['notes', '@me']],
+  ] as const)('a %s read is served', async (_op, method, path) => {
+    const { token } = await mint({ scopes: ['apps:storage'] });
+    const { handler, wrapped } = storage();
+    const res = makeRes();
+    await wrapped(makeReq(token, method, [...path]), res);
+    expect(res.statusCode).toBe(200);
+    expect(handler).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['create', 'POST', ['notes']],
+    ['put', 'PUT', ['notes', 'k1']],
+    ['delete', 'DELETE', ['notes', 'k1']],
+    ['putMine', 'PUT', ['notes', '@me']],
+    ['report mark', 'PUT', ['notes', 'k1', 'marks', 'report']],
+  ] as const)('a %s is refused with 403', async (_op, method, path) => {
+    const { token } = await mint({ scopes: ['apps:storage'] });
+    const { handler, wrapped } = storage();
+    const res = makeRes();
+    await wrapped(makeReq(token, method, [...path]), res);
+    expect(res.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('the same write without the marker reaches the handler (control)', async () => {
+    const { token } = await mint({ scopes: ['apps:storage'], impersonation: null });
+    const { handler, wrapped } = storage();
+    const res = makeRes();
+    await wrapped(makeReq(token, 'PUT', ['notes', 'k1']), res);
+    expect(handler).toHaveBeenCalled();
+  });
+
+  it('a read naming another app (`from`) is refused', async () => {
+    const { token } = await mint({ scopes: ['apps:storage'] });
+    const { handler, wrapped } = storage();
+    const res = makeRes();
+    await wrapped(makeReq(token, 'GET', ['notes'], { from: 'other-app' }), res);
+    expect(res.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('a doc-store route that names no operation refuses every request (the report route)', async () => {
+    const { token } = await mint({ scopes: ['apps:storage'] });
+    const { handler, wrapped } = route('apps:storage');
+    const res = makeRes();
+    await wrapped(makeReq(token, 'GET', []), res);
+    expect(res.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});

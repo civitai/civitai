@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useMemo } from 'react';
 import { blockPreconnectHint } from '~/components/AppBlocks/blockPreconnect';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useSession } from '~/providers/SessionProvider';
 import { recordRecentlyOpenedApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import type { RecentApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import { Meta } from '~/components/Meta/Meta';
@@ -608,6 +609,13 @@ export function privateRunNotice(args: {
   return `${why} ${which}`;
 }
 
+/** The run page's chrome while a moderator is viewing the site as another user. */
+export function impersonationRunNotice(username: string | null | undefined): string {
+  return `Viewing as ${
+    username ?? 'this user'
+  } — read-only. The app cannot write, spend or post for them.`;
+}
+
 /** Shown in place of the frame when a private run's app has had its live files unpublished. */
 export const PRIVATE_RUN_UNPUBLISHED_NOTICE =
   "This app's files have been unpublished, so there is nothing to run here. New versions are still reviewed through the review queue.";
@@ -679,6 +687,7 @@ function AppPage(props: AppRunProps) {
     isHiddenForViewer,
   } = props;
   const currentUser = useCurrentUser();
+  const { data: session } = useSession();
   const features = useFeatureFlags();
   const colorScheme = useComputedColorScheme('dark');
   const theme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light';
@@ -843,6 +852,18 @@ function AppPage(props: AppRunProps) {
           🔴 NOT AUTHOR COPY — every string comes from `privateRunNotice` below, which is
           ours. The beta alert beside it renders unreviewed publisher text and says so;
           this one must never grow that property. */}
+      {session?.impersonatedBy != null && (
+        <Alert
+          variant="light"
+          color="orange"
+          icon={<IconEyeOff size={16} />}
+          radius={0}
+          py="xs"
+          data-testid="apps-run-impersonation-notice"
+        >
+          {impersonationRunNotice(currentUser?.username)}
+        </Alert>
+      )}
       {audience != null && (
         <Alert
           variant="light"

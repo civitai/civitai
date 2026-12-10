@@ -583,6 +583,13 @@ export const serverSchema = z
       .catch([])
       .transform((ids) => ids.filter((id) => id !== 0)),
     PERMISSIONS_CHECK_GATE: zc.booleanString.default(false),
+    // Staff accounts and the moderators who may act as them in apps. A malformed list reads as unset.
+    STAFF_ACT_AS_ACCOUNTS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
+    STAFF_ACT_AS_MODERATORS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
     // How API routes apply the token scope they declare (`getServerAuthSession`'s `scope`): `off`
     // ignores it, `report` logs each request it would refuse, `enforce` applies it.
     // Any other value reads as `off`, with a warning when the env is parsed; '' reads as unset.

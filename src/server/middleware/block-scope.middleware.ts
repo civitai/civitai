@@ -3,6 +3,8 @@ import { isBrowsingLevelClaim } from '@civitai/auth/browsing-level-claim';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { env } from '~/env/server';
 import type { BearerCredential } from '~/server/auth/full-user-credential';
+import { isImpersonationCut } from '~/server/auth/impersonation-cut';
+import { APP_STORAGE_BASE_SCOPE } from '~/shared/constants/block-storage.constants';
 import {
   blockClaimsAppLabel,
   blockRequestResult,
@@ -54,6 +56,7 @@ import {
   resolvePerCallBuzzBudget,
   isKnownBlockScope,
   isPrivateRunAudience,
+  IMPERSONATION_READ_SCOPES,
   type PrivateRunAudience,
 } from '~/shared/constants/block-scope.constants';
 import {
@@ -239,6 +242,43 @@ export interface BlockTokenClaims {
   authorizationId?: string;
   /** The single run id or standing trigger id the mint derived `runId` from; likewise. */
   runKey?: string;
+  /**
+   * The moderator whose impersonation of `sub` minted this token. `impExp` (epoch ms, the end of that
+   * impersonation) and `impId` (that impersonation start) travel with it: all three or none.
+   */
+  impersonatedBy?: number;
+  impExp?: number;
+  impId?: string;
+  /** With `impersonatedBy` only: signed at mint when server config admits the pair. */
+  staffActAs?: true;
+}
+
+/**
+ * The impersonation claims are all present or all absent, well-formed, end no later than the
+ * impersonation, sit on no other token kind, and carry only read scopes.
+ */
+function impersonationClaimsValid(claims: BlockTokenClaims): boolean {
+  const { impersonatedBy, impExp, impId, staffActAs } = claims;
+  if (impersonatedBy === undefined && impExp === undefined && impId === undefined) {
+    return staffActAs === undefined;
+  }
+  if (!Number.isSafeInteger(impersonatedBy) || (impersonatedBy as number) <= 0) return false;
+  if (typeof impExp !== 'number' || !Number.isFinite(impExp)) return false;
+  if (typeof impId !== 'string' || impId === '') return false;
+  if (staffActAs !== undefined && staffActAs !== true) return false;
+  if (claims.exp * 1000 > impExp) return false;
+  if (claims.sub === ANON_SUBJECT) return false;
+  if (
+    claims.dev !== undefined ||
+    claims.mintOrigin !== undefined ||
+    claims.reviewRunForReal !== undefined
+  ) {
+    return false;
+  }
+  if (claims.privateRunAudience !== undefined && claims.privateRunAudience !== 'owner') {
+    return false;
+  }
+  return claims.scopes.every((s) => IMPERSONATION_READ_SCOPES.has(s));
 }
 
 /**
@@ -317,7 +357,7 @@ export interface BlockTokenClaims {
  * `typeof claims.buzzBudget !== 'number'` pre-check still fails CLOSED.
  */
 export function blockPerCallBudget(
-  claims: Pick<BlockTokenClaims, 'buzzBudget' | 'privateRunAudience'>,
+  claims: Pick<BlockTokenClaims, 'buzzBudget' | 'privateRunAudience' | 'impersonatedBy'>,
   // Classification only, read by no branch today — see the note above. Kept in
   // the signature so each gate declares its population and the ledger can pin
   // that declaration against the fee call sites. The directive must stay on the
@@ -355,6 +395,7 @@ export function blockPerCallBudget(
   // `PRIVATE_RUN_AUDIENCES` set — so this equality test runs over three known values and
   // an unrecognised audience can never slip past it as an owner.
   if (claims.privateRunAudience === 'editor') return 0;
+  if (claims.impersonatedBy !== undefined) return 0;
   if (typeof claims.buzzBudget !== 'number') return 0;
   return claims.buzzBudget;
 }
@@ -418,7 +459,7 @@ export type BlockQuoteGrantRefusal =
 export function blockQuoteGrantRefusal(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -459,7 +500,7 @@ export function blockQuoteGrantRefusal(
 export function blockTrainingRunCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
   >,
   quote: BlockTrainingQuoteGrant,
   subjectUserId: number
@@ -491,7 +532,7 @@ export function blockTrainingRunCeiling(
 export function blockConfirmedStepCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -615,6 +656,11 @@ export interface WithBlockScopeOpts {
    * surface; the scope gate would add nothing.
    */
   requiredScope?: string;
+  /**
+   * With `requiredScope: 'apps:storage'`: names the document-store operation a request performs.
+   * An impersonated token may run only the read operations; a route without it runs none.
+   */
+  docOp?: (req: NextApiRequest) => string | undefined;
 
   /**
    * WHAT THIS ROUTE DOES WHEN THE APPROVED-STATUS READ **FAILS** (verdict
@@ -725,6 +771,30 @@ export type BlockScopeRefusalKind =
   | 'insufficient_scope'
   | 'context_binding'
   | 'delegate_refused';
+
+/** Document-store operations an impersonated token may run. */
+export const IMPERSONATION_DOC_READ_OPS: ReadonlySet<string> = new Set([
+  'info',
+  'list',
+  'get',
+  'getMany',
+  'getMine',
+]);
+
+/** A refusal unless the token is not impersonated or `op` is a named read operation. */
+export function refuseImpersonatedDocOp(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy'>,
+  op: string | undefined
+): BlockScopeRefusal | null {
+  if (claims.impersonatedBy === undefined) return null;
+  if (op !== undefined && IMPERSONATION_DOC_READ_OPS.has(op)) return null;
+  return {
+    kind: 'context_binding',
+    status: 403,
+    error: 'impersonation_refused',
+    code: 'impersonation_refused',
+  };
+}
 
 export type BlockScopeRefusal = {
   kind: BlockScopeRefusalKind;
@@ -1208,6 +1278,7 @@ export async function verifyBlockToken(
         // (b) Must be a member of the closed set.
         if (!isPrivateRunAudience(claims.privateRunAudience)) return null;
       }
+      if (!impersonationClaimsValid(claims)) return null;
       if (
         claims.mintOrigin === undefined &&
         (claims.runId !== undefined ||
@@ -1267,6 +1338,16 @@ export async function verifyBlockToken(
           ? MAX_TOKEN_AGE_DELEGATE_SECONDS
           : MAX_TOKEN_AGE_DEFAULT_SECONDS;
       if (ageSeconds > ageCapSeconds + MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS) {
+        return null;
+      }
+      if (
+        claims.impersonatedBy !== undefined &&
+        (await isImpersonationCut({
+          moderatorId: claims.impersonatedBy,
+          userId: parseSubjectUserId(claims.sub) as number,
+          iat: claims.iat,
+        }))
+      ) {
         return null;
       }
       return claims;
@@ -1364,6 +1445,13 @@ export function enforceContextBinding(
   req: NextApiRequest,
   requiredScope: string
 ): void {
+  if (
+    claims.impersonatedBy !== undefined &&
+    !IMPERSONATION_READ_SCOPES.has(requiredScope)
+  ) {
+    throw forbidden('impersonation_refused');
+  }
+
   // Deny-by-default, TOKEN-WIDE: tokens carrying scopes we don't know about are
   // rejected here. The manifest validator is the registration-time gate;
   // this is the runtime gate. Together they bound the trust surface even
@@ -2327,6 +2415,14 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
           return;
         }
         throw err;
+      }
+    }
+
+    if (opts.requiredScope === APP_STORAGE_BASE_SCOPE) {
+      const refusal = refuseImpersonatedDocOp(claims, opts.docOp?.(req));
+      if (refusal) {
+        sendRefusal(req, res, opts, refusal);
+        return;
       }
     }
 

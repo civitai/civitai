@@ -1028,3 +1028,19 @@ export const PROMPT_POLICY_REFUSED_ERROR_CODE = 'prompt-policy-refused' as const
  * 30 seconds later, at most 3 times.
  */
 export const PROMPT_CHECK_UNAVAILABLE_ERROR_CODE = 'prompt-check-unavailable' as const;
+
+/**
+ * Every scope an impersonated session's block token may carry. An allowlist: a scope not
+ * named here is stripped at mint and refused at runtime.
+ */
+export const IMPERSONATION_READ_SCOPES: ReadonlySet<string> = new Set([
+  'models:read:self',
+  'user:read:self',
+  'buzz:read:self',
+  'goods:read:self',
+  'apps:storage',
+  'apps:storage:read',
+  'apps:storage:shared:read',
+  'collections:read:self',
+  'collections:read:private',
+]);

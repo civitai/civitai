@@ -4,6 +4,7 @@ import {
   BUZZ_BUDGET_DEFAULT,
   isKnownBlockScope,
   validateBlockScopesAgainstOauthClient,
+  IMPERSONATION_READ_SCOPES,
 } from '~/shared/constants/block-scope.constants';
 import {
   domainBrowsingCeiling,
@@ -11,7 +12,10 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { userOwnBrowsingLevel } from '~/server/services/blocks/viewer-browsing-level';
 import { isPageSlot, PAGE_FORBIDDEN_SCOPES, PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
-import { BlockTokenService } from '~/server/services/block-token.service';
+import {
+  BlockTokenService,
+  type SignBlockTokenInput,
+} from '~/server/services/block-token.service';
 import type { PrivateRunAudience } from '~/shared/constants/block-scope.constants';
 
 /**
@@ -741,6 +745,11 @@ export function clampPrivateRunScopes(
   return granted;
 }
 
+/** The scopes an impersonated session's token keeps: the read scopes only. */
+export function clampImpersonatedScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((s) => IMPERSONATION_READ_SCOPES.has(s));
+}
+
 /**
  * `scopes` without the budgeted-spend scope; every other scope is kept. The ONE spelling of
  * that strip, called wherever a mint withholds spend: a muted account (the preview, owned
@@ -906,6 +915,7 @@ export async function signPrivateRunPageToken(opts: {
   granted: string[];
   buzzBudget: number | undefined;
   audience: PrivateRunAudience;
+  impersonation?: SignBlockTokenInput['impersonation'];
 }): Promise<Awaited<ReturnType<typeof BlockTokenService.sign>>> {
   const ctx: Record<string, unknown> = {
     slotId: PAGE_SLOT_ID,
@@ -928,6 +938,7 @@ export async function signPrivateRunPageToken(opts: {
     viewerBrowsingLevel: await forcedSfwViewerLevel(opts.userId),
     // 🔴 NO `dev: true`. See divergence 1 above. This is not an omission.
     privateRun: true,
+    impersonation: opts.impersonation,
     privateRunAudience: opts.audience,
   });
 }

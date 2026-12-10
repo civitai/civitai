@@ -27,6 +27,12 @@ import {
   isDelegateMintRequest,
 } from '~/server/services/blocks/delegate-mint-handler';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
+import {
+  admitImpersonatedMint,
+  recordImpersonatedMint,
+  sessionImpersonation,
+  type Impersonation,
+} from '~/server/services/blocks/impersonated-mint.service';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
@@ -69,6 +75,7 @@ import {
 } from '~/server/services/blocks/block-oauth-scope';
 import {
   clampPrivateRunScopes,
+  clampImpersonatedScopes,
   clampTunnelDeclaredScopes,
   FORCED_SFW_CEILING,
   parseManifestBuzzBudget,
@@ -465,6 +472,7 @@ async function mintOauthAppToken(args: {
     import('~/server/services/blocks/oauth-consent-sync.service'),
     import('@civitai/auth'),
   ]);
+  if (impersonatedBy != null) throw new Error('block token: no OAuth app token under impersonation');
   const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes });
   if (!consent) return { outcome: 'consent_required', withheld: consentGatedScopes(scopes) };
   try {
@@ -969,8 +977,10 @@ async function tryPrivateRunMint(args: {
   slotId: string;
   sessionUser: SessionUser | undefined;
   userId: number | null;
+  impersonation: Impersonation | null;
 }): Promise<'handled' | 'continue'> {
-  const { req, res, appBlockId, blockInstanceId, slotId, sessionUser, userId } = args;
+  const { req, res, appBlockId, blockInstanceId, slotId, sessionUser, userId, impersonation } =
+    args;
 
   // Cookie-authed caller only, and the REAL-id namespace only — the synthetic
   // `ephemeral-*` ids belong to PHASE 2's own branch and have no deployed bundle.
@@ -1112,8 +1122,17 @@ async function tryPrivateRunMint(args: {
 
   // SCOPES — the approved snapshot through the private-run clamp. See
   // `clampPrivateRunScopes` for all three steps and why the editor strip is there.
+  if (
+    impersonation &&
+    (access.audience !== 'owner' ||
+      !(await admitImpersonatedMint({ impersonation, userId, appBlockId: app.appBlockId })))
+  ) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return 'handled';
+  }
   const clamped = clampPrivateRunScopes(app.approvedScopes, access.audience);
-  const granted = access.viewerMuted ? withoutSpendScope(clamped) : clamped;
+  const unmuted = access.viewerMuted ? withoutSpendScope(clamped) : clamped;
+  const granted = impersonation ? clampImpersonatedScopes(unmuted) : unmuted;
   // BUDGET — the manifest's `page.buzzBudgetPerGen` clamped to the dev cap, defaulting
   // as every other non-public page path does. Only meaningful if `ai:write:budgeted`
   // survived the clamp, which it never does for an editor.
@@ -1140,7 +1159,25 @@ async function tryPrivateRunMint(args: {
     granted,
     buzzBudget,
     audience: access.audience,
+    impersonation: impersonation ?? undefined,
   });
+  if (
+    impersonation &&
+    !(await recordImpersonatedMint({
+      impersonation,
+      userId,
+      appBlockId: app.appBlockId,
+      appId: app.appId,
+      blockInstanceId,
+      scopes: granted,
+      jti: result.jti,
+      expiresAt: result.expiresAt,
+      path: 'private_run',
+    }))
+  ) {
+    res.status(503).json({ error: 'Audit unavailable' });
+    return 'handled';
+  }
 
   // MINT-TIME AUDIT — the forensic record of granting a (possibly spend-capable) token
   // for an app the platform has taken down. Never the token itself. DUAL-SINKED to
@@ -1256,8 +1293,15 @@ const blockTokensHandler = withAxiom(async function handler(
   const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
   if (session === false) return;
   if (!requireFullScopeSession(req, res)) return;
-  if (refuseWhileImpersonating(session, res)) return;
   const userId = session?.user?.id ?? null;
+  const impersonation = sessionImpersonation(session);
+  if (
+    session?.impersonatedBy != null &&
+    (!impersonation || userId == null || devTunnel === true || slotContext.entityType !== 'none')
+  ) {
+    refuseWhileImpersonating(session, res);
+    return;
+  }
 
   // Graduation gate: who may mint a block token is governed by the `appBlocks`
   // feature flag, evaluated for THIS caller (possibly anon), and system accounts
@@ -1377,6 +1421,21 @@ const blockTokensHandler = withAxiom(async function handler(
       });
       if (admitted) page = resolvedPage;
     }
+    if (!page && impersonation) {
+      const privateRunMint = await tryPrivateRunMint({
+        req,
+        res,
+        appBlockId,
+        blockInstanceId,
+        slotId: slotContext.slotId,
+        sessionUser: session?.user,
+        userId,
+        impersonation,
+      });
+      if (privateRunMint === 'handled') return;
+      res.status(404).json({ error: 'Page app not found' });
+      return;
+    }
     if (!page) {
       // PHASE 2 — before the bare 404, try the App Dev Tunnel author-own SCOPED
       // mint (pre-approval ephemeral app the caller OWNS). Any non-match / refusal
@@ -1424,6 +1483,7 @@ const blockTokensHandler = withAxiom(async function handler(
         slotId: slotContext.slotId,
         sessionUser: session?.user,
         userId,
+        impersonation: null,
       });
       if (privateRunMint === 'handled') return;
       // Missing / not-approved / not-a-page / not-yours / not-deployed app → 404
@@ -1525,6 +1585,14 @@ const blockTokensHandler = withAxiom(async function handler(
   // returns earlier (status:'ephemeral', never reaches here) and is unaffected.
   if (block.currentVersionDeployedAt == null) {
     res.status(409).json({ error: 'Block is not yet deployed' });
+    return;
+  }
+  if (
+    impersonation &&
+    userId != null &&
+    !(await admitImpersonatedMint({ impersonation, userId, appBlockId: block.id }))
+  ) {
+    refuseWhileImpersonating(session, res);
     return;
   }
 
@@ -1736,6 +1804,19 @@ const blockTokensHandler = withAxiom(async function handler(
     needsConsent = missingScopes.length > 0;
   }
 
+  if (impersonation) {
+    if (
+      manifestCanMintOauthToken(block.manifest, requestedScopes) &&
+      env.APP_BLOCK_OAUTH_TOKENS_ENABLED
+    ) {
+      refuseWhileImpersonating(session, res);
+      return;
+    }
+    manifestScopes = clampImpersonatedScopes(manifestScopes);
+    missingScopes = [];
+    needsConsent = false;
+  }
+
   // C8 (now INERT — retained as fail-safe): settings scopes were publisher-only,
   // requiring caller == install.installedByUserId. `block:settings:*` has since
   // been removed from the known block-scope vocabulary, so it is filtered out of
@@ -1867,6 +1948,7 @@ const blockTokensHandler = withAxiom(async function handler(
   // ungranted viewer of a correctly-declared manifest, suppressing the prompt they
   // do need.
   const oauth =
+    !impersonation &&
     userId != null &&
     manifestCanMintOauthToken(block.manifest, requestedScopes) &&
     env.APP_BLOCK_OAUTH_TOKENS_ENABLED
@@ -1906,7 +1988,26 @@ const blockTokensHandler = withAxiom(async function handler(
           domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
+          impersonation: impersonation ?? undefined,
         });
+  if (
+    impersonation &&
+    userId != null &&
+    !(await recordImpersonatedMint({
+      impersonation,
+      userId,
+      appBlockId: block.id,
+      appId: block.appId,
+      blockInstanceId,
+      scopes: manifestScopes,
+      jti: 'jti' in result ? result.jti : '',
+      expiresAt: result.expiresAt,
+      path: 'page',
+    }))
+  ) {
+    res.status(503).json({ error: 'Audit unavailable' });
+    return;
+  }
 
   // An OAuth token is not signed here: its budget is resolved when it is verified,
   // from the manifest alone (`resolveHubTokenClaims`), never from install settings.

@@ -2,6 +2,7 @@ import { withAxiom } from '@civitai/next-axiom';
 import { withBlockScope } from '~/server/middleware/block-scope.middleware';
 import {
   createStorageHandler,
+  storageDocOp,
   storageEndpointLabel,
   storageRefusalBody,
 } from '~/server/services/apps/doc-store-api';
@@ -30,6 +31,7 @@ export default withBlockScope(withAxiom(createStorageHandler()), {
   admitDelegate: true,
   endpoint: storageEndpointLabel,
   requiredScope: 'apps:storage',
+  docOp: storageDocOp,
   allowOpaqueOrigin: true,
   extraCorsMethods: ['PUT', 'DELETE'],
   // The middleware's own refusals in this route's envelope, so every response has one shape.

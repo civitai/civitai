@@ -255,6 +255,13 @@ export function storageEndpointLabel(req: NextApiRequest): DocStoreEndpoint {
   return 'storage_write';
 }
 
+/** The operation a request runs, for `withBlockScope`'s `docOp`; any `from` is an import. */
+export function storageDocOp(req: NextApiRequest): string | undefined {
+  if (req.query[FROM_PARAM] !== undefined) return 'import';
+  const m = matchStorageRoute(req.method ?? 'GET', pathSegments(req));
+  return m && 'route' in m ? m.route.op : undefined;
+}
+
 function pathSegments(req: NextApiRequest): string[] {
   const raw = req.query.path;
   if (raw === undefined) return [];

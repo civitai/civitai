@@ -104,7 +104,7 @@ type ReportModActivity = {
 
 type ImpersonateModActivity = {
   entityType: 'impersonate';
-  activity: 'on' | 'off'; // off is currently not used
+  activity: 'on' | 'off' | 'app-token'; // off is currently not used
 };
 
 type UserModActivity = {
@@ -337,28 +337,26 @@ export async function trackModActivity(
   userId: number,
   input: ModActivity,
   client: Pick<typeof dbWrite, '$executeRaw'> = dbWrite
-) {
+): Promise<number> {
   if (!input.entityId) {
-    await client.$executeRaw`
+    return client.$executeRaw`
       INSERT INTO "ModActivity" ("userId", "entityType", activity, details)
       VALUES (${userId}, ${input.entityType}, ${input.activity},
         ${input.details ? JSON.stringify(input.details) : null}::jsonb)
       ON CONFLICT DO NOTHING
     `;
-    return;
   }
 
   if (input.entityId && !Array.isArray(input.entityId)) input.entityId = [input.entityId];
   if (input.details) {
-    await client.$executeRaw`
+    return client.$executeRaw`
       INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
       SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[]),
         ${JSON.stringify(input.details)}::jsonb
       ON CONFLICT DO NOTHING
     `;
-    return;
   }
-  await client.$executeRaw`
+  return client.$executeRaw`
     INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
     SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[])
     ON CONFLICT DO NOTHING
