@@ -8,7 +8,11 @@ import {
   ROUTINE_REFUSAL_REFUND_ATTEMPTS,
   recordKeyedCharge,
 } from '~/server/services/buzz-charge-lock';
-import { chargeByPrefix, readPrefixRefundState } from '~/server/services/buzz-keyed-charge';
+import {
+  chargeByPrefix,
+  PAYMENT_OUTCOME_UNKNOWN_MESSAGE,
+  readPrefixRefundState,
+} from '~/server/services/buzz-keyed-charge';
 import { refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.service';
 import { generateCleanCode } from '~/server/utils/clean-code';
@@ -40,6 +44,12 @@ export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
 const INVITE_CODE_LENGTH = 16;
 
 export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;
+/**
+ * Whether a private tree still full (in load-in) when the event ends ships with the line's last
+ * trees, or is refunded with the trees that never filled. Justin's call, pending; false keeps the
+ * refund.
+ */
+export const SHIP_FULL_PRIVATE_AT_END = false;
 
 export const plantChargePrefix = (userId: number, attemptId: string) =>
   `treeFarmPlant:${userId}:${attemptId}`;
@@ -120,21 +130,35 @@ export async function plantPrivateTree({
   });
 
   const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
-  return recordKeyedCharge(prefix, context, {
-    findRecorded: findPlanted,
-    // Every leg, not any: a plant split across colours can be part refunded.
-    isRefunded: async () =>
-      (await readPrefixRefundState(prefix, context, CHARGE_LOCKED_READ)).missing.length === 0,
-    record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
-    refund: () =>
-      refundAllLegsByPrefix(
-        { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
-        { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
-      ),
-    // A refused claim is routine (the reserve ran out between the check and the claim), and a retry
-    // is refused before it reaches the charge, so the refund gets its retries here.
-    refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
-  });
+  try {
+    return await recordKeyedCharge(prefix, context, {
+      findRecorded: findPlanted,
+      // Every leg, not any: a plant split across colours can be part refunded.
+      isRefunded: async () =>
+        (await readPrefixRefundState(prefix, context, CHARGE_LOCKED_READ)).missing.length === 0,
+      record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
+      refund: () =>
+        refundAllLegsByPrefix(
+          { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
+          { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
+        ),
+      // A refused claim is routine (the reserve ran out between the check and the claim), and a retry
+      // is refused before it reaches the charge, so the refund gets its retries here.
+      refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
+    });
+  } catch (error) {
+    // The charge may stand with no tree, and there is no reconciler: this line is how one is found.
+    // The client keeps its attemptId, so the player's retry continues from the charge.
+    if (error instanceof TRPCError && error.message === PAYMENT_OUTCOME_UNKNOWN_MESSAGE)
+      logToAxiom({
+        name: 'tree-farm-plant-charge-with-no-tree',
+        type: 'warning',
+        message: 'charge with no tree',
+        userId,
+        externalTransactionIdPrefix: prefix,
+      });
+    throw error;
+  }
 }
 
 /** On the charge key's transaction: takes a current-band ready tree for the sponsor. */
@@ -223,7 +247,8 @@ export async function refundPrivatePlants(now = new Date()) {
     SELECT id, "sponsorId", "plantKey" FROM "EventTree"
     WHERE event = ${EVENT} AND kind = 'private' AND "plantKey" IS NOT NULL
       AND "refundedAt" IS NULL
-      AND (status = 'failed' OR (${ended} AND status IN ('private_open', 'private_full')))
+      AND (status = 'failed' OR (${ended} AND (status = 'private_open'
+        OR (status = 'private_full' AND NOT ${SHIP_FULL_PRIVATE_AT_END}))))
     ORDER BY id LIMIT 50
   `;
   let refunded = 0;
@@ -235,7 +260,8 @@ export async function refundPrivatePlants(now = new Date()) {
         UPDATE "EventTree" SET status = 'failed',
           "failReason" = COALESCE("failReason", 'event ended')
         WHERE id = ${tree.id} AND "refundedAt" IS NULL
-          AND status IN ('failed', 'private_open', 'private_full')
+          AND (status IN ('failed', 'private_open')
+            OR (status = 'private_full' AND NOT ${SHIP_FULL_PRIVATE_AT_END}))
       `;
       if (!taken) continue;
       // Reverses each leg still unrefunded, so a part-refunded plant is finished, never skipped.

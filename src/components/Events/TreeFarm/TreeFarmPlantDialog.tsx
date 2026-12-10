@@ -4,19 +4,38 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CollectionInviteLink } from '~/components/Collections/CollectionInviteLink';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { useCurrentUserRequired } from '~/hooks/useCurrentUser';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { showErrorNotification } from '~/utils/notifications';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { PRIVATE_TREE_PRICE } from '~/shared/constants/treefarm2026.constants';
 import { trpc } from '~/utils/trpc';
+import {
+  clearPlantAttemptId,
+  loadPlantAttemptId,
+  plantErrorSettled,
+} from './tree-farm.plant-attempt';
 import { privateTreePath } from './tree-farm.utils';
+
+const PLANT_COLOURS: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 
 /** Pays for a private tree and hands back its invite link. */
 export default function TreeFarmPlantDialog() {
   const dialog = useDialogContext();
-  // One key per open dialog: a retry after a lost response is charged once, not twice.
-  const [attemptId] = useState(() => crypto.randomUUID());
+  const currentUser = useCurrentUserRequired();
+  const [attemptId, setAttemptId] = useState(() =>
+    loadPlantAttemptId(currentUser.id, PLANT_COLOURS)
+  );
+  const settle = () => clearPlantAttemptId(currentUser.id, PLANT_COLOURS);
   const plant = trpc.treeFarm.plantPrivate.useMutation({
-    onError: (error) => showErrorNotification({ title: 'Could not plant a tree', error }),
+    onSuccess: settle,
+    onError: (error) => {
+      if (plantErrorSettled(error.data?.code)) {
+        settle();
+        setAttemptId(loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
+      }
+      showErrorNotification({ title: 'Could not plant a tree', error });
+    },
   });
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
@@ -50,7 +69,7 @@ export default function TreeFarmPlantDialog() {
           </Text>
           <BuzzTransactionButton
             buzzAmount={PRIVATE_TREE_PRICE}
-            exactAccountTypes={['blue', 'green', 'yellow']}
+            exactAccountTypes={PLANT_COLOURS}
             label={`Plant for ${numberWithCommas(PRIVATE_TREE_PRICE)}`}
             loading={plant.isPending}
             onPerformTransaction={() => plant.mutate({ attemptId })}
