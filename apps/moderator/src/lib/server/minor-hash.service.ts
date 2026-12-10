@@ -266,6 +266,8 @@ export type AppealCoverImage = {
   caption?: string;
   /** Withheld from this moderator (`withheldCoverImages`): `url` is empty. */
   restricted?: boolean;
+  /** Blanked because a step of the load failed, not withheld: drawn as a load problem. */
+  unavailable?: true;
 };
 
 export type MinorFlagAppealRow = {

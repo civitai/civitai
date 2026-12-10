@@ -4,6 +4,7 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt, readFliptBoolean } from '~/server/flipt/client';
 import { getEffectiveBrowsingLevel } from '~/server/games/daily-challenge/challenge-visibility';
 import { logToAxiom } from '~/server/logging/client';
+import { foldForMatch } from '~/server/services/ai/provider-error';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
   isUsableStartingImage,
@@ -447,7 +448,7 @@ export async function getFlaggedEntries({
         removing: themeFlag.review?.state === 'removing',
         theme: themeFlag.theme,
         themeScore: themeFlag.score,
-        // The judge is told the entrant's name, so its summary may repeat it.
+        // A summary from before the judge stopped being told the entrant's name may repeat it.
         themeSummary:
           entrantShown || !row.username || themeFlag.summary === undefined
             ? themeFlag.summary
@@ -492,15 +493,8 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  // Must fold exactly as echoesSecret does, or a disguised echo slips past one of the two checks.
-  const norm = (value: string) =>
-    value
-      .normalize('NFKC')
-      .replace(/\p{Cf}/gu, '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ');
-  const haystack = norm(text);
-  for (const prompt of prompts.map(norm))
+  const haystack = foldForMatch(text);
+  for (const prompt of prompts.map(foldForMatch))
     for (let i = 0; i + ECHO_WINDOW <= prompt.length; i += ECHO_WINDOW / 2)
       if (haystack.includes(prompt.slice(i, i + ECHO_WINDOW))) return PROMPT_ECHO_WITHHELD;
   return text;

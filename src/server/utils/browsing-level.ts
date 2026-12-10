@@ -108,6 +108,7 @@ export const modelFaceReader = (
     site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
     showSfwFace: showsSfwFace(browsingLevel),
     browsingLevel,
+    domainCap: requestDomainBrowsingLevelCap(request) ?? null,
   };
 };
 
@@ -163,7 +164,9 @@ export const requestVerifiedCrawler = (req: Pick<NextApiRequest, 'headers'> | un
  * `domainBrowsingLevelCap` for a request. A verified search crawler counts as signed in
  * where mature content is allowed (the `Gated` paywall bypass) and as signed out elsewhere.
  */
-export function requestDomainBrowsingLevelCap(ctx: Pick<Context, 'user' | 'features' | 'req'>) {
+export function requestDomainBrowsingLevelCap(
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
   if (hasNoHost(ctx.req)) return publicBrowsingLevelsFlag;
   const canViewNsfw = !!ctx.features.canViewNsfw;
   const isAuthorized = !!ctx.user || (requestVerifiedCrawler(ctx.req) !== null && canViewNsfw);

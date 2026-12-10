@@ -2599,9 +2599,6 @@ export const REDIS_SYS_KEYS = {
      */
     STEP_QUOTE: 'system:blocks:step-quote',
   },
-  DOWNLOAD: {
-    LIMITS: 'download:limits',
-  },
   GENERATION: {
     LIMITS: 'generation:limits',
     COUNT: 'generation:count',
@@ -2761,7 +2758,6 @@ export const REDIS_SYS_KEYS = {
   },
   LIMITS: {
     EMAIL_VERIFICATIONS: 'limits:email-verifications',
-    CHAT_MESSAGES: 'limits:chat-messages',
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',

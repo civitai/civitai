@@ -8,7 +8,6 @@ import {
   useEventMysteryBoxCatalog,
   useEventMysteryBoxes,
 } from '~/components/MysteryBox/useEventMysteryBoxes';
-import { useMysteryBoxesShown } from '~/components/MysteryBox/useMysteryBoxesShown';
 import { NextLink } from '~/components/NextLink/NextLink';
 
 /**
@@ -27,20 +26,20 @@ export function EventShop({
   color: string;
   boxColor?: string;
   title?: string;
-  subtitle: (boxesShown: boolean) => string;
+  /** `boxListed`: a box card renders below. The server lists none in some regions or states. */
+  subtitle: (boxListed: boolean) => string;
   /** Rendered under the box: the event's other items for sale. */
   children?: ReactNode;
 }) {
   const boxes = useEventMysteryBoxes(event);
   const catalog = useEventMysteryBoxCatalog(event, boxes.length === 0);
-  const boxesShown = useMysteryBoxesShown();
   return (
     <section className="flex flex-col gap-4" aria-label={title}>
       <EventSectionHeading
         icon={IconShoppingBag}
         color={color}
         title={title}
-        subtitle={subtitle(boxesShown)}
+        subtitle={subtitle(boxes.length > 0 || catalog.length > 0)}
       >
         <Button component={NextLink} href="/shop" variant="subtle" size="compact-sm">
           Open the shop

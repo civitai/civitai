@@ -42,6 +42,16 @@ export function remixImageHandleOrdinal(url: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+/** `request` with `swap` applied to every image it names. */
+export function mapRemixRequestImages(
+  request: RemixWorkflowRequest,
+  swap: (image: RemixImage) => RemixImage
+): RemixWorkflowRequest {
+  return request.kind === 'upscale'
+    ? { ...request, image: swap(request.image) }
+    : { ...request, images: request.images.map(swap) };
+}
+
 /** Replays an app over a run's log: in-process for a system app, the sandbox for a user app. */
 export type RemixReplayer = (
   source: RemixAppSource,

@@ -13,10 +13,10 @@ import { defaultSpot } from './tree-farm.utils';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
 export function startHang(tree: TreeFarmTree, cosmeticId: number) {
-  const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+  const { open, beginOnce, closeTray } = useStickerPlacementDraftStore.getState();
   const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(
+  beginOnce(
     cosmeticId,
     defaultSpot(tree.ornaments),
     ornamentScale.max,
