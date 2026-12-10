@@ -90,7 +90,7 @@ export type BuzzPurchaseImprovedProps = {
   purchaseSuccessMessage?: (purchasedBalance: number) => React.ReactNode;
   onPurchaseSuccess?: () => void;
   minBuzzAmount?: number;
-  /** Buzz amount from `?amount=`: preselects the matching package, else prefills the custom amount. */
+  /** Buzz amount from `?amount=`: preselects the matching package, else prefills the custom amount. Ignored when `minBuzzAmount` is set. */
   initialBuzzAmount?: string | number;
   onCancel?: () => void;
   initialBuzzType?: BuzzSpendType;
@@ -455,7 +455,7 @@ export const BuzzPurchaseImproved = ({
     return (
       <GreenEnvironmentRedirect
         destinationPath="/purchase/buzz"
-        queryParams={{ minBuzzAmount }}
+        queryParams={{ minBuzzAmount, amount: initialBuzzAmount }}
         title="Redirecting to Green Buzz Purchase"
         heading="Redirecting to Green Buzz Purchase"
         description="A new window should open and redirect you to the Green Buzz purchase screen."
