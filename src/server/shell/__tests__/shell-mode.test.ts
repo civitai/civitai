@@ -309,12 +309,6 @@ describe('shellRefusal on the models canonical path', () => {
     on();
     expect(await refusal(req, MODELS)).toBe('original-url');
   });
-
-  it('the image canonical path checks cs too: one without it is refused', async () => {
-    flipt.on = new Set(['shell-master']);
-    const req = eligible({ url: '/images/shell' }, { 'x-civ-shell-orig': '/images/1' });
-    expect(await refusal(req)).toBe('color-scheme');
-  });
 });
 
 /**

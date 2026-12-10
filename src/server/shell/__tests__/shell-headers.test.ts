@@ -449,8 +449,8 @@ describe('the canonical shell path', () => {
  * `shell-images` is a per-user rollout: a viewer it is off for holds no route cookie, and every
  * image-page response for them must be what the same page WITHOUT the `shell` option answers — the
  * same `getServerSideProps` result and the same headers — whatever the canonical path's colour-
- * scheme check (`colorSchemeParam`) does. Invariant guards: they held before the image canonical
- * path checked `cs`. The controls show the comparison CAN differ once the viewer has the cookie.
+ * scheme check (`colorSchemeParam`) does. Invariant guards. The CONTROL shows the comparison
+ * can differ once the viewer has the cookie.
  */
 describe('shell-images off for the viewer: every image-page response is the page without a shell', () => {
   const NO_ROUTE_COOKIE = '__Secure-civ-token=a.b.c';
