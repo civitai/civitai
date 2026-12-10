@@ -20,6 +20,8 @@ import {
   IconMoneybag,
   IconShoppingBag,
   IconInfoCircle,
+  IconSword,
+  IconSwords,
   IconTrophy,
 } from '@tabler/icons-react';
 import React, { useMemo } from 'react';
@@ -64,10 +66,23 @@ const getEarnings = (
       key: 'challenges',
       icon: <IconTrophy size={32} />,
       title: 'Challenges',
-      description: 'Enter themed contests. Generate using the featured model, AI picks the winners.',
+      description:
+        'Enter themed contests. Generate using the featured model, AI picks the winners.',
       btnProps: {
         href: '/challenges',
         children: 'View challenges',
+        color: buzzConfig?.color,
+      },
+    },
+    {
+      key: 'crucibles',
+      icon: <IconSwords size={32} />,
+      title: 'Crucibles',
+      description:
+        'Submit your best images to a crucible. Top-ranked entries share the prize pool.',
+      btnProps: {
+        href: '/crucibles',
+        children: 'View crucibles',
         color: buzzConfig?.color,
       },
     },
@@ -85,13 +100,25 @@ const getEarnings = (
               color: buzzConfig?.color,
             },
           },
+          {
+            key: 'knights-of-new',
+            icon: <IconSword size={32} />,
+            title: 'Knights of New',
+            description: 'Rate images as a Knight and earn Buzz for every correct judgment.',
+            btnProps: {
+              href: '/games/knights-of-new-order',
+              children: 'Join the Knights',
+              color: buzzConfig?.color,
+            },
+          },
         ]
       : []),
     {
       key: 'beggars-board',
       icon: <IconMessageCircle size={32} />,
       title: 'Buzz Beggars Board',
-      description: 'Post your images to get tipped Buzz by the community and featured on the homepage',
+      description:
+        'Post your images to get tipped Buzz by the community and featured on the homepage',
       btnProps: {
         href: '/collections/3870938',
         children: 'Visit board',
@@ -101,7 +128,13 @@ const getEarnings = (
   ].filter((item) => !(item as FeatureCardProps).disabled);
 };
 
-export const EarningBuzz = ({ asList, withCTA, accountType = 'yellow', hideHeader, columns }: Props) => {
+export const EarningBuzz = ({
+  asList,
+  withCTA,
+  accountType = 'yellow',
+  hideHeader,
+  columns,
+}: Props) => {
   const buzzConfig = useBuzzCurrencyConfig(accountType);
   const earnings = getEarnings(accountType, buzzConfig);
   const accountTypeLabel = getAccountTypeLabel(accountType);
@@ -122,22 +155,20 @@ export const EarningBuzz = ({ asList, withCTA, accountType = 'yellow', hideHeade
       )}
       {asList ? (
         <FeatureList data={earnings} />
+      ) : columns === 2 ? (
+        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">
+          {earnings.map(({ key, ...item }) => (
+            <FeatureCard key={key} {...item} withCTA={item.withCTA ?? withCTA} />
+          ))}
+        </SimpleGrid>
       ) : (
-        columns === 2 ? (
-          <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">
-            {earnings.map(({ key, ...item }) => (
-              <FeatureCard key={key} {...item} withCTA={item.withCTA ?? withCTA} />
-            ))}
-          </SimpleGrid>
-        ) : (
-          <ContainerGrid2 gutter="md">
-            {earnings.map(({ key, ...item }) => (
-              <ContainerGrid2.Col key={key} span={{ base: 12, sm: 4, md: 3 }}>
-                <FeatureCard {...item} withCTA={item.withCTA ?? withCTA} />
-              </ContainerGrid2.Col>
-            ))}
-          </ContainerGrid2>
-        )
+        <ContainerGrid2 gutter="md">
+          {earnings.map(({ key, ...item }) => (
+            <ContainerGrid2.Col key={key} span={{ base: 12, sm: 4, md: 3 }}>
+              <FeatureCard {...item} withCTA={item.withCTA ?? withCTA} />
+            </ContainerGrid2.Col>
+          ))}
+        </ContainerGrid2>
       )}
     </Stack>
   );
@@ -223,7 +254,13 @@ export const SpendingBuzz = ({ asList, withCTA, accountType }: Props) => {
   );
 };
 
-type Props = { asList?: boolean; withCTA?: boolean; accountType?: BuzzSpendType; hideHeader?: boolean; columns?: 2 | 4 };
+type Props = {
+  asList?: boolean;
+  withCTA?: boolean;
+  accountType?: BuzzSpendType;
+  hideHeader?: boolean;
+  columns?: 2 | 4;
+};
 
 type FeatureCardProps = {
   title: string;
@@ -282,7 +319,9 @@ export const FeatureCard = ({ title, description, icon, btnProps, withCTA }: Fea
 
           {withCTA && (
             <Button
-              component={(btnProps.href && !btnProps.target ? Link : btnProps.href ? 'a' : 'button') as 'a'}
+              component={
+                (btnProps.href && !btnProps.target ? Link : btnProps.href ? 'a' : 'button') as 'a'
+              }
               mt="auto"
               w="100%"
               variant="gradient"
