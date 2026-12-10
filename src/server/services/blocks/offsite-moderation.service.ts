@@ -1878,7 +1878,11 @@ export async function resetOnsiteListingToPending(opts: {
           // The clone is the OWNER's request: a staff on-behalf label on the approved one
           // (`fileSummary.onBehalf`) does not carry over, but its bytes are still the staff
           // build, so `stagedFromOnBehalf` keeps its re-approve from shipping the update.
-          fileSummary: ownerCopyOf(lastApproved.fileSummary) as Prisma.InputJsonValue,
+          // `resetClone`: a re-pended copy of a live version is never approved unattended.
+          fileSummary: {
+            ...((ownerCopyOf(lastApproved.fileSummary) as object | null) ?? {}),
+            resetClone: true,
+          } as Prisma.InputJsonValue,
           manifestDiffSummary: lastApproved.manifestDiffSummary as Prisma.InputJsonValue,
           forgejoCommitSha: lastApproved.forgejoCommitSha,
           // #4059 — carry the client's provenance CLAIM forward, verbatim.

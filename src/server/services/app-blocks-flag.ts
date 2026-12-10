@@ -981,6 +981,16 @@ export async function isAppBlocksReviewAutodeployEnabled(): Promise<boolean> {
 }
 
 /**
+ * The brake on approving CivitaiOfficial upgrades without a moderator
+ * (`maybeAutoApproveFirstParty`). A base boolean read with no user: no rollout or segment can
+ * keep it on once the base value is off. Missing or unreadable → off.
+ */
+export const APP_BLOCKS_FIRST_PARTY_AUTOSHIP_FLAG = 'app-blocks-first-party-autoship';
+export async function isFirstPartyAutoshipEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_FIRST_PARTY_AUTOSHIP_FLAG);
+}
+
+/**
  * GLOBAL flag: start the agent code review automatically once a review preview goes live, within
  * the platform-wide daily agent-review budget. Same base-value evaluation as
  * APP_BLOCKS_REVIEW_AUTODEPLOY_FLAG. Manual starts stay behind APP_BLOCKS_AGENTIC_REVIEW_FLAG.

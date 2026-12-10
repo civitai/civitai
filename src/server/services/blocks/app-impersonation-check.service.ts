@@ -389,6 +389,7 @@ async function isOfficialOwnedSubmission(request: {
   ]);
   const official = constants.system.officialUserId;
   if (request.submittedByUserId !== official) return false;
+  // primary: decided alongside the request this check just read from the primary.
   const app = await dbWrite.appBlock.findFirst({
     where: request.appBlockId ? { id: request.appBlockId } : { blockId: request.slug },
     select: { app: { select: { userId: true } } },
