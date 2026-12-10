@@ -33,6 +33,45 @@ export type MessageAudience = z.infer<typeof messageAudienceSchema>;
 export const messageKindSchema = z.enum(['pricing', 'maintenance', 'info']);
 export type MessageKind = z.infer<typeof messageKindSchema>;
 
+const LINK_HOSTS = ['civitai.com', 'civitai.red'];
+
+/**
+ * Where a mod-authored link may point: this site (root-relative) or an https page on
+ * civitai.com / civitai.red (subdomains included). Everything else is rejected here, because
+ * the URL renders as a live anchor. `//host` and `/\host` are rejected: browsers read both as
+ * protocol-relative.
+ */
+export function isAllowedMessageLinkUrl(url: string): boolean {
+  if (url.startsWith('/')) return /^\/(?![/\\])[^\s\\\x00-\x1f]*$/.test(url);
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      LINK_HOSTS.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const messageLinkSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      isAllowedMessageLinkUrl,
+      'Use a /path on this site or an https civitai.com / civitai.red URL'
+    ),
+  /** Optional; the renderer falls back to {@link DEFAULT_MESSAGE_LINK_LABEL}. */
+  label: z.string().trim().max(40).optional(),
+});
+export type MessageLink = z.infer<typeof messageLinkSchema>;
+
+export const DEFAULT_MESSAGE_LINK_LABEL = 'Learn more';
+
 export const generatorMessageSchema = z.object({
   id: z.string(),
   /** Mod-facing name, e.g. "MiniMax H3 price change". */
@@ -41,6 +80,8 @@ export const generatorMessageSchema = z.object({
   /** The copy itself. A message without one has nothing to say and is dropped. */
   message: z.string(),
   dismissible: z.boolean(),
+  /** Optional "learn more" anchor after the copy. Absent on messages saved before it existed. */
+  link: messageLinkSchema.optional(),
   /** Empty = every user. */
   audiences: z.array(messageAudienceSchema).default([]),
   // Empty across all three = every generation, not "no generations".
