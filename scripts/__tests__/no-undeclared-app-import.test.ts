@@ -19,14 +19,7 @@ import { describe, expect, it } from 'vitest';
 const REPO_ROOT = process.cwd();
 const SOURCE_EXT = /\.(ts|tsx|js|mjs|cjs|mts|cts|svelte)$/;
 const SKIP_FILE = /\.(test|spec|browser\.test)\.[a-z]+$|\.d\.ts$/;
-const SKIP_DIR = new Set([
-  'node_modules',
-  '__tests__',
-  '__mocks__',
-  '__fixtures__',
-  'fixtures',
-  'test',
-]);
+const SKIP_DIR = new Set(['node_modules', '__tests__', '__mocks__', '__fixtures__']);
 const BUILTINS = new Set(builtinModules);
 
 function packageName(spec: string): string | null {
@@ -97,11 +90,13 @@ export function importedPackages(file: string, text: string): string[] {
   return [...found];
 }
 
-function* sourceFiles(dir: string): Generator<string> {
+function* sourceFiles(dir: string, root = true): Generator<string> {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIR.has(entry.name)) yield* sourceFiles(full);
+      // src/test is test setup; a `test` dir deeper down is runtime code.
+      if (!SKIP_DIR.has(entry.name) && !(root && entry.name === 'test'))
+        yield* sourceFiles(full, false);
     } else if (SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       yield full;
     }
