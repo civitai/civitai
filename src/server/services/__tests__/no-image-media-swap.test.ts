@@ -3,12 +3,12 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * An image's media never changes under its id: nothing writes `Image.url` on an existing row. A
- * moderator's standing not-a-minor ruling (`standingMinorClearSql`) is keyed by image id alone, so a
- * writer that swapped the media would carry the ruling over to content nobody reviewed. A new
- * writer must end that ruling (log a ModActivity `minorKeptSql` counts) and be allowlisted here.
- * Finds a raw `UPDATE "Image" SET ... url =`, a Kysely `updateTable('Image')` setting `url`, and a
- * Prisma `image.update…` / `upsert` passing `url`.
+ * No database write sets `Image.url` on an existing row. A moderator's standing not-a-minor ruling
+ * (`standingMinorClearSql`) is keyed by image id alone, so a writer that swapped the media would
+ * carry the ruling over to content nobody reviewed. A new writer must end that ruling (log a
+ * ModActivity `minorKeptSql` counts) and be allowlisted here. Finds a raw `UPDATE "Image" SET ...
+ * url =`, a Kysely `updateTable('Image')` setting `url`, and a Prisma `image.update…` / `upsert`
+ * passing `url` literally; a spread of input or a dynamic SET is not read.
  */
 const REPO = path.resolve(__dirname, '../../../..');
 const SCANNED = [
