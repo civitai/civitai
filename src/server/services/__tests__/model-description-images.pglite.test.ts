@@ -534,14 +534,20 @@ describe("the reader's rating cap", () => {
   });
 
   it('withholds an image above the cap when the level recompute after its link never ran', async () => {
-    // The link below leaves Model.nsfwLevel as it was, as a recompute that threw would: the reader
-    // reads no model level, so the cap alone withholds the R image.
+    // The model's stored level is PG and stays PG after the link, as when the recompute that would
+    // raise it threw: the cap must come from the image's rating, not the model's level.
+    await h.pg.exec(`
+      CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL);
+      DELETE FROM "Model";
+      INSERT INTO "Model" (id, "nsfwLevel") VALUES (${MODEL}, 1);
+    `);
     await linkModelDescriptionImages({
       modelId: MODEL,
       ownerId: OWNER,
       editorId: OWNER,
       written: { description: img(PG) + img(R_STALE) },
     });
+    expect((await direct`SELECT "nsfwLevel" FROM "Model"`).rows).toEqual([{ nsfwLevel: 1 }]);
     const served = await serve('description', img(PG) + img(R_STALE), sfwBrowsingLevelsFlag, OTHER);
     expect(served).toContain(PG);
     expect(served).not.toContain(R_STALE);

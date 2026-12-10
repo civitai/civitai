@@ -1809,7 +1809,7 @@ export const getModelsRaw = async ({
         userId: sessionUser?.id,
         isModerator: sessionUser?.isModerator,
         reportListed: { userId: sessionUser?.id, seesReportListed: false },
-        browsingLevel: faceBrowsingLevel ?? browsingLevel,
+        browsingLevel: faceBrowsingLevel ?? browsingLevel ?? publicBrowsingLevelsFlag,
       }
     );
     described.forEach((item, index) => (item.description = descriptions[index]));

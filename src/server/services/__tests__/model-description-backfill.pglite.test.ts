@@ -300,4 +300,26 @@ describe('model description backfill rollback', () => {
     await rollbackModels({ start: 0, end: 10, dryRun: false });
     expect(await level()).toBe(1);
   });
+
+  it('a re-run restores the level when the recompute failed', async () => {
+    await h.prisma.$executeRawUnsafe(`INSERT INTO "ModelVersion" VALUES (1, 1, 1, 'Published')`);
+    await backfillAndScan(4);
+    await h.prisma.$executeRawUnsafe(
+      `CREATE FUNCTION fail_level() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'recompute failed'; END $$`
+    );
+    await h.prisma.$executeRawUnsafe(
+      `CREATE TRIGGER fail_level BEFORE UPDATE OF "nsfwLevel" ON "Model" FOR EACH ROW EXECUTE FUNCTION fail_level()`
+    );
+    try {
+      await expect(rollbackModels({ start: 0, end: 10, dryRun: false })).rejects.toThrow();
+    } finally {
+      await h.prisma.$executeRawUnsafe(`DROP TRIGGER fail_level ON "Model"`);
+      await h.prisma.$executeRawUnsafe(`DROP FUNCTION fail_level()`);
+    }
+    expect(await level()).toBe(1 | 4);
+
+    await rollbackModels({ start: 0, end: 10, dryRun: false });
+
+    expect(await level()).toBe(1);
+  });
 });

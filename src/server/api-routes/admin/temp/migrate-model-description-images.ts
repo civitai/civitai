@@ -385,11 +385,12 @@ export async function rollbackModels({
         UPDATE "Model" SET "nsfwLevel" = ${m.priorNsfwLevel}
         WHERE id = ${m.id} AND "nsfwLevel" = ${m.nsfwLevel}
       `;
+    await updateModelNsfwLevels(models.filter((m) => m.published).map((m) => m.id));
+    // Last, so a batch that fails before here is found and finished by a re-run.
     await dbWrite.$executeRaw`
       UPDATE "Model" SET meta = meta - 'descriptionImagesBackfill'
       WHERE id IN (${Prisma.join(models.map((m) => m.id))})
     `;
-    await updateModelNsfwLevels(models.filter((m) => m.published).map((m) => m.id));
   }
 }
 
