@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { TRPCError } from '@trpc/server';
 import type * as GetServerStripeModule from '~/server/utils/get-server-stripe';
 import type * as SessionInvalidationModule from '~/server/auth/session-invalidation';
@@ -78,7 +78,7 @@ const BRONZE_PRICE_USD = 'fixture_bronze_usd';
 
 let mockCheckoutSessionsCreate: ReturnType<typeof vi.fn>;
 let mockSubscriptionsUpdate: ReturnType<typeof vi.fn>;
-let mockSubscriptionsList: ReturnType<typeof vi.fn>;
+let mockSubscriptionsList: Mock<(...args: unknown[]) => Promise<any>>;
 let mockCustomersRetrieve: ReturnType<typeof vi.fn>;
 let mockPricesRetrieve: ReturnType<typeof vi.fn>;
 let mockPricesList: ReturnType<typeof vi.fn>;
@@ -749,7 +749,7 @@ describe('plan change confirmation', () => {
 
   const mismatchLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
-      ([entry]: [{ name?: string }]) => entry?.name === 'membership-plan-change-charge-mismatch'
+      ([entry]) => (entry as { name?: string })?.name === 'membership-plan-change-charge-mismatch'
     );
 
   beforeEach(() => {
@@ -932,8 +932,9 @@ describe('plan change confirmation', () => {
     const confirmed = { amount: PREVIEW_DUE, currency: 'usd' };
     const giftReArmed = () =>
       dbMock.dbWrite.membershipGift.update.mock.calls.some(
-        ([args]: [{ data?: { armedCouponId?: string | null } }]) =>
-          args?.data?.armedCouponId === ARMED_GIFT.armedCouponId
+        ([args]) =>
+          (args as { data?: { armedCouponId?: string | null } })?.data?.armedCouponId ===
+          ARMED_GIFT.armedCouponId
       );
 
     beforeEach(() => {
