@@ -6,7 +6,7 @@ import { openRemixAppPicker } from '~/components/Dialog/triggers/remix-app-picke
 import {
   openRemixApp,
   RemixAppIcon,
-  type RemixAppPrice,
+  type RemixAppOffer,
   useRemixAppPrices,
 } from '~/components/Image/Remix/remix-app-parts';
 import { isPinKey, PinGlyph } from '~/components/AppLayout/AppHeader/UserMenuV2/UserMenuParts';
@@ -40,26 +40,25 @@ export function useRemixApps(image: RemixSourceImage): RemixMenuApp[] {
 function RemixAppItem({
   app,
   imageId,
-  price,
+  offer,
   loading,
   onTogglePin,
   onRun,
 }: {
   app: RemixMenuApp;
   imageId: number;
-  price?: RemixAppPrice;
+  offer: RemixAppOffer;
   loading: boolean;
   /** Set on a pinned row: unpins it. */
   onTogglePin?: () => void;
   onRun?: () => void;
 }) {
-  const refusal = price && 'refusal' in price ? price.refusal : undefined;
-  const cost = price && 'cost' in price ? price.cost : undefined;
+  const { cost, refusal } = offer;
 
   return (
     <Menu.Item
       className="group rounded-md p-2"
-      disabled={cost == null}
+      disabled={!offer.open}
       aria-keyshortcuts={onTogglePin ? 'P' : undefined}
       onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => {
         if (!onTogglePin || !isPinKey(event)) return;
@@ -69,7 +68,7 @@ function RemixAppItem({
       leftSection={<RemixAppIcon icon={app.icon} />}
       rightSection={
         <span className="flex items-center gap-1">
-          {!refusal && (
+          {offer.showPrice && (
             <CurrencyBadge currency="BUZZ" unitAmount={cost ?? 0} loading={loading} size="sm" />
           )}
           {onTogglePin && (
@@ -123,7 +122,7 @@ export function RemixAppsSection({
   openCount: number;
   onRun?: () => void;
 }) {
-  const { loading, priceOf } = useRemixAppPrices(imageId, openCount > 0);
+  const { loading, offerOf } = useRemixAppPrices(imageId, openCount > 0);
   const { pins, toggle, canEdit } = useRemixAppPins();
   // Mounted only while the menu is open, so a card that is merely rendered fetches nothing.
   const { data: workflows } = useRemixWorkflows();
@@ -139,7 +138,7 @@ export function RemixAppsSection({
           key={app.slug}
           app={app}
           imageId={imageId}
-          price={priceOf(app.slug)}
+          offer={offerOf(app.slug)}
           loading={loading}
           // Pinning is the picker's, so no hidden target on a touch screen pins by accident.
           onTogglePin={canEdit && pins.includes(app.slug) ? () => toggle(app.slug) : undefined}

@@ -152,6 +152,7 @@ import {
   type ContentLinkHold,
   getContentLinkHold,
   nextContentLinkHold,
+  newHoldEditorId,
   probeContentUploads,
   sameContentLinkHold,
   writeContentLinkHold,
@@ -1260,6 +1261,7 @@ export const upsertArticle = async ({
 
     if (data.content) {
       await assertArticleContentUrlsUsable({
+        articleId: article?.id,
         content: data.content,
         storedContent: article?.content,
         userId,
@@ -1489,12 +1491,14 @@ export const upsertArticle = async ({
 
       // Link content images for new article (creates Image entities and ImageConnections)
       if (result.content && scanContent) {
+        const addedUrls = addedContentUrls(result.content);
         try {
           await linkArticleContentImages({
             articleId: result.id,
             content: result.content,
             userId,
             ownerId: result.userId,
+            addedUrls,
             coverId: result.coverId,
             bannerId: result.bannerId,
           });
@@ -1510,7 +1514,9 @@ export const upsertArticle = async ({
           await keepOffPublicAfterLinkFailure({
             articleId: result.id,
             content: result.content,
-            editorId: userId,
+            userId,
+            ownerId: result.userId,
+            addedUrls,
             ingestion: ArticleIngestionStatus.Pending,
           });
           logToAxiom({
@@ -2011,12 +2017,14 @@ export async function applyArticleContentChange({
     const hasContentChanged = previousContent !== content;
 
     if (hasContentChanged) {
+      const addedUrls = addedContentUrls(content, previousContent);
       try {
         await linkArticleContentImages({
           articleId: id,
           content,
           userId,
           ownerId,
+          addedUrls,
           coverId,
           bannerId,
           cleanupOnly: !scanContent,
@@ -2037,7 +2045,9 @@ export async function applyArticleContentChange({
           await keepOffPublicAfterLinkFailure({
             articleId: id,
             content,
-            editorId: userId,
+            userId,
+            ownerId,
+            addedUrls,
             ingestion: ArticleIngestionStatus.Rescan,
           });
         logToAxiom({
@@ -2391,13 +2401,17 @@ export async function unpublishArticleById({
 export async function keepOffPublicAfterLinkFailure({
   articleId,
   content,
-  editorId,
+  userId,
+  ownerId,
+  addedUrls,
   ingestion,
   now = new Date(),
 }: {
   articleId: number;
   content: string;
-  editorId: number;
+  userId: number;
+  ownerId: number;
+  addedUrls: ReadonlySet<string>;
   ingestion: ArticleIngestionStatus;
   now?: Date;
 }) {
@@ -2412,7 +2426,15 @@ export async function keepOffPublicAfterLinkFailure({
       await writeContentLinkHold(dbWrite, {
         articleId,
         content,
-        hold: nextContentLinkHold(previous, { deferred, refused, editorId }, now),
+        hold: nextContentLinkHold(
+          previous,
+          {
+            deferred,
+            refused,
+            editorId: newHoldEditorId({ held: unlinked, addedUrls, userId, ownerId }),
+          },
+          now
+        ),
       });
     }
   } catch (error) {
@@ -2423,12 +2445,27 @@ export async function keepOffPublicAfterLinkFailure({
   `.catch((error) => handleLogError(error, 'article-image-linking-hold', { articleId }));
 }
 
+/** The content media urls of `content` that `storedContent` does not already hold. */
+export function addedContentUrls(content: string, storedContent?: string | null) {
+  const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
+  return new Set(
+    getContentMedia(content)
+      .map((m) => m.url)
+      .filter((url) => !stored.has(url))
+  );
+}
+
 /**
  * The content urls `linkArticleContentImages` would create rows for, checked against the article's
- * owner (`assertContentUrlsUsable`). Linking may hold any of them rather than link it, so the hold
- * must be readable first.
+ * owner (`assertContentUrlsUsable`). A url already in the stored content is refused when its upload
+ * key was issued to someone other than the owner and the editor its hold settles against. Linking
+ * may hold any of them rather than link it, so the hold must be readable first.
  */
-export async function assertArticleContentUrlsUsable(args: {
+export async function assertArticleContentUrlsUsable({
+  articleId,
+  ...args
+}: {
+  articleId?: number;
   content: string;
   storedContent?: string | null;
   userId: number;
@@ -2438,6 +2475,9 @@ export async function assertArticleContentUrlsUsable(args: {
     ...args,
     kind: 'article',
     beforeKeyChecks: assertContentLinkHoldWritable,
+    storedKeysAlsoIssuedTo: articleId
+      ? async () => (await getContentLinkHold(dbWrite, articleId))?.editorId
+      : undefined,
   });
 }
 
@@ -2483,10 +2523,7 @@ async function assertNoShopArtworkInContent(
   storedContent: string | null | undefined
 ) {
   if (!content) return;
-  const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
-  const added = getContentMedia(content)
-    .map((media) => media.url)
-    .filter((url) => !stored.has(url));
+  const added = [...addedContentUrls(content, storedContent)];
   if (!added.length) return;
   const shopUrls = await shopArtworkUrls(added);
   if (shopUrls.size) throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
@@ -2552,12 +2589,15 @@ async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>,
  * @param userId - User ID for image ownership
  * @param ownerId - The article's author: only their own images, used nowhere else, are returned
  *   as orphans to delete.
+ * @param addedUrls - The urls the save that wrote `content` added: these are proved against the owner
+ *   and `userId`, every other url against the owner and the editor the hold settles against.
  */
 export async function linkArticleContentImages({
   articleId,
   content,
   userId,
   ownerId,
+  addedUrls,
   coverId,
   bannerId,
   cleanupOnly,
@@ -2568,6 +2608,7 @@ export async function linkArticleContentImages({
   content: string;
   userId: number;
   ownerId: number;
+  addedUrls: ReadonlySet<string>;
   coverId?: number | null;
   bannerId?: number | null;
   cleanupOnly?: boolean;
@@ -2581,7 +2622,7 @@ export async function linkArticleContentImages({
   // unrecorded keys are refused on save, one with no record at all gets no row and no hold.
   let hold: ContentLinkHold | null = null;
   let previousHold: ContentLinkHold | null = null;
-  let unrecordedUrls: string[] = [];
+  const unrecordedUrls: string[] = [];
   if (!cleanupOnly) {
     previousHold = await getContentLinkHold(dbWrite, articleId);
     const unlinked = await contentUrlsWithoutRows(content);
@@ -2596,15 +2637,24 @@ export async function linkArticleContentImages({
         (url) => !wasRefused.has(url) && !isUnfinishedUploadUrl(url) && isProbeableMediaKey(url)
       );
       const deferredCandidates = candidates.filter((url) => wasDeferred.has(url));
+      const heldEditorId = previousHold?.editorId ?? ownerId;
+      const byEditor = (urls: string[]) =>
+        [
+          [urls.filter((url) => addedUrls.has(url)), userId],
+          [urls.filter((url) => !addedUrls.has(url)), heldEditorId],
+        ] as const;
+      const looked = [
+        ...deferredCandidates,
+        ...candidates.filter((url) => !wasDeferred.has(url)),
+      ].slice(0, MAX_KEYS);
       // A new key is probed only when the current upload path issued it to the owner or editor;
       // any other key, and any past one lookup's worth, is not probed but classified as usual.
-      const { recorded } = await recordedKeys(
-        [...deferredCandidates, ...candidates.filter((url) => !wasDeferred.has(url))].slice(
-          0,
-          MAX_KEYS
-        ),
-        { issuedTo: [ownerId, userId], now }
-      );
+      const recorded = new Set<string>();
+      for (const [urls, editorId] of byEditor(looked)) {
+        if (!urls.length) continue;
+        const found = await recordedKeys(urls, { issuedTo: [ownerId, editorId], now });
+        for (const url of found.recorded) recorded.add(url);
+      }
       const probeable = [
         ...deferredCandidates,
         ...candidates.filter((url) => !wasDeferred.has(url) && recorded.has(url)),
@@ -2622,17 +2672,30 @@ export async function linkArticleContentImages({
           !released.has(url) && (absent.has(url) || (wasDeferred.has(url) && !present.has(url)))
       );
       const unsettled = new Set(stillDeferred);
-      const { refused, deferred, unrecorded } = await classifyUnlinkedContentUrls({
-        urls: unlinked.filter((url) => !unsettled.has(url)),
-        ownerId,
-        editorId: userId,
-        wasRefused,
-        now,
-      });
-      unrecordedUrls = unrecorded;
+      const toClassify = unlinked.filter((url) => !unsettled.has(url));
+      const refused: string[] = [];
+      const deferred: string[] = [];
+      for (const [urls, editorId] of byEditor(toClassify)) {
+        if (!urls.length) continue;
+        const classified = await classifyUnlinkedContentUrls({
+          urls,
+          ownerId,
+          editorId,
+          wasRefused,
+          now,
+        });
+        refused.push(...classified.refused);
+        deferred.push(...classified.deferred);
+        unrecordedUrls.push(...classified.unrecorded);
+      }
+      const held = [...refused, ...deferred, ...stillDeferred];
       hold = nextContentLinkHold(
         previousHold,
-        { refused, deferred: [...deferred, ...stillDeferred], editorId: userId },
+        {
+          refused,
+          deferred: [...deferred, ...stillDeferred],
+          editorId: newHoldEditorId({ held, addedUrls, userId, ownerId }),
+        },
         now
       );
     }
@@ -2711,6 +2774,7 @@ export async function linkArticleContentImages({
         content: current.content ?? '',
         userId,
         ownerId,
+        addedUrls: new Set(),
         coverId,
         bannerId,
         now,
@@ -4056,6 +4120,7 @@ export async function rescanArticle({
   if (!article) throw throwNotFoundError(`No article with id ${id}`);
   if (article.content)
     await assertArticleContentUrlsUsable({
+      articleId: id,
       content: article.content,
       storedContent: article.content,
       userId: article.userId,
@@ -4081,6 +4146,7 @@ export async function rescanArticle({
       content: article.content,
       userId: article.userId,
       ownerId: article.userId,
+      addedUrls: new Set(),
       coverId: article.coverId,
       bannerId: article.bannerId,
     });

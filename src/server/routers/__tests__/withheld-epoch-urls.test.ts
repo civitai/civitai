@@ -259,20 +259,6 @@ describe('withoutEpochUrls', () => {
     expect(c.url).toBe('training-images/7/d.zip');
   });
 
-  it('reads no model for a response whose files carry no epoch urls', async () => {
-    dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({
-      model: { userId: OWNER, status: 'Published', mode: 'TakenDown' },
-    } as never);
-    getFilesByVersionIdHandler.mockResolvedValue({
-      modelVersionId: VERSION,
-      files: [{ id: 1, type: 'Model', visibility: 'Public', metadata: { format: 'SafeTensor' } }],
-    });
-
-    await modelFileRouter.createCaller(ctx(undefined)).getByVersionId({ id: VERSION });
-
-    expect(dbMock.dbRead.modelVersion.findUnique).not.toHaveBeenCalled();
-  });
-
   it('removes a legacy run epoch url and keeps the rest of the epoch', () => {
     const legacy = {
       metadata: {

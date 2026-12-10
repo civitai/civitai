@@ -73,6 +73,7 @@ export async function assertContentUrlsUsable({
   ownerId,
   kind,
   beforeKeyChecks,
+  storedKeysAlsoIssuedTo,
 }: {
   content: string;
   storedContent?: string | null;
@@ -81,6 +82,11 @@ export async function assertContentUrlsUsable({
   kind: 'article' | 'model';
   /** Run before the key checks when the body names a url with no row. */
   beforeKeyChecks?: () => Promise<unknown>;
+  /**
+   * Article: who besides the owner a stored url's key may be issued to (the editor its hold settles
+   * against). The saver's own keys count only among the urls the save adds.
+   */
+  storedKeysAlsoIssuedTo?: () => Promise<number | undefined>;
 }) {
   const imageMessage =
     kind === 'model'
@@ -150,14 +156,20 @@ export async function assertContentUrlsUsable({
         site: 'article-content',
       });
     }
-    for (const urls of urlChunks(missing.filter((url) => stored.has(url)))) {
+    const storedMissing = missing.filter((url) => stored.has(url));
+    const storedAlsoIssuedTo = storedMissing.length ? await storedKeysAlsoIssuedTo?.() : undefined;
+    for (const urls of urlChunks(storedMissing)) {
       await assertClientImageUrlsUsable({
         urls,
         userId: ownerId,
         shopArtwork: false,
         site: 'article-content',
       });
-      const { issuedToOthers } = await keyIssuers({ urls, userId: ownerId, alsoIssuedTo: userId });
+      const { issuedToOthers } = await keyIssuers({
+        urls,
+        userId: ownerId,
+        alsoIssuedTo: storedAlsoIssuedTo,
+      });
       if (issuedToOthers.length) throw imageUrlUnavailableError();
     }
   } catch (error) {

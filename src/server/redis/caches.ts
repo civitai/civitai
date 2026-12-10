@@ -18,6 +18,7 @@
  * Delete this disable once the caches below are lazy — the rule then guards them.
  */
 import { Prisma } from '@prisma/client';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
@@ -37,6 +38,7 @@ import { readImageTagsViaKysely } from '~/server/redis/image-tags.reads';
 import { userImageVideoCountQuery } from '~/server/redis/user-image-video-count.sql';
 import { imageResourcesQuery } from '~/server/redis/image-resources.sql';
 import { getDbWithoutLagBatch } from '~/server/db/db-lag-helpers';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REDIS_KEYS, redis, type RedisKeyTemplateCache } from '~/server/redis/client';
 import {
@@ -853,13 +855,18 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
       ORDER BY mv."modelId", mv.index;
     `;
 
+    // Mirrored in apps/feed-go/internal/hydrate/modeldata.go.
     const hashes = await db.$queryRaw<{ modelId: number; hash: string }[]>`
-      SELECT "modelId", hash
-      FROM "ModelHash"
+      SELECT h."modelId", h.hash
+      FROM "ModelHash" h
       WHERE
-        "modelId" IN (${Prisma.join(ids)})
-        AND "hashType" = 'SHA256'
-        AND "fileType" IN ('Model', 'Pruned Model');
+        h."modelId" IN (${Prisma.join(ids)})
+        AND h."hashType" = 'SHA256'
+        AND h."fileType" IN ('Model', 'Pruned Model')
+        AND NOT EXISTS (
+          SELECT 1 FROM "ModelVersion" lv
+          WHERE lv.id = h."modelVersionId" AND ${weightsLockedSql('lv')}
+        );
     `;
 
     const results = versions.reduce((acc, { modelId, ...version }) => {
@@ -2154,6 +2161,21 @@ type ImageResourcesCacheItem = {
   resources: ImageResourceCacheItem[];
 };
 
+/**
+ * imageResourcesCache's lookup rows (`imageResourcesQuery`) on `db`. `kysely-hot-reads-13` decides
+ * the executor; ids past int4 name no image, so they are left out on that path, as Prisma matched
+ * none of them.
+ */
+export async function readImageResourceRows(
+  db: typeof dbRead | typeof dbWrite,
+  imageIds: number[]
+): Promise<ImageResourceCacheItem[]> {
+  const kyselyOn = hotReads13On();
+  const askedIds = kyselyOn ? int4Only(imageIds) : imageIds;
+  if (askedIds.length === 0) return [];
+  return runHotRead13<ImageResourceCacheItem>(db, imageResourcesQuery(askedIds), kyselyOn, 'sql');
+}
+
 export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
   key: REDIS_KEYS.CACHES.IMAGE_RESOURCES,
   idKey: 'imageId',
@@ -2185,7 +2207,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
     const db = forceWrite ? dbWrite : await getDbWithoutLagBatch('imageResource', imageIds);
     // Ordered by image then model version: the grouping below keeps row order, and that order is
     // the cached order (`modelVersionIds`, and the first Checkpoint's `baseModel`).
-    const resources = await db.$queryRaw<ImageResourceCacheItem[]>(imageResourcesQuery(imageIds));
+    const resources = await readImageResourceRows(db, imageIds);
 
     // Group resources by imageId
     const grouped = resources.reduce((acc, resource) => {

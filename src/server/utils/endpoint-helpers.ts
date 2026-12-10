@@ -39,8 +39,10 @@ import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import {
   matchProbeToken,
+  matchScopedWebhookToken,
   matchWebhookToken,
   type TokenMatchSlot,
+  type WebhookTokenScope,
 } from '~/server/utils/webhook-token';
 import {
   recordAdminEndpointAudit,
@@ -487,12 +489,15 @@ export function JobEndpoint(
 /**
  * `TokenSecuredEndpoint` for the webhook token, also accepting `WEBHOOK_TOKEN_PREVIOUS` when that
  * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
+ *
+ * `scopes` also accepts those scopes' least-privilege tokens (`WEBHOOK_TOKEN_SCOPES` in
+ * ~/server/utils/webhook-token, which declares the routes each scope may name).
  */
 export function WebhookEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
-  options: { audit?: string } = {}
+  options: { audit?: string; scopes?: readonly WebhookTokenScope[] } = {}
 ) {
-  return webhookTokenEndpoint(handler, false, options.audit);
+  return webhookTokenEndpoint(handler, false, options.audit, options.scopes ?? []);
 }
 
 /**
@@ -509,7 +514,8 @@ export function ProbeEndpoint(
 function webhookTokenEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
   acceptProbeToken: boolean,
-  audit?: string
+  audit?: string,
+  scopes: readonly WebhookTokenScope[] = []
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const startedAt = Date.now();
@@ -529,12 +535,16 @@ function webhookTokenEndpoint(
         ...(queryToken !== undefined ? ['query' as const] : []),
       ];
       // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
+      // A scoped token is never read from `?token=`.
       slot =
         header !== undefined
-          ? matchWebhookToken(header)
+          ? matchWebhookToken(header) ?? matchScopedWebhookToken(header, scopes)
           : matchWebhookToken(bearer) ??
             matchWebhookToken(queryToken) ??
-            (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+            (acceptProbeToken
+              ? matchProbeToken(bearer) ?? matchProbeToken(queryToken)
+              : undefined) ??
+            matchScopedWebhookToken(bearer, scopes);
       if (!slot) {
         recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
