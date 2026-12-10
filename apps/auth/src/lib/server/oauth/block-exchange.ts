@@ -3,7 +3,9 @@ import { createHash, randomUUID } from 'crypto';
 import { env } from '$env/dynamic/private';
 import { TokenScope } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
-import { getRedis } from '$lib/server/redis';
+import { getRedis, getSysRedis } from '$lib/server/redis';
+import { sessions } from '$lib/server/auth/registry';
+import { readUserFlag } from '$lib/server/flipt';
 import { logOAuthEvent } from './audit-log';
 import { userHasRole } from './access';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
@@ -26,7 +28,7 @@ import {
   userRefusal,
 } from './token-exchange';
 import { getSigner } from './user-exchange';
-import { verifyBlockTokenForExchange } from './block-token-verify';
+import { verifyBlockTokenForExchange, type VerifiedBlockToken } from './block-token-verify';
 import { raceTimeout } from './timeout';
 
 // RFC 8693 exchange of an App Block token for an AppDataRead `at+jwt` naming the calling relay in `act`, minted
@@ -101,6 +103,36 @@ export const MATURE_BROWSING_LEVELS = 4 | 8 | 16;
  * `block-exchange.test.ts`). The minted token then reads exactly what the block token would on the site.
  */
 export const ABSENT_VIEWER_BROWSING_LEVEL = 1;
+
+/** The Flipt flag, evaluated for the moderator, that lets a block token minted under impersonation be exchanged. */
+export const IMPERSONATED_EXCHANGE_FLAG = 'app-blocks-impersonation';
+
+/** The longest a token exchanged from an impersonated block token lives. */
+export const IMPERSONATED_EXCHANGED_TOKEN_MAX_TTL = 5 * 60;
+
+/**
+ * Why a block token minted under impersonation may not be exchanged, or null when it may. Fails closed: no
+ * session registry, an unreadable flag, or an unreadable cut marker each refuse.
+ */
+async function impersonationRefusal(block: VerifiedBlockToken): Promise<string | null> {
+  const imp = block.impersonation;
+  if (!imp) return null;
+  if (!getSysRedis()) return 'session registry not configured';
+  if ((await readUserFlag(IMPERSONATED_EXCHANGE_FLAG, imp.moderatorId)) !== true) {
+    return 'not enabled';
+  }
+  let cut: boolean;
+  try {
+    cut = await sessions.isImpersonationCut({
+      moderatorId: imp.moderatorId,
+      userId: block.userId,
+      signedAtMs: block.iat * 1000,
+    });
+  } catch {
+    return 'cut check failed';
+  }
+  return cut ? 'impersonation ended' : null;
+}
 
 /** The one scope a minted token holds. */
 export const BLOCK_EXCHANGE_SCOPE = TokenScope.AppDataRead;
@@ -344,6 +376,9 @@ export async function handleBlockTokenExchange(input: BlockExchangeInput): Promi
     ctx.blockJti = block.jti;
     ctx.userId = block.userId;
 
+    const impersonated = await impersonationRefusal(block);
+    if (impersonated) return refuse('invalid_grant', `impersonated block token: ${impersonated}`);
+
     if (!block.scopes.includes(STORAGE_SCOPE)) {
       return refuse('invalid_grant', 'block token has no apps:storage scope');
     }
@@ -407,7 +442,12 @@ export async function handleBlockTokenExchange(input: BlockExchangeInput): Promi
     if (!issuer || !tokenSigner)
       return refuse('server_error', 'issuer or signing key not configured');
     const iat = Math.floor(Date.now() / 1000);
-    const exp = Math.min(block.exp, iat + EXCHANGED_TOKEN_MAX_TTL);
+    // An impersonated block token never outlives its impersonation (`verifyBlockTokenForExchange`), so its
+    // `exp` already bounds this one by it.
+    const exp = Math.min(
+      block.exp,
+      iat + (block.impersonation ? IMPERSONATED_EXCHANGED_TOKEN_MAX_TTL : EXCHANGED_TOKEN_MAX_TTL)
+    );
     if (exp <= iat) return refuse('invalid_grant', 'block token expiring');
 
     // Once per block token: claimed last, just before minting, and released in `finally` if no token is
@@ -446,6 +486,12 @@ export async function handleBlockTokenExchange(input: BlockExchangeInput): Promi
           blockInstanceId: block.blockInstanceId,
           maxBrowsingLevel: ceiling,
           viewerBrowsingLevel: block.viewerBrowsingLevel ?? ABSENT_VIEWER_BROWSING_LEVEL,
+          ...(block.impersonation
+            ? {
+                impersonatedBy: block.impersonation.moderatorId,
+                ...(block.impersonation.staffActAs ? { staffActAs: true as const } : {}),
+              }
+            : {}),
         },
       },
       {
@@ -476,6 +522,7 @@ export async function handleBlockTokenExchange(input: BlockExchangeInput): Promi
         blockJti: block.jti,
         jti,
         expiresIn: exp - iat,
+        impersonatedBy: block.impersonation?.moderatorId ?? null,
       },
     });
     return json(

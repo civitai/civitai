@@ -4,6 +4,7 @@ import { mintUserSession } from '$lib/server/auth/session';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
 import { trackImpersonation } from '$lib/server/auth/mod-activity';
 import { sessions } from '$lib/server/auth/registry';
+import { logToAxiom } from '$lib/server/axiom';
 
 // POST /api/auth/impersonate/exit — stop impersonating. No body, no extra auth: the authority is the
 // `impersonatedBy` claim on the CURRENT session token (set only by a mod-authed impersonate call, so it's
@@ -21,6 +22,21 @@ export const POST: RequestHandler = async ({ locals }) => {
     await sessions.invalidateUserSessions(modId);
     // 410, not 403: every session involved has ended, which the caller treats as signed out.
     error(410, 'moderator account is not active');
+  }
+
+  // End every credential minted under this moderator's impersonations (App Block tokens included) before
+  // handing back their own session. If the marker cannot be written the exit fails loudly rather than leave
+  // those credentials live.
+  try {
+    await sessions.invalidateImpersonationsBy(modId);
+  } catch (err) {
+    void logToAxiom({
+      type: 'error',
+      name: 'impersonation-exit-cut-failed',
+      message: String(err),
+      moderatorId: modId,
+    });
+    error(503, 'could not end the impersonation; try again');
   }
 
   const token = await mintUserSession(moderator, {

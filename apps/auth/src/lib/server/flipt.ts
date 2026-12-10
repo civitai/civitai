@@ -36,3 +36,17 @@ export async function isGlobalFlagOn(flag: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * A boolean flag evaluated for one user (entity and `userId` context as the site builds them), or `null` when
+ * Flipt cannot be read or the flag is unknown, so a gate that must fail closed can tell "off" from "unknown".
+ * Unconfigured reads as `null`.
+ */
+export async function readUserFlag(flag: string, userId: number): Promise<boolean | null> {
+  if (!process.env.FLIPT_URL) return null;
+  try {
+    return await getFlipt().readBoolean(flag, String(userId), { userId: String(userId) });
+  } catch {
+    return null;
+  }
+}

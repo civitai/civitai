@@ -67,6 +67,10 @@ const h = await vi.hoisted(async () => {
     sys: new Map<string, { value: string; ex: number }>(),
     sysSetThrows: false,
     redisNull: false,
+    sysNull: false,
+    sysGetThrows: false,
+    brake: true as boolean | null,
+    brakeReads: [] as number[],
     rate: new Map<string, number>(),
     clientIp: '203.0.113.7' as string | null,
     events: [] as Record<string, unknown>[],
@@ -165,17 +169,29 @@ vi.mock('$lib/server/redis', async (orig) => ({
             return run;
           },
         },
-  getSysRedis: () => ({
-    isReady: true,
-    async set(key: string, value: string, opts: { EX: number }) {
-      if (h.sysSetThrows) throw new Error('sys redis down');
-      h.sys.set(key, { value, ex: opts.EX });
-      return 'OK';
-    },
-    async get(key: string) {
-      return h.sys.get(key)?.value ?? null;
-    },
-  }),
+  getSysRedis: () =>
+    h.sysNull
+      ? null
+      : {
+          isReady: true,
+          async set(key: string, value: string, opts: { EX: number }) {
+            if (h.sysSetThrows) throw new Error('sys redis down');
+            h.sys.set(key, { value, ex: opts.EX });
+            return 'OK';
+          },
+          async get(key: string) {
+            if (h.sysGetThrows) throw new Error('sys redis down');
+            return h.sys.get(key)?.value ?? null;
+          },
+        },
+}));
+
+vi.mock('$lib/server/flipt', () => ({
+  isGlobalFlagOn: async () => false,
+  readUserFlag: async (_flag: string, userId: number) => {
+    h.brakeReads.push(userId);
+    return h.brake;
+  },
 }));
 
 vi.mock('$lib/server/auth/rate-limit', () => ({
@@ -216,6 +232,7 @@ import {
   type JSONWebKeySet,
 } from 'jose';
 import { TokenScope } from '@civitai/auth/token-scope';
+import { SESSION_REGISTRY_KEYS, impersonatorCutKey } from '@civitai/auth';
 import { generateSecretHash } from '@civitai/auth/secret-hash';
 import { POST as tokenPOST } from '../../../../routes/api/auth/oauth/token/+server';
 import { POST as introspectPOST } from '../../../../routes/api/auth/oauth/introspect/+server';
@@ -308,6 +325,10 @@ beforeEach(() => {
   h.sys.clear();
   h.sysSetThrows = false;
   h.redisNull = false;
+  h.sysNull = false;
+  h.sysGetThrows = false;
+  h.brake = true;
+  h.brakeReads = [];
   h.rate.clear();
   h.clientIp = '203.0.113.7';
   h.events = [];
@@ -1359,5 +1380,126 @@ describe('block token verification follows the site', () => {
   it('computes the kid as the site does', () => {
     const service = read(BLOCK_TOKEN_SERVICE);
     expect(service).toContain("return createHash('sha256').update(n).digest('hex').slice(0, 32);");
+  });
+});
+
+describe('block token exchange — a token minted while a moderator views the app as the user', () => {
+  const MOD_ID = 7;
+  const IMP_EXP = (NOW + 1800) * 1000;
+  const impClaims = (over: Row = {}): Row => ({
+    impersonatedBy: MOD_ID,
+    impExp: IMP_EXP,
+    impId: 'imp-start-1',
+    ...over,
+  });
+  const cutAt = (key: string, ms: number) => h.sys.set(key, { value: String(ms), ex: 60 });
+
+  it('exchanges it, stamps the moderator on the minted token, and caps its life at 5 minutes', async () => {
+    const res = await exchange(await blockToken(impClaims()));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.expires_in).toBe(300);
+    const { payload } = await verifyLikeTheAdapter(String(res.body.access_token));
+    expect(payload.civitai_impersonated_by).toBe(MOD_ID);
+    expect(payload.scope).toBe('AppDataRead');
+    expect(payload.exp).toBe(NOW + 300);
+    // The brake is read for the moderator, not the user.
+    expect(h.brakeReads).toEqual([MOD_ID]);
+  });
+
+  it('carries the staff marker onto the minted token only when the block token has it', async () => {
+    const plain = await exchange(await blockToken(impClaims()));
+    const marked = await exchange(await blockToken(impClaims({ staffActAs: true })));
+    expect(plain.status).toBe(200);
+    expect(marked.status).toBe(200);
+    expect(
+      (await verifyLikeTheAdapter(String(plain.body.access_token))).payload.civitai_staff_act_as
+    ).toBeUndefined();
+    expect(
+      (await verifyLikeTheAdapter(String(marked.body.access_token))).payload.civitai_staff_act_as
+    ).toBe(true);
+  });
+
+  it('a token without the claims is not stamped and keeps 15 minutes (control)', async () => {
+    const res = await exchange(await blockToken());
+    expect(res.status).toBe(200);
+    expect(res.body.expires_in).toBe(900);
+    const { payload } = await verifyLikeTheAdapter(String(res.body.access_token));
+    expect(payload.civitai_impersonated_by).toBeUndefined();
+    expect(h.brakeReads).toEqual([]);
+  });
+
+  it('never outlives the impersonation', async () => {
+    const res = await exchange(
+      await blockToken(impClaims({ impExp: (NOW + 120) * 1000, exp: NOW + 120 }))
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.expires_in).toBe(120);
+  });
+
+  it.each([
+    ['brake off', false],
+    ['brake unreadable', null],
+  ])('refuses it with the %s', async (_label, brake) => {
+    h.brake = brake;
+    const res = await exchange(await blockToken(impClaims()));
+    expect(res.status).toBe(400);
+    expect(lastReason()).toBe('impersonated block token: not enabled');
+    expect(issued()).toHaveLength(0);
+  });
+
+  it('refuses it when the session registry is not configured', async () => {
+    h.sysNull = true;
+    const res = await exchange(await blockToken(impClaims()));
+    expect(res.status).toBe(400);
+    expect(lastReason()).toBe('impersonated block token: session registry not configured');
+  });
+
+  it('refuses it when the cut marker cannot be read', async () => {
+    h.sysGetThrows = true;
+    const res = await exchange(await blockToken(impClaims()));
+    expect(res.status).toBe(400);
+    expect(lastReason()).toBe('impersonated block token: cut check failed');
+  });
+
+  describe('the cut marker, compared in milliseconds', () => {
+    const impersonatorCut = () => impersonatorCutKey(SESSION_REGISTRY_KEYS.userCut, MOD_ID);
+
+    it('refuses a token minted before the moderator ended their impersonations', async () => {
+      cutAt(impersonatorCut(), NOW * 1000 + 500);
+      const res = await exchange(await blockToken(impClaims({ iat: NOW })));
+      expect(res.status).toBe(400);
+      expect(lastReason()).toBe('impersonated block token: impersonation ended');
+    });
+
+    it('accepts a token minted 1 s after the cut', async () => {
+      cutAt(impersonatorCut(), (NOW - 1) * 1000);
+      const res = await exchange(await blockToken(impClaims({ iat: NOW })));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    });
+
+    it.each([
+      ['the moderator', MOD_ID],
+      ['the user', USER_ID],
+    ])('refuses a token minted before a cut of %s', async (_label, id) => {
+      cutAt(`${SESSION_REGISTRY_KEYS.userCut}:${id}`, NOW * 1000);
+      const res = await exchange(await blockToken(impClaims({ iat: NOW })));
+      expect(res.status).toBe(400);
+      expect(lastReason()).toBe('impersonated block token: impersonation ended');
+    });
+  });
+
+  it.each([
+    ['impersonatedBy alone', { impersonatedBy: MOD_ID }],
+    ['impExp alone', { impExp: IMP_EXP }],
+    ['the staff marker alone', { staffActAs: true }],
+    ['a staff marker that is not true', impClaims({ staffActAs: 'yes' })],
+    ['a zero moderator', impClaims({ impersonatedBy: 0 })],
+    ['a string moderator', impClaims({ impersonatedBy: '7' })],
+    ['a missing start id', impClaims({ impId: undefined })],
+    ['a token that outlives the impersonation', impClaims({ impExp: (NOW + 60) * 1000 })],
+  ])('refuses %s as a claim shape the site never signs', async (_label, over) => {
+    const res = await exchange(await blockToken(over as Row));
+    expect(res.status).toBe(400);
+    expect(lastReason()).toBe('block token claim shape');
   });
 });
