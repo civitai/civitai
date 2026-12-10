@@ -1284,3 +1284,50 @@ describe('🔴 the attribution marker is NOT client-settable — a structural cl
     expect('metadata' in parsed).toBe(false);
   });
 });
+
+// Per the moderation ruling on published app outputs: a workflow output posted straight to a
+// public Post goes no higher than the app's content rating, whatever the token's ceiling.
+describe('a workflow output and the app content rating', () => {
+  const url = 'https://orchestration.civitai.com/v2/blobs/out.jpg';
+  const workflowAt = (nsfwLevel: string) => ({
+    status: 'succeeded',
+    tags: [`app-block:${APP_ID}`],
+    steps: [
+      {
+        $type: 'textToImage',
+        output: { images: [{ url, available: true, width: 1, height: 1, nsfwLevel }] },
+      },
+    ],
+  });
+  // A civitai.red token: every browsing level, so only the app rating can refuse.
+  const resolveAt = (nsfwLevel: string, imageIndexes?: number[]) =>
+    resolveBlockPostSources({
+      sources: [
+        { kind: 'workflow', workflowId: 'wf_1', ...(imageIndexes ? { imageIndexes } : {}) },
+      ],
+      actor: ACTOR,
+      getWorkflow: vi.fn().mockResolvedValue(workflowAt(nsfwLevel)),
+    });
+
+  beforeEach(() => {
+    OWNED_WORKFLOW.mockResolvedValue(true);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+      appId: APP_ID,
+      contentRating: 'g',
+    } as never);
+  });
+
+  it.each([[undefined], [[0]]])(
+    'refuses an X output of a "g" app with APP_RATING_EXCEEDED (imageIndexes %j)',
+    async (imageIndexes) => {
+      await expect(resolveAt('x', imageIndexes)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(new RegExp(`^${APP_RATING_EXCEEDED}:`)),
+      });
+    }
+  );
+
+  it('posts a PG output of a "g" app (control)', async () => {
+    expect(await resolveAt('pg')).toEqual([{ kind: 'workflow', url, width: 1, height: 1 }]);
+  });
+});

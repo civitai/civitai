@@ -143,6 +143,9 @@ type ResolvedSourceImage =
 function badRequest(message: string): never {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
+function appRatingExceededMessage(): string {
+  return `${APP_RATING_EXCEEDED}: an image is rated above this app's content rating`;
+}
 function forbidden(message: string): never {
   throw new TRPCError({ code: 'FORBIDDEN', message });
 }
@@ -548,7 +551,7 @@ export async function resolveOwnedWorkflowOutputs(input: {
  * allowlist).
  */
 export type OwnedWorkflowOutputSlot =
-  | { url: string; width: number | null; height: number | null }
+  | { url: string; width: number | null; height: number | null; nsfwLevel: number | null }
   | { restricted: true }
   | { pending: true }
   | { blocked: true }
@@ -557,7 +560,7 @@ export type OwnedWorkflowOutputSlot =
 /** True for a slot that carries media a block may use. */
 export function isUsableOutputSlot(
   slot: OwnedWorkflowOutputSlot
-): slot is { url: string; width: number | null; height: number | null } {
+): slot is Extract<OwnedWorkflowOutputSlot, { url: string }> {
   return slot !== null && 'url' in slot;
 }
 
@@ -707,7 +710,7 @@ export async function resolveAppPublishedImages(input: {
       row.viaPublished === true &&
       (appRatingCeiling === null || !isWithinAppRating(row.nsfwLevel, appRatingCeiling))
     ) {
-      badRequest(`${APP_RATING_EXCEEDED}: an image is rated above this app's content rating`);
+      badRequest(appRatingExceededMessage());
     }
     out.push({
       imageId: row.id,
@@ -762,6 +765,7 @@ export async function resolveBlockPostSources(input: {
   getWorkflow: (workflowId: string) => Promise<unknown>;
 }): Promise<ResolvedSourceImage[]> {
   const out: ResolvedSourceImage[] = [];
+  let appRatingCeiling: number | undefined;
   for (const source of input.sources) {
     if (source.kind === 'workflow') {
       const outputs = await resolveOwnedWorkflowOutputs({
@@ -850,6 +854,14 @@ export async function resolveBlockPostSources(input: {
           // host would fail an app that never asked for that output, which is a
           // regression against the behaviour before the slots were blanked.
           continue;
+        }
+        // A Post is public: a workflow output goes no higher than its app's content rating.
+        appRatingCeiling ??= await appPublishedRatingCeiling({
+          appId: input.actor.appId,
+          appBlockId: input.actor.appBlockId,
+        });
+        if (!isWithinAppRating(o.nsfwLevel ?? 0, appRatingCeiling)) {
+          badRequest(appRatingExceededMessage());
         }
         out.push({ kind: 'workflow', url: o.url, width: o.width, height: o.height });
       }

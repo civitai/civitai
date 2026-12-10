@@ -178,7 +178,8 @@ describe('getBlockGatedImagesByIds', () => {
       imageIds: [1, 2],
       browsingLevel: SFW,
       appId: APP,
-      userId: VIEWER, // NOT the author (AUTHOR), appRatingCeiling: allBrowsingLevelsFlag
+      userId: VIEWER, // NOT the author (AUTHOR)
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       { imageId: 1, status: 'hidden' },
@@ -208,7 +209,8 @@ describe('getBlockGatedImagesByIds', () => {
       imageIds: [1, 2, 3, 4, 5, 6],
       browsingLevel: SFW,
       appId: APP,
-      userId: VIEWER, // NOT the author, appRatingCeiling: allBrowsingLevelsFlag
+      userId: VIEWER, // NOT the author
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images.map((i) => i.status)).toEqual(Array(6).fill('hidden'));
     // Not merely "not the string `pending`" — the token appears NOWHERE in the

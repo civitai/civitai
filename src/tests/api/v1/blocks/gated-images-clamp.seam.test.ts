@@ -239,6 +239,25 @@ describe('GET /api/v1/blocks/gated-images — the maturity clamp reaches the wir
     ]);
   });
 
+  it('a published image above the app content rating comes back `hidden`, with NO url', async () => {
+    // The control above with ONE input moved: the app is `g`, not `r`. The token admits R, so
+    // only the app's rating can withhold it (per the moderation ruling on published app outputs).
+    claimsBox.claims = claimsWith({ maxBrowsingLevel: MATURE_CEILING });
+    queryRaw.mockResolvedValue([row(1)]);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValueOnce({
+      appId: APP,
+      contentRating: 'g',
+    } as never);
+
+    const { req, res } = createMocks({ query: { ids: '1' } });
+    await (baseHandler as any)(req, res);
+
+    expect(res._status()).toBe(200);
+    const body = res._json() as { images: unknown[] };
+    expect(body.images).toEqual([{ imageId: 1, status: 'hidden' }]);
+    expect(JSON.stringify(body)).not.toContain('key-1');
+  });
+
   it('an above-ceiling image comes back `hidden`, with NO url, on a SFW token ceiling', async () => {
     // The regression case. `maxBrowsingLevel` is SFW, the row is rated R, and
     // nothing earlier in the ladder can refuse it — so if this returns anything
