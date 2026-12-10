@@ -89,12 +89,12 @@ export const FEED_MAX_LIMIT = 200;
 
 export { encodeFeedCursor, parseFeedCursor };
 
-/** The candidate's query for a search input, or the first reason it cannot be expressed. */
-/** The feed's page size for a request's `limit`: 100 when unset, at most 200. */
+/** The feed's page size for a request's `limit`: 100 when unset, at most FEED_MAX_LIMIT. */
 export function feedPageLimit(limit: unknown) {
-  return typeof limit === 'number' && limit > 0 ? Math.min(limit, 200) : 100;
+  return typeof limit === 'number' && limit > 0 ? Math.min(limit, FEED_MAX_LIMIT) : 100;
 }
 
+/** The candidate's query for a search input, or the first reason it cannot be expressed. */
 export function mapSearchInputToFeedQuery(
   input: CapturableSearchInput,
   mode: FeedQueryMode = 'shadow',

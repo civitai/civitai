@@ -1720,7 +1720,7 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	hydrateEmpty := func(emptiedIDs int, cursor string) (*InfiniteAnswer, error) {
 		NoteEmptyHydrate(ctx, emptiedIDs)
 		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
-		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01).
+		// which has rescued none in production.
 		if d.ServeFeedHydrateEmpty {
 			return page([]any{}, cursor, true), nil
 		}

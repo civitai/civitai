@@ -9,7 +9,7 @@ import (
 
 // topUpFeedPage (hq:feed_service_exclude_19zf): the feed picks a CivitaiOfficial follower's Followed
 // page with shipped trees in it and the hydrate drops them, so the page is made up from the feed's next
-// pages, at most followedTreeTopUpCalls calls. Ids 30-32 stand for trees: the hydrate has no row for them.
+// pages, at most followedTreeTopUpCalls calls. Ids 30-33 stand for trees: the hydrate has no row for them.
 func TestServeInfiniteFollowedTopUp(t *testing.T) {
 	const (
 		first  = "levels=1&excludedTags=9901&userIds=12042163%2C5&excludePoi=1&viewerId=9&sort=newest&limit=2"
@@ -57,7 +57,7 @@ func TestServeInfiniteFollowedTopUp(t *testing.T) {
 			fourth: {Status: 200, IDs: []int{11}, NextCursor: "1700000000000|11"},
 		}
 		f, j := serve(t, []int{officialUserID, 5}, capped, infRow(11, 100), infRow(12, 100))
-		// A literal, not followedTreeTopUpCalls: the cap is the decision under test (lead, 2026-12-10).
+		// A literal, not followedTreeTopUpCalls: the cap is the decision under test.
 		if len(f.feed.queries) != 3 {
 			t.Fatalf("feed calls = %d, want the cap of 3", len(f.feed.queries))
 		}
