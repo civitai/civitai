@@ -339,8 +339,9 @@ export async function copyClientUpload(
 export const UPLOAD_UNAVAILABLE = "This upload can't be saved. Please upload a different file.";
 
 /**
- * Whether a moderation decision still covers `key`: a hold on it, a Blocked row copied from it, or
- * a moderator's delete of it or of a row copied from it (queued or already applied).
+ * Whether a moderation decision still covers `key`: a hold on it, a Blocked row stored at it or
+ * copied from it, or a moderator's delete of it or of a row copied from it (queued or already
+ * applied). A row saved without a copy stores `key` as its url, so both columns are checked.
  */
 async function sourceKeyRestricted(db: Kysely<DB>, key: string) {
   const { rows } = await sql<{ restricted: boolean }>`
@@ -348,11 +349,13 @@ async function sourceKeyRestricted(db: Kysely<DB>, key: string) {
       EXISTS (SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key})
       OR EXISTS (SELECT 1 FROM "UploadSourceHeld" WHERE key = ${key})
       OR EXISTS (SELECT 1 FROM "Image" WHERE "sourceKey" = ${key} AND ingestion = 'Blocked')
+      OR EXISTS (SELECT 1 FROM "Image" WHERE url = ${key} AND ingestion = 'Blocked')
       OR EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" WHERE url = ${key})
       OR EXISTS (
         SELECT 1 FROM "JobQueue"
         WHERE type = 'CdnAccessSync' AND "entityType" = 'Image'
-          AND data->>'sourceKey' = ${key} AND (data->>'moderatorDelete')::boolean
+          AND (data->>'sourceKey' = ${key} OR data->>'url' = ${key})
+          AND (data->>'moderatorDelete')::boolean
       )
     ) AS restricted
   `.execute(db);

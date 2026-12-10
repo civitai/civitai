@@ -821,6 +821,14 @@ describe('post takedowns', () => {
     expect(callsFor(u(2))).toEqual(['retract', 'allow']);
   });
 
+  it("the ban cascade denies a copied image's source key with it", async () => {
+    await sql`UPDATE "Image" SET "sourceKey" = ${u(900)} WHERE id = 1`;
+    await modelCascade(5, MOD, 'Unpublished');
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+    expect(callsFor(u(900))).toEqual(['deny']);
+  });
+
   // The stamp content-deletion's kept-post delete writes (-1: a system actor such as the account
   // deletion drain). Kept for an open case, nothing is decided yet: deny, reversible, never retract.
   const pendingDeleteStamp = (postId: number, by: number) =>

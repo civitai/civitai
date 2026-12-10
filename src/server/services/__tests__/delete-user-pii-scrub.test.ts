@@ -35,8 +35,8 @@ import * as UserService from '~/server/services/user.service';
 const USER_ID = 42;
 
 const MODERATOR_ID = 7;
-const deleteUser = (actorId = MODERATOR_ID) =>
-  UserService.deleteUser({ id: USER_ID, username: 'gone', actorId } as Parameters<
+const deleteUser = (actorId = MODERATOR_ID, reason?: 'erasure' | 'moderation') =>
+  UserService.deleteUser({ id: USER_ID, username: 'gone', actorId, reason } as Parameters<
     typeof UserService.deleteUser
   >[0]);
 
@@ -172,13 +172,27 @@ describe('deleteUser — the account it acts on', () => {
     expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[0].value);
   });
 
-  it('records a self-delete as one, which alone takes the source uploads of copied images', async () => {
+  it('records a self-delete as one, which takes the source uploads of copied images', async () => {
     await deleteUser(USER_ID);
 
     expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
       where: { id: USER_ID },
       data: expect.objectContaining({
         meta: expect.objectContaining({ accountDeletedBy: 'self' }),
+      }),
+    });
+  });
+
+  it.each([
+    ['erasure', 'erasure'],
+    ['moderation', 'moderator'],
+  ] as const)("records a moderator's %s delete as %s", async (reason, recorded) => {
+    await deleteUser(MODERATOR_ID, reason);
+
+    expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: expect.objectContaining({
+        meta: expect.objectContaining({ accountDeletedBy: recorded }),
       }),
     });
   });

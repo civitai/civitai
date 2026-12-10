@@ -22,7 +22,7 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, url text, "needsReview" text, ingestion text NOT NULL DEFAULT 'Scanned',
-      "nsfwLevel" int NOT NULL DEFAULT 1, "blockedFor" text
+      "nsfwLevel" int NOT NULL DEFAULT 1, "blockedFor" text, "sourceKey" text
     );
     CREATE TABLE "User" (id int PRIMARY KEY, "profilePictureId" int, image text, meta jsonb);
     INSERT INTO "Image" (id, url, "needsReview") VALUES
@@ -206,6 +206,16 @@ describe('a blocked picture', () => {
     for (const key of ['key-blocked', 'key-level', 'key-reason'])
       expect(await anyImageHeldOrBlocked(db, [key])).toBe(true);
     expect(await anyImageHeldOrBlocked(db, ['key-clean'])).toBe(false);
+  });
+
+  it('is refused by the upload key a blocked copy was made from', async () => {
+    await pg.exec(`
+      INSERT INTO "Image" (id, "userId", url, "sourceKey", ingestion) VALUES
+        (24, 20, 'copy-blocked', 'key-copied-from', 'Blocked'),
+        (25, 20, 'copy-clean', 'key-copied-clean', 'Scanned');
+    `);
+    expect(await anyImageHeldOrBlocked(db, ['key-copied-from'])).toBe(true);
+    expect(await anyImageHeldOrBlocked(db, ['key-copied-clean'])).toBe(false);
   });
 
   it('drops out of the User.image fallback when User.image names it', async () => {

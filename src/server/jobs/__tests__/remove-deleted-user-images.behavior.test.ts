@@ -193,6 +193,30 @@ describe('remove-deleted-user-images', () => {
     expect(keepBy.get(true)?.every((id) => id <= MANY)).toBe(true);
   });
 
+  it("takes the source uploads on a moderator's erasure", async () => {
+    await holder.db.exec(`
+      UPDATE "User" SET meta = '{"accountDeletedBy": "erasure"}' WHERE id = ${PLAIN};
+      UPDATE "User" SET meta = '{"accountDeletedBy": "moderator"}' WHERE id = ${REPORTED};
+    `);
+
+    await run();
+
+    const keepOf = new Map<number, boolean>();
+    for (const [ids, opts] of mockDeleteImages.mock.calls as [
+      number[],
+      { keepUploadSource?: boolean }
+    ][])
+      for (const id of ids) keepOf.set(id, !!opts.keepUploadSource);
+    expect([1001, 1002, 1003, 1004, 1005].map((id) => keepOf.get(id))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(keepOf.get(1)).toBe(true);
+  });
+
   // No account-wide hold: in-case images are kept by the delete's own case check.
   it('drains an account named on a pending CSAM report, posts and all', async () => {
     await holder.db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${REPORTED})`);

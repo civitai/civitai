@@ -513,7 +513,10 @@ describe('scheduleBatch', () => {
  * other, so a changed query fails here instead of matching everything.
  */
 type WorldPost = { id: number; createdAt: Date; publishedAt: Date | null; urls: string[] };
-function worldOf(posts: WorldPost[] = []) {
+/** `copied`: each save is stored as a server copy, its upload key kept as `sourceKey`. */
+function worldOf(posts: WorldPost[] = [], { copied = false } = {}) {
+  const rowOf = (key: string) =>
+    copied ? { url: `copy-of-${key}`, sourceKey: key } : { url: key, sourceKey: null };
   const store = new Map<string, string>();
   let nextId = 500;
   const byId = (id: number) => posts.find((post) => post.id === id) as WorldPost;
@@ -539,7 +542,7 @@ function worldOf(posts: WorldPost[] = []) {
     userId: number;
     publishedAt?: { not: null } | { gt: Date };
     createdAt?: { gte: Date };
-    images?: { some: { url: { in: string[] } } };
+    images?: { some: { OR: [{ url: { in: string[] } }, { sourceKey: { in: string[] } }] } };
   };
   dbMock.dbWrite.post.findMany.mockImplementation((async ({ where }: { where: Where }) => {
     const known = ['id', 'userId', 'publishedAt', 'createdAt', 'images'];
@@ -554,13 +557,21 @@ function worldOf(posts: WorldPost[] = []) {
         return !!post.publishedAt && post.publishedAt > where.publishedAt.gt;
       })
       .filter((post) => !where.createdAt || post.createdAt >= where.createdAt.gte)
-      .filter(
-        (post) => !where.images || post.urls.some((url) => where.images?.some.url.in.includes(url))
-      )
+      .filter((post) => {
+        if (!where.images) return true;
+        const [byUrl, bySource] = where.images.some.OR;
+        return post.urls
+          .map(rowOf)
+          .some(
+            (row) =>
+              byUrl.url.in.includes(row.url) ||
+              (!!row.sourceKey && bySource.sourceKey.in.includes(row.sourceKey))
+          );
+      })
       .map((post) => ({
         id: post.id,
         publishedAt: post.publishedAt,
-        images: post.urls.map((url) => ({ url })),
+        images: post.urls.map(rowOf),
       }));
   }) as never);
   // The created-post markers live on the cache client; sysRedis keeps only the batch lock.
@@ -669,6 +680,22 @@ describe('scheduleBatch: an attempt repeated after the client gave up on it', ()
       { postId: 501, publishedAt: dates[1].toISOString(), alreadyCreated: true },
     ]);
     expect(world).toHaveLength(2);
+  });
+
+  it('recognises a resubmit by its first upload when the saves were stored as copies', async () => {
+    const world = worldOf([], { copied: true });
+    const dates = [at(24)];
+    await scheduleBatch({ input: keyed(batchOf(dates), KEYS), ctx: ctxFor() });
+
+    const resubmit = await scheduleBatch({
+      input: keyed(batchOf([at(26)]), NEW_KEYS),
+      ctx: ctxFor(),
+    });
+
+    expect(resubmit.created).toEqual([
+      { postId: 500, publishedAt: dates[0].toISOString(), alreadyCreated: true },
+    ]);
+    expect(world).toHaveLength(1);
   });
 
   it('creates only the posts of a chunk the earlier attempt did not reach', async () => {

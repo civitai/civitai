@@ -191,17 +191,23 @@ async function findAlreadyCreated(
       userId: user.id,
       publishedAt: { gt: now },
       createdAt: { gte: new Date(now.getTime() - RETRY_WINDOW_SECONDS * 1000) },
-      images: { some: { url: { in: firstUrls } } },
+      // A copied save stores the upload key as `sourceKey`, the copy as `url`.
+      images: { some: { OR: [{ url: { in: firstUrls } }, { sourceKey: { in: firstUrls } }] } },
     },
     select: {
       id: true,
       publishedAt: true,
-      images: { where: { url: { in: firstUrls } }, select: { url: true } },
+      images: {
+        where: { OR: [{ url: { in: firstUrls } }, { sourceKey: { in: firstUrls } }] },
+        select: { url: true, sourceKey: true },
+      },
     },
   });
   for (const index of unmatched) {
     const url = posts[index].images[0].url;
-    const match = scheduled.find((post) => post.images.some((image) => image.url === url));
+    const match = scheduled.find((post) =>
+      post.images.some((image) => (image.sourceKey ?? image.url) === url)
+    );
     if (match?.publishedAt) found.set(index, { postId: match.id, publishedAt: match.publishedAt });
   }
   return found;

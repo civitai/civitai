@@ -1601,8 +1601,8 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
         SELECT id, url, "sourceKey" FROM "Image" WHERE id = ANY(${imageIds})`
     : [];
   const postImageRows = postIds.length
-    ? await dbWrite.$queryRaw<{ postId: number; url: string }[]>`
-        SELECT "postId", url FROM "Image" WHERE "postId" = ANY(${postIds})`
+    ? await dbWrite.$queryRaw<{ postId: number; url: string; sourceKey: string | null }[]>`
+        SELECT "postId", url, "sourceKey" FROM "Image" WHERE "postId" = ANY(${postIds})`
     : [];
   const urlByImage = new Map(imageRows.map((r) => [r.id, r.url]));
   const sourceKeyByImage = new Map(imageRows.map((r) => [r.id, r.sourceKey]));
@@ -1610,7 +1610,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   const urlsFor = (q: QueueRow): string[] => {
     if (q.data?.shopTakedown) return q.data.urls ?? [];
     if (q.entityType === 'Post')
-      return postImageRows.filter((r) => r.postId === q.entityId).map((r) => r.url);
+      return postImageRows
+        .filter((r) => r.postId === q.entityId)
+        .flatMap((r) => (r.sourceKey ? [r.url, r.sourceKey] : [r.url]));
     // A copied row's source key follows the row; the sweep queues a held key with no row left.
     const sourceKeys = [sourceKeyByImage.get(q.entityId), q.data?.sourceKey].filter(
       (k): k is string => !!k

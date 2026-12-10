@@ -147,7 +147,16 @@ describe('copyClientUpload', () => {
         'a Blocked row copied from it',
         `INSERT INTO "Image" (url, "sourceKey", "userId", ingestion) VALUES ('c1', '${K}', 1, 'Blocked')`,
       ],
+      [
+        'a Blocked row saved at it without a copy',
+        `INSERT INTO "Image" (url, "userId", ingestion) VALUES ('${K}', 1, 'Blocked')`,
+      ],
       ["a moderator's delete of it", `INSERT INTO "ImageCdnModeratorDelete" VALUES (1, '${K}')`],
+      [
+        "a moderator's delete of a row saved without a copy, still queued",
+        `INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
+         VALUES ('CdnAccessSync', 'Image', 1, '{"url": "${K}", "moderatorDelete": true}')`,
+      ],
       [
         "a moderator's delete of a copy, still queued",
         `INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
@@ -162,7 +171,8 @@ describe('copyClientUpload', () => {
 
     it('copies a key no decision covers (control)', async () => {
       await pg.db.exec(`INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
-        VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}"}')`);
+        VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}", "url": "${K}"}');
+        INSERT INTO "Image" (url, "userId", ingestion) VALUES ('${K}', 1, 'Scanned')`);
       await expect(copy()).resolves.toMatchObject({ reused: false });
     });
   });

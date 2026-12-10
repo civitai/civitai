@@ -124,6 +124,12 @@ describe('deleteAccount — what it sends', () => {
     });
   });
 
+  it('sends the erasure reason the operator chose', async () => {
+    await deleteAccount({ userId: TARGET, reason: 'erasure' });
+
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ userId: TARGET, reason: 'erasure' });
+  });
+
   it("surfaces the endpoint's own refusal text to the operator", async () => {
     respond = () =>
       new Response(

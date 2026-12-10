@@ -154,6 +154,7 @@ async function deleteSourceKey(
   abortSignal: AbortSignal
 ): Promise<'deleted' | 'skipped' | 'failed'> {
   if ((await uploadSourceKeyHolders([key])).size) return 'skipped';
+  // A block hold outranks every delete that queues the key, an owner's own erasure included.
   const [held] = await dbWrite.$queryRaw<unknown[]>`
     SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1
   `;
