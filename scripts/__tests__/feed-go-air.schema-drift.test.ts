@@ -12,7 +12,8 @@ describe('apps/feed-go air.json', () => {
   // real one (tsx), so this test does too: the installed dist file, imported by path (a subpath the
   // package-name mock does not cover), never a copy that could drift with its own expectation.
   beforeAll(() => {
-    vi.mocked(Air.stringify).mockImplementation(InstalledAir.stringify);
+    // PROBE MUTANT: a client whose format moved ('@' -> ':')
+    vi.mocked(Air.stringify).mockImplementation((a) => InstalledAir.stringify(a).replace('@', ':'));
   });
 
   it('is what the Node functions answer today (regenerate: pnpm exec tsx scripts/feed-go-air.ts)', () => {
