@@ -19,13 +19,13 @@ export function TreeCardBatchProvider({
   images,
   children,
 }: {
-  images: { id: number; user: { id: number } }[] | undefined;
+  images: { id: number; user?: { id: number } | null }[] | undefined;
   children: React.ReactNode;
 }) {
   const imageIds = useMemo(
     () =>
       (images ?? [])
-        .filter((image) => image.user.id === constants.system.officialUserId)
+        .filter((image) => image.user?.id === constants.system.officialUserId)
         .map((image) => image.id),
     [images]
   );
