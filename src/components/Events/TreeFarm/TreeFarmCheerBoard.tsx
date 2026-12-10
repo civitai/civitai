@@ -99,7 +99,7 @@ function Shelf({ item }: { item: CheerItem }) {
 
 function Who({ item, avatarSize = 40 }: { item: CheerItem; avatarSize?: number }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2 text-black dark:text-white">
       {item.user ? (
         <UserAvatar user={item.user} avatarSize={avatarSize} withUsername linkToProfile />
       ) : (
