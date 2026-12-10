@@ -6,6 +6,7 @@ import type * as ReferralServiceModule from '~/server/services/referral.service'
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 
 /**
  * Stripe pins a customer to ONE billing currency the first time they are invoiced
@@ -756,6 +757,15 @@ describe('plan change confirmation', () => {
     expect(dbMock.dbWrite.membershipGift.update).not.toHaveBeenCalled();
   }
 
+  const BYPASS_FLAG = FLIPT_FEATURE_FLAGS.MEMBERSHIP_PLAN_CHANGE_CONFIRM_BYPASS;
+  /** The live Flipt client's local overrides (what FLIPT_LOCAL_OVERRIDES feeds); no mock stands in. */
+  const fliptOverrides = () =>
+    (
+      globalThis as unknown as {
+        __civitaiFliptClient: { config: { localOverrides: Record<string, string> } };
+      }
+    ).__civitaiFliptClient.config.localOverrides;
+
   const mismatchLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
       ([entry]) => (entry as { name?: string })?.name === 'membership-plan-change-charge-mismatch'
@@ -824,6 +834,24 @@ describe('plan change confirmation', () => {
 
       expect(error.message).toBe(PLAN_CHANGE_MESSAGES.refresh);
       expectNoWrites();
+    });
+
+    it('refuses an unconfirmed change when the bypass flag cannot be read (Flipt unreachable, flag absent)', async () => {
+      // No override and no Flipt in tests: the real isFlipt read answers false, as for a 404.
+      expect(fliptOverrides()[BYPASS_FLAG]).toBeUndefined();
+
+      await expect(change(PRICES.goldMonth)).rejects.toThrow(PLAN_CHANGE_MESSAGES.refresh);
+      expectNoWrites();
+    });
+
+    it('CONTROL: lets an unconfirmed change through only when the bypass flag reads on', async () => {
+      fliptOverrides()[BYPASS_FLAG] = 'on';
+      try {
+        await expect(change(PRICES.goldMonth)).resolves.toMatchObject({ sessionId: null });
+        expect(stripeFake.subscriptions.update).toHaveBeenCalledTimes(1);
+      } finally {
+        delete fliptOverrides()[BYPASS_FLAG];
+      }
     });
 
     it('refuses when the confirmed amount is not what Stripe now previews', async () => {
