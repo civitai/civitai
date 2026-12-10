@@ -10,7 +10,7 @@ type PurgeBy = 'takedown' | 'hard-delete' | 'image-delete';
 /** How long a failed purge is retried before it is dropped. */
 const RETRY_FOR_HOURS = 48;
 const MAX_BACKOFF_MINUTES = 60;
-/** A queued purge waits this long first: it was just refused, most often as rate limited. */
+/** A queued purge waits this long first, so it is not resent into the window that just refused it. */
 const FIRST_RETRY_MINUTES = 2;
 const CLAIM_MINUTES = 5;
 
@@ -52,8 +52,8 @@ export async function purgeRetractedEdge(imageKey: string, urls: string[], by: P
 }
 
 /**
- * Resends queued edge purges, at most `limit` a run, one at a time, and none after any failure: most
- * failed on rate limits, so the retry must not add to them. Rows are claimed for
+ * Resends queued edge purges, at most `limit` a run, one at a time, and none after any failure, so the
+ * retry never adds to a rate limit. Rows are claimed for
  * `CLAIM_MINUTES` first, so an overlapping run sends none of them again. A failure backs off; a row
  * past `RETRY_FOR_HOURS` is dropped with one error log.
  */

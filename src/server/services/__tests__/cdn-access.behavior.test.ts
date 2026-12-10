@@ -4536,6 +4536,19 @@ describe('edge purge retry', () => {
     expect(purged).toEqual([['/a']]);
   });
 
+  it('narrows a retried row to what its failed resend left unpurged', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('a', ARRAY['/a', '/b'], 'takedown')`;
+    purgeUrlsOrThrow.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('purge failed'), { unpurged: ['/b', '/elsewhere'] });
+    });
+    await retryRetractedEdgePurges();
+    // Never widened: a url the row did not hold is not added.
+    expect((await queued()).map((r) => r.urls)).toEqual([['/b']]);
+  });
+
+  // Moderation lead's design GO: a failed purge is retried for RETRY_FOR_HOURS, then given up
+  // with one error log.
   it('gives up on a purge past its retry window, with one error log', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt")
               VALUES ('a', ARRAY['/a'], 'hard-delete', now() - interval '49 hours')`;
