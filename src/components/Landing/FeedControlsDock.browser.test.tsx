@@ -27,7 +27,7 @@ function Layout({ dockFilters, anchored = true }: { dockFilters: boolean; anchor
   return (
     <ScrollAreaContext.Provider value={{ ref }}>
       <div ref={ref} data-testid="scroller" style={{ height: 600, overflowY: 'auto' }}>
-        <div data-subnav-under-test="" className="sticky top-0">
+        <div data-subnav="" className="sticky top-0">
           <SubNav2 filters={<button>Sort in subnav</button>} dockFilters={dockFilters} />
         </div>
         <div style={{ height: 800 }}>Landing sections</div>
@@ -70,4 +70,20 @@ test('the sub-nav drops the docked controls when the inline ones unmount', async
 
   await screen.rerender(<Layout dockFilters anchored={false} />);
   await expect.element(subnavSort()).not.toBeInTheDocument();
+});
+
+// Pinned to the sub-nav's bottom edge: with the bar shown over the inline controls, they dock even
+// though they are still inside the scroller, so the controls never show nowhere.
+test('the controls dock as soon as they pass under the sub-nav', async () => {
+  await renderWithProviders(<Layout dockFilters />);
+  const inline = page.getByRole('button', { name: 'Sort inline' });
+  await expect.element(inline).toBeInTheDocument();
+  const top = scroller().getBoundingClientRect().top;
+  const subnavBottom = document.querySelector('[data-subnav]')!.getBoundingClientRect().bottom;
+  const inlineBottom = inline.element().getBoundingClientRect().bottom;
+  // Leave the inline controls' bottom 4px under the sub-nav's bottom edge, below the scroller top.
+  scroller().scrollTop = inlineBottom - subnavBottom + 4;
+  expect(inline.element().getBoundingClientRect().bottom).toBeGreaterThan(top);
+
+  await expect.element(subnavSort()).toBeVisible();
 });
