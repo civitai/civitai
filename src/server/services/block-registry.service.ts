@@ -2606,8 +2606,8 @@ export class BlockRegistry {
         appBlockId,
         targetModelIds: { has: modelId },
       },
-      select: { id: true, blockInstanceId: true },
-    })) as Array<{ id: string; blockInstanceId: string | null }>;
+      select: { id: true, blockInstanceId: true, userId: true },
+    })) as Array<{ id: string; blockInstanceId: string | null; userId: number }>;
     await dbWrite.blockUserSubscription.deleteMany({
       where: {
         scope: 'publisher_all_my_models',
@@ -2619,6 +2619,10 @@ export class BlockRegistry {
     for (const { blockInstanceId } of rows) {
       if (blockInstanceId) await BlockRevocation.revokeInstance(blockInstanceId);
     }
+    await clearPublishStandingOnUninstall(
+      rows.map((row) => row.userId),
+      appBlockId
+    );
     await invalidateModelCache(modelId);
   }
 
@@ -3251,7 +3255,7 @@ export class BlockRegistry {
   static async deleteSubscription(opts: { subscriptionId: string; userId: number }): Promise<void> {
     const existing = await dbWrite.blockUserSubscription.findUnique({
       where: { id: opts.subscriptionId },
-      select: { userId: true },
+      select: { userId: true, appBlockId: true },
     });
     if (!existing) return; // idempotent
     if (existing.userId !== opts.userId) {
@@ -3260,6 +3264,7 @@ export class BlockRegistry {
     await dbWrite.blockUserSubscription.delete({
       where: { id: opts.subscriptionId },
     });
+    await clearPublishStandingOnUninstall([existing.userId], existing.appBlockId);
   }
 
   /**
@@ -3996,4 +4001,15 @@ async function validateInstallSettings(opts: {
   }
 
   return validated;
+}
+
+/**
+ * Uninstalling an app turns off the viewer's opt-in to let it publish to its shared grid without
+ * asking (the grant row itself outlives an uninstall). Best-effort: the uninstall has happened.
+ */
+async function clearPublishStandingOnUninstall(userIds: number[], appBlockId: string) {
+  const { optOutPublishStanding } = await import('~/server/services/blocks/scope-grant.service');
+  for (const userId of new Set(userIds)) {
+    await optOutPublishStanding(userId, appBlockId).catch(() => undefined);
+  }
 }

@@ -1,0 +1,451 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * Publishing an app's outputs to its shared grid WITHOUT the host's confirm, on the viewer's
+ * standing opt-in (`blocks.publishGenerationOutputsStanding`), and the opt-in write that rides on
+ * a confirmed publish (`rememberConsent`).
+ *
+ * The bounds pinned here: the opt-in is keyed on (token subject, token app block) and the app's
+ * current version; the flag, the session and the burst bucket each refuse; the standing path runs
+ * the SAME body as the confirmed one (so guard (a), guard (b) and the per-output refusals apply to
+ * both, `describe.each` below); and a publish without asking is recorded BEFORE anything is minted,
+ * so a failed record means no publish.
+ */
+
+const {
+  mockVerifyBlockToken,
+  mockParseSubjectUserId,
+  mockGetOrchestratorToken,
+  mockGetWorkflow,
+  mockGetUserById,
+  mockGetSessionUser,
+  mockCheckBlockPublishRateLimit,
+  mockIsAppBlocksEnabled,
+  mockIsStandingFlagOn,
+  mockBlockWorkflowOwnedByAppUser,
+  mockPersistBlockWorkflowOutputImage,
+  mockClaimStandingPublishSlot,
+  mockReadVersionKey,
+  mockReadPublishStanding,
+  mockOptInPublishStanding,
+  mockRecordPublishStandingChange,
+  mockRecordScopeInvocation,
+} = vi.hoisted(() => ({
+  mockVerifyBlockToken: vi.fn(),
+  mockParseSubjectUserId: vi.fn(),
+  mockGetOrchestratorToken: vi.fn(),
+  mockGetWorkflow: vi.fn(),
+  mockGetUserById: vi.fn(),
+  mockGetSessionUser: vi.fn(),
+  mockCheckBlockPublishRateLimit: vi.fn(),
+  mockIsAppBlocksEnabled: vi.fn(),
+  mockIsStandingFlagOn: vi.fn(),
+  mockBlockWorkflowOwnedByAppUser: vi.fn(),
+  mockPersistBlockWorkflowOutputImage: vi.fn(),
+  mockClaimStandingPublishSlot: vi.fn(),
+  mockReadVersionKey: vi.fn(),
+  mockReadPublishStanding: vi.fn(),
+  mockOptInPublishStanding: vi.fn(),
+  mockRecordPublishStandingChange: vi.fn(),
+  mockRecordScopeInvocation: vi.fn(),
+}));
+
+vi.mock('~/server/middleware/block-scope.middleware', () => ({
+  verifyBlockToken: mockVerifyBlockToken,
+  parseSubjectUserId: (...args: unknown[]) => mockParseSubjectUserId(...args),
+}));
+vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
+  getOrchestratorToken: mockGetOrchestratorToken,
+}));
+vi.mock('~/server/services/orchestrator/workflows', () => ({
+  queryWorkflows: vi.fn(),
+  getWorkflow: mockGetWorkflow,
+  cancelWorkflow: vi.fn(),
+  submitWorkflow: vi.fn(),
+}));
+vi.mock('~/server/services/blocks/block-workflows.service', () => ({
+  blockWorkflowOwnedByAppUser: (...a: unknown[]) => mockBlockWorkflowOwnedByAppUser(...(a as [])),
+  upsertBlockWorkflowOnSubmit: vi.fn(async () => undefined),
+  updateBlockWorkflowStatus: vi.fn(async () => undefined),
+  listMyBlockWorkflows: vi.fn(async () => ({ items: [], nextCursor: null })),
+}));
+vi.mock('~/server/services/blocks/block-image-upload.service', () => ({
+  persistBlockWorkflowOutputImage: (...a: unknown[]) =>
+    mockPersistBlockWorkflowOutputImage(...(a as [])),
+}));
+vi.mock('~/server/services/blocks/user-app-surface.service', () => ({
+  recordScopeInvocation: (...a: unknown[]) => mockRecordScopeInvocation(...(a as [])),
+}));
+vi.mock('~/server/services/blocks/scope-grant.service', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    readAppPublishStandingVersionKey: (...a: unknown[]) => mockReadVersionKey(...(a as [])),
+    readPublishStanding: (...a: unknown[]) => mockReadPublishStanding(...(a as [])),
+    optInPublishStanding: (...a: unknown[]) => mockOptInPublishStanding(...(a as [])),
+    recordPublishStandingChange: (...a: unknown[]) => mockRecordPublishStandingChange(...(a as [])),
+  };
+});
+vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
+vi.mock('~/server/auth/session-client', () => ({
+  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+}));
+vi.mock('~/server/services/app-blocks-flag', () => ({
+  isAppBlocksEnabled: mockIsAppBlocksEnabled,
+  isAppBlocksAuthorEnabled: async () => true,
+  isAppPublishStandingConsentEnabled: (...a: unknown[]) => mockIsStandingFlagOn(...(a as [])),
+}));
+vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
+  checkBlockCatalogRateLimit: async () => ({ allowed: true }),
+  checkBlockPublishRateLimit: (...a: unknown[]) => mockCheckBlockPublishRateLimit(...(a as [])),
+  checkBlockPollRateLimit: async () => ({ allowed: true }),
+  claimBlockStandingPublishSlot: (...a: unknown[]) => mockClaimStandingPublishSlot(...(a as [])),
+  BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS: 60,
+}));
+vi.mock('~/server/middleware.trpc', async () => {
+  const { middleware } = await import('~/server/trpc');
+  return { rateLimit: () => middleware(({ next }) => next()) };
+});
+
+import { blocksRouter } from '../blocks.router';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+
+redisMock.redis.set.mockImplementation(async () => undefined);
+redisMock.redis.incr.mockImplementation(async () => 1);
+redisMock.redis.expire.mockImplementation(async () => true);
+redisMock.redis.ttl.mockImplementation(async () => -1);
+
+const VIEWER = 42;
+const APP_ID = 'oac_01JQ8XG7YV2K4M6P8R0T2W4Y6B';
+const OTHER_APP_ID = 'oac_01JQ8XG7YV2K4M6P8R0T2W4Y6Z';
+const APP_BLOCK_ID = 'apb_01JQ8XG7YV2K4M6P8R0T2W4Y6A';
+const OWN_ID = `${VIEWER}-20260915120000000`;
+const VERSION_KEY = 'sha:abc|ai:write:budgeted';
+
+function claims(over: Record<string, unknown> = {}) {
+  return {
+    iss: 'civitai',
+    aud: 'civitai-app-block',
+    sub: `user:${VIEWER}`,
+    iat: 0,
+    exp: 0,
+    jti: 'jti_test',
+    blockId: 'grid',
+    appId: APP_ID,
+    appBlockId: APP_BLOCK_ID,
+    blockInstanceId: 'bki_01JQ8XG7YV2K4M6P8R0T2W4Y6C',
+    ctx: { slotId: 'none', entityType: 'none' },
+    scopes: ['ai:write:budgeted'],
+    buzzBudget: 50,
+    maxBrowsingLevel: sfwBrowsingLevelsFlag,
+    ...over,
+  };
+}
+
+function publishableWorkflow(over: Record<string, unknown> = {}) {
+  return {
+    id: OWN_ID,
+    status: 'succeeded',
+    createdAt: '2026-09-15T12:00:00.000Z',
+    cost: { total: 89 },
+    tags: ['civitai', 'app-block', `app-block:${APP_ID}`],
+    steps: [
+      {
+        $type: 'customComfy',
+        output: {
+          blobs: [
+            { url: 'https://blobs.example.test/a.png', available: true, nsfwLevel: 'pg' },
+            { url: 'https://blobs.example.test/b.png', available: true, nsfwLevel: 'pg' },
+          ],
+        },
+      },
+    ],
+    ...over,
+  };
+}
+
+function ctx(impersonatedBy: number | null = null) {
+  return {
+    acceptableOrigin: true,
+    user: { id: VIEWER },
+    impersonatedBy,
+    apiKeyId: null,
+    tokenScope: TokenScope.Full,
+    req: { headers: {} } as never,
+    res: { setHeader: () => undefined } as never,
+    cache: { edgeTTL: 0 },
+    features: { canViewNsfw: false } as never,
+    track: undefined,
+  };
+}
+const caller = (impersonatedBy: number | null = null) =>
+  blocksRouter.createCaller(ctx(impersonatedBy) as never);
+
+const standing = (impersonatedBy: number | null = null) =>
+  caller(impersonatedBy).publishGenerationOutputsStanding({
+    blockToken: 'tok',
+    workflowId: OWN_ID,
+  });
+
+let auditId = 5000n;
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetEnv();
+  setEnv({ ORCHESTRATOR_MODE: 'prod' });
+  mockIsAppBlocksEnabled.mockResolvedValue(true);
+  mockIsStandingFlagOn.mockResolvedValue(true);
+  mockGetUserById.mockResolvedValue({ id: VIEWER, isModerator: false, tier: 'free' });
+  mockGetSessionUser.mockResolvedValue({ id: VIEWER, isModerator: false, tier: 'free' });
+  mockParseSubjectUserId.mockImplementation(() => VIEWER);
+  mockGetOrchestratorToken.mockResolvedValue('orch_token');
+  mockCheckBlockPublishRateLimit.mockResolvedValue({ allowed: true });
+  mockVerifyBlockToken.mockResolvedValue(claims());
+  mockBlockWorkflowOwnedByAppUser.mockResolvedValue(true);
+  mockGetWorkflow.mockResolvedValue(publishableWorkflow());
+  let nextImageId = 901;
+  mockPersistBlockWorkflowOutputImage.mockImplementation(async () => ({
+    imageId: nextImageId++,
+  }));
+  mockClaimStandingPublishSlot.mockResolvedValue(true);
+  mockReadVersionKey.mockResolvedValue(VERSION_KEY);
+  mockReadPublishStanding.mockResolvedValue(true);
+  mockOptInPublishStanding.mockResolvedValue(true);
+  mockRecordPublishStandingChange.mockResolvedValue(undefined);
+  mockRecordScopeInvocation.mockResolvedValue(undefined);
+  dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ status: 'approved' });
+  dbMock.dbWrite.blockScopeInvocation.create.mockImplementation(async () => ({ id: auditId++ }));
+  dbMock.dbWrite.blockScopeInvocation.update.mockResolvedValue({ id: 0n } as never);
+});
+
+afterEach(() => {
+  resetEnv();
+});
+
+describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
+  it('publishes without asking when the viewer opted in on this app and version', async () => {
+    await expect(standing()).resolves.toEqual({ imageIds: [901, 902] });
+    // Keyed on the TOKEN's subject and app block, against the app's current version key.
+    expect(mockReadVersionKey).toHaveBeenCalledWith(APP_BLOCK_ID);
+    expect(mockReadPublishStanding).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID, VERSION_KEY);
+    expect(mockReadPublishStanding).toHaveBeenCalledTimes(1);
+    expect(mockClaimStandingPublishSlot).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID);
+  });
+
+  it('refuses, and publishes nothing, when the viewer has not opted in (or not on this version)', async () => {
+    mockReadPublishStanding.mockResolvedValue(false);
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "you have not chosen to publish this app's outputs without asking",
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    expect(mockClaimStandingPublishSlot).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the app has no row to key the opt-in on', async () => {
+    mockReadVersionKey.mockResolvedValue(null);
+    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockReadPublishStanding).not.toHaveBeenCalled();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses with the flag off, before reading the opt-in', async () => {
+    mockIsStandingFlagOn.mockResolvedValue(false);
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'publishing without asking is not enabled',
+    });
+    expect(mockReadPublishStanding).not.toHaveBeenCalled();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses an impersonating session', async () => {
+    await expect(standing(1)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'this session asks for each publish',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a development token', { dev: true }],
+    ['a review token', { reviewRunForReal: true }],
+    ['a private run', { privateRun: true }],
+  ])('refuses %s', async (_label, over) => {
+    mockVerifyBlockToken.mockResolvedValue(claims(over));
+    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses the 6th publish in the window: the burst bucket is the bound', async () => {
+    mockClaimStandingPublishSlot.mockResolvedValue(false);
+    await expect(standing()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mockGetWorkflow).not.toHaveBeenCalled();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('blocks.publishGenerationOutputsStanding — recorded before anything is minted', () => {
+  it('writes one row per call naming every output, before the first image, then stamps it', async () => {
+    const order: string[] = [];
+    dbMock.dbWrite.blockScopeInvocation.create.mockImplementation(async () => {
+      order.push('audit');
+      return { id: 7n };
+    });
+    mockPersistBlockWorkflowOutputImage.mockImplementation(async () => {
+      order.push('mint');
+      return { imageId: 900 + order.length };
+    });
+
+    await standing();
+
+    expect(order[0]).toBe('audit');
+    expect(order.filter((o) => o === 'audit')).toHaveLength(1);
+    expect(dbMock.dbWrite.blockScopeInvocation.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: VIEWER,
+          appBlockId: APP_BLOCK_ID,
+          endpoint: 'publish:output',
+          detail: {
+            action: 'publish.outputs',
+            consentKind: 'standing',
+            items: [
+              { workflowId: OWN_ID, outputIndex: 0, imageId: null },
+              { workflowId: OWN_ID, outputIndex: 1, imageId: null },
+            ],
+          },
+        }),
+      })
+    );
+    expect(dbMock.dbWrite.blockScopeInvocation.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 7n },
+        data: expect.objectContaining({
+          detail: expect.objectContaining({ outcome: 'ok', consentKind: 'standing' }),
+        }),
+      })
+    );
+  });
+
+  it('publishes NOTHING when the record cannot be written', async () => {
+    dbMock.dbWrite.blockScopeInvocation.create.mockRejectedValue(new Error('db down'));
+    await expect(standing()).rejects.toThrow();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  [
+    'publishGenerationOutputs',
+    () => caller().publishGenerationOutputs({ blockToken: 'tok', workflowId: OWN_ID }),
+  ],
+  ['publishGenerationOutputsStanding', () => standing()],
+])('%s — every per-item gate runs', (_name, publish) => {
+  it('guard (a): refuses a workflow not bound to this viewer and app block', async () => {
+    mockBlockWorkflowOwnedByAppUser.mockResolvedValue(false);
+    await expect(publish()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'workflow is not in this app subqueue',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('guard (b): refuses a workflow the calling app did not produce', async () => {
+    mockGetWorkflow.mockResolvedValue(
+      publishableWorkflow({ tags: ['civitai', `app-block:${OTHER_APP_ID}`] })
+    );
+    await expect(publish()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'workflow is not tagged for this app',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a workflow with nothing publishable', async () => {
+    mockGetWorkflow.mockResolvedValue(publishableWorkflow({ steps: [] }));
+    await expect(publish()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'workflow has no available outputs to publish',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses over the publish rate limit', async () => {
+    mockCheckBlockPublishRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 9 });
+    await expect(publish()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('blocks.publishGenerationOutputs — remembering the opt-in', () => {
+  const confirmed = (input: Record<string, unknown> = {}, impersonatedBy: number | null = null) =>
+    caller(impersonatedBy).publishGenerationOutputs({
+      blockToken: 'tok',
+      workflowId: OWN_ID,
+      ...input,
+    });
+
+  it('ticked: saves the opt-in once, against the version key, and records it', async () => {
+    await confirmed({ rememberConsent: true });
+    expect(mockOptInPublishStanding).toHaveBeenCalledTimes(1);
+    expect(mockOptInPublishStanding).toHaveBeenCalledWith({
+      userId: VIEWER,
+      appBlockId: APP_BLOCK_ID,
+      versionKey: VERSION_KEY,
+    });
+    expect(mockRecordPublishStandingChange).toHaveBeenCalledWith({
+      userId: VIEWER,
+      appBlockId: APP_BLOCK_ID,
+      on: true,
+    });
+  });
+
+  it('unticked: saves nothing', async () => {
+    await confirmed();
+    expect(mockOptInPublishStanding).not.toHaveBeenCalled();
+  });
+
+  it('impersonating: saves nothing, the publish still stands', async () => {
+    await expect(confirmed({ rememberConsent: true }, 1)).resolves.toEqual({
+      imageIds: [901, 902],
+    });
+    expect(mockOptInPublishStanding).not.toHaveBeenCalled();
+  });
+
+  it('flag off: saves nothing and writes no Activity row', async () => {
+    mockIsStandingFlagOn.mockResolvedValue(false);
+    await confirmed({ rememberConsent: true });
+    expect(mockOptInPublishStanding).not.toHaveBeenCalled();
+    expect(mockRecordScopeInvocation).not.toHaveBeenCalled();
+  });
+
+  it('a failed opt-in write never fails the publish', async () => {
+    mockOptInPublishStanding.mockRejectedValue(new Error('db down'));
+    await expect(confirmed({ rememberConsent: true })).resolves.toEqual({
+      imageIds: [901, 902],
+    });
+  });
+
+  it('flag on: one Activity row for the call, marked a click', async () => {
+    await confirmed();
+    await vi.waitFor(() => expect(mockRecordScopeInvocation).toHaveBeenCalledTimes(1));
+    expect(mockRecordScopeInvocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        endpoint: 'publish:output',
+        detail: expect.objectContaining({
+          action: 'publish.outputs',
+          consentKind: 'click',
+          outcome: 'ok',
+          items: [
+            { workflowId: OWN_ID, outputIndex: 0, imageId: 901 },
+            { workflowId: OWN_ID, outputIndex: 1, imageId: 902 },
+          ],
+        }),
+      })
+    );
+  });
+});

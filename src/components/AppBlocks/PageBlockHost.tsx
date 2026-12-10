@@ -73,6 +73,17 @@ import {
 } from './deepLinkLogic';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
+  isPublishBodyRefusal,
+  mayTryPublishStanding,
+  publishedImageIds,
+  readFrameActivation,
+  rememberSubmittedWorkflow,
+} from '~/components/AppBlocks/publishStandingConsent';
+import {
+  PublishConfirmBody,
+  PublishStandingNoticeBody,
+} from '~/components/AppBlocks/PublishStandingConsentParts';
+import {
   buildCollectionFollowConsentCopy,
   createCollectionFollowSettlement,
   createCollectionLookupBudget,
@@ -2560,13 +2571,12 @@ export function PageBlockHost({
         return;
       }
       const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-      const activation = (nav as { userActivation?: { isActive?: boolean } } | undefined)
-        ?.userActivation;
+      // Activation is page-wide (a click on host chrome counts); focus on THIS frame is
+      // what ties it to a click inside the app. See `performShareLink`.
+      const { userActivation, frameHasFocus } = readFrameActivation(iframeRef.current);
       void performShareLink(decision.url, {
-        userActivation: activation ? activation.isActive === true : null,
-        // Activation is page-wide (a click on host chrome counts); focus on THIS frame is
-        // what ties it to a click inside the app. See `performShareLink`.
-        frameHasFocus: iframeRef.current != null && document.activeElement === iframeRef.current,
+        userActivation,
+        frameHasFocus,
         coarsePointer:
           typeof window.matchMedia === 'function' &&
           window.matchMedia(COARSE_POINTER_QUERY).matches,
@@ -2684,6 +2694,12 @@ export function PageBlockHost({
   // level clamp (the server never returns an unclamped url). MUTATIONS for the
   // same bearer-token-in-URL reason as the other block-token bridges.
   const publishGenerationOutputsMutation = trpc.blocks.publishGenerationOutputs.useMutation();
+  // Publishing without asking (`publishStandingConsent.ts`): the workflows THIS mount submitted,
+  // fed only from the host's own submit replies, and a one-at-a-time latch.
+  const publishStandingFlagOn = useOptionalFeatureFlags()?.appPublishStandingConsent === true;
+  const submittedThisMountRef = useRef<Set<string>>(new Set());
+  const standingPublishInFlightRef = useRef(false);
+  const publishStandingUtils = trpc.useUtils();
   const getImagesByIdsMutation = trpc.blocks.getImagesByIds.useMutation();
   const getWorkflowMediaMutation = trpc.blocks.getWorkflowMedia.useMutation();
   // CREATE_POST_FROM_APP is TWO calls: a read-only preview that resolves the
@@ -2761,6 +2777,7 @@ export function PageBlockHost({
           ...(idempotencyKey ? { idempotencyKey } : {}),
         });
         if (!reviewMode) reportAppSubmitResult(appBlockId, 'submit', { snapshot });
+        rememberSubmittedWorkflow(submittedThisMountRef.current, snapshot);
         send('WORKFLOW_SUBMITTED', { requestId, snapshot });
         dailyLimitRaise.onRelayedSnapshot(snapshot);
       } catch (err) {
@@ -3057,6 +3074,30 @@ export function PageBlockHost({
     return off;
   }, [onMessage, send, token, cancelAppWorkflowMutation, reviewNack, reportNoToken]);
 
+  // The notice after a publish without asking: what was published, and a way to turn it off.
+  const showPublishStandingNotice = useCallback(
+    (requestId: string, imageIds: number[]) => {
+      const id = `block-publish-standing-${requestId}`;
+      showNotification({
+        id,
+        color: 'blue',
+        autoClose: 15000,
+        message: (
+          <PublishStandingNoticeBody
+            imageIds={imageIds}
+            appName={appName ?? null}
+            onTurnOff={() => {
+              void publishStandingUtils.client.blocks.optOutPublishStanding
+                .mutate({ appBlockId })
+                .catch(() => undefined);
+            }}
+          />
+        ),
+      });
+    },
+    [appName, appBlockId, publishStandingUtils]
+  );
+
   // PUBLISH_GENERATION_OUTPUTS → blocks.publishGenerationOutputs → PUBLISH_RESULT.
   // Turn the app's OWN workflow outputs into bare, real-scanned public images.
   // 🔴 HOST-CHROME CONSENT: publishing is user content shown to OTHER viewers, so
@@ -3084,44 +3125,115 @@ export function PageBlockHost({
           send('PUBLISH_RESULT', { requestId, error: 'no block token' });
           return;
         }
+        // 🔴 FIRST, SYNCHRONOUSLY, BEFORE ANY AWAIT: the gesture is transient.
+        const activation = readFrameActivation(iframeRef.current);
         let settled = false;
         const reply = (payload: Record<string, unknown>) => {
           if (settled) return;
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        openConfirm({
-          title: 'Publish to the shared grid?',
-          message: describePublishConfirm(items, publishOutputKindsRef.current, appName),
-          labels: { confirm: 'Publish', cancel: 'Cancel' },
-          confirmProps: { color: 'blue' },
-          onConfirm: async () => {
-            try {
-              const result = await publishGenerationOutputsMutation.mutateAsync(
-                'items' in req
-                  ? { blockToken: token, items: req.items }
-                  : {
-                      blockToken: token,
-                      workflowId: req.workflowId,
-                      ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
-                    }
+        const payload =
+          'items' in req
+            ? { blockToken: token, items: req.items }
+            : {
+                blockToken: token,
+                workflowId: req.workflowId,
+                ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
+              };
+        const openPublishConfirm = () => {
+          let remember = false;
+          const text = describePublishConfirm(items, publishOutputKindsRef.current, appName);
+          openConfirm({
+            title: 'Publish to the shared grid?',
+            // The "don't ask again" opt-in, unchecked, only where it may be offered.
+            message:
+              publishStandingFlagOn && !reviewMode ? (
+                <PublishConfirmBody
+                  message={text}
+                  appName={appName ?? null}
+                  onStandingChange={(checked) => {
+                    remember = checked;
+                  }}
+                />
+              ) : (
+                text
+              ),
+            labels: { confirm: 'Publish', cancel: 'Cancel' },
+            confirmProps: { color: 'blue' },
+            onConfirm: async () => {
+              try {
+                const result = await publishGenerationOutputsMutation.mutateAsync({
+                  ...payload,
+                  ...(remember ? { rememberConsent: true as const } : {}),
+                });
+                reply({ result });
+              } catch (err) {
+                reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
+              }
+            },
+            // Dismiss (Cancel / X / escape) = consent declined → settle the
+            // block's promise with an explicit signal rather than leaving it to time out.
+            onCancel: () => reply({ error: 'publish canceled' }),
+          });
+        };
+        if (
+          !mayTryPublishStanding({
+            flagOn: publishStandingFlagOn,
+            reviewMode,
+            activation,
+            workflowIds: items.map((item) => item.workflowId),
+            submitted: submittedThisMountRef.current,
+            inFlight: standingPublishInFlightRef.current,
+          })
+        ) {
+          openPublishConfirm();
+          return;
+        }
+        // The viewer opted in for this app: publish on the click they just made in it. Any
+        // refusal of the standing step asks instead, for this same request.
+        standingPublishInFlightRef.current = true;
+        void (async () => {
+          let result: unknown;
+          try {
+            result =
+              await publishStandingUtils.client.blocks.publishGenerationOutputsStanding.mutate(
+                payload
               );
-              reply({ result });
-            } catch (err) {
+          } catch (err) {
+            standingPublishInFlightRef.current = false;
+            if (isPublishBodyRefusal(err)) {
               reply({
                 error: err instanceof Error ? err.message : 'unknown',
                 ...rateLimitReplyFields(err),
               });
+            } else {
+              openPublishConfirm();
             }
-          },
-          // Dismiss (Cancel / X / escape) = consent declined → settle the
-          // block's promise with an explicit signal rather than leaving it to time out.
-          onCancel: () => reply({ error: 'publish canceled' }),
-        });
+            return;
+          }
+          standingPublishInFlightRef.current = false;
+          reply({ result });
+          showPublishStandingNotice(requestId, publishedImageIds(result));
+        })();
       }
     );
     return off;
-  }, [onMessage, send, token, appName, publishGenerationOutputsMutation, reportNoToken]);
+  }, [
+    onMessage,
+    send,
+    token,
+    appName,
+    publishGenerationOutputsMutation,
+    reportNoToken,
+    publishStandingFlagOn,
+    reviewMode,
+    publishStandingUtils,
+    showPublishStandingNotice,
+  ]);
 
   // GET_IMAGES_BY_IDS → blocks.getImagesByIds → IMAGES_RESULT. Per-viewer gated
   // read of the shared-grid image ids. The SERVER self-binds the viewer + applies
@@ -6277,6 +6389,7 @@ export function PageBlockHost({
                   return;
                 }
                 if (!reviewMode) reportAppSubmitResult(appBlockId, 'training_submit', result);
+                rememberSubmittedWorkflow(submittedThisMountRef.current, result.snapshot);
                 settlement.reply(trainingSubmitReplyFromResult(result));
                 refreshBuzzCapNotice();
               } catch (err) {
@@ -6415,6 +6528,7 @@ export function PageBlockHost({
           if (!reviewMode) {
             reportAppSubmitResult(appBlockId, 'confirmed_step_submit', result);
           }
+          rememberSubmittedWorkflow(submittedThisMountRef.current, result.snapshot);
           const reply = confirmedStepReplyFromResult(result);
           settlement.reply(reply);
           refreshBuzzCapNotice();

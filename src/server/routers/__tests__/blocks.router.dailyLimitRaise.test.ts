@@ -470,6 +470,7 @@ describe('blockApiKeys ledger', () => {
         'previewQuoteGrant',
         'previewTrainingQuote',
         'publishGenerationOutputs',
+        'publishGenerationOutputsStanding',
         'raiseAppDailyLimit',
         'recordMediaUploadBatchItem',
         'setReactionFromApp',

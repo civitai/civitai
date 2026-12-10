@@ -823,8 +823,19 @@ export function claimBlockStandingSubmitSlot(userId: number, appBlockId: string)
   return claimStandingSlot('standing-submit', userId, appBlockId);
 }
 
+/**
+ * Publishes to an app's shared grid without a per-publish confirm, per (viewer, app): the same
+ * fail-closed bound, its own bucket. A refusal sends the host back to the confirm.
+ */
+export function claimBlockStandingPublishSlot(
+  userId: number,
+  appBlockId: string
+): Promise<boolean> {
+  return claimStandingSlot('standing-publish', userId, appBlockId);
+}
+
 async function claimStandingSlot(
-  bucket: 'standing-consent' | 'standing-submit',
+  bucket: 'standing-consent' | 'standing-submit' | 'standing-publish',
   userId: number,
   appBlockId: string
 ): Promise<boolean> {

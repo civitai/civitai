@@ -653,32 +653,214 @@ export async function optInConfirmWithinLimit(opts: {
   return { limit: row.buzz_budget_per_day };
 }
 
+/** The standing opt-ins a grant write can clear, each a separately hand-applied column. */
+type StandingOptInClear = { confirmWithinLimitMaxJob?: null; publishStandingVersion?: null };
+const STANDING_OPT_IN_COLUMNS = [
+  {
+    key: 'confirmWithinLimitMaxJob',
+    column: 'confirm_within_limit_max_job',
+    log: logMissingConfirmWithinLimitColumn,
+  },
+  {
+    key: 'publishStandingVersion',
+    column: 'publish_standing_version',
+    log: logMissingPublishStandingColumn,
+  },
+] as const;
+
 /**
- * Runs a grant UPDATE that also turns the opt-in off. On a database without the column it
- * runs the same write without it (a viewer there was never opted in); any other error
- * propagates.
+ * Runs a grant UPDATE that also turns the standing opt-ins off. On a database without one of
+ * their columns it runs the same write without that column (a viewer there was never opted in
+ * to it), keeping the other; any other error propagates.
  */
-async function writeClearingConfirmWithinLimit(
+async function writeClearingStandingOptIns(
   site: string,
-  write: (clear: { confirmWithinLimitMaxJob?: null }) => Promise<unknown>
+  write: (clear: StandingOptInClear) => Promise<unknown>,
+  clear: StandingOptInClear = { confirmWithinLimitMaxJob: null, publishStandingVersion: null }
 ): Promise<void> {
   try {
-    await write({ confirmWithinLimitMaxJob: null });
+    await write(clear);
   } catch (err) {
-    if (!isMissingConfirmWithinLimitColumn(err)) throw err;
-    await write({});
-    logMissingConfirmWithinLimitColumn(site, err);
+    const missing = STANDING_OPT_IN_COLUMNS.find(
+      ({ key, column }) => key in clear && isMissingNamedColumn(err, column)
+    );
+    if (!missing) throw err;
+    missing.log(site, err);
+    const rest = { ...clear };
+    delete rest[missing.key];
+    await writeClearingStandingOptIns(site, write, rest);
   }
 }
 
 // Narrower than `isMissingColumnError`: a write that also names an older hand-applied column
 // must keep that column's own refusal, not be retried as if this one were the missing one.
-function isMissingConfirmWithinLimitColumn(err: unknown): boolean {
+function isMissingNamedColumn(err: unknown, column: string): boolean {
   if (!isMissingColumnError(err)) return false;
   const e = err as { message?: unknown; meta?: { column?: unknown } | null };
-  return [e.message, e.meta?.column].some(
-    (v) => typeof v === 'string' && v.includes('confirm_within_limit_max_job')
+  return [e.message, e.meta?.column].some((v) => typeof v === 'string' && v.includes(column));
+}
+
+let missingPublishStandingColumnLogged = false;
+function logMissingPublishStandingColumn(site: string, err: unknown): void {
+  if (missingPublishStandingColumnLogged) return;
+  missingPublishStandingColumnLogged = true;
+  logToAxiom(
+    {
+      name: 'app-blocks-scope-grant',
+      type: 'error',
+      message:
+        `app_user_scope_grants.publish_standing_version is MISSING from this database — apply ` +
+        `migration 20280115180000_app_user_scope_grant_publish_standing. Every viewer reads as ` +
+        `not opted in, so every publish still asks.`,
+      site,
+      code: (err as { code?: unknown } | null)?.code,
+    },
+    'webhooks'
   );
+}
+
+/**
+ * The version an opt-in to publish without asking is bound to: the app's approved version
+ * (its commit sha, or its version string before it had one) and its approved scope set. Any
+ * new approved version yields a different key, so the opt-in lapses with it.
+ */
+export function publishStandingVersionKey(app: {
+  currentVersionSha: string | null;
+  version: string;
+  approvedScopes: readonly string[];
+}): string {
+  const version = app.currentVersionSha ? `sha:${app.currentVersionSha}` : `v:${app.version}`;
+  return `${version}|${[...new Set(app.approvedScopes)].sort().join(',')}`;
+}
+
+/** The app's current version key, read on the primary; `null` when the app is gone. */
+export async function readAppPublishStandingVersionKey(appBlockId: string): Promise<string | null> {
+  const row = await dbWrite.appBlock.findUnique({
+    where: { id: appBlockId },
+    select: { currentVersionSha: true, version: true, approvedScopes: true },
+  });
+  return row ? publishStandingVersionKey(row) : null;
+}
+
+/**
+ * Whether the viewer lets this app publish its own outputs to its shared grid without a
+ * per-publish confirm: opted in on exactly this version key, on a live grant that still holds
+ * the spend scope. Its own select with its own missing-column branch (read as not opted in),
+ * for the reason given on `readConfirmWithinLimit`. Read on the primary.
+ *
+ * Cleared by the viewer's opt-out, by a re-consent to spending, by revoking spending or the
+ * whole grant, and by uninstalling the app.
+ */
+export async function readPublishStanding(
+  userId: number,
+  appBlockId: string,
+  versionKey: string
+): Promise<boolean> {
+  const { kyselyWrite } = await loadKyselyDb();
+  try {
+    const row = await kyselyWrite
+      .selectFrom('app_user_scope_grants')
+      .select('publish_standing_version')
+      .where('user_id', '=', userId)
+      .where('app_block_id', '=', appBlockId)
+      .where('revoked_at', 'is', null)
+      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
+      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .executeTakeFirst();
+    return row?.publish_standing_version != null && row.publish_standing_version === versionKey;
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    logMissingPublishStandingColumn('readPublishStanding', err);
+    return false;
+  }
+}
+
+/** For the viewer's own Activity page: the apps they let publish without asking. */
+export async function listPublishStandingAppBlockIds(userId: number): Promise<string[]> {
+  const { kyselyRead } = await loadKyselyDb();
+  try {
+    const rows = await kyselyRead
+      .selectFrom('app_user_scope_grants')
+      .select('app_block_id')
+      .where('user_id', '=', userId)
+      .where('publish_standing_version', 'is not', null)
+      .execute();
+    return rows.map((row) => row.app_block_id);
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    logMissingPublishStandingColumn('listPublishStandingAppBlockIds', err);
+    return [];
+  }
+}
+
+/**
+ * The viewer opts in from the publish confirm, bound to the app's current version key. Only
+ * while spending is granted and unrevoked; it never grants a scope or lifts a revocation.
+ * `true` when a row was written.
+ */
+export async function optInPublishStanding(opts: {
+  userId: number;
+  appBlockId: string;
+  versionKey: string;
+}): Promise<boolean> {
+  const { kyselyWrite } = await loadKyselyDb();
+  try {
+    const row = await kyselyWrite
+      .updateTable('app_user_scope_grants')
+      .set({ publish_standing_version: opts.versionKey })
+      .where('user_id', '=', opts.userId)
+      .where('app_block_id', '=', opts.appBlockId)
+      .where('revoked_at', 'is', null)
+      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
+      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .returning('id')
+      .executeTakeFirst();
+    return row != null;
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    logMissingPublishStandingColumn('optInPublishStanding', err);
+    return false;
+  }
+}
+
+/** The viewer's own switch-off (Activity page, or the notice after a publish without asking). */
+export async function optOutPublishStanding(userId: number, appBlockId: string): Promise<void> {
+  const { kyselyWrite } = await loadKyselyDb();
+  try {
+    await kyselyWrite
+      .updateTable('app_user_scope_grants')
+      .set({ publish_standing_version: null })
+      .where('user_id', '=', userId)
+      .where('app_block_id', '=', appBlockId)
+      .execute();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    logMissingPublishStandingColumn('optOutPublishStanding', err);
+  }
+}
+
+/**
+ * Records the viewer turning publish-without-asking on or off for an app, for their Activity
+ * feed. Best-effort like every audit write.
+ */
+export async function recordPublishStandingChange(opts: {
+  userId: number;
+  appBlockId: string;
+  on: boolean;
+}): Promise<void> {
+  const [{ recordScopeInvocation }, { VIEWER_CONSENT_INVOCATION_SOURCE }] = await Promise.all([
+    import('~/server/services/blocks/user-app-surface.service'),
+    import('~/server/services/blocks/scope-activity-predicate'),
+  ]);
+  await recordScopeInvocation({
+    userId: opts.userId,
+    appBlockId: opts.appBlockId,
+    source: VIEWER_CONSENT_INVOCATION_SOURCE,
+    scope: CONSENT_SPEND_SCOPE,
+    endpoint: 'consent:publish-standing',
+    statusCode: 200,
+    detail: { action: opts.on ? 'publish-standing.on' : 'publish-standing.off' },
+  });
 }
 
 /**
@@ -1160,13 +1342,13 @@ export async function recordScopeGrant(opts: {
       ...budgetData,
       ...revocationData(row.revokedScopes),
     };
-    const write = (clear: { confirmWithinLimitMaxJob?: null }) =>
+    const write = (clear: StandingOptInClear) =>
       dbWrite.appUserScopeGrant.update({
         where: { id: row.id },
         data: { ...data, ...clear },
         select: WRITE_RETURN_SELECT,
       });
-    if (clearsConfirmWithinLimit) await writeClearingConfirmWithinLimit('recordScopeGrant', write);
+    if (clearsConfirmWithinLimit) await writeClearingStandingOptIns('recordScopeGrant', write);
     else await write({});
   }
 
@@ -1458,14 +1640,14 @@ export async function revokeScopes(
 
   try {
     if (existing) {
-      const write = (clear: { confirmWithinLimitMaxJob?: null }) =>
+      const write = (clear: StandingOptInClear) =>
         dbWrite.appUserScopeGrant.update({
           where: { id: existing.id },
           data: { ...data, ...clear },
           select: WRITE_RETURN_SELECT,
         });
       if (budgetCleared || fullyRevoked) {
-        await writeClearingConfirmWithinLimit('revokeScopes', write);
+        await writeClearingStandingOptIns('revokeScopes', write);
       } else {
         await write({});
       }

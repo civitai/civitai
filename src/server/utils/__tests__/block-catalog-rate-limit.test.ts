@@ -293,6 +293,19 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
     ]);
   });
 
+  it('the publish bucket is its own and caps at five per viewer per app', async () => {
+    const { claimBlockStandingConsentSlot, claimBlockStandingPublishSlot } = await import(
+      '../block-catalog-rate-limit'
+    );
+    for (let i = 0; i < 6; i++) await claimBlockStandingConsentSlot(42, 'apb_x');
+    const results = [];
+    for (let i = 0; i < 6; i++) results.push(await claimBlockStandingPublishSlot(42, 'apb_x'));
+    expect(results).toEqual([true, true, true, true, true, false]);
+    expect(await claimBlockStandingPublishSlot(42, 'apb_other')).toBe(true);
+    expect(await claimBlockStandingPublishSlot(43, 'apb_x')).toBe(true);
+    expect([...counts.keys()]).toContain('blocks:token-rate-limit:standing-publish:42:apb_x');
+  });
+
   it('arms the window in the same MULTI that creates the key, so the count resets', async () => {
     const { claimBlockStandingConsentSlot, BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS } =
       await import('../block-catalog-rate-limit');
