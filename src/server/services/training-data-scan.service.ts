@@ -17,6 +17,7 @@ import {
   clamSignatures,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
@@ -25,8 +26,8 @@ import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 /**
  * The virus scan for a Training Data zip. The orchestrator fetches the zip by its model-file AIR and
  * scans it; the scan-result webhook (`processModelFileScanResult`) writes its verdict to the file's
- * `virusScanResult`. Until that verdict is a Success, the zip is served to no one but its owner and
- * moderators (`getFileForModelVersion`).
+ * `virusScanResult`. Until that verdict is a Success, the zip is served to no one but its owner,
+ * moderators (`getFileForModelVersion`) and the scanning providers (`checkGenerationFetch`).
  */
 
 /** `metadata.scan` on the workflow: tells the webhook a clean result must have read files. */
@@ -109,9 +110,9 @@ function sameIdentity(scanned: SourceIdentity, now: SourceIdentity | undefined) 
  * headers only: the caller decides what a missing identity or length means.
  */
 async function probeSource(sourceUrl: string) {
-  const res = await fetch(sourceUrl, {
+  const res = await outboundFetch(sourceUrl, {
     headers: { Range: 'bytes=0-0' },
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    timeoutMs: PROBE_TIMEOUT_MS,
   });
   try {
     const size =

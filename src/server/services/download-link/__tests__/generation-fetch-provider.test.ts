@@ -217,56 +217,68 @@ describe('a provider is refused', () => {
     const id = version({}, [{ virusScanResult: 'Danger' }]);
     expect(await asProvider(id)).toEqual({ ok: false, error: 'failed-scan' });
   });
-
-  it('training data it did not ask for by id', async () => {
-    const id = version({}, [{ type: 'Training Data' }]);
-    expect(await asProvider(id, { selectors: { type: 'Training Data' } })).toEqual({
-      ok: false,
-      error: 'not-found',
-    });
-  });
-
-  it('training data that failed its scan', async () => {
-    const id = version({}, [{ type: 'Training Data', virusScanResult: 'Danger' }]);
-    expect(await asProvider(id, { fileId: id * 100 })).toEqual({ ok: false, error: 'failed-scan' });
-  });
-
-  it('training data removed after 30 days', async () => {
-    const id = version({}, [
-      { type: 'Training Data', virusScanResult: 'Success', dataPurged: true },
-    ]);
-    expect(await asProvider(id, { fileId: id * 100 })).toEqual({ ok: false, error: 'not-found' });
-  });
 });
 
-describe('training data fetched by id for its scan', () => {
+describe('a Training Data file', () => {
+  const td = (file: Record<string, unknown> = {}) => {
+    const id = version({ status: 'Draft', modelStatus: 'Draft' }, [
+      { type: 'Training Data', virusScanResult: 'Pending', visibility: 'Private', ...file },
+    ]);
+    return { id, fileId: id * 100 };
+  };
+  const refused = { ok: false, error: 'not-found' };
+  beforeEach(() => setEnv({ TRAINING_DATA_SCAN_PROVIDERS: ['RunPods'] }));
+
   it.each([
     ['unscanned', 'Pending'],
     ['scanned clean', 'Success'],
-  ])('is served to a provider when %s', async (_label, virusScanResult) => {
-    const id = version({ status: 'Draft', modelStatus: 'Draft' }, [
-      { type: 'Training Data', virusScanResult, visibility: 'Private' },
-    ]);
-    expect(await asProvider(id, { fileId: id * 100 })).toMatchObject({
-      ok: true,
-      fileId: id * 100,
-    });
+  ])('is served to a scanning provider by id when %s', async (_label, virusScanResult) => {
+    const { id, fileId } = td({ virusScanResult });
+    expect(await asProvider(id, { fileId })).toMatchObject({ ok: true, fileId });
+  });
+
+  it.each([
+    ['it failed its scan', 'Danger'],
+    ['its scan errored', 'Error'],
+  ])('is refused when %s', async (_label, virusScanResult) => {
+    const { id, fileId } = td({ virusScanResult });
+    expect(await asProvider(id, { fileId })).toEqual(refused);
+  });
+
+  it('is refused once removed after 30 days', async () => {
+    const { id, fileId } = td({ virusScanResult: 'Success', dataPurged: true });
+    expect(await asProvider(id, { fileId })).toEqual(refused);
+  });
+
+  it('is refused when not asked for by id', async () => {
+    const { id } = td();
+    expect(await asProvider(id, { selectors: { type: 'Training Data' } })).toEqual(refused);
+  });
+
+  it('is refused to a provider not on the scanning list', async () => {
+    const { id, fileId } = td();
+    setEnv({ TRAINING_DATA_SCAN_PROVIDERS: ['Submodel'] });
+    expect(await asProvider(id, { fileId })).toEqual(refused);
+  });
+
+  it('is refused to every provider while the scanning list is unset', async () => {
+    const { id, fileId } = td();
+    setEnv({ TRAINING_DATA_SCAN_PROVIDERS: [] });
+    expect(await asProvider(id, { fileId })).toEqual(refused);
   });
 
   it('is refused to a user and to a public link', async () => {
-    const id = version({}, [{ type: 'Training Data', virusScanResult: 'Pending' }]);
-    const fileId = id * 100;
+    const { id, fileId } = td();
     expect(
       await checkGenerationFetch({
         modelVersionId: id,
         fileId,
         principal: { id: 1, isModerator: false },
       })
-    ).toEqual({ ok: false, error: 'not-found' });
-    expect(await checkGenerationFetch({ modelVersionId: id, fileId, principal: null })).toEqual({
-      ok: false,
-      error: 'not-found',
-    });
+    ).toEqual(refused);
+    expect(await checkGenerationFetch({ modelVersionId: id, fileId, principal: null })).toEqual(
+      refused
+    );
   });
 });
 

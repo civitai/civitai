@@ -144,7 +144,12 @@ export const serverSchema = z
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
     // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
     // counts run off the request path, and a larger value would only hold signed-in calls longer.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(1000)
+      .default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -591,6 +596,9 @@ export const serverSchema = z
     DOWNLOAD_LINK_PUBLIC_CLIENT_IDS: commaDelimitedStringArray().default([]),
     DOWNLOAD_LINK_PUBLIC_API_KEY_IDS: commaDelimitedStringArray().default([]),
     DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: commaDelimitedStringArray().default([]),
+    // Worker providers (`WorkerClient.provider`) that may fetch a Training Data file, by id, for its
+    // virus scan. Unset: none can.
+    TRAINING_DATA_SCAN_PROVIDERS: commaDelimitedStringArray().default([]),
     // ApiKey ids whose provider links may fetch a weights-locked version (the generation service).
     // Unset: none can.
     LOCKED_WEIGHTS_API_KEY_IDS: commaDelimitedStringArray().default([]),

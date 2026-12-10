@@ -71,7 +71,7 @@ const BASELINE: Counts = {
   'src/server/services/orchestrator/workflows.ts': 2,
   'src/server/services/semantic-guard-status.ts': 1,
   'src/server/services/semantic-search-client.ts': 1,
-  'src/server/services/training-data-scan.service.ts': 3,
+  'src/server/services/training-data-scan.service.ts': 1,
   'src/server/services/vault-item-deletion.ts': 1,
   'src/server/trpc/feed-go-shadow.ts': 2,
   'src/server/utils/bot-detection/refresh-bot-ips.ts': 1,
