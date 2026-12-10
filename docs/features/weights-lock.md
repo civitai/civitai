@@ -23,8 +23,9 @@ can download them, the owner and moderators included.
   the set of locked runs can't be read, every run asked about is withheld.
 - One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
 - Its file rows and hashes are not listed, the owner included: the model page, the v1 models,
-  model-version, by-hash and mini routes, model cards and the search index carry none, and a hash in an image's
-  meta or a model search matches nothing. Moderators get the rows without hashes or epoch urls.
+  model-version, by-hash and mini routes, model cards and the search index carry none, and neither a
+  model search nor the generator's lookup of the hashes in an image's meta finds the version. Moderators
+  get the rows without hashes or epoch urls.
 - The owner can't delete the locked version, the model that holds it, or one of its files. Merging
   it, replacing one of its files, moving a training checkpoint into it, and attaching one of its
   files' urls to another version are refused for everyone until a moderator unlocks it. The owner
