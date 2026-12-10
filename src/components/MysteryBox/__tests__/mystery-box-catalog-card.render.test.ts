@@ -60,6 +60,7 @@ vi.mock('~/components/Events/events.utils', async (importOriginal) => ({
   useTeamColor: () => () => '#339af0',
 }));
 
+import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
 import { HatCatalogPreview } from '~/components/Events/ScoredEvent/HatCatalogPreview';
 import type { MysteryBoxCatalogView } from '../mystery-box.utils';
 
@@ -118,6 +119,50 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+});
+
+// A `/events/<slug>#shop` link lands on the shop, which mounts only after the page's access check.
+describe('the event shop anchor', () => {
+  const scrolledTo: string[] = [];
+  const renderShop = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(EventShop, {
+            event: 'treefarm2026',
+            id: 'shop',
+            color: 'red',
+            subtitle: () => '',
+          })
+        )
+      )
+    );
+
+  beforeEach(() => {
+    scrolledTo.length = 0;
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      scrolledTo.push(this.id);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('scrolls to the shop when the URL names it', async () => {
+    window.history.replaceState(null, '', '/events/treefarm2026#shop');
+    await renderShop();
+    expect(container.querySelector('section')?.id).toBe('shop');
+    expect(scrolledTo).toEqual(['shop']);
+  });
+
+  it('leaves the scroll alone for any other hash', async () => {
+    window.history.replaceState(null, '', '/events/treefarm2026#shipped-trees');
+    await renderShop();
+    expect(scrolledTo).toEqual([]);
+  });
 });
 
 describe('the mystery box in the hat catalog', () => {
