@@ -4126,7 +4126,6 @@ describe('hard deletes', () => {
           lookupErrors: 0,
           tagged: 2,
           notCovered: 2,
-          // Read back at the edge after a deletion; the counts alone cannot say which copies to check.
           urls: ['https://blobs.test/tagged-1', 'https://blobs.test/tagged-2'],
         },
       }),

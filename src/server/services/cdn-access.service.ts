@@ -2097,7 +2097,6 @@ export async function retractHardDeletes({
               name: 'cdn-access-retraction',
               message: 'retracted the public copies of a hard-deleted image',
               imageKey: url,
-              // The blob urls are logged so a deletion can be read back at the edge.
               payload: { requestedBy: 'hard-delete', ...(retraction ?? {}) },
             });
             await warnIfLiveRowTookKey(url);
