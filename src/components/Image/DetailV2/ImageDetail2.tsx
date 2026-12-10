@@ -902,6 +902,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                                 imageId={image.id}
                                 imageNsfwLevel={image.nsfwLevel}
                                 className="ml-2"
+                                historyDocked
                               />
                             )}
                             {!narrowStage && takesHats(image) && (
