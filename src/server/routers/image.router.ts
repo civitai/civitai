@@ -391,12 +391,14 @@ export const imageRouter = router({
   // #region [thumbnail]
   setThumbnail: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .input(setVideoThumbnailSchema)
     .mutation(setVideoThumbnailController),
   // #endregion
 
   setSongCover: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .input(setSongCoverSchema)
     .use(isOwnerOrModerator)
     .mutation(async ({ input, ctx }) => {

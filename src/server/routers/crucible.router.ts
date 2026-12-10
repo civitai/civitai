@@ -123,6 +123,7 @@ export const crucibleRouter = router({
     .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(createCrucibleInputSchema)
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .mutation(createCrucibleHandler),
 
   createEntryPost: guardedProcedure
@@ -213,6 +214,7 @@ export const crucibleRouter = router({
     .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .mutation(updateCrucibleHandler),
 
   setStartingImages: guardedProcedure

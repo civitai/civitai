@@ -386,7 +386,7 @@ describe("the owner's project list", () => {
 });
 
 describe("a panel's metadata when its image is withheld", () => {
-  const chapterWith = async (image: object, sourceRow?: object) => {
+  const chapterWith = async (image: object, sourceRow?: object, rows?: object[]) => {
     dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
     dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
       projectId: 3,
@@ -404,7 +404,7 @@ describe("a panel's metadata when its image is withheld", () => {
       ],
     } as never);
     dbMock.dbWrite.image.findMany.mockResolvedValue(
-      (sourceRow ? [{ url: 'source-key', ...sourceRow }] : []) as never
+      (rows ?? (sourceRow ? [{ url: 'source-key', ...sourceRow }] : [])) as never
     );
     const { panels } = await callerFor(UPLOADER).getChapter({ projectId: 3, chapterPosition: 0 });
     const metadata = panels[0].metadata as {
@@ -427,6 +427,19 @@ describe("a panel's metadata when its image is withheld", () => {
       imageUrl: 'panel-key',
       keys: ['panel-key', 'other-key'],
     });
+  });
+
+  it('gives the owner no candidate key that a blocked copy was made from', async () => {
+    const blockedCopy = {
+      ...blockedImage(BlockedReason.Moderated),
+      nsfwLevel: NsfwLevel.PG,
+      url: 'copy-key',
+      sourceKey: 'other-key',
+    };
+    expect((await chapterWith({ ...cleanImage }, undefined, [blockedCopy])).keys).toEqual([
+      'panel-key',
+      null,
+    ]);
   });
 
   it('gives the owner no source image that a block refuses them', async () => {

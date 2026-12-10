@@ -2223,6 +2223,9 @@ model Image {
   pHash             BigInt?
   name              String?
   url               String
+  /// The client upload key this row's `url` was copied from. Set only by `copyClientUpload`, never
+  /// from input. Read by the upload-IP lookup, generation-input matching and the source sweep.
+  sourceKey         String?
   user              User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId            Int
   createdAt         DateTime                @default(now())
@@ -8408,6 +8411,10 @@ enum JobQueueType {
   /// Written by the "Image" triggers (`queue_articles_for_image`); `update-nsfw-levels` drains it
   /// with a re-rate that never takes an article out of Blocked.
   UpdateArticleImages
+  /// A client upload key whose bytes were copied to a server key (`Image.sourceKey`), or an orphan
+  /// copy from a failed save. `remove-upload-sources` deletes it after
+  /// UPLOAD_SOURCE_DELETE_AFTER_HOURS once nothing holds it.
+  UploadSourceDelete
 }
 
 /// What the image CDN has been told about one stored url: `Denied`, or `Retracted` (denied, with
@@ -8453,6 +8460,25 @@ model ShopArtworkKeyOwner {
   key        String   @id
   userId     Int
   recordedAt DateTime @default(now())
+}
+
+/// A client upload key that changed after its server copy and waits for the upload-source sweep to
+/// ingest it (the uploader's daily cap was reached). The CDN sync denies the key while it is here.
+model UploadSourceHeld {
+  key        String   @id
+  uploaderId Int
+  heldAt     DateTime @default(now())
+}
+
+/// A Blocked image copied or ingested from client upload key `key` (trigger `upload_source_block_hold`).
+/// The CDN sync denies the key while any row names it; the image's unblock removes its row, its
+/// deletion does not.
+model UploadSourceBlockHold {
+  key     String
+  imageId Int
+  heldAt  DateTime @default(now())
+
+  @@id([key, imageId])
 }
 
 /// A Creator Shop takedown's artwork key, kept after the listing is deleted so the url stays taken

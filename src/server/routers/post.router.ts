@@ -189,9 +189,15 @@ export const postRouter = router({
     .mutation(deletePostHandler),
   addImage: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .input(postAddImageInput)
     .mutation(({ ctx, input }) =>
-      addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+      addPostImage({
+        ...input,
+        user: ctx.user,
+        asModerator: actsAsModerator(ctx),
+        tracker: ctx.track,
+      })
     ),
   updateImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

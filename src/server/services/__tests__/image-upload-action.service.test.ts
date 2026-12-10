@@ -57,6 +57,19 @@ describe('getImageUploadIpEvents', () => {
     ]);
   });
 
+  it('matches a server copy on the client key it was copied from', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { id: 1, url: 'server-copy', sourceKey: 'key-one', createdAt: CREATED },
+    ] as never);
+
+    const events = await getImageUploadIpEvents({ userId: OWNER, imageIds: [1] });
+
+    expect(sql()).toContain("key IN ('key-one')");
+    expect(events).toEqual([
+      expect.objectContaining({ ip: '203.0.113.5', details: expect.objectContaining({ id: 1 }) }),
+    ]);
+  });
+
   it("asks only for this user's upload actions on these keys, in the window before each was created", async () => {
     await getImageUploadIpEvents({ userId: OWNER, imageIds: [1, 2] });
 

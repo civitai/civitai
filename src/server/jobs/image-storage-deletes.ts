@@ -6,6 +6,9 @@ import { createJob } from '~/server/jobs/job';
 import { imageStorageDeletePayloadSchema } from '~/server/schema/job-queue.schema';
 import { logToAxiom } from '~/server/logging/client';
 import { deleteImageFromS3 } from '~/server/services/image.service';
+import { uploadSourceKeyHolders } from '~/server/services/image-url-ownership';
+import { headWithin } from '~/server/services/upload-copy.service';
+import { getImageUploadProbeBackend } from '~/utils/s3-utils';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 
 const STORAGE_DELETE_BATCH_SIZE = 500;
@@ -66,19 +69,28 @@ export const imageStorageDeletes = createJob(
     let skipped = 0;
     let attempted = 0;
 
+    // One lookup for the run skips held keys cheaply; a key about to go is checked again.
+    const sourceKeys = rows.flatMap(({ data }) => {
+      const parsed = imageStorageDeletePayloadSchema.safeParse(data);
+      return parsed.success && parsed.data.sourceKey ? [parsed.data.sourceKey] : [];
+    });
+    const heldKeys = new Set((await uploadSourceKeyHolders([...new Set(sourceKeys)])).keys());
+
     for (const batch of chunk(rows, CONCURRENCY)) {
       if (Date.now() - startedAt > RUN_BUDGET_MS) break;
       attempted += batch.length;
-      await Promise.all(
+      // Each row's file first, then its source key's own checks; the keys that pass are checked
+      // for holders once for the batch, just before they go.
+      const checked = await Promise.all(
         batch.map(async ({ id, data }) => {
           const payload = imageStorageDeletePayloadSchema.safeParse(data);
           // No key means nothing to delete and nothing to retry with.
           if (!payload.success) {
             malformed.push(id);
             done.push({ id, data });
-            return;
+            return null;
           }
-          const { url, allVersions, keepShopArtwork, attempted } = payload.data;
+          const { url, allVersions, keepShopArtwork, attempted, sourceKey } = payload.data;
           const outcome = await deleteImageFromS3({
             id,
             url,
@@ -89,7 +101,35 @@ export const imageStorageDeletes = createJob(
             purgeOnFailure: !attempted,
             abortSignal: deadline,
           }).catch(() => 'failed' as const);
-          if (outcome === 'failed') {
+          // After the url, so a retry of this row deletes both.
+          const sourceCheck =
+            outcome !== 'failed' && sourceKey
+              ? await checkSourceKey(id, sourceKey, heldKeys).catch(() => 'failed' as const)
+              : undefined;
+          return { id, data, outcome, sourceKey, sourceCheck, purgeOnFailure: !attempted };
+        })
+      );
+      const ready = checked.filter((row) => row?.sourceCheck === 'ready');
+      // The run's holder read can be minutes old: a save since may name the key.
+      const heldNow = ready.length
+        ? await uploadSourceKeyHolders([...new Set(ready.map((row) => row!.sourceKey!))])
+        : new Map();
+      await Promise.all(
+        checked.map(async (row) => {
+          if (!row) return;
+          const { id, data, outcome, sourceKey, purgeOnFailure } = row;
+          let sourceOutcome: string | undefined = row.sourceCheck;
+          if (sourceOutcome === 'ready')
+            sourceOutcome = heldNow.has(sourceKey!)
+              ? 'skipped'
+              : await deleteImageFromS3({
+                  id,
+                  url: sourceKey!,
+                  purgeOnFailure,
+                  queueOnFailure: false,
+                  abortSignal: deadline,
+                }).catch(() => 'failed' as const);
+          if (outcome === 'failed' || sourceOutcome === 'failed') {
             failedIds.push(id);
             return;
           }
@@ -130,6 +170,32 @@ export const imageStorageDeletes = createJob(
   },
   { lockExpiration: LOCK_SECONDS }
 );
+
+/**
+ * Whether the client upload key a deleted row was copied from may go. A key that changed since, or
+ * whose copy this row did not make, is left to the upload-source sweep, which scans changed bytes
+ * first. A failure stays on this row, which keeps the key and these checks for the retry.
+ */
+async function checkSourceKey(
+  id: number,
+  key: string,
+  heldKeys: Set<string>
+): Promise<'ready' | 'skipped' | 'failed'> {
+  if (heldKeys.has(key)) return 'skipped';
+  // The sweep row this row's copy queued (`entityId` = the row), with what the copy read.
+  const [entry] = await dbWrite.$queryRaw<{ sourceEtag: string | null }[]>`
+    SELECT data->>'sourceEtag' AS "sourceEtag" FROM "JobQueue"
+    WHERE type = ${JobQueueType.UploadSourceDelete}::"JobQueueType"
+      AND "entityType" = ${EntityType.Image}::"EntityType" AND "entityId" = ${id}
+      AND data->>'key' = ${key}
+  `;
+  if (!entry?.sourceEtag) return 'skipped';
+  const { s3, bucket } = await getImageUploadProbeBackend();
+  const head = await headWithin(s3, bucket, key);
+  if (head.status === 'unknown') return 'failed';
+  if (head.status === 'absent' || head.etag !== entry.sourceEtag) return 'skipped';
+  return 'ready';
+}
 
 /**
  * Removes each row only as this run read it: one a delete re-queued since (a changed key, or an

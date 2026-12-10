@@ -632,7 +632,7 @@ describe('getArticleByShareToken: body images', () => {
     ] as never);
     dbMock.dbWrite.image.findMany.mockImplementation((async ({ where }: any) =>
       [OTHERS_ROW, OTHERS_LINKED]
-        .filter((url) => where.url.in.includes(url))
+        .filter((url) => where.OR[0].url.in.includes(url))
         .map((url) => ({ url }))) as never);
 
     const sent = JSON.stringify(await read(STRANGER));

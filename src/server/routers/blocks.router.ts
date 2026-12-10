@@ -486,7 +486,9 @@ import {
   countAppBlockHostSources,
   isAppSourcePendingError,
   opaqueInputUrlsIn,
+  rewriteCopiedUploadKeys,
   type GenerationInputPhase,
+  type UploadCopies,
 } from '~/server/services/generation-input-urls';
 import { appUsesScannedSourceRows } from '~/server/services/blocks/source-scanned-rows';
 import { getUserById } from '~/server/services/user.service';
@@ -8680,14 +8682,15 @@ export const blocksRouter = router({
         return await submitTrainingWorkflow({ ctx, claims, body: input.body });
       }
       if (input.body.kind === 'workflow' || input.body.kind === 'step') {
-        const pending = await assertStepOrWorkflowInputsUsable(input.body, claims, {
+        const checked = await assertStepOrWorkflowInputsUsable(input.body, claims, {
           phase: 'submit',
           confirmedSubmit:
             input.body.kind === 'step' &&
             isPassThroughStepBody(input.body) &&
             input.body.quoteId !== undefined,
         });
-        if (pending) return pending;
+        if ('pending' in checked) return checked.pending;
+        input.body = checked.body;
       }
       if (input.body.kind === 'workflow') {
         return await submitMultiStepWorkflow({
@@ -11564,10 +11567,11 @@ async function estimateBlockWorkflowCell(
     return await estimateTrainingWorkflow({ ctx, claims, body: input.body });
   }
   if (input.body.kind === 'workflow' || input.body.kind === 'step') {
-    const pending = await assertStepOrWorkflowInputsUsable(input.body, claims, {
+    const checked = await assertStepOrWorkflowInputsUsable(input.body, claims, {
       phase: 'estimate',
     });
-    if (pending) return pending;
+    if ('pending' in checked) return checked.pending;
+    input.body = checked.body;
   }
   if (input.body.kind === 'workflow') {
     return await estimateMultiStepWorkflow({ ctx, claims, body: input.body });
@@ -11986,13 +11990,13 @@ async function estimateCustomComfyWorkflow(opts: { claims: BlockClaims; body: Cu
   if (isInlineComfyBody(body)) {
     const verdict = checkInlineComfyGraph(body.workflow);
     if (!verdict.runnable) return { snapshot: verdict.snapshot };
-    const pending = await checkInlineComfySources({
+    const checked = await checkInlineComfySources({
       graph: verdict.graph,
       userId,
       claims,
       phase: 'estimate',
     });
-    if (pending) return pending;
+    if ('pending' in checked) return checked.pending;
     return {
       snapshot: {
         workflowId: 'wf_estimate',
@@ -12118,13 +12122,15 @@ async function submitCustomComfyWorkflow(opts: {
     // (a) CONTAINMENT — every AIR in the graph must be declared in `resources`,
     //     which is what makes gating that flat array sufficient.
     assertInlineGraphAirsDeclared(inlineBody.workflow, inlineBody.resources);
-    const pending = await checkInlineComfySources({
+    const checked = await checkInlineComfySources({
       graph: inlineBody.workflow,
       userId,
       claims,
       phase: 'submit',
     });
-    if (pending) return pending;
+    if ('pending' in checked) return checked.pending;
+    // The orchestrator fetches the server copy of a copied upload, never the client's key.
+    inlineBody.workflow = checked.graph;
     // (b) ENTITLEMENT — the real belt (early-access `hasAccess` + Private
     //     subscription + anti-drop + anti-substitute) over the declared AIRs.
     await assertViewerEntitledToInlineResources({
@@ -12934,8 +12940,10 @@ function textToImageSourceUrls(body: {
 }
 
 /** Every url a `kind:'step'` or `kind:'workflow'` body carries must pass the generation input gate. */
-async function assertStepOrWorkflowInputsUsable(
-  body: StepBody | Extract<BlockWorkflowBody, { kind: 'workflow' }>,
+async function assertStepOrWorkflowInputsUsable<
+  B extends StepBody | Extract<BlockWorkflowBody, { kind: 'workflow' }>
+>(
+  body: B,
   claims: BlockClaims,
   {
     phase,
@@ -12945,7 +12953,7 @@ async function assertStepOrWorkflowInputsUsable(
     /** A confirmed step's submit: its own, stricter token gate and refusal run instead. */
     confirmedSubmit?: boolean;
   }
-) {
+): Promise<{ pending: { snapshot: BlockWorkflowSnapshot } } | { body: B }> {
   // The arm's own token checks first: a caller refused those never pays for the walk below.
   const userId = confirmedSubmit
     ? parseSubjectUserId(claims.sub)
@@ -12975,8 +12983,9 @@ async function assertStepOrWorkflowInputsUsable(
   if (tooLarge) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'step input is too large to check' });
   }
+  let copies: UploadCopies;
   try {
-    await assertGenerationInputsUsable({
+    copies = await assertGenerationInputsUsable({
       urls,
       userId,
       entry,
@@ -12987,21 +12996,22 @@ async function assertStepOrWorkflowInputsUsable(
   } catch (error) {
     const pending = sourceScanPendingSnapshot(error);
     if (!pending) throw error;
-    return pending;
+    return { pending };
   }
+  return { body: rewriteCopiedUploadKeys(body, copies) };
 }
 
 /**
  * The source images an inline customComfy graph reads must pass the app-block source gate. Read
  * the whole graph: a node may link a text field into an image input. A pending source returns
- * the failed snapshot; anything else throws.
+ * the failed snapshot; anything else throws. Otherwise returns the graph to submit.
  */
 async function checkInlineComfySources(opts: {
   graph: ComfyGraph;
   userId: number;
   claims: BlockClaims;
   phase: GenerationInputPhase;
-}): Promise<{ snapshot: BlockWorkflowSnapshot } | null> {
+}): Promise<{ pending: { snapshot: BlockWorkflowSnapshot } } | { graph: ComfyGraph }> {
   const { urls, tooDeep, tooLarge } = opaqueInputUrlsIn(opts.graph);
   if (tooDeep) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'workflow graph nests too deeply' });
@@ -13009,8 +13019,9 @@ async function checkInlineComfySources(opts: {
   if (tooLarge) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'workflow graph is too large to check' });
   }
+  let copies: UploadCopies;
   try {
-    await assertGenerationInputsUsable({
+    copies = await assertGenerationInputsUsable({
       urls,
       userId: opts.userId,
       entry: 'appBlocksInlineComfy',
@@ -13025,9 +13036,9 @@ async function checkInlineComfySources(opts: {
   } catch (error) {
     const pending = sourceScanPendingSnapshot(error);
     if (!pending) throw error;
-    return pending;
+    return { pending };
   }
-  return null;
+  return { graph: rewriteCopiedUploadKeys(opts.graph, copies) };
 }
 
 /** The step types a body runs, for a log line: a registry step's id, else each `$type`. */

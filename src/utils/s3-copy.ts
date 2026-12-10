@@ -27,6 +27,10 @@ type CopyInput = {
    */
   size?: number;
   partBytes?: number;
+  /** Copy only the source version with this ETag; any other version fails the copy. */
+  ifMatch?: string;
+  /** Aborts every request in flight; a started multipart upload is still aborted on the way out. */
+  abortSignal?: AbortSignal;
 };
 
 /**
@@ -41,24 +45,32 @@ export async function copyObject({
   destKey,
   size: expectedSize,
   partBytes = COPY_PART_BYTES,
+  abortSignal,
+  ifMatch,
 }: CopyInput) {
+  const opts = { abortSignal };
   const CopySource = encodeURI(`${bucket}/${sourceKey}`);
   const copyWhole = async () => {
-    await client.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource }));
+    await client.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource, CopySourceIfMatch: ifMatch }),
+      opts
+    );
   };
   if (expectedSize !== undefined && expectedSize <= partBytes) return copyWhole();
 
-  const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }));
+  const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }), opts);
   const size = head?.ContentLength;
   // The source may have been rewritten since the caller measured it: never copy what was not expected.
   if (expectedSize !== undefined && size !== expectedSize)
     throw new Error(`multipart copy: source is ${size} bytes, expected ${expectedSize}`);
   if (typeof size !== 'number' || size <= partBytes) return copyWhole();
   if (!head?.ETag) throw new Error('multipart copy: source has no ETag');
+  if (ifMatch !== undefined && head.ETag !== ifMatch)
+    throw new Error('multipart copy: source is not the expected version');
   const CopySourceIfMatch = head.ETag;
 
   const { UploadId } = await client.send(
-    new CreateMultipartUploadCommand({ Bucket: bucket, Key: destKey })
+    new CreateMultipartUploadCommand({ Bucket: bucket, Key: destKey }),
+    opts
   );
   if (!UploadId) throw new Error('multipart copy: no upload id');
 
@@ -81,7 +93,8 @@ export async function copyObject({
             CopySource,
             CopySourceIfMatch,
             CopySourceRange: `bytes=${start}-${end}`,
-          })
+          }),
+          opts
         );
         if (!CopyPartResult?.ETag) throw new Error(`multipart copy: no ETag for part ${index + 1}`);
         parts[index] = { ETag: CopyPartResult.ETag, PartNumber: index + 1 };
@@ -105,7 +118,8 @@ export async function copyObject({
         Key: destKey,
         UploadId,
         MultipartUpload: { Parts: parts },
-      })
+      }),
+      opts
     );
   } catch (error) {
     await client

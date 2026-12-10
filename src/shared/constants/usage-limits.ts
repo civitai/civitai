@@ -149,6 +149,8 @@ const reactions = REACTION_RATE_LIMIT_MIN_CREATOR_SCORE;
 /** The buckets the post and comment procedures share (`sharedKey`). */
 export const POSTS_BUCKET = 'post:create';
 export const COMMENTS_BUCKET = 'commentv3:write';
+/** One quota over every procedure that saves an uploaded image. */
+export const UPLOAD_SAVES_BUCKET = 'upload:save';
 
 export const usageLimitDefs = [
   {
@@ -176,6 +178,16 @@ export const usageLimitDefs = [
     ],
     byTier: { member: { multiplier: 2 }, founder: { multiplier: 2 } },
     message: dailyPostLimitMessage,
+  },
+  {
+    id: 'posts.image-saves',
+    bucketKey: UPLOAD_SAVES_BUCKET,
+    area: 'posts',
+    kind: 'abuse',
+    label: 'Uploaded images saved per hour',
+    window: rolling(HOUR),
+    base: 600,
+    message: "You've saved too many images this hour. Try again later.",
   },
   {
     id: 'articles.first-day',

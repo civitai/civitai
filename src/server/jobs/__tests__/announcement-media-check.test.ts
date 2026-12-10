@@ -8,6 +8,7 @@ import type { AnnouncementMediaFinding } from '~/server/jobs/announcement-media-
 import {
   classifyAnnouncementMedia,
   evaluateAnnouncementMedia,
+  findKeysWithImageRow,
   summarizeAnnouncementMediaFindings,
 } from '~/server/jobs/announcement-media-check';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -245,5 +246,29 @@ describe('evaluateAnnouncementMedia', () => {
     expect(findings).toEqual([]);
     expect(d.objectExists).not.toHaveBeenCalled();
     expect(summarizeAnnouncementMediaFindings(findings).blind).toBe(false);
+  });
+});
+
+describe('findKeysWithImageRow', () => {
+  type Row = { url: string; sourceKey: string | null };
+  type Where = { OR: Partial<Record<keyof Row, { in: string[] }>>[] };
+  // The image table, filtered as Prisma would: a plain row and a copy made from KEY_B.
+  const rows: Row[] = [
+    { url: KEY_A, sourceKey: null },
+    { url: 'copy-of-b', sourceKey: KEY_B },
+  ];
+
+  it('names a key that is a row url or the upload key a copy was made from', async () => {
+    dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: { where: Where }) =>
+      rows.filter((row) =>
+        where.OR.some((clause) =>
+          Object.entries(clause).some(([field, { in: values }]) => {
+            const value = row[field as keyof Row];
+            return !!value && values.includes(value);
+          })
+        )
+      )) as never);
+
+    expect(await findKeysWithImageRow([KEY_A, KEY_B, 'no-row'])).toEqual([KEY_A, KEY_B]);
   });
 });

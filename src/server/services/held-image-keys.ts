@@ -16,15 +16,16 @@ type RawUnsafeQueryClient = {
 };
 
 /**
- * Whether any image stored under one of `keys` (lowercased, as `keysIn` gives them) is under an
- * owner-hidden review hold or carries a block marker. Upper-case forms are matched too; `lower(url)`
- * would skip the url index.
+ * Whether any image stored under, or copied from, one of `keys` (lowercased, as `keysIn` gives
+ * them) is under an owner-hidden review hold or carries a block marker. Upper-case forms are
+ * matched too; `lower(url)` would skip the url index.
  */
 export async function anyImageHeldOrBlocked(db: RawQueryClient, keys: string[]) {
   if (!keys.length) return false;
+  const forms = Prisma.join([...keys, ...keys.map((key) => key.toUpperCase())]);
   const rows = await db.$queryRaw<unknown[]>`
     SELECT 1 FROM "Image"
-    WHERE url IN (${Prisma.join([...keys, ...keys.map((key) => key.toUpperCase())])}) AND (
+    WHERE (url IN (${forms}) OR "sourceKey" IN (${forms})) AND (
       "needsReview" IN (${Prisma.join(OWNER_HIDDEN_REVIEWS)})
       OR ${Prisma.raw(blockMarkerText('"Image"'))}
     )

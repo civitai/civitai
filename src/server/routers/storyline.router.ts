@@ -269,6 +269,7 @@ export const storylineRouter = router({
 
   update: storylineWriteProcedure
     .input(updateStorylineSchema)
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .mutation(({ input, ctx }) =>
       updateStoryline({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
     ),

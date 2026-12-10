@@ -68,7 +68,7 @@ beforeAll(async () => {
     CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
     CREATE TYPE "NsfwLevel" AS ENUM ('None', 'Soft', 'Mature', 'X', 'Blocked');
     CREATE TABLE "Image" (
-      id serial PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
+      id serial PRIMARY KEY, url text NOT NULL, "sourceKey" text, "userId" int NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
       name text, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Pending', "scanRequestedAt" timestamp(3),
       "nsfwLevel" int NOT NULL DEFAULT 0, "needsReview" text, "postId" int,
       "acceptableMinor" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,
@@ -244,6 +244,20 @@ describe('the save guard, on urls a save adds', () => {
     );
     expect(rows).toEqual([{ userId: OWNER, ingestion: 'Pending' }]);
     expect((await connectedIds()).length).toBe(1);
+  });
+});
+
+describe("a body naming the upload key of the owner's copy", () => {
+  const KEY = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const COPY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  it('links the copy and makes no row for the key', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, url, "sourceKey", "userId", ingestion, "nsfwLevel")
+      VALUES (20, '${COPY}', '${KEY}', ${OWNER}, 'Scanned', 1)`);
+    await save({ description: img(KEY) });
+
+    expect(await connectedIds()).toEqual([20]);
+    expect(await imageUrls()).not.toContain(KEY);
   });
 });
 
@@ -602,6 +616,21 @@ describe("the reader's rating cap", () => {
     const rows =
       await direct`SELECT "imageId" FROM "ImageConnection" WHERE "entityId" = ${MODEL} AND "imageId" = 1`;
     expect(rows.rows.map((r) => (r as { imageId: number }).imageId)).toEqual(kept);
+  });
+
+  it("after a transfer, keeps a link to the previous owner's copy the text names by its upload key", async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, url, "sourceKey", "userId", ingestion, "nsfwLevel")
+      VALUES (50, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', ${OWNER}, 'Scanned', 1)`);
+    await connect([50]);
+    const named = img('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    await linkModelDescriptionImages({
+      modelId: MODEL,
+      ownerId: OTHER,
+      editorId: OTHER,
+      written: { description: named },
+      stored: { description: named },
+    });
+    expect(await connectedIds()).toContain(50);
   });
 
   // The model's minor flag reaches its description images at serve time, as the gallery's sync

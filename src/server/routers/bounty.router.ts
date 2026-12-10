@@ -1,3 +1,5 @@
+import { rateLimit } from '~/server/middleware.trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   deleteBountyHandler,
   getBountyHandler,
@@ -74,6 +76,7 @@ export const bountyRouter = router({
   upsert: guardedProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .input(upsertBountyInputSchema)
     .use(isFlagProtected('bounties'))
     .use(isOwnerOrModerator)

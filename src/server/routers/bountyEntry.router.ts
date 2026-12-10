@@ -1,3 +1,5 @@
+import { rateLimit } from '~/server/middleware.trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { getByIdSchema } from '../schema/base.schema';
 import {
   guardedProcedure,
@@ -60,6 +62,7 @@ export const bountyEntryRouter = router({
     .query(getBountyEntryFilteredFilesHandler),
   upsert: guardedProcedure
     .meta({ requiredScope: TokenScope.BountiesWrite })
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .input(upsertBountyEntryInputSchema)
     .use(isOwnerOrModerator)
     .use(isFlagProtected('bounties'))

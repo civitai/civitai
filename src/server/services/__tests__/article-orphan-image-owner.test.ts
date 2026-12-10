@@ -110,17 +110,53 @@ beforeEach(() => {
   dbMock.dbWrite.article.delete.mockResolvedValue({ coverId: null } as never);
 });
 
+/** A Prisma `image.findMany` where, applied to one row: a url, or the upload key a copy came from. */
+const named = (where: any, image: { url: string; sourceKey?: string; userId: number }) =>
+  (where.OR ?? [{ url: where.url }]).some(
+    (arm: any) =>
+      arm.url?.in?.includes(image.url) ||
+      (!!image.sourceKey && arm.sourceKey?.in?.includes(image.sourceKey))
+  ) &&
+  (where.userId === undefined || where.userId === image.userId);
+
+describe('a copy the content names by the upload key it was made from', () => {
+  const COPY = {
+    id: 41,
+    url: '55555555-5555-4555-8555-555555555555',
+    sourceKey: '66666666-6666-4666-8666-666666666666',
+    userId: AUTHOR,
+  };
+
+  beforeEach(() => {
+    dbMock.dbWrite.image.findMany.mockImplementation((async ({ where }: any) =>
+      [COPY].filter((image) => named(where, image))) as never);
+    dbMock.dbWrite.imageConnection.findMany.mockImplementation((async ({ where }: any) =>
+      [COPY.id]
+        .filter((imageId) => !where.imageId.notIn.includes(imageId))
+        .map((imageId) => ({ imageId }))) as never);
+  });
+
+  it('stays linked on a cleanup-only save', async () => {
+    await linkArticleContentImages({
+      articleId: ARTICLE_ID,
+      content: `<edge-media url="${COPY.sourceKey}" type="image"></edge-media>`,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+      addedUrls: new Set(),
+      cleanupOnly: true,
+    });
+
+    expect(dbMock.dbWrite.imageConnection.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
 describe("a content image whose row is another user's", () => {
   const FOREIGN = { id: 40, url: '44444444-4444-4444-8444-444444444444', userId: SOMEONE_ELSE };
 
   beforeEach(() => {
     // Filtered as Prisma would, so a dropped owner filter widens the result.
     dbMock.dbWrite.image.findMany.mockImplementation((async ({ where }: any) =>
-      [FOREIGN].filter(
-        (image) =>
-          where.url.in.includes(image.url) &&
-          (where.userId === undefined || where.userId === image.userId)
-      )) as never);
+      [FOREIGN].filter((image) => named(where, image))) as never);
     dbMock.dbWrite.imageConnection.findMany.mockImplementation((async ({ where }: any) =>
       [FOREIGN.id]
         .filter((imageId) => !where.imageId.notIn.includes(imageId))

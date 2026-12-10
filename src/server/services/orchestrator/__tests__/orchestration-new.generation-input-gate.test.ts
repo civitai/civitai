@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 const mocks = vi.hoisted(() => ({
-  assertInputs: vi.fn(),
+  assertInputs: vi.fn(async () => new Map()),
   resolveSourceImageIds: vi.fn(async () => [] as number[]),
 }));
 
@@ -104,7 +104,7 @@ const expectChecked = (
   appBlockLog?: { appBlockId: string }
 ) => {
   expect(mocks.assertInputs).toHaveBeenCalledTimes(1);
-  const [{ urls, userId, ...gate }] = mocks.assertInputs.mock.calls[0] as [
+  const [{ urls, userId, ...gate }] = mocks.assertInputs.mock.calls[0] as unknown as [
     { urls: string[]; userId: number; entry: string; isApiCaller: boolean }
   ];
   expect(userId).toBe(USER_ID);
@@ -155,8 +155,29 @@ describe('graph entry points check their input urls', () => {
     expectChecked('appBlocks', false, { appBlockId: 'apb_1' });
   });
 
+  it('generateFromGraph reads on from the server copy of a copied upload', async () => {
+    const KEY = 'ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d';
+    const COPY = '0f0e0d0c-0b0a-4908-8706-050403020100';
+    mocks.assertInputs.mockResolvedValue(new Map([[KEY, COPY]]));
+    // Stops the run at provenance, the first step after the check that reads the input's urls.
+    mocks.resolveSourceImageIds.mockRejectedValue(new Error('stop'));
+    await generateFromGraph({
+      input: graphInput(),
+      externalCtx: externalCtx(),
+      token: 'token',
+      userId: USER_ID,
+      isModerator: false,
+      inputGate: { entry: 'generateFromGraph', isApiCaller: false },
+    }).catch(() => undefined);
+
+    expect(mocks.resolveSourceImageIds).toHaveBeenCalledTimes(1);
+    expect((mocks.resolveSourceImageIds.mock.calls[0] as unknown[])[0]).toEqual([
+      SOURCE.replace(KEY, COPY),
+    ]);
+  });
+
   it('skips the check only for input its caller already checked', async () => {
-    mocks.assertInputs.mockResolvedValue(undefined);
+    mocks.assertInputs.mockResolvedValue(new Map());
     const run = (inputGate: Parameters<typeof whatIfFromGraph>[0]['inputGate']) =>
       whatIfFromGraph({
         input: graphInput(),

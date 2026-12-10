@@ -65,11 +65,15 @@ export async function getBodyUrlsWithRows(
   // A batch of bodies (the webhook) is looked up a bounded number of keys at a time.
   const keys = [...lookup];
   for (let i = 0; i < keys.length; i += MAX_BODY_KEY_LOOKUPS) {
+    const slice = keys.slice(i, i + MAX_BODY_KEY_LOOKUPS);
+    // A copied save names its upload key in `sourceKey`, not `url`.
     const rows = await db.image.findMany({
-      where: { url: { in: keys.slice(i, i + MAX_BODY_KEY_LOOKUPS) } },
-      select: { url: true },
+      where: { OR: [{ url: { in: slice } }, { sourceKey: { in: slice } }] },
+      select: { url: true, sourceKey: true },
     });
-    for (const row of rows) withheld.add(row.url.toLowerCase());
+    for (const row of rows)
+      for (const key of [row.url, row.sourceKey])
+        if (key && slice.includes(key)) withheld.add(key.toLowerCase());
   }
   return withheld;
 }

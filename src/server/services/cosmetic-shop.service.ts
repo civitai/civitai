@@ -62,6 +62,8 @@ import {
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import {
+  checkEntityImageKeys,
+  copyEntityImageUploads,
   createEntityImages,
   getAllImages,
   enqueueImageIngestion,
@@ -650,10 +652,12 @@ export const upsertCosmeticShopSection = async ({
 
   const shouldCreateImage = image && !image.id;
   const [imageRecord] = shouldCreateImage
-    ? await createEntityImages({
-        userId,
-        images: [image],
-      })
+    ? await (async () => {
+        const images = [image];
+        const keysCheckedFor = await checkEntityImageKeys({ images, userId });
+        const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });
+        return createEntityImages({ userId, images, keysCheckedFor, copies });
+      })()
     : [];
 
   enqueueImageIngestion({

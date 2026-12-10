@@ -410,12 +410,16 @@ export async function deleteImageRows(
       ${remove}
       RETURNING id, url, "userId", "postId", "nsfwLevel", ingestion, "needsReview", "blockedFor", "scannedAt",
         metadata, "updatedAt",
+        -- Through jsonb, so a schema without the column reads null.
+        to_jsonb("Image")->>'sourceKey' AS "rowSourceKey",
         CASE WHEN metadata->>'parentId' ~ '^[0-9]{1,10}$' THEN
           CASE WHEN (metadata->>'parentId')::bigint <= 2147483647 THEN (metadata->>'parentId')::int END
         END AS "parentId"
     ),
     deleted AS (
       SELECT gone.*,
+        -- The client upload key a copied (or ingested) row came from.
+        "rowSourceKey" AS "uploadSourceKey",
         COALESCE(${files?.allVersions ?? sql`false`}, false) AS "allVersions",
         COALESCE(${files?.keepShopArtwork ?? sql`false`}, false) AS "keepShopArtwork"
       FROM gone
@@ -426,7 +430,9 @@ export async function deleteImageRows(
         jsonb_strip_nulls(jsonb_build_object(
           'url', url,
           'allVersions', NULLIF("allVersions", false),
-          'keepShopArtwork', NULLIF("keepShopArtwork", false)
+          'keepShopArtwork', NULLIF("keepShopArtwork", false),
+          -- A takedown's source key is left to the upload-source sweep; the CDN sync denies it until then.
+          'sourceKey', ${cdnTakedown ? sql`NULL` : sql`NULLIF("uploadSourceKey", url)`}
         ))
       FROM deleted WHERE ${!!files}
       ${STORAGE_DELETE_UPSERT}
@@ -444,15 +450,26 @@ export async function deleteImageRows(
       -- and owner travel in the payload.
       INSERT INTO "JobQueue" ("entityId", "entityType", "type", "data")
       SELECT id, 'Image'::"EntityType", 'CdnAccessSync'::"JobQueueType",
-        jsonb_build_object('url', url, 'userId', "userId",
+        jsonb_strip_nulls(jsonb_build_object('url', url, 'userId', "userId",
           'csamReview', "needsReview" IS NOT DISTINCT FROM 'csam', 'moderatorDelete', true,
-          'seq', clock_timestamp())
+          'sourceKey', "uploadSourceKey", 'seq', clock_timestamp()))
       FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
     )${
-      files && !cdnTakedown
+      cdnTakedown
         ? sql`,
+    holds AS (
+      -- The takedown's hold on the row's client upload key, from this statement on: the key is
+      -- served denied and is not copied again.
+      INSERT INTO "UploadSourceBlockHold" (key, "imageId")
+      SELECT "uploadSourceKey", id FROM deleted WHERE "uploadSourceKey" IS NOT NULL
+      ON CONFLICT (key, "imageId") DO NOTHING
+    )`
+        : sql``
+    }${
+    files && !cdnTakedown
+      ? sql`,
     hard AS (
       -- For cdn-access-sync to retract the url's derived public copies once no live row uses it. A
       -- takedown goes through the takedown path above instead. Only keys as the image server stores
@@ -462,8 +479,8 @@ export async function deleteImageRows(
       WHERE url ~ ${sql.lit(`^${UPLOAD_KEY_PATTERN}$`)}
       ON CONFLICT ("imageId") DO NOTHING
     )`
-        : sql``
-    }
+      : sql``
+  }
     SELECT id, url, "userId", "postId", "nsfwLevel", ingestion::text AS ingestion, "needsReview",
       "blockedFor", "parentId", "allVersions", NULL AS outcome
     FROM deleted

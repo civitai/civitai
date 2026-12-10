@@ -63,8 +63,9 @@ async function send(
       article: { findMany },
       imageConnection: { findMany: vi.fn(async () => connections) },
       image: {
-        findMany: vi.fn(async ({ where }: { where: { url: { in: string[] } } }) =>
-          rowUrls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))
+        findMany: vi.fn(
+          async ({ where }: { where: { OR: [{ url: { in: string[] } }, unknown] } }) =>
+            rowUrls.filter((url) => where.OR[0].url.in.includes(url)).map((url) => ({ url }))
         ),
       },
       $queryRaw,

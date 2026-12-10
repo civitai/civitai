@@ -73,7 +73,7 @@ beforeAll(async () => {
   await holder.db.exec(`
     CREATE TABLE "Image" (
       "id" serial PRIMARY KEY, "userId" integer NOT NULL, "url" text NOT NULL,
-      "ingestion" text NOT NULL DEFAULT 'Scanned'
+      "ingestion" text NOT NULL DEFAULT 'Scanned', "sourceKey" text
     );
     CREATE TABLE "Cosmetic" ("id" integer PRIMARY KEY, "data" jsonb NOT NULL);
     CREATE TABLE "CosmeticShopItem" (
@@ -118,6 +118,25 @@ describe('assertClientImageUrlsUsable', () => {
         message: COVER_IMAGE_UNAVAILABLE_MESSAGE,
       });
     }
+  });
+
+  it("refuses the upload key another user's copied save was made from, not the caller's own", async () => {
+    const theirs = 'aaaaaaaa-0000-4000-8000-00000000000a';
+    const mine = 'aaaaaaaa-0000-4000-8000-00000000000b';
+    await holder.db.exec(`
+      INSERT INTO "Image" ("userId", url, "sourceKey") VALUES
+        (${OTHER}, 'copy-a', '${theirs}'), (${CALLER}, 'copy-b', '${mine}');
+    `);
+    expect(await refused([theirs])).toBeInstanceOf(TRPCError);
+    expect(await refused([mine])).toBeNull();
+    // The image-rows-only check an article's stored urls get.
+    const imageRowsOnly = (key: string) =>
+      assertClientImageUrlsUsable({ urls: [key], userId: CALLER, shopArtwork: false }).then(
+        () => null,
+        (e: unknown) => e
+      );
+    expect(await imageRowsOnly(theirs)).toBeInstanceOf(TRPCError);
+    expect(await imageRowsOnly(mine)).toBeNull();
   });
 
   it("refuses a batch when any one key is another user's", async () => {
@@ -298,6 +317,14 @@ describe('assertClientImageUrlsUsable and shop artwork', () => {
     expect(await shop(OWN_KEY)).toBeInstanceOf(TRPCError);
     expect(await shop(OTHERS_LIVE_KEY)).toBeInstanceOf(TRPCError);
     expect(await shop(SHOP_KEY)).toBeNull();
+  });
+
+  it('refuses shop artwork on the upload key a copied save was made from', async () => {
+    const source = 'aaaaaaaa-0000-4000-8000-00000000000c';
+    await holder.db.exec(
+      `INSERT INTO "Image" ("userId", url, "sourceKey") VALUES (${CALLER}, 'copy-c', '${source}')`
+    );
+    expect(await shop(source)).toBeInstanceOf(TRPCError);
   });
 
   it.each([

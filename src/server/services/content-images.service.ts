@@ -224,15 +224,23 @@ export async function linkContentImagesInTx(
   await lockContentUrls(tx, imageUrls);
   const rowsByUrl = imageUrls.length
     ? await tx.image.findMany({
-        where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true, userId: true },
+        where: { OR: [{ url: { in: imageUrls } }, { sourceKey: { in: imageUrls } }] },
+        select: { id: true, url: true, ingestion: true, userId: true, sourceKey: true },
       })
     : [];
-  const existingImages = rowsByUrl
-    .filter((img) => img.userId === ownerId)
-    .map(({ userId: _userId, ...img }) => img);
-  const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
-  const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
+  const ownRows = rowsByUrl.filter((img) => img.userId === ownerId);
+  const existingImages = ownRows.map(({ userId: _userId, sourceKey: _sourceKey, ...img }) => img);
+  // Nor does an upload key a copy was made from get a row: its row serves the copy.
+  const urlsWithRows = new Set(
+    rowsByUrl.flatMap((img) => (img.sourceKey ? [img.url, img.sourceKey] : [img.url]))
+  );
+  // A url names its own row first; a body naming the upload key of the owner's copy links the copy.
+  const existingUrlMap = new Map([
+    ...ownRows.flatMap(({ userId: _userId, sourceKey, ...img }) =>
+      sourceKey && imageUrls.includes(sourceKey) ? [[sourceKey, img] as const] : []
+    ),
+    ...existingImages.map((img) => [img.url, img] as const),
+  ]);
   // Still content, so never an orphan, but no connection: it serves its deal or review only.
   const copyIds = existingImages.length
     ? new Set(

@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('~/server/services/generation-input-urls', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  assertGenerationInputsUsable: vi.fn(async () => undefined),
+  assertGenerationInputsUsable: vi.fn(async () => new Map()),
 }));
 vi.mock('~/server/services/subscriptions.service', () => ({
   getHighestTierSubscription: vi.fn(async () => ({ id: 'sub' })),

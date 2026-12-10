@@ -84,6 +84,7 @@ import type { TextToImageResponse } from '~/server/services/orchestrator/types';
 import {
   assertGenerationInputsUsable,
   generationInputUrlsIn,
+  rewriteCopiedUploadKeys,
 } from '~/server/services/generation-input-urls';
 import type { GenerationInputCaller } from '~/server/services/generation-input-urls';
 import { buildWorkflowTips } from '~/server/services/orchestrator/workflow-tips';
@@ -240,18 +241,22 @@ export type GenerationInputGate =
 
 const ecosystemOf = (data: unknown) => (data as { ecosystem?: string }).ecosystem;
 
-/** Every url the validated graph input carries must pass the generation input gate. */
-async function assertGraphInputsUsable(
-  data: unknown,
+/**
+ * Every url the validated graph input carries must pass the generation input gate. Returns the
+ * input to submit: a copied upload's key replaced by its server copy.
+ */
+async function assertGraphInputsUsable<T>(
+  data: T,
   userId: number | undefined,
   gate: GenerationInputGate
-) {
-  if (gate === 'checked-by-caller') return;
-  await assertGenerationInputsUsable({
+): Promise<T> {
+  if (gate === 'checked-by-caller') return data;
+  const copies = await assertGenerationInputsUsable({
     urls: generationInputUrlsIn(data),
     userId: userId ?? 0,
     ...gate,
   });
+  return rewriteCopiedUploadKeys(data, copies);
 }
 
 /** Options for what-if requests */
@@ -1679,8 +1684,9 @@ export async function createWorkflowStepsFromGraphInput({
   workflowMetadata?: Record<string, unknown>;
   capOutput: boolean;
 }> {
-  const { data, computedKeys } = validateInput(input, externalCtx);
-  await assertGraphInputsUsable(data, user?.id, inputGate);
+  const validated = validateInput(input, externalCtx);
+  const { computedKeys } = validated;
+  const data = await assertGraphInputsUsable(validated.data, user?.id, inputGate);
   if (!isWhatIf)
     await assertGenerationLicenseAccepted({ ecosystem: ecosystemOf(data), userId: user?.id });
   const sourceImageIds = isWhatIf
@@ -1948,8 +1954,9 @@ export async function generateFromGraph({
   remixRun,
   classified,
 }: GenerateOptions) {
-  const { data, computedKeys } = validateInput(input, externalCtx);
-  await assertGraphInputsUsable(data, userId, inputGate);
+  const validated = validateInput(input, externalCtx);
+  const { computedKeys } = validated;
+  const data = await assertGraphInputsUsable(validated.data, userId, inputGate);
   await assertGenerationLicenseAccepted({ ecosystem: ecosystemOf(data), userId });
 
   const inputImages = extractInputImageUrls(data as unknown as Record<string, unknown>);
@@ -2296,8 +2303,9 @@ export async function whatIfFromGraph({
     lyrics: 'cost-estimation',
     ...input,
   };
-  const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
-  await assertGraphInputsUsable(data, userId, inputGate);
+  const validated = validateInput(whatIfInput, externalCtx);
+  const { computedKeys } = validated;
+  const data = await assertGraphInputsUsable(validated.data, userId, inputGate);
   const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
     data,
     computedKeys,

@@ -70,7 +70,8 @@ beforeAll(async () => {
     CREATE TABLE "ItemDefinition" ("id" integer PRIMARY KEY, "imageUrl" text);
     CREATE TABLE "ImageCdnShopTakedown" (url text, "shopItemId" integer, PRIMARY KEY (url, "shopItemId"));
     ${serverCopyTablesSql};
-    CREATE TABLE "Image" ("id" serial PRIMARY KEY, "userId" integer NOT NULL, "url" text NOT NULL);
+    CREATE TABLE "Image" ("id" serial PRIMARY KEY, "userId" integer NOT NULL, "url" text NOT NULL,
+      "sourceKey" text);
     INSERT INTO "Cosmetic" (id, data) VALUES (1, '{"url":"${SHOP_KEY}"}');
     INSERT INTO "CosmeticShopItem" (id, "cosmeticId") VALUES (9, 1);
     INSERT INTO "ItemDefinition" (id, "imageUrl") VALUES (1, '${SECOND_SHOP_KEY}');

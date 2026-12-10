@@ -256,6 +256,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // Per-uploader rollout of the server copy of a client upload at row creation, one flag per family
+  // of save paths (`UploadCopySlice` in upload-copy.service). Off: the row keeps the upload key.
+  UPLOAD_COPY_SLICE_A = 'upload-copy-slice-a',
+  // Variant flag (`off` / `dry-run` / `on`) for `remove-upload-sources`. Anything but `on` deletes nothing.
+  UPLOAD_SOURCE_DELETE = 'upload-source-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',
   AI_TOOLKIT_SDXL = 'ai-toolkit-sdxl',
   AI_TOOLKIT_FLUX = 'ai-toolkit-flux',
@@ -1126,6 +1131,9 @@ const FLIPT_EVAL_CACHE_BYPASS = new Set<string>([
   // Evaluated once per user in a pass over every user, each entity once a week: cached entries
   // would never be read again and would push out the ones that are.
   FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST,
+  // The off switch for the upload-source sweep, which deletes objects; read per batch so a flip stops
+  // the run in progress.
+  FLIPT_FEATURE_FLAGS.UPLOAD_SOURCE_DELETE,
 ]);
 
 // 🔴 SHARED_STATE — this module is emitted TWICE in the production server build.

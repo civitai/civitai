@@ -163,6 +163,7 @@ import {
   assertGenerationInputsUsable,
   assertGenerationInputUrlsUsable,
   assertStoredImageUrlsUnblocked,
+  rewriteCopiedUploadKeys,
 } from '~/server/services/generation-input-urls';
 import { env } from '~/env/server';
 import { randomUUID } from 'crypto';
@@ -947,7 +948,9 @@ async function refusedImageKeys(values: string[], ctx: ViewerCtx, isGreen: boole
   if (!values.length) return new Set<string>();
   const rows = await primarySourceRows(values);
   return new Set(
-    rows.filter((row) => !isRowShownToViewer(row, ctx, isGreen)).map((row) => row.url)
+    values.filter((value) =>
+      rowsNaming(rows, value).some((row) => !isRowShownToViewer(row, ctx, isGreen))
+    )
   );
 }
 
@@ -1000,9 +1003,15 @@ async function shownImageIds(ids: number[], ctx: ViewerCtx, isGreen: boolean) {
 async function primarySourceRows(urls: string[]) {
   // primary: a block or re-rating must show up on the next read, not after replica lag.
   return dbWrite.image.findMany({
-    where: { url: { in: urls } },
-    select: { url: true, ...imageRestrictionSelect, ...coverBlockSelect },
+    where: { OR: [{ url: { in: urls } }, { sourceKey: { in: urls } }] },
+    select: { url: true, sourceKey: true, ...imageRestrictionSelect, ...coverBlockSelect },
   });
+}
+
+/** The rows that name `value`: by url, or as the upload key a copy was made from. For refusals
+ *  only: a copy's scan says nothing of what its upload key serves now. */
+function rowsNaming<R extends { url: string; sourceKey: string | null }>(rows: R[], value: string) {
+  return rows.filter((row) => row.url === value || row.sourceKey === value);
 }
 
 // Shared helper: resolve a reference's images for generation
@@ -1660,6 +1669,7 @@ export const comicsRouter = router({
       ];
       const sourceRows = sources.length ? await primarySourceRows(sources) : [];
       const keepSourceImage = (value: string) => {
+        // By url only: a copy's scan says nothing of what its upload key serves now.
         const rows = sourceRows.filter((row) => row.url === value);
         return (
           rows.length > 0 &&
@@ -1811,12 +1821,15 @@ export const comicsRouter = router({
         .optional()
     )
     .query(async ({ ctx, input }) => {
-      await assertGenerationInputsUsable({
-        urls: [input?.sourceImage?.url, ...(input?.userReferenceImages ?? []).map((r) => r.url)],
-        userId: ctx.user.id,
-        entry: 'comicsCostEstimate',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: [input?.sourceImage?.url, ...(input?.userReferenceImages ?? []).map((r) => r.url)],
+          userId: ctx.user.id,
+          entry: 'comicsCostEstimate',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       try {
         const token = await getOrchestratorToken(ctx.user.id, ctx);
         const modelConfig = getComicModelConfig(input?.baseModel);
@@ -4219,10 +4232,13 @@ export const comicsRouter = router({
       if (!project || project.userId !== ctx.user!.id) {
         throw throwAuthorizationError();
       }
-      await assertGenerationInputUrlsUsable({
-        urls: [input.sourceImageUrl, ...(input.userReferenceImages ?? []).map((ref) => ref.url)],
-        userId: ctx.user!.id,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputUrlsUsable({
+          urls: [input.sourceImageUrl, ...(input.userReferenceImages ?? []).map((ref) => ref.url)],
+          userId: ctx.user!.id,
+        })
+      );
 
       const modelConfig = getComicModelConfig(input.baseModel ?? project.baseModel);
       const effectiveVersionId =
@@ -4360,10 +4376,13 @@ export const comicsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      await assertGenerationInputUrlsUsable({
-        urls: (input.userReferenceImages ?? []).map((ref) => ref.url),
-        userId: ctx.user!.id,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputUrlsUsable({
+          urls: (input.userReferenceImages ?? []).map((ref) => ref.url),
+          userId: ctx.user!.id,
+        })
+      );
       const token = await getOrchestratorToken(ctx.user!.id, ctx).catch((error) => {
         throw throwBadRequestError(getOrchestratorErrorMessage(error));
       });
@@ -5385,10 +5404,13 @@ export const comicsRouter = router({
       }
       // Without a prompt the image is saved as the panel, and createImage checks it.
       if (input.prompt?.trim() || input.forceGenerate) {
-        await assertGenerationInputUrlsUsable({
-          urls: [input.sourceImageUrl],
-          userId: ctx.user!.id,
-        });
+        input = rewriteCopiedUploadKeys(
+          input,
+          await assertGenerationInputUrlsUsable({
+            urls: [input.sourceImageUrl],
+            userId: ctx.user!.id,
+          })
+        );
         await assertReferencePanelImageUnblocked(input.referencePanelId, input.projectId);
       }
 
@@ -5670,12 +5692,17 @@ export const comicsRouter = router({
         throw throwAuthorizationError();
       }
       // A panel without a prompt saves its source image, and createImage checks it.
-      await assertGenerationInputUrlsUsable({
-        urls: input.panels
-          .filter((p) => p.prompt?.trim() && p.sourceImageUrl)
-          .map((p) => p.sourceImageUrl),
+      const generated = (p: (typeof input.panels)[number]) =>
+        !!(p.prompt?.trim() && p.sourceImageUrl);
+      const copies = await assertGenerationInputUrlsUsable({
+        urls: input.panels.filter(generated).map((p) => p.sourceImageUrl),
         userId: ctx.user!.id,
       });
+      // Only generated panels: a saved panel keeps its source as stored.
+      input = {
+        ...input,
+        panels: input.panels.map((p) => (generated(p) ? rewriteCopiedUploadKeys(p, copies) : p)),
+      };
 
       const bulkModelConfig = getComicModelConfig(input.baseModel ?? chapter.project.baseModel);
 

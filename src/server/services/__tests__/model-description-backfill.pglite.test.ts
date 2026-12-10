@@ -59,7 +59,7 @@ beforeAll(async () => {
     CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
     CREATE TYPE "NsfwLevel" AS ENUM ('None', 'Soft', 'Mature', 'X', 'Blocked');
     CREATE TABLE "Image" (
-      id serial PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
+      id serial PRIMARY KEY, url text NOT NULL, "sourceKey" text, "userId" int NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
       name text, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Pending', "scanRequestedAt" timestamp(3),
       "nsfwLevel" int NOT NULL DEFAULT 0, "needsReview" text, "postId" int,
       "acceptableMinor" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,

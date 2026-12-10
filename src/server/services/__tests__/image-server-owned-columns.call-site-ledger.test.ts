@@ -128,27 +128,19 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
   // re-checks here so no other path can write into someone else's post.
   'src/server/services/image.service.ts#createImage': {
     sites: 1,
-    // `metadata`: the stripped client metadata, plus the caller-verified App Blocks stamp or the
-    // feedback capture stamp (one spread each).
-    spreads: ['pickClientImageColumns(image)', 'metadata', 'metadata'],
+    // `metadata`: the stripped client metadata, plus the caller-verified App Blocks stamp, the
+    // feedback capture stamp or the upload-source sweep's changed-source marker (one spread each).
+    spreads: ['pickClientImageColumns(image)', 'metadata', 'metadata', 'metadata'],
     serverColumns: ['postId: image.postId', 'index: image.index'],
     guards: [
       'if (image.postId != null) await assertPostOwnedBy({ postId: image.postId, userId: image.userId });',
     ],
   },
-  'src/server/services/image.service.ts#createEntityImages': {
+  // Shared by createEntityImages and updateEntityImages; `userId` is the caller's, never the client's.
+  'src/server/services/image.service.ts#insertEntityImageRows': {
     sites: 1,
     spreads: ['pickClientImageColumns(image)'],
     serverColumns: [],
-  },
-  'src/server/services/image.service.ts#updateEntityImages': {
-    sites: 1,
-    spreads: ['pickClientImageColumns(image)'],
-    serverColumns: [],
-    guards: [
-      'const owned = await dbClient.image.count({ where: { id: { in: linkIds }, userId } });' +
-        ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();',
-    ],
   },
   // An existing cover is connected by id; the `create` branches (update and create) write client
   // columns only.
@@ -252,6 +244,12 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     serverColumns: [],
   },
   'src/pages/api/testing/model3d-seed.ts#handler': { calls: 1, spreads: [], serverColumns: [] },
+  // The upload-source job's ingest: a server-minted key it copied the source to, for the uploader.
+  'src/server/services/upload-source-sweep.service.ts#<module>': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+  },
   'src/server/services/blocks/block-image-upload.service.ts#persistBlockUploadImage': {
     calls: 1,
     spreads: ['blurhashMetadata(blur)'],
@@ -1263,6 +1261,22 @@ describe('Image insert sites', () => {
         .map((guard) => `${site.key}: ${guard}`)
     );
     expect(missing).toEqual([]);
+  });
+
+  // insertEntityImageRows is shared, so the link ownership check is pinned in its caller.
+  it("updateEntityImages checks the linked images are the caller's before it writes", () => {
+    const source = commentless.get('src/server/services/image.service.ts')!;
+    const start = source.indexOf('export const updateEntityImages = async');
+    const body = source.slice(start, source.indexOf('\nexport ', start + 1));
+    const guard = normalized(
+      'const owned = await dbClient.image.count({ where: { id: { in: linkIds }, userId } });' +
+        ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();'
+    );
+    expect(start).toBeGreaterThan(-1);
+    expect(normalized(body)).toContain(guard);
+    expect(normalized(body).indexOf(guard)).toBeLessThan(
+      normalized(body).indexOf('insertEntityImageRows(')
+    );
   });
 
   it('the copied-row insert copies no server-owned column', () => {

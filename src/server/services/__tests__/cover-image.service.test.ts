@@ -346,7 +346,9 @@ describe('productionCoverImageDeps.findReusableImageId', () => {
     // 🔴 `Image.url` is the bare object key and is visible in public image URLs. An unscoped
     // lookup would let anyone attach someone else's image by reading a key off the site.
     expect(dbWriteMock.image.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { url: coverImage.url, userId: 7 } })
+      expect.objectContaining({
+        where: { userId: 7, OR: [{ url: coverImage.url }, { sourceKey: coverImage.url }] },
+      })
     );
   });
 

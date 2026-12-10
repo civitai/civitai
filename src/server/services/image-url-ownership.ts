@@ -245,8 +245,10 @@ export async function assertClientImageUrlsUsable({
   // Bounds the lookup; no real image url carries more than a couple of keys.
   if (keys.length > MAX_KEYS) throw imageUrlUnavailableError();
   if (!shopArtwork) {
+    // A copied save keeps the upload key as `sourceKey`, so another user's copy still claims it.
     const owned = await db.$queryRaw<unknown[]>`
-      SELECT 1 FROM "Image" WHERE url = ANY(${keys}::text[])
+      SELECT 1 FROM "Image"
+      WHERE (url = ANY(${keys}::text[]) OR "sourceKey" = ANY(${keys}::text[]))
         AND ("userId" <> ${userId} OR ${serverCopySql('Image')}) LIMIT 1
     `;
     if (owned.length) throw imageUrlUnavailableError();
@@ -275,6 +277,9 @@ async function keysOnOtherRows({
   const rows = await db.$queryRaw<{ key: string }[]>`
     SELECT url AS key FROM "Image" WHERE url = ANY(${keys}::text[])
       AND (${shopRow !== undefined} OR "userId" <> ${userId} OR ${serverCopySql('Image')})
+    UNION ALL
+    SELECT "sourceKey" FROM "Image" WHERE "sourceKey" = ANY(${keys}::text[])
+      AND (${shopRow !== undefined} OR "userId" <> ${userId})
     UNION ALL
     SELECT ${keyIn(`"data"->>'url'`)} FROM "Cosmetic" WHERE ${keyIn(
     `"data"->>'url'`
@@ -313,6 +318,56 @@ export async function shopArtworkUrls(urls: string[], db: Db = dbWrite): Promise
   `;
   const usedKeys = new Set(used.map((row) => row.key));
   return new Set(urls.filter((url) => keysByUrl.get(url)?.some((key) => usedKeys.has(key))));
+}
+
+export type UploadKeyStore =
+  | 'image'
+  | 'comic-panel'
+  | 'comic-panel-source'
+  | 'feedback'
+  | 'article-hold'
+  | 'content'
+  | 'shop';
+
+/**
+ * The stores that still read each of `keys` (bare upload keys), for the upload-source sweep. Another
+ * row's `sourceKey` alone is not a holder: a copied row never reads its source key, though content
+ * linked to it may name it.
+ */
+export async function uploadSourceKeyHolders(
+  keys: string[],
+  db: Db = dbWrite
+): Promise<Map<string, UploadKeyStore[]>> {
+  const holders = new Map<string, UploadKeyStore[]>();
+  if (!keys.length) return holders;
+  const rows = await db.$queryRaw<{ key: string; store: UploadKeyStore }[]>`
+    SELECT url AS key, 'image' AS store FROM "Image" WHERE url = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"imageUrl"`)}, 'comic-panel' FROM "ComicPanel"
+      WHERE ${keyIn(`"imageUrl"`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"metadata"->>'sourceImageUrl'`)}, 'comic-panel-source' FROM "ComicPanel"
+      WHERE ${keyIn(`"metadata"->>'sourceImageUrl'`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"context"->>'screenshotId'`)}, 'feedback' FROM "Feedback"
+      WHERE ${keyIn(`"context"->>'screenshotId'`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn('d')}, 'article-hold' FROM "ArticleContentLinkHold", unnest(deferred) d
+      WHERE ${keyIn('d')} = ANY(${keys}::text[])
+    UNION
+    -- A body that names the key its linked copy was made from still serves that key.
+    SELECT i."sourceKey", 'content' FROM "Image" i
+      JOIN "ImageConnection" c ON c."imageId" = i.id
+      LEFT JOIN "Article" a ON c."entityType" = 'Article' AND a.id = c."entityId"
+      LEFT JOIN "Model" m ON c."entityType" IN ('Model', 'ModelSfw') AND m.id = c."entityId"
+      WHERE i."sourceKey" = ANY(${keys}::text[])
+        AND strpos(lower(concat(a.content, m.description, m."sfwDescription")), i."sourceKey") > 0
+  `;
+  const add = (key: string, store: UploadKeyStore) =>
+    holders.set(key, [...(holders.get(key) ?? []), store]);
+  for (const row of rows) add(row.key, row.store);
+  for (const key of await shopArtworkUrls(keys, db)) add(key, 'shop');
+  return holders;
 }
 
 const UPLOAD_KEY_OWNER_TTL_SECONDS = 30 * 24 * 60 * 60;

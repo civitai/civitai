@@ -3691,10 +3691,28 @@ describe('covers and cast', () => {
       await expect(
         updateStoryline({ id: 10, userId: OWNER, coverUpload: { url: UPLOAD_URL, type: 'image' } })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: COVER_IMAGE_UNAVAILABLE_MESSAGE });
-      expect(w.image.findFirst.mock.calls[0][0]).toMatchObject({ where: { url: UPLOAD_URL } });
-      expect(w.image.findFirst.mock.calls[0][0].where).not.toHaveProperty('userId');
+      expect(JSON.stringify(w.image.findFirst.mock.calls[0][0].where)).not.toContain('userId');
       expect(resolveCoverImageId).not.toHaveBeenCalled();
       expect(w.storyline.update).not.toHaveBeenCalled();
+    });
+
+    // The mock answers like the table: one row, a copy made from the upload's key.
+    it.each([
+      ['its url', { url: UPLOAD_URL, sourceKey: null }],
+      ['the key a copy was made from', { url: 'copy-key', sourceKey: UPLOAD_URL }],
+    ])('refuses an upload whose key is already an image row as %s', async (_n, row) => {
+      w.image.findFirst.mockImplementation((({ where }: { where: { OR: object[] } }) =>
+        Promise.resolve(
+          where.OR.some((arm) =>
+            Object.entries(arm).every(([col, v]) => row[col as keyof typeof row] === v)
+          )
+            ? { id: 5 }
+            : null
+        )) as never);
+      await expect(
+        updateStoryline({ id: 10, userId: OWNER, coverUpload: { url: UPLOAD_URL, type: 'image' } })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: COVER_IMAGE_UNAVAILABLE_MESSAGE });
+      expect(resolveCoverImageId).not.toHaveBeenCalled();
     });
 
     it('makes an uploaded file an image of the uploader, then picks it', async () => {

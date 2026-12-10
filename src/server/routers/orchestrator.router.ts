@@ -9,7 +9,10 @@ import {
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
-import { assertGenerationInputsUsable } from '~/server/services/generation-input-urls';
+import {
+  assertGenerationInputsUsable,
+  rewriteCopiedUploadKeys,
+} from '~/server/services/generation-input-urls';
 import * as z from 'zod';
 import { getPostedOutputBlobIds } from '~/server/services/generated-image-source.service';
 import { getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
@@ -265,12 +268,15 @@ export const orchestratorRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(promptEnhancementSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertGenerationInputsUsable({
-        urls: input.images ?? [],
-        userId: ctx.user.id,
-        entry: 'enhancePrompt',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: input.images ?? [],
+          userId: ctx.user.id,
+          entry: 'enhancePrompt',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       return enhancePrompt({
         input,
         token: ctx.token,
@@ -812,12 +818,15 @@ export const orchestratorRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(z.object({ sourceImage: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await assertGenerationInputsUsable({
-        urls: [input.sourceImage],
-        userId: ctx.user.id,
-        entry: 'imageUpload',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: [input.sourceImage],
+          userId: ctx.user.id,
+          entry: 'imageUpload',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       return imageUpload({
         token: ctx.token,
         allowMatureContent: ctx.allowMatureContent,
@@ -940,12 +949,15 @@ export const orchestratorRouter = router({
     .mutation(async ({ ctx, input }) => {
       // Before the paid prompt enhancement below, so a refused caller is charged nothing.
       await assertPresetGenerationAllowed(ctx.user as SessionUser);
-      await assertGenerationInputsUsable({
-        urls: [input.sourceImageUrl, ...(input.referenceImages ?? []).map((ref) => ref.url)],
-        userId: ctx.user.id,
-        entry: 'iterateGenerate',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: [input.sourceImageUrl, ...(input.referenceImages ?? []).map((ref) => ref.url)],
+          userId: ctx.user.id,
+          entry: 'iterateGenerate',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       const modelConfig = getPresetModelConfig(input.baseModel, DEFAULT_ITERATE_MODEL);
       const effectiveVersionId =
         input.sourceImageUrl && modelConfig.img2imgVersionId
@@ -1044,12 +1056,15 @@ export const orchestratorRouter = router({
     )
     .query(async ({ ctx, input }) => {
       // Outside the try: a refused url is an answer, not an estimate failure.
-      await assertGenerationInputsUsable({
-        urls: [input.sourceImage?.url, ...(input.referenceImages ?? []).map((ref) => ref.url)],
-        userId: ctx.user.id,
-        entry: 'getIterateCostEstimate',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: [input.sourceImage?.url, ...(input.referenceImages ?? []).map((ref) => ref.url)],
+          userId: ctx.user.id,
+          entry: 'getIterateCostEstimate',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       try {
         const token = await getOrchestratorToken(ctx.user!.id, ctx);
         const modelConfig = getPresetModelConfig(input.baseModel, DEFAULT_ITERATE_MODEL);

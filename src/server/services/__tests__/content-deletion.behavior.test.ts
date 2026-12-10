@@ -27,7 +27,7 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, url text NOT NULL, "userId" int NOT NULL, "postId" int,
       "nsfwLevel" int NOT NULL DEFAULT 1, ingestion text NOT NULL DEFAULT 'Scanned',
-      "needsReview" text, "blockedFor" text, metadata jsonb
+      "needsReview" text, "blockedFor" text, metadata jsonb, "sourceKey" text
     );
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TYPE "JobQueueType" AS ENUM ('PendingDelete', 'ImageStorageDelete', 'CdnAccessSync', 'UpdateNsfwLevel', 'ImageDelete');
@@ -42,7 +42,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await pg.exec(`
-    TRUNCATE "Image", "Post", "JobQueue", "CsamQueueSetAside";
+    TRUNCATE "Image", "Post", "JobQueue", "CsamQueueSetAside", "UploadSourceBlockHold";
     INSERT INTO "Post" VALUES (10, ${OWNER}), (11, ${OTHER});
     INSERT INTO "Image" (id, url, "userId", "postId", metadata) VALUES
       (1, 'a', ${OWNER}, 10, '{"parentId": 900}'),
@@ -192,6 +192,23 @@ describe('deleteImageRows queueing in the same statement', () => {
     });
   });
 
+  it('queues the client upload key a deleted row was copied from with its file, unless a takedown', async () => {
+    await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1;
+      UPDATE "Image" SET metadata = '{"rewrittenFrom": "k2"}' WHERE id = 2;
+      UPDATE "Image" SET "sourceKey" = 'k3' WHERE id = 3`);
+    await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, files: {} });
+    await deleteImageRows(db(), { ids: [3], actor: SYSTEM, files: {}, cdnTakedown: true });
+
+    expect(
+      (await queuedOf('ImageStorageDelete')).map(({ entityId, data }) => [entityId, data])
+    ).toEqual([
+      [1, { url: 'a', sourceKey: 'k1' }],
+      // Metadata alone names no key.
+      [2, { url: 'b' }],
+      [3, { url: 'c' }],
+    ]);
+  });
+
   it('queues no file and no recount for a row the member limit keeps', async () => {
     await pg.exec(`UPDATE "Image" SET "postId" = 11 WHERE id = 2`);
     await deleteImageRows(db(), {
@@ -271,6 +288,34 @@ describe('deleteImageRows queueing in the same statement', () => {
         [1, { url: 'a', userId: OWNER, csamReview: false, moderatorDelete: true }],
         [2, { url: 'b', userId: OTHER, csamReview: true, moderatorDelete: true }],
       ]);
+    });
+
+    it('carries the client upload key a deleted row was copied from, and none its metadata alone names', async () => {
+      await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1;
+        UPDATE "Image" SET metadata = '{"rewrittenFrom": "k2"}' WHERE id = 2`);
+      await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, cdnTakedown: true });
+      expect(
+        (await cdnRows()).map(({ entityId, data }) => [
+          entityId,
+          (data as { sourceKey?: string }).sourceKey,
+        ])
+      ).toEqual([
+        [1, 'k1'],
+        [2, undefined],
+      ]);
+    });
+
+    it('holds the client upload key a deleted row was copied from in the same statement', async () => {
+      await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1`);
+      await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, cdnTakedown: true });
+      const holds = await pg.query(`SELECT key, "imageId" FROM "UploadSourceBlockHold"`);
+      expect(holds.rows).toEqual([{ key: 'k1', imageId: 1 }]);
+
+      await pg.exec(
+        `INSERT INTO "Image" (id, url, "userId", "sourceKey") VALUES (4, 'd', ${OWNER}, 'k4')`
+      );
+      await deleteImageRows(db(), { ids: [4], actor: SYSTEM, files: {} });
+      expect((await pg.query(`SELECT key FROM "UploadSourceBlockHold"`)).rows).toHaveLength(1);
     });
 
     it('queues none without the flag, and none for a row the delete keeps', async () => {

@@ -186,7 +186,7 @@ export type PurchasableRewardUsage = "SingleUse" | "MultiUse";
 
 export type EntityType = "Image" | "Post" | "Article" | "Bounty" | "BountyEntry" | "ModelVersion" | "Model" | "Collection" | "Comment" | "CommentV2" | "CommentV3" | "User" | "UserProfile" | "ResourceReview" | "ChatMessage" | "Model3D" | "Storyline";
 
-export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete" | "UpdateArticleImages";
+export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete" | "UpdateArticleImages" | "UploadSourceDelete";
 
 export type VaultItemStatus = "Pending" | "Stored" | "Failed";
 
@@ -1719,6 +1719,7 @@ export interface Image {
   pHash: bigint | null;
   name: string | null;
   url: string;
+  sourceKey: string | null;
   user?: User;
   userId: number;
   createdAt: Date;
@@ -4838,6 +4839,18 @@ export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;
   recordedAt: Date;
+}
+
+export interface UploadSourceHeld {
+  key: string;
+  uploaderId: number;
+  heldAt: Date;
+}
+
+export interface UploadSourceBlockHold {
+  key: string;
+  imageId: number;
+  heldAt: Date;
 }
 
 export interface ImageCdnShopTakedown {

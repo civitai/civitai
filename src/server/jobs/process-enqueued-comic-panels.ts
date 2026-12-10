@@ -22,6 +22,7 @@ import { TRPCError } from '@trpc/server';
 import {
   assertGenerationInputsUsable,
   GENERATION_IMAGE_UNAVAILABLE_MESSAGE,
+  rewriteCopiedUploadKeys,
 } from '~/server/services/generation-input-urls';
 
 const log = createLogger('process-enqueued-comic-panels', 'cyan');
@@ -234,17 +235,20 @@ export const processEnqueuedComicPanelsJob = createJob(
             }
 
             // Cap reference images (simple slice)
-            const images = (referenceImages || []).slice(0, maxReferenceImages || 3);
+            let images = (referenceImages || []).slice(0, maxReferenceImages || 3);
 
             // The one generation input check on a queued panel's stored reference urls: enqueue
             // only drops blocked images, and an image may have been blocked or hidden since.
             try {
-              await assertGenerationInputsUsable({
-                urls: images.map((image: { url?: string }) => image?.url),
-                userId,
-                entry: 'comicPanelJob',
-                isApiCaller: false,
-              });
+              images = rewriteCopiedUploadKeys(
+                images,
+                await assertGenerationInputsUsable({
+                  urls: images.map((image: { url?: string }) => image?.url),
+                  userId,
+                  entry: 'comicPanelJob',
+                  isApiCaller: false,
+                })
+              );
             } catch (error) {
               if (!(error instanceof TRPCError && error.code === 'BAD_REQUEST')) throw error;
               log(`Panel ${panel.id}: Reference image no longer usable, marking as failed`);

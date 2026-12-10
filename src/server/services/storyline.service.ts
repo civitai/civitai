@@ -1106,11 +1106,15 @@ export async function updateStoryline({
   isModerator?: boolean;
 }) {
   const current = await getOwnedStoryline({ storylineId: id, userId, isModerator });
-  // An upload is a file the caller just put up, so its key is behind no image yet.
+  // An upload is a file the caller just put up, so its key is behind no image yet, as its url or
+  // as the key a copy was made from.
   for (const upload of [coverUpload, heroUpload])
     if (
       upload &&
-      (await dbWrite.image.findFirst({ where: { url: upload.url }, select: { id: true } }))
+      (await dbWrite.image.findFirst({
+        where: { OR: [{ url: upload.url }, { sourceKey: upload.url }] },
+        select: { id: true },
+      }))
     )
       throw new TRPCError({ code: 'BAD_REQUEST', message: COVER_IMAGE_UNAVAILABLE_MESSAGE });
   if (coverUpload) coverImageId = await resolveCoverImageId({ coverImage: coverUpload, userId });

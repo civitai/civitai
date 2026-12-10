@@ -37,6 +37,7 @@ vi.mock('~/server/jobs/job', () => ({
 import { removeDeletedUserImages } from '~/server/jobs/remove-deleted-user-images';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
 
@@ -175,6 +176,17 @@ beforeEach(async () => {
 });
 
 describe('remove-deleted-user-images', () => {
+  // Whoever deleted the account, its images go as a plain delete, which queues the original upload
+  // each copied row came from (content-deletion.behavior.test.ts covers that queueing).
+  it('deletes every image of the account as a plain delete, whoever deleted it', async () => {
+    await run();
+
+    const calls = mockDeleteImages.mock.calls as [number[], unknown][];
+    expect(calls.flatMap(([ids]) => ids)).toHaveLength(MANY + 5);
+    for (const [, opts] of calls)
+      expect(opts).toEqual({ actor: { system: ACCOUNT_DELETION_DRAIN } });
+  });
+
   // No account-wide hold: in-case images are kept by the delete's own case check.
   it('drains an account named on a pending CSAM report, posts and all', async () => {
     await holder.db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${REPORTED})`);

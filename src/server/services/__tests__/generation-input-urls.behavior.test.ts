@@ -86,6 +86,7 @@ const {
   APP_SOURCE_PENDING_MESSAGE,
   APP_SOURCE_UNUSABLE_MESSAGE,
   APP_SOURCE_NOT_ON_CIVITAI_MESSAGE,
+  rewriteCopiedUploadKeys,
 } = await import('~/server/services/generation-input-urls');
 const { registerCounterWithLabels } = await import('~/server/prom/client');
 const { __resetRecentExternalHostUsersForTest } = await import(
@@ -120,7 +121,7 @@ beforeAll(async () => {
     CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int NOT NULL, url text NOT NULL, "postId" int,
       ingestion text NOT NULL DEFAULT 'Scanned', "blockedFor" text, "needsReview" text,
       "tosViolation" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
-      poi boolean NOT NULL DEFAULT false);
+      poi boolean NOT NULL DEFAULT false, "sourceKey" text);
     CREATE TABLE "CsamReport" (id int PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]');
     CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL);
     CREATE TABLE "UserReport" ("userId" int NOT NULL, "reportId" int NOT NULL);
@@ -436,7 +437,7 @@ describe('an App Blocks generation source', () => {
         now: AFTER,
         appBlockLog: { appBlockId: 'apb_1', stepTypes: 'videogen' },
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(new Map());
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'app-block-source-refusal',
@@ -2102,5 +2103,69 @@ describe('a chat App Block step, with the external-host refusal on', () => {
     ];
     const inputs = [steps.map((step) => step.input), { prompt: 'https://example.com/a.png' }];
     expect(await run(inputs, 'appBlocksWorkflow')).toBe(`refused: ${EXTERNAL_MESSAGE}`);
+  });
+});
+
+describe('a copied upload as a generation input', () => {
+  // The row a save wrote for the caller's upload KEY: its bytes now live at COPY.
+  const COPY = '0f0e0d0c-0b0a-4908-8706-050403020100';
+  const CDN = (key: string) =>
+    `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${key}/original=true/${key}.jpeg`;
+  const copiedRow = (over: Record<string, string | number | boolean | null> = {}) =>
+    givenImage({ userId: CALLER, url: COPY, sourceKey: KEY, postId: null, ...over });
+
+  /** The gate's copies applied to `input`, as each generation caller submits it. */
+  const submitted = async <T>(input: T, urls: string[]) =>
+    rewriteCopiedUploadKeys(
+      input,
+      await assertGenerationInputsUsable({
+        urls,
+        userId: CALLER,
+        entry: 'iterateGenerate',
+        isApiCaller: false,
+        now: AFTER,
+      })
+    );
+
+  it('submits the server copy for the client key, as a bare key and inside a CDN url', async () => {
+    await copiedRow();
+    const input = { sourceImage: { url: CDN(KEY) }, images: [KEY], prompt: 'a cat' };
+
+    expect(await submitted(input, [CDN(KEY), KEY])).toEqual({
+      sourceImage: { url: CDN(COPY) },
+      images: [COPY],
+      prompt: 'a cat',
+    });
+  });
+
+  it("refuses the key when the copied row is another user's and not public", async () => {
+    await copiedRow({ userId: OTHER });
+    await expect(submitted({ images: [KEY] }, [KEY])).rejects.toMatchObject({
+      message: GENERATION_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+  });
+
+  it("refuses the caller's own key when the row copied from it is blocked", async () => {
+    // 🔴 Without the `sourceKey` arm the key has no row, and passes as the caller's own upload.
+    await recordUploadKeyOwner(KEY, CALLER);
+    await copiedRow({ blockedFor: 'moderated' });
+    await expect(submitted({ images: [KEY] }, [KEY])).rejects.toMatchObject({
+      message: GENERATION_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+  });
+
+  it('refuses a copied key in a spelling the rewrite does not replace', async () => {
+    await copiedRow();
+    // Percent-encoded dashes: the gate decodes the url to find KEY; the replacement does not.
+    const encoded = CDN(KEY.replace(/-/g, '%2D'));
+    await expect(submitted({ sourceImage: { url: encoded } }, [encoded])).rejects.toMatchObject({
+      message: GENERATION_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+  });
+
+  it('CONTROL: a key no row was copied from is submitted as given', async () => {
+    await givenImage({ userId: CALLER, postId: null });
+    const input = { images: [KEY] };
+    expect(await submitted(input, [KEY])).toBe(input);
   });
 });

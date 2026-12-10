@@ -2,7 +2,7 @@ import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 
 import { logToAxiom } from '~/server/logging/client';
 import { isAnimatedRaster } from '~/server/utils/image-animation';
-import { getImageUploadBackend } from '~/utils/s3-utils';
+import { getImageUploadBackend, isNotFoundError } from '~/utils/s3-utils';
 
 /**
  * Measure an image that has ALREADY been uploaded to the image store, by reading
@@ -177,15 +177,7 @@ export async function headStoredImage(
   }
 }
 
-export function isNotFoundError(e: unknown) {
-  const err = e as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
-  return (
-    err?.name === 'NoSuchKey' ||
-    err?.name === 'NotFound' ||
-    err?.Code === 'NoSuchKey' ||
-    err?.$metadata?.httpStatusCode === 404
-  );
-}
+export { isNotFoundError };
 
 /** A zero-length object answers a `bytes=0-N` read with 416, not with 0 bytes. */
 export function isRangeNotSatisfiableError(e: unknown) {

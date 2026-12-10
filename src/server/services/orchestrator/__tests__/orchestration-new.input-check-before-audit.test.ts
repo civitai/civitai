@@ -13,7 +13,7 @@ vi.mock('@civitai/orchestration-client', async () =>
 );
 
 const mocks = vi.hoisted(() => ({
-  assertInputs: vi.fn(),
+  assertInputs: vi.fn(async () => new Map()),
   auditPromptServer: vi.fn(async (): Promise<void> => undefined),
   submitWorkflow: vi.fn(async ({ body }: { body: Record<string, unknown> }) => ({
     // `<userId>-<timestamp>`: `assertWorkflowOwner` checks the prefix against the submitter.
@@ -126,7 +126,7 @@ beforeEach(() => {
 
 describe('generateFromGraph — input url check, prompt audit and submit', () => {
   it('a submission whose urls pass is audited once, then submitted once', async () => {
-    mocks.assertInputs.mockResolvedValue(undefined);
+    mocks.assertInputs.mockResolvedValue(new Map());
     await submit();
     expect(mocks.assertInputs).toHaveBeenCalledTimes(1);
     expect(mocks.auditPromptServer).toHaveBeenCalledTimes(1);
@@ -137,7 +137,7 @@ describe('generateFromGraph — input url check, prompt audit and submit', () =>
   });
 
   it('a submission the prompt audit rejects is not submitted', async () => {
-    mocks.assertInputs.mockResolvedValue(undefined);
+    mocks.assertInputs.mockResolvedValue(new Map());
     const rejected = new TRPCError({ code: 'BAD_REQUEST', message: 'prompt refused' });
     mocks.auditPromptServer.mockRejectedValueOnce(rejected);
     await expect(submit()).rejects.toBe(rejected);

@@ -96,19 +96,23 @@ export type ImageAccessFacts = {
   /** `scanKeepsRowSql` holds for the row. */
   keptRow: boolean;
   post: PostAccessFacts | null;
+  /** The row is on another url copied from the same upload: it can only raise this url's access. */
+  folded?: boolean;
 };
 
 /**
  * A moderator-app hard delete of an image on the url (its row is gone), or a Creator Shop takedown of
  * artwork stored under the url's key. Always a takedown.
  */
-export type ModeratorDeleteFacts = { ownerId: number | null; held: boolean };
+export type ModeratorDeleteFacts = { ownerId: number | null; held: boolean; folded?: boolean };
 
 export type UrlAccessFacts = {
   images: ImageAccessFacts[];
   deletes: ModeratorDeleteFacts[];
   /** `heldUrlSql` for the url; true when it could not be read. Adds to the rows' own `held`. */
   sqlHeld?: boolean;
+  /** A client upload key the sweep holds, or a key or copy a moderation decision holds: `deny`. */
+  heldUploadSource?: boolean;
 };
 
 function desiredPostAccess(post: PostAccessFacts | null): CdnAccess {
@@ -151,14 +155,25 @@ export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
 
 /**
  * The state for a url shared by several image rows: the strongest any of them asks for, so a
- * takedown wins over a live copy. It is capped at `deny` when any of them is held (a held image is
- * evidence: it stops serving and nothing destructive runs until the hold ends), and when the rows
- * belong to more than one owner, since a retraction deletes what every owner of the url serves.
+ * takedown wins over a live copy. The url's own rows decide its own retraction: a hold on a row
+ * caps that row's url and the key at `deny`, while a takedown of another copy of the key still
+ * retracts that copy. It is also capped at `deny` when the rows belong to more than one owner,
+ * since a retraction deletes what every owner of the url serves.
  */
-export function desiredUrlAccess({ images, deletes, sqlHeld }: UrlAccessFacts): CdnAccess {
+export function desiredUrlAccess(facts: UrlAccessFacts): CdnAccess {
+  const own = {
+    ...facts,
+    images: facts.images.filter((x) => !x.folded),
+    deletes: facts.deletes.filter((x) => !x.folded),
+  };
+  return strongestAccess([accessFrom(own), accessFrom(facts)]);
+}
+
+function accessFrom({ images, deletes, sqlHeld, heldUploadSource }: UrlAccessFacts): CdnAccess {
   const access = strongestAccess([
     ...images.map(desiredImageAccess),
     ...deletes.map((): CdnAccess => 'retract'),
+    ...(heldUploadSource ? ['deny' as const] : []),
   ]);
   if (access !== 'retract') return access;
   const held = images.some((x) => x.held) || deletes.some((x) => x.held) || sqlHeld === true;
@@ -409,6 +424,7 @@ type StateRow = { url: string; state: 'Denied' | 'Retracted'; lastAssertedAt: Da
 type FactsRow = {
   id: number;
   url: string;
+  sourceKey: string | null;
   ingestion: string;
   blockedFor: string | null;
   blockedAt: Date | null;
@@ -537,10 +553,15 @@ export async function recordShopTakedownArtwork(shopItemId: number): Promise<Sho
 async function loadFacts(urls: string[]) {
   const byUrl = new Map<string, UrlAccessFacts>();
   if (!urls.length) return byUrl;
-  const [rows, deleteRows, shopRows] = await Promise.all([
+  // Source keys of the rows on these urls, so a copy's url also reads the rows copied beside it.
+  // Resolved first so every leg below is an indexed `= ANY` (a subquery under OR is not).
+  const copiedKeys = await dbWrite.$queryRaw<{ key: string }[]>`
+    SELECT DISTINCT "sourceKey" AS key FROM "Image" WHERE url = ANY(${urls}) AND "sourceKey" IS NOT NULL`;
+  const keys = [...new Set([...urls, ...copiedKeys.map((r) => r.key)])];
+  const [rows, deleteRows, shopRows, sweepHeldRows, blockHeldRows] = await Promise.all([
     dbWrite.$queryRaw<FactsRow[]>`
       SELECT
-        i.id, i.url, i."userId", i.ingestion::text AS ingestion, i."blockedFor",
+        i.id, i.url, i."sourceKey", i."userId", i.ingestion::text AS ingestion, i."blockedFor",
         i."needsReview" IS NOT DISTINCT FROM 'csam' AS "csamReview",
         ${scanKeepsRowSql('i')} AS "keptRow",
         q."createdAt" AS "blockedAt",
@@ -570,14 +591,22 @@ async function loadFacts(urls: string[]) {
       LEFT JOIN "Post" p ON p.id = i."postId"
       LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
       LEFT JOIN "Model" mo ON mo.id = mv."modelId"
-      WHERE i.url = ANY(${urls})
+      -- Rows copied from one source key serve the same bytes: their facts apply to the key and to
+      -- every copy's url, so blocking one copy denies the upload and the other copies too.
+      WHERE i.url = ANY(${keys}) OR i."sourceKey" = ANY(${keys})
     `,
     dbWrite.$queryRaw<DeleteRow[]>`
       SELECT "imageId", url, "userId", "csamReview"
-      FROM "ImageCdnModeratorDelete" WHERE url = ANY(${urls})
+      FROM "ImageCdnModeratorDelete" WHERE url = ANY(${keys})
     `,
     dbWrite.$queryRaw<{ url: string; userId: number | null }[]>`
       SELECT url, "userId" FROM "ImageCdnShopTakedown" WHERE url = ANY(${urls})
+    `,
+    dbWrite.$queryRaw<{ key: string }[]>`
+      SELECT key FROM "UploadSourceHeld" WHERE key = ANY(${urls})
+    `,
+    dbWrite.$queryRaw<{ key: string }[]>`
+      SELECT DISTINCT key FROM "UploadSourceBlockHold" WHERE key = ANY(${keys})
     `,
   ]);
   const [holds, coverage, sqlHeld] = await Promise.all([
@@ -599,8 +628,23 @@ async function loadFacts(urls: string[]) {
     if (!facts) byUrl.set(url, (facts = { images: [], deletes: [] }));
     return facts;
   };
+  const urlSet = new Set(urls);
+  const copyUrls = new Map<string, string[]>();
+  for (const row of rows)
+    if (row.sourceKey)
+      copyUrls.set(row.sourceKey, [...(copyUrls.get(row.sourceKey) ?? []), row.url]);
+  /** The key and every copy's url, among the urls asked for. */
+  const copiesOf = (key: string) =>
+    [key, ...(copyUrls.get(key) ?? [])].filter(
+      (u, i, all) => urlSet.has(u) && all.indexOf(u) === i
+    );
+  // Urls that read facts from a row on another url.
+  const foldedUrls = new Set<string>();
   for (const row of rows) {
-    entry(row.url).images.push({
+    // A row saved with the key itself as its url belongs to the key's copies too.
+    const onUrls = copiesOf(row.sourceKey ?? row.url);
+    for (const u of onUrls) if (u !== row.url) foldedUrls.add(u);
+    const facts: ImageAccessFacts = {
       ownerId: row.userId,
       ingestion: row.ingestion,
       blockedFor: row.blockedFor,
@@ -627,17 +671,27 @@ async function loadFacts(urls: string[]) {
               versionStatus: row.versionStatus,
               modelStatus: row.modelStatus,
             },
-    });
+    };
+    for (const u of onUrls)
+      entry(u).images.push(u === row.url ? facts : { ...facts, folded: true });
   }
-  for (const row of deleteRows)
-    entry(row.url).deletes.push({
+  for (const row of sweepHeldRows) entry(row.key).heldUploadSource = true;
+  for (const row of blockHeldRows)
+    for (const u of copiesOf(row.key)) entry(u).heldUploadSource = true;
+  for (const row of deleteRows) {
+    const facts: ModeratorDeleteFacts = {
       ownerId: row.userId,
       // A delete that does not say whose image it was cannot be checked for a hold.
       held:
         row.userId === null ||
         holds.held(row.userId) ||
         (!covered(row.imageId, row.userId) && (row.csamReview || holds.reported(row.userId))),
-    });
+    };
+    for (const u of copiesOf(row.url)) {
+      if (u !== row.url) foldedUrls.add(u);
+      entry(u).deletes.push(u === row.url ? facts : { ...facts, folded: true });
+    }
+  }
   // The delete rule with no image a report could cover: a reported owner holds.
   for (const row of shopRows)
     entry(row.url).deletes.push({
@@ -649,7 +703,8 @@ async function loadFacts(urls: string[]) {
   const compare = sqlHeld.ok && !holds.failed && !coverage.failed;
   for (const [url, facts] of byUrl) {
     facts.sqlHeld = sqlHeld.held(url);
-    if (!compare) continue;
+    // heldUrlSql matches rows by url only; a folded url's holds also come from other rows.
+    if (!compare || foldedUrls.has(url)) continue;
     const tsHeld = facts.images.some((x) => x.held) || facts.deletes.some((x) => x.held);
     if (tsHeld !== facts.sqlHeld)
       logToAxiom({
@@ -660,6 +715,26 @@ async function loadFacts(urls: string[]) {
       });
   }
   return byUrl;
+}
+
+/**
+ * Whether `key` is kept from serving: the access the sync gives it, which covers every row stored at
+ * it or copied from it, or a moderator's delete of such a row still waiting in the queue. The copy
+ * gate asks this, so serving and copying follow one decision.
+ */
+export async function uploadKeyRestricted(key: string) {
+  const [facts, queued] = await Promise.all([
+    loadFacts([key]),
+    dbWrite.$queryRaw<{ key: string }[]>`
+      SELECT 1 AS key FROM "JobQueue"
+      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType" AND "entityType" = 'Image'
+        AND (data->>'sourceKey' = ${key} OR data->>'url' = ${key})
+        AND (data->>'moderatorDelete')::boolean
+      LIMIT 1
+    `,
+  ]);
+  const own = facts.get(key);
+  return queued.length > 0 || (!!own && desiredUrlAccess(own) !== 'allow');
 }
 
 /** `heldUrlSql` per url. A failed read holds every url and logs one line. */
@@ -799,7 +874,8 @@ function callFor(
   { deferred = false }: { deferred?: boolean } = {}
 ) {
   if (!cdnImageKey(url)) return null;
-  if (!facts || (!facts.images.length && !facts.deletes.length)) return null;
+  if (!facts || (!facts.images.length && !facts.deletes.length && !facts.heldUploadSource))
+    return null;
   return plannedCall(desiredUrlAccess(facts), current?.state, {
     takedown: facts.deletes.length > 0 || deferred,
   });
@@ -1490,6 +1566,8 @@ type QueueRow = {
     /** Queued by `recordShopTakedownArtwork`, with the listing's artwork keys. */
     shopTakedown?: boolean;
     urls?: string[];
+    /** Queued by the upload-source sweep for a key it holds. */
+    sourceKey?: string;
     seq?: string;
     deferred?: string | null;
     /** Url → when (database clock) the per-run cap deferred its retraction; see `pacedUrls`. */
@@ -1569,25 +1647,45 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   const imageIds = queue.filter((q) => q.entityType === 'Image').map((q) => q.entityId);
   const postIds = queue.filter((q) => q.entityType === 'Post').map((q) => q.entityId);
   const imageRows = imageIds.length
-    ? await dbWrite.$queryRaw<{ id: number; url: string }[]>`
-        SELECT id, url FROM "Image" WHERE id = ANY(${imageIds})`
+    ? await dbWrite.$queryRaw<{ id: number; url: string; sourceKey: string | null }[]>`
+        SELECT id, url, "sourceKey" FROM "Image" WHERE id = ANY(${imageIds})`
     : [];
   const postImageRows = postIds.length
-    ? await dbWrite.$queryRaw<{ postId: number; url: string }[]>`
-        SELECT "postId", url FROM "Image" WHERE "postId" = ANY(${postIds})`
+    ? await dbWrite.$queryRaw<{ postId: number; url: string; sourceKey: string | null }[]>`
+        SELECT "postId", url, "sourceKey" FROM "Image" WHERE "postId" = ANY(${postIds})`
     : [];
   const urlByImage = new Map(imageRows.map((r) => [r.id, r.url]));
+  const sourceKeyByImage = new Map(imageRows.map((r) => [r.id, r.sourceKey]));
 
   const urlsFor = (q: QueueRow): string[] => {
     if (q.data?.shopTakedown) return q.data.urls ?? [];
     if (q.entityType === 'Post')
-      return postImageRows.filter((r) => r.postId === q.entityId).map((r) => r.url);
+      return postImageRows
+        .filter((r) => r.postId === q.entityId)
+        .flatMap((r) => (r.sourceKey ? [r.url, r.sourceKey] : [r.url]));
+    // A copied row's source key follows the row; the sweep queues a held key with no row left.
+    const sourceKeys = [sourceKeyByImage.get(q.entityId), q.data?.sourceKey].filter(
+      (k): k is string => !!k
+    );
     const url = urlByImage.get(q.entityId);
-    if (url) return [url];
-    if (q.data?.moderatorDelete && q.data.url) return [q.data.url];
-    return [];
+    if (url) return [url, ...sourceKeys];
+    if (q.data?.moderatorDelete && q.data.url) return [q.data.url, ...sourceKeys];
+    return sourceKeys;
   };
-  const urlsByRow = queue.map(urlsFor);
+  const ownUrls = queue.map(urlsFor);
+  // Every copy of a source key shares its facts (`loadFacts`), so a change to one syncs them all.
+  // Any url may be a key: a row saved before copies existed has the key as its url.
+  const maybeKeys = [...new Set(ownUrls.flat())];
+  const copyRows = maybeKeys.length
+    ? await dbWrite.$queryRaw<{ url: string; sourceKey: string }[]>`
+        SELECT url, "sourceKey" FROM "Image" WHERE "sourceKey" = ANY(${maybeKeys})`
+    : [];
+  const copiesByKey = new Map<string, string[]>();
+  for (const r of copyRows)
+    copiesByKey.set(r.sourceKey, [...(copiesByKey.get(r.sourceKey) ?? []), r.url]);
+  const urlsByRow = ownUrls.map((list) => [
+    ...new Set(list.flatMap((u) => [u, ...(copiesByKey.get(u) ?? [])])),
+  ]);
   const urls = [...new Set(urlsByRow.flat())];
 
   // A moderator delete arrives after its row is gone, so its url and owner travel in the queue row.
@@ -1601,6 +1699,14 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
               ${q.data.csamReview !== false})
       ON CONFLICT ("imageId") DO NOTHING
     `;
+    // A takedown of a row copied from a client upload key holds that key denied too; the row is
+    // gone, so nothing releases it.
+    if (q.data.sourceKey)
+      await dbWrite.$executeRaw`
+        INSERT INTO "UploadSourceBlockHold" (key, "imageId")
+        VALUES (${q.data.sourceKey}, ${q.entityId}::int)
+        ON CONFLICT (key, "imageId") DO NOTHING
+      `;
   }
 
   const readAt = await dbClock();
@@ -2175,16 +2281,18 @@ async function syncQueued(url: string) {
       EXISTS (
         SELECT 1 FROM "JobQueue" q JOIN "Image" i ON i.id = q."entityId"
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-          AND q."entityType" = ${EntityType.Image}::"EntityType" AND i.url = ${url}
+          AND q."entityType" = ${EntityType.Image}::"EntityType"
+          AND (i.url = ${url} OR i."sourceKey" = ${url})
       ) OR EXISTS (
         SELECT 1 FROM "JobQueue" q JOIN "Image" i ON i."postId" = q."entityId"
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-          AND q."entityType" = ${EntityType.Post}::"EntityType" AND i.url = ${url}
+          AND q."entityType" = ${EntityType.Post}::"EntityType"
+          AND (i.url = ${url} OR i."sourceKey" = ${url})
       ) OR EXISTS (
         SELECT 1 FROM "JobQueue" q
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
           AND q."entityType" = ${EntityType.Image}::"EntityType"
-          AND (q.data->>'url' = ${url} OR q.data->'urls' ? ${url})
+          AND (q.data->>'url' = ${url} OR q.data->>'sourceKey' = ${url} OR q.data->'urls' ? ${url})
       ) AS queued
   `;
   return !!row?.queued;

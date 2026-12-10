@@ -18,6 +18,7 @@ const image = (id: number, nsfwLevel: number, userId = OWNER) => ({
   modelRestricted: false,
   ingestion: ImageIngestionStatus.Scanned,
   blockedFor: null,
+  sourceKey: null as string | null,
 });
 
 const caller = (isGreen: boolean) =>
@@ -75,12 +76,12 @@ async function coverIds(isGreen: boolean) {
   return projects.map((p) => [p.coverImage?.id ?? null, p.heroImage?.id ?? null]);
 }
 
-async function shownSourceKeys(isGreen: boolean) {
+async function shownSourceKeys(isGreen: boolean, images: { url: string }[] = ALL) {
   dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
   dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
     id: 20,
     nsfwLevel: 0,
-    panels: ALL.map((img, i) => ({
+    panels: images.map((img, i) => ({
       id: 30 + i,
       imageUrl: null,
       image: null,
@@ -114,6 +115,23 @@ describe('the images a comics read shows its owner on the green site', () => {
 
   it('as a panel source image in getChapter', async () => {
     expect(await shownSourceKeys(true)).toEqual([OWN_UNRATED.url, null, null, SAFE.url]);
+  });
+
+  // ALL as copies: each row's url a server key, its upload key in sourceKey. A copy's scan is
+  // not of what its upload key serves now.
+  it('never as a panel source image named by the upload key its copy was made from', async () => {
+    const uploadKey = (img: { id: number }) => `upload-${img.id}`;
+    for (const img of ALL) Object.assign(img, { sourceKey: uploadKey(img) });
+    try {
+      expect(
+        await shownSourceKeys(
+          true,
+          ALL.map((img) => ({ url: uploadKey(img) }))
+        )
+      ).toEqual([null, null, null, null]);
+    } finally {
+      for (const img of ALL) Object.assign(img, { sourceKey: null });
+    }
   });
 });
 

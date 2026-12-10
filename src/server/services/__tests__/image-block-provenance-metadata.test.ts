@@ -313,6 +313,33 @@ describe('createImage', () => {
     expect(bulkRows.map((r) => r.metadata)).toEqual([UNRELATED, UNRELATED]);
   });
 
+  it('drops a client changed-source marker, and writes it and the source key only from changedSourceKey', async () => {
+    const forged = { rewrittenFrom: 'another-users-key' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+    expect(dbMock.dbWrite.image.create.mock.calls[0][0].data.sourceKey).toBeUndefined();
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+      changedSourceKey: 'ingested-key',
+    } as never);
+    expect(createdMetadata(1)).toEqual({ ...UNRELATED, rewrittenFrom: 'ingested-key' });
+    expect(dbMock.dbWrite.image.create.mock.calls[1][0].data.sourceKey).toBe('ingested-key');
+  });
+
   it("keeps a song's csam-hold marker from a non-moderator reader and gives it to a moderator", () => {
     const song = { metadata: { duration: 3, csamHold: { cover: 9, prior: 'minor' } } };
     expect(imageForViewer(song, false).metadata).toEqual({ duration: 3 });

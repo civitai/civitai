@@ -27,7 +27,10 @@ function fakeBucket({
   let currentETag = etag;
   let partsCopied = 0;
   const client = {
-    send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+    send: async (
+      command: { constructor: { name: string }; input: Record<string, unknown> },
+      options?: { abortSignal?: AbortSignal }
+    ) => {
       const name = command.constructor.name.replace(/Command$/, '');
       sent.push({ name, input: command.input });
       switch (name) {
@@ -44,7 +47,14 @@ function fakeBucket({
           if (rewriteAfterParts !== undefined && partsCopied >= rewriteAfterParts)
             currentETag = '"v2"';
           if (slowParts) {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            // Like the SDK: a request whose signal aborts rejects instead of finishing.
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(resolve, 10);
+              options?.abortSignal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(new Error('Request aborted'));
+              });
+            });
             sent.push({ name: 'PartDone', input: { PartNumber: part } });
           }
           return { CopyPartResult: { ETag: `"p${part}"` } };
@@ -151,6 +161,24 @@ describe('copyObject', () => {
   it('fails, and aborts the upload, when the source is rewritten mid-copy', async () => {
     const bucket = fakeBucket({ size: 30 * MB, rewriteAfterParts: 1 });
     await expect(run(bucket, 30 * MB)).rejects.toThrow(/PreconditionFailed/);
+    expect(bucket.names()).toContain('AbortMultipartUpload');
+    expect(bucket.names()).not.toContain('CompleteMultipartUpload');
+  });
+
+  it('stops at the caller deadline and aborts the upload', async () => {
+    const bucket = fakeBucket({ size: 30 * MB, slowParts: true });
+    const controller = new AbortController();
+    const copy = copyObject({
+      client: bucket.client,
+      bucket: 'b',
+      sourceKey: 'uploads/a b.mp4',
+      destKey: 'files/held',
+      size: 30 * MB,
+      partBytes: 10 * MB,
+      abortSignal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 1);
+    await expect(copy).rejects.toThrow('Request aborted');
     expect(bucket.names()).toContain('AbortMultipartUpload');
     expect(bucket.names()).not.toContain('CompleteMultipartUpload');
   });

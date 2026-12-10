@@ -212,12 +212,13 @@ export async function resolveDocMediaLevel(
   const rows = await dbRead.image.findMany({
     where: {
       OR: [
-        ...(keys.length ? [{ url: { in: [...keys] } }] : []),
+        ...(keys.length ? [{ url: { in: [...keys] } }, { sourceKey: { in: [...keys] } }] : []),
         ...(ids.length ? [{ id: { in: [...ids] } }] : []),
       ],
     },
     select: {
       url: true,
+      sourceKey: true,
       nsfwLevel: true,
       ingestion: true,
       needsReview: true,
@@ -228,6 +229,8 @@ export async function resolveDocMediaLevel(
       blockedFor: true,
     },
   });
+  // By url only: a copy's level raises the document, but says nothing of what its upload key
+  // serves now, so a url naming that key stays pending.
   const foundUrls = new Set(rows.map((r) => r.url));
   // An id that names no row adds no level (see the module header), so only url keys are checked.
   if (urlKeys.some((key) => !foundUrls.has(key))) return { status: 'pending' };
