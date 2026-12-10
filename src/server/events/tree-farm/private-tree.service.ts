@@ -46,12 +46,6 @@ export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
 const INVITE_CODE_LENGTH = 16;
 
 export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;
-/**
- * Whether a private tree still full (in load-in) when the event ends ships with the line's last
- * trees, or is refunded with the trees that never filled. Justin's call, pending; false keeps the
- * refund.
- */
-export const SHIP_FULL_PRIVATE_AT_END = false;
 
 export const plantChargePrefix = (userId: number, attemptId: string) =>
   `treeFarmPlant:${userId}:${attemptId}`;
@@ -281,7 +275,8 @@ export async function joinPrivateTree({
 }
 
 /**
- * Refunds every plant whose tree failed, or that had not shipped when the event ended. Once each:
+ * Refunds every plant whose tree failed, or that never filled by the end of the event. A full tree
+ * still in load-in at the end ships with the line instead (hub:decision:2026-12-10-161913-534773b1). Once each:
  * the tree is stamped `refundedAt`, and a leg the ledger already shows refunded is not refunded
  * again. One failure is logged and left for the next run, never thrown: the line job runs this
  * first and must not stall on a down ledger.
@@ -292,8 +287,7 @@ export async function refundPrivatePlants(now = new Date()) {
     SELECT id, "sponsorId", "plantKey" FROM "EventTree"
     WHERE event = ${EVENT} AND kind = 'private' AND "plantKey" IS NOT NULL
       AND "refundedAt" IS NULL
-      AND (status = 'failed' OR (${ended} AND (status = 'private_open'
-        OR (status = 'private_full' AND NOT ${SHIP_FULL_PRIVATE_AT_END}))))
+      AND (status = 'failed' OR (${ended} AND status = 'private_open'))
     ORDER BY id LIMIT 50
   `;
   let refunded = 0;
@@ -305,8 +299,7 @@ export async function refundPrivatePlants(now = new Date()) {
         UPDATE "EventTree" SET status = 'failed',
           "failReason" = COALESCE("failReason", 'event ended')
         WHERE id = ${tree.id} AND "refundedAt" IS NULL
-          AND (status IN ('failed', 'private_open')
-            OR (status = 'private_full' AND NOT ${SHIP_FULL_PRIVATE_AT_END}))
+          AND status IN ('failed', 'private_open')
       `;
       if (!taken) continue;
       // Reverses each leg still unrefunded, so a part-refunded plant is finished, never skipped.

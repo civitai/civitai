@@ -164,6 +164,7 @@ const { skyBandAt } = await import('~/shared/utils/north-pole-time');
 const {
   PRIVATE_TREE_PRICE,
   TREE_CAPACITY,
+  TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT: EVENT,
 } = await import('~/shared/constants/treefarm2026.constants');
 
@@ -503,14 +504,28 @@ describe('the line and a private tree (check 4)', () => {
     );
   });
 
-  it('ships the line at the end of the event and leaves a full private tree for the refund pass', async () => {
+  // hub:decision:2026-12-10-161913-534773b1: a full private tree still in load-in at the end ships.
+  it('ships the line and a full private tree at the end of the event, refunding only the unfilled one', async () => {
     const line = await tree({ status: 'line', slot: 0 }, { ornaments: 3, imageId: 1000 });
-    const priv = await privateTree('private_full', { ornaments: TREE_CAPACITY, imageId: 1001 });
+    const full = await privateTree('private_full', { ornaments: TREE_CAPACITY, imageId: 1001 });
+    // Another sponsor: one active private tree per sponsor.
+    const open = await tree(
+      { kind: 'private', status: 'private_open', sponsorId: FRIEND, inviteCode: 'CODE1002' },
+      { ornaments: 4, imageId: 1002 }
+    );
+    await h.pg.exec(
+      `UPDATE "EventTree" SET "plantKey" = 'treeFarmPlant:' || id WHERE kind = 'private'`
+    );
 
-    await expect(shipDueTrees({ endOfEvent: true })).resolves.toMatchObject({ shipped: 1 });
+    await refundPrivatePlants(TREE_FARM_2026_ENDS_AT);
+    await expect(shipDueTrees({ endOfEvent: true })).resolves.toMatchObject({ shipped: 2 });
 
     expect(await status(line.id)).toBe('shipped');
-    expect(await status(priv.id)).toBe('private_full');
+    expect(await status(full.id)).toBe('shipped');
+    expect(await status(open.id)).toBe('failed');
+    expect(
+      await rows(`SELECT id FROM "EventTree" WHERE "refundedAt" IS NOT NULL ORDER BY id`)
+    ).toEqual([{ id: open.id }]);
   });
 });
 

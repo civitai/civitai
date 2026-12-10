@@ -30,7 +30,7 @@ import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import { countShippedTree } from './trees-per-hour';
-import { refundPrivatePlants, SHIP_FULL_PRIVATE_AT_END } from './private-tree.service';
+import { refundPrivatePlants } from './private-tree.service';
 import { moveOwnerStatements } from '~/server/services/content-owner';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -554,7 +554,7 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
   const due = endOfEvent
     ? await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree" WHERE event = ${EVENT}
-          AND (status IN ('line', 'full') OR (status = 'private_full' AND ${SHIP_FULL_PRIVATE_AT_END}))
+          AND status IN ('line', 'full', 'private_full')
       `
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
