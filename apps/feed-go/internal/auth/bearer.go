@@ -406,6 +406,8 @@ func plainToken(s string) bool {
 
 // cachedAPIKey is the principal cache entry's `apiKey` (CachedApiKey), as far as this service reads it.
 type cachedAPIKey struct {
+	// id is the row's `id` (0 when the entry holds none that reads as a positive integer).
+	id     int
 	userID int
 	scope  int64
 	typ    string

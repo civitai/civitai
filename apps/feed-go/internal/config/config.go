@@ -794,6 +794,19 @@ type Config struct {
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
 	// and APIKeyWriteDatabaseURL, or Load fails. Never wired in eval mode.
 	BearerLastUsedWrite bool
+	// RecordAPIKeyClientSignal is FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL (default off): record the app's
+	// API-key client signals (src/server/auth/api-key-client-signals.ts) for the public requests whose
+	// personal API key this service reads, on the cache cluster with the app's keys
+	// (auth.Resolver.ClientSignals; DESIGN.md §4.2.1). Each signal also needs the app's own threshold
+	// variable, read only with the switch on. Needs FEED_GO_BEARER_AUTH, or Load fails. Never wired in
+	// eval mode or with a frozen clock.
+	RecordAPIKeyClientSignal bool
+	// APIKeyClientAccountsThreshold is API_KEY_CLIENT_ACCOUNTS_THRESHOLD and
+	// APIKeyRejectedClientThreshold API_KEY_REJECTED_CLIENT_THRESHOLD (the app's variables, read as its
+	// server schema reads them: blank is unset, 0 here; otherwise an integer of at least 2, or Load
+	// fails), read only with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsThreshold int
+	APIKeyRejectedClientThreshold int
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.

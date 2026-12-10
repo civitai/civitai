@@ -122,6 +122,10 @@ type Resolver struct {
 	HubByID *authhub.ByID
 	// OnHubByID, when set, is told each HubByID read's result (HubByIDResults).
 	OnHubByID func(result string)
+	// ClientSignals, when set (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), records the app's API-key client
+	// signals for each public request whose personal API key is read here (clientsignal.go). nil:
+	// nothing recorded.
+	ClientSignals *ClientSignals
 }
 
 // The results of a HubByID read (feed_go_apikey_session_hub_total's `result`): a user the hub

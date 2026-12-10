@@ -1,0 +1,181 @@
+{
+  "_comment": "Hand-written, never generated: the API-key client signals' key builders (src/server/auth/client-address-window.ts clientWindow + clientWindowKey with REDIS_KEYS.CACHES, and apps/feed-go/internal/auth/clientsignal.go EdgeClientIP + ClientWindowOf + ClientWindowKey) must each produce exactly these strings. Read by src/server/auth/__tests__/api-key-client-signal.feed-go-parity.test.ts and apps/feed-go/internal/auth/clientsignal_test.go. Windows: floor(nowMs / 3600000), checked independently. Addresses are documentation ranges. `ip: null` is a request with no edge-attested address: nothing is keyed for it.",
+  "prefixes": {
+    "API_KEY_CLIENT_ACCOUNTS": "caches:api-key-client-accounts",
+    "PRIVILEGED_ROUTE_REJECTIONS": "caches:privileged-route-rejections",
+    "API_KEY_REJECTED_CLIENT_REPORTED": "caches:api-key-rejected-client-reported"
+  },
+  "windowSeconds": 3600,
+  "cases": [
+    {
+      "name": "ipv4",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": "203.0.113.7",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:203.0.113.7",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.7",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.7:9401"
+    },
+    {
+      "name": "the last millisecond of a window",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796918399999,
+      "apiKeyId": 9401,
+      "ip": "203.0.113.7",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:203.0.113.7",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.7",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.7:9401"
+    },
+    {
+      "name": "the first millisecond of the next window",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796918400000,
+      "apiKeyId": 9401,
+      "ip": "203.0.113.7",
+      "window": 499144,
+      "accountsKey": "caches:api-key-client-accounts:499144:203.0.113.7",
+      "rejectionsKey": "caches:privileged-route-rejections:499144:203.0.113.7",
+      "reportedKey": "caches:api-key-rejected-client-reported:499144:203.0.113.7:9401"
+    },
+    {
+      "name": "ipv4 with surrounding spaces",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6979-AMS", "cf-connecting-ip": "  198.51.100.23 " },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9402,
+      "ip": "198.51.100.23",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:198.51.100.23",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:198.51.100.23",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:198.51.100.23:9402"
+    },
+    {
+      "name": "ipv6 in a non-canonical spelling",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6980-FRA", "cf-connecting-ip": "2001:0DB8:0000:0000:0000:0000:0000:0001" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9403,
+      "ip": "2001:db8::1",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:2001:db8::1",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:2001:db8::1",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:2001:db8::1:9403"
+    },
+    {
+      "name": "ipv6 with two zero runs (the first, longest one compressed)",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6981-FRA", "cf-connecting-ip": "2001:db8:0:0:1:0:0:1" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9404,
+      "ip": "2001:db8::1:0:0:1",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:2001:db8::1:0:0:1",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:2001:db8::1:0:0:1",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:2001:db8::1:0:0:1:9404"
+    },
+    {
+      "name": "ipv6 with a single zero group (not compressed)",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6982-FRA", "cf-connecting-ip": "2001:db8:0:1:1:1:1:1" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9405,
+      "ip": "2001:db8:0:1:1:1:1:1",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:2001:db8:0:1:1:1:1:1",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:2001:db8:0:1:1:1:1:1",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:2001:db8:0:1:1:1:1:1:9405"
+    },
+    {
+      "name": "ipv4-mapped, dotted",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6983-SJC", "cf-connecting-ip": "::ffff:203.0.113.9" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9406,
+      "ip": "203.0.113.9",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:203.0.113.9",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.9",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.9:9406"
+    },
+    {
+      "name": "ipv4-mapped, hex and upper case",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6984-SJC", "cf-connecting-ip": "::FFFF:CB00:710A" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9407,
+      "ip": "203.0.113.10",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:203.0.113.10",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.10",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.10:9407"
+    },
+    {
+      "name": "ipv4-mapped, uncompressed zeros",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6985-SJC", "cf-connecting-ip": "0:0:0:0:0:ffff:192.0.2.1" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9408,
+      "ip": "192.0.2.1",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:192.0.2.1",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:192.0.2.1",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:192.0.2.1:9408"
+    },
+    {
+      "name": "an embedded ipv4 that is not mapped (kept as ipv6, in hex)",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6986-NRT", "cf-connecting-ip": "64:ff9b::192.0.2.33" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9409,
+      "ip": "64:ff9b::c000:221",
+      "window": 499143,
+      "accountsKey": "caches:api-key-client-accounts:499143:64:ff9b::c000:221",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:64:ff9b::c000:221",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:64:ff9b::c000:221:9409"
+    },
+    {
+      "name": "no cf-ray: the address is not edge-attested",
+      "headers": { "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "a blank cf-ray",
+      "headers": { "cf-ray": "   ", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "no cf-connecting-ip",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "x-forwarded-for": "203.0.113.7" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "an out-of-range octet",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.256" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "a leading zero",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.07" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "a scoped address",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "fe80::1%eth0" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    },
+    {
+      "name": "two addresses in one header",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7, 198.51.100.23" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "ip": null
+    }
+  ]
+}

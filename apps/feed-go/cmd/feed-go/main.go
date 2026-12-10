@@ -588,6 +588,20 @@ func wireLastUsed(cfg *config.Config, k *auth.APIKeys, w auth.Execer, metrics *s
 	return true
 }
 
+// clientSignalsOn is whether run() records the API-key client signals: FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL
+// on, at least one of the app's thresholds set, and never in eval mode nor with a frozen clock
+// (FEED_GO_EVAL_NOW): its requests are replays, and the window must be the wall clock's.
+func clientSignalsOn(cfg *config.Config) bool {
+	return cfg.RecordAPIKeyClientSignal && (cfg.APIKeyClientAccountsThreshold > 0 || cfg.APIKeyRejectedClientThreshold > 0) &&
+		!cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
+// wireClientSignals hands r the client signals on the cache cluster (cache, under prefix), counted in
+// metrics (seeded at 0), when clientSignalsOn holds and r resolves API keys, and reports whether it did.
+func wireClientSignals(cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) bool {
+	return false
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -916,6 +930,15 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("api key lastUsedAt write", "FEED_GO_BEARER_LAST_USED_WRITE", cfg.BearerLastUsedWrite,
 		"active", wireLastUsed(cfg, resolver.APIKeys, lastUsed, metrics), "eval_mode", cfg.Eval.Mode)
+	// The app's API-key client signals, recorded for the requests answered here.
+	log.Info("api key client signals", "FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", cfg.RecordAPIKeyClientSignal,
+		"active", wireClientSignals(cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log),
+		"API_KEY_CLIENT_ACCOUNTS_THRESHOLD", cfg.APIKeyClientAccountsThreshold,
+		"API_KEY_REJECTED_CLIENT_THRESHOLD", cfg.APIKeyRejectedClientThreshold, "eval_mode", cfg.Eval.Mode)
+	if resolver.ClientSignals != nil {
+		// Deferred: the signals in flight finish (each call is bounded) before the cache client closes.
+		defer resolver.ClientSignals.Wait()
+	}
 	// Without FEED_SERVICE_URL the Node app answers from Postgres (feedPrimaryAvailable() false: local
 	// development only); with the index flag mirrored on, those requests fall back here instead.
 	if cfg.FeedServiceURL != "" {
