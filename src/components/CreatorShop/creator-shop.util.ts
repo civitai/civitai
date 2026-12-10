@@ -117,7 +117,7 @@ export const useQueryEarlyAccessPrices = (modelVersionIds: number[]) => {
   return prices;
 };
 
-const REVIEW_QUEUE_PAGE_SIZE = 20;
+export const REVIEW_QUEUE_PAGE_SIZE = 20;
 
 export const useQueryCreatorShopReviewQueue = ({
   status,

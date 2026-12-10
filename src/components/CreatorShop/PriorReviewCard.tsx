@@ -12,7 +12,13 @@ import { formatDate } from '~/utils/date-helpers';
  * panel. The History card below has the same facts, but it sits under the price,
  * checks and similarity panels — a reviewer can approve without ever reaching it.
  */
-export function PriorReviewCard({ prior }: { prior: PriorReview }) {
+export function PriorReviewCard({
+  prior,
+  usernameOf = (userId) => `user #${userId}`,
+}: {
+  prior: PriorReview;
+  usernameOf?: (userId: number) => string;
+}) {
   const swapped = prior.artworkSwaps > 0;
   return (
     <Alert
@@ -24,7 +30,7 @@ export function PriorReviewCard({ prior }: { prior: PriorReview }) {
       <Stack gap={4}>
         {!!prior.note && <Text size="sm">“{prior.note}”</Text>}
         <Text size="xs" c="dimmed">
-          user #{prior.reviewerId} · {formatDate(prior.at, 'MMM D, YYYY h:mm A')}
+          {usernameOf(prior.reviewerId)} · {formatDate(prior.at, 'MMM D, YYYY h:mm A')}
         </Text>
         {swapped && (
           <Text size="sm" fw={600}>
