@@ -116,11 +116,18 @@ describe('resolveInitialBuzzSelection', () => {
     });
   });
 
-  it('ceils the USD cents for a Buzz amount that is not a multiple of 10', () => {
-    expect(resolveInitialBuzzSelection(packages, '15004', limits)).toMatchObject({
+  it('rounds a Buzz amount that is not a multiple of 10 up to the whole cents charged', () => {
+    expect(resolveInitialBuzzSelection(packages, '15004', limits)).toEqual({
       kind: 'custom',
+      buzzAmount: 15_010,
       unitAmount: 1_501,
     });
+  });
+
+  it('clamps above the maximum charge', () => {
+    expect(
+      resolveInitialBuzzSelection(packages, '999999999999', { minCharge: 500, maxCharge: 20_000 })
+    ).toEqual({ kind: 'custom', buzzAmount: 200_000, unitAmount: 20_000 });
   });
 
   it('clamps below the minimum charge and ignores junk', () => {

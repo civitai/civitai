@@ -83,5 +83,7 @@ export function resolveInitialBuzzSelection<T extends PackageLike>(
     (p) => p.unitAmount && (p.buzzAmount ?? p.unitAmount * BUZZ_PER_USD_CENT) === buzzAmount
   );
   if (pkg) return { kind: 'package', pkg };
-  return { kind: 'custom', buzzAmount, unitAmount: buzzAmountToUnitAmount(buzzAmount) };
+  // Buzz is sold in whole cents (10 Buzz): show what is charged, not an amount that rounds up.
+  const unitAmount = buzzAmountToUnitAmount(buzzAmount);
+  return { kind: 'custom', buzzAmount: unitAmount * BUZZ_PER_USD_CENT, unitAmount };
 }
