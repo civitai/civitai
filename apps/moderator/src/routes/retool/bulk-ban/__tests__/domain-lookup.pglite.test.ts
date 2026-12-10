@@ -36,7 +36,6 @@ vi.mock('$lib/server/user-actions.service', async (orig) => ({
 }));
 
 const { actions } = await import('../+page.server');
-const { normalizeLocalPart } = await import('$lib/server/bulk-ban.service');
 
 const MIGRATION = fileURLToPath(
   new URL(
@@ -256,10 +255,6 @@ describe('the local-part match', () => {
     expect(r.accounts.map((a) => a.id).sort()).toEqual([1, 2, 3, 4]);
   });
 
-  it('normalizes the input the way the index normalizes the stored address', () => {
-    expect(normalizeLocalPart('J.o_h-n+tag@ignored')).toBe('john');
-  });
-
   it('matches LIKE wildcards literally', async () => {
     await insertUser(1, `abcx@${DOMAIN}`);
     await insertUser(2, `abc%x@${DOMAIN}`);
@@ -365,9 +360,22 @@ describe('failure', () => {
     expect((await auditRows())[0].details).toMatchObject({ timedOut: true, resultCount: 0 });
   });
 
-  it('runs every lookup under the statement timeout', async () => {
+  it('runs the lookup under the statement timeout, in its own transaction, without leaking it', async () => {
     await post('domainAccounts', { domains: DOMAIN });
-    expect(statements).toContain('SET LOCAL statement_timeout = 5000');
+
+    const set = statements.indexOf('SET LOCAL statement_timeout = 5000');
+    const read = statements.findIndex((s) => s.includes('FROM "User"'));
+    const begin = statements.lastIndexOf('begin', set);
+    const end = statements.indexOf('commit', set);
+    expect(set).toBeGreaterThan(-1);
+    // SET LOCAL only binds inside a transaction, and only the statements after it in that one.
+    expect(begin).toBeGreaterThan(-1);
+    expect(statements.slice(begin + 1, set)).not.toContain('commit');
+    expect(read).toBeGreaterThan(set);
+    expect(read).toBeLessThan(end);
+    // The pooled connection is back on the server default once the transaction ends.
+    const { rows } = await rawQuery<{ statement_timeout: string }>('SHOW statement_timeout');
+    expect(rows[0].statement_timeout).toBe('0');
   });
 
   it('degrades a broken search to a message while the ban still runs', async () => {

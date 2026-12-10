@@ -33,8 +33,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS "User_email_domain_local_idx"
   );
 
 -- 4. THEN, on the primary: Postgres has no statistics for an index expression until ANALYZE runs
---    after the index exists, and without them the planner ignores it (measured at 23.1 s on the
---    index this replaces).
+--    after the index exists, and without them the planner ignores it.
 ANALYZE "User";
 
 -- 5. VERIFY all three by the flag, not the exit code:

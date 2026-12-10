@@ -13,6 +13,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import SelectionBar from '$lib/components/SelectionBar.svelte';
   import TipButton from '$lib/components/TipButton.svelte';
+  import { clipboardFeedback } from '$lib/clipboard.svelte';
   import type { DomainAccounts } from '$lib/server/bulk-ban.service';
 
   let { initialDomains, onadd }: { initialDomains: string; onadd: (ids: number[]) => void } =
@@ -48,6 +49,11 @@
     const kind = (submitter as HTMLElement | null)?.dataset.kind ?? 'search';
     if (kind === 'search' || !active) {
       active = Object.fromEntries(CRITERIA.map((k) => [k, String(formData.get(k) ?? '')]));
+      // The rows shown belong to the old criteria; if this search fails they must not stay on
+      // screen for Next or Select all matching to pair with the new ones.
+      result = null;
+      pages = [];
+      total = null;
     } else {
       for (const k of CRITERIA) formData.set(k, active[k]);
     }
@@ -86,6 +92,8 @@
       if (page.total !== null) total = { count: page.total, capped: page.totalCapped };
     };
   };
+
+  const clipboard = clipboardFeedback();
 
   const send = () => {
     onadd([...selected]);
@@ -187,10 +195,17 @@
 {#if selected.size}
   <SelectionBar count={selected.size} onclear={() => selected.clear()}>
     {#snippet actions()}
+      <Button
+        size="sm"
+        variant="outline"
+        class="ml-auto"
+        onclick={() => clipboard.copy([...selected].join('\n'), 'ids')}
+      >
+        {clipboard.copied('ids') ? 'Copied' : clipboard.failed('ids') ? 'Copy failed' : 'Copy IDs'}
+      </Button>
       <TipButton
         tip="Add the selected accounts to the Bulk Ban list above. Nothing is banned until you run the ban."
         size="sm"
-        class="ml-auto"
         onclick={send}
       >
         Send {num(selected.size)} to Bulk Ban
