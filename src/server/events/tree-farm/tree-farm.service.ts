@@ -33,9 +33,8 @@ import {
 } from '~/shared/constants/cosmetic-flags.constants';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
-import { normalizeStickerComment, scaleForContent } from '~/shared/utils/sticker-placement';
-import { parseStickerContentScale } from '~/shared/utils/sticker-anchor';
-import { getOrnamentScale } from './ornament-scale';
+import { normalizeStickerComment } from '~/shared/utils/sticker-placement';
+import { getOrnamentScale, ornamentMaxScaleFor } from './ornament-scale';
 import { getLoadInMs } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
@@ -156,10 +155,7 @@ export async function placeOrnament({
     throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   // Must match the client's per-ornament cap (scaleForContent), or valid placements are refused.
-  const maxScale = scaleForContent(
-    (await getOrnamentScale()).max,
-    parseStickerContentScale(cosmetic.data)
-  );
+  const maxScale = ornamentMaxScaleFor((await getOrnamentScale()).max, cosmetic.data);
   if (data.scale > maxScale)
     throw throwBadRequestError(
       `This ornament can be up to ${Math.round(maxScale * 100)}% of the tree's width`
