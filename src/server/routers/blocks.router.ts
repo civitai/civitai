@@ -81,7 +81,10 @@ import {
   markConsentLimitRefused,
   markDailyCapRefused,
 } from '~/server/services/blocks/block-buzz-cap';
-import { resolveUserAppCaps } from '~/server/services/blocks/user-app-caps.service';
+import {
+  oauthDefaultBuzzPerDay,
+  resolveUserAppCaps,
+} from '~/server/services/blocks/user-app-caps.service';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { dailyBoostReward } from '~/server/rewards/active/dailyBoost.reward';
 import {
@@ -2704,7 +2707,7 @@ async function afterPromptedGrant(
     const { syncOauthConsentFromGrant } = await import(
       '~/server/services/blocks/oauth-consent-sync.service'
     );
-    await syncOauthConsentFromGrant({ userId, appBlockId });
+    await syncOauthConsentFromGrant({ userId, appBlockId, origin: 'grant' });
   }
 }
 
@@ -4666,10 +4669,16 @@ export const blocksRouter = router({
       // because it stops the next person looking. The sweep is now done for this file's spend
       // gates; the remaining literals here are not that predicate (a tag string, a manifest
       // key, a scope LIST member), which is why they are still spelled.
+      // A budget above the user's plan default is stored as the plan default: that cap applies
+      // anyway (the daily Buzz cap across apps, and an OAuth app's consent mirror).
+      const buzzBudgetPerDay =
+        input.buzzBudgetPerDay == null
+          ? input.buzzBudgetPerDay
+          : Math.min(input.buzzBudgetPerDay, await oauthDefaultBuzzPerDay(ctx.user!.id));
       const grantsSpend = toGrant.includes(CONSENT_SPEND_SCOPE);
       const alreadyGrantsSpend =
         !grantsSpend &&
-        input.buzzBudgetPerDay !== undefined &&
+        buzzBudgetPerDay !== undefined &&
         // 🔴 `db: 'write'` — READ THE PRIMARY, because the write below goes to the
         // primary. Off the replica this decision lags the grant it is asking about: a
         // user who consents to `ai:write:budgeted` and then raises their limit lands
@@ -4686,7 +4695,7 @@ export const blocksRouter = router({
           })
         ).has(CONSENT_SPEND_SCOPE);
       const budgetIsMeaningful = grantsSpend || alreadyGrantsSpend;
-      const writesBudget = input.buzzBudgetPerDay !== undefined && budgetIsMeaningful;
+      const writesBudget = buzzBudgetPerDay !== undefined && budgetIsMeaningful;
       const previousLimit = writesBudget
         ? await getConsentBuzzBudget({
             userId: ctx.user!.id,
@@ -4752,12 +4761,12 @@ export const blocksRouter = router({
         // That asymmetry is the defect the suppression list exists to close — see
         // `revokeScopes` in scope-grant.service.ts.
         clearRevocations: true,
-        // Spread, NOT `buzzBudgetPerDay: input.buzzBudgetPerDay` — the service
+        // Spread, NOT a `buzzBudgetPerDay` key set to `undefined` — the service
         // distinguishes an omitted key (leave the stored value alone) from an
         // explicit `null` (clear it), and passing `undefined` through would collapse
         // that distinction at the `in` test.
-        ...(input.buzzBudgetPerDay !== undefined && budgetIsMeaningful
-          ? { buzzBudgetPerDay: input.buzzBudgetPerDay }
+        ...(buzzBudgetPerDay !== undefined && budgetIsMeaningful
+          ? { buzzBudgetPerDay: buzzBudgetPerDay }
           : {}),
       });
       await afterPromptedGrant(
@@ -4771,7 +4780,7 @@ export const blocksRouter = router({
           userId: ctx.user!.id,
           appBlockId: input.appBlockId,
           previousLimit,
-          limit: input.buzzBudgetPerDay ?? null,
+          limit: buzzBudgetPerDay ?? null,
         });
       }
       return {
@@ -4780,9 +4789,7 @@ export const blocksRouter = router({
         // Echo what was actually stored so a client can tell an ignored budget from
         // an applied one without a second round-trip.
         buzzBudgetPerDay:
-          input.buzzBudgetPerDay !== undefined && budgetIsMeaningful
-            ? input.buzzBudgetPerDay
-            : undefined,
+          buzzBudgetPerDay !== undefined && budgetIsMeaningful ? buzzBudgetPerDay : undefined,
       };
     }),
 

@@ -3,6 +3,7 @@ import { readRequestBearerToken } from '~/server/auth/request-bearer-token';
 import { getRequestCredential, type RequestCredential } from '~/server/auth/request-credential';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type { BuzzLimit } from '~/server/schema/api-key.schema';
+import type { OauthBuzzLimitSource } from '~/server/auth/oauth-buzz-limit';
 import { TRPCError } from '@trpc/server';
 import {
   getBuzzLimitForSubject,
@@ -19,13 +20,21 @@ import { OFFLINE_BUZZ_CAP_REACHED } from '~/server/orchestrator/api-key-buzz-lim
 //   `oauth-offline-grant`). Its limit is the consent's `buzzLimit`: the cap the user set on the
 //   consent screen or later in Connected apps. The cap belongs to the consent, so it does not depend
 //   on how the token was minted.
+// - An OAuth access token whose consent sets no cap, held to the default daily cap (flag
+//   `oauth-default-cap`; auth/oauth-buzz-limit.ts). Each OAuth case has its own flag, so turning
+//   the default off never un-meters a cap the user chose.
 // - A personal API key (`User`) with a Buzz limit, used by its own user (flag
 //   `user-key-buzz-limit-proxy`). Its limit is the one set on the key.
 //
-// Null has always meant "no limit" for the `buzzLimit` column (`buzzLimitSchema`).
+// A null `buzzLimit` column means "no limit"; with `oauth-default-cap` on, an OAuth token's request
+// carries the default cap instead (`buzzLimitSource: 'default'`).
 
 /** What `getServerAuthSession` recorded on the request beside the credential. */
-type RequestContext = { buzzLimit?: unknown; session?: { user?: { id?: number } } | null };
+type RequestContext = {
+  buzzLimit?: unknown;
+  buzzLimitSource?: unknown;
+  session?: { user?: { id?: number } } | null;
+};
 
 /** What the rule reads off one request. */
 export interface OwnKeyRequest {
@@ -36,6 +45,8 @@ export interface OwnKeyRequest {
   sessionUserId: number | undefined;
   /** The key's or consent's limit as the bearer lookup read it (`req.context.buzzLimit`). */
   buzzLimit: BuzzLimit | null;
+  /** For an OAuth token, where `buzzLimit` came from (`req.context.buzzLimitSource`). */
+  buzzLimitSource?: OauthBuzzLimitSource | null;
   /** Read only once the credential is one the rule can apply to. */
   bearerToken: () => string | undefined;
 }
@@ -43,6 +54,8 @@ export interface OwnKeyRequest {
 /** The rule's reads, passed in so it is testable without the database or Flipt. */
 export interface OwnKeyReads {
   offlineGrantFlagOn: () => Promise<boolean>;
+  /** Flag `oauth-default-cap`: forwards an OAuth token held to the default cap. */
+  defaultCapFlagOn: () => Promise<boolean>;
   userKeyFlagOn: () => Promise<boolean>;
 }
 
@@ -65,7 +78,11 @@ export async function resolveOwnKeyToken(
   const bearerToken = input.bearerToken();
   if (!bearerToken) return null;
 
-  const flagOn = userKey ? reads.userKeyFlagOn : reads.offlineGrantFlagOn;
+  const flagOn = userKey
+    ? reads.userKeyFlagOn
+    : input.buzzLimitSource === 'default'
+    ? reads.defaultCapFlagOn
+    : reads.offlineGrantFlagOn;
   return (await flagOn()) ? bearerToken : null;
 }
 
@@ -105,12 +122,14 @@ function ownKeyRequest(userId: number, req: NextApiRequest): OwnKeyRequest {
     credential: getRequestCredential(req),
     sessionUserId: context?.session?.user?.id,
     buzzLimit: (context?.buzzLimit ?? null) as BuzzLimit | null,
+    buzzLimitSource: (context?.buzzLimitSource ?? null) as OauthBuzzLimitSource | null,
     bearerToken: () => readRequestBearerToken(req),
   };
 }
 
 const ownKeyReads: OwnKeyReads = {
   offlineGrantFlagOn: () => isFlipt(FLIPT_FEATURE_FLAGS.OAUTH_OFFLINE_GRANT),
+  defaultCapFlagOn: () => isFlipt(FLIPT_FEATURE_FLAGS.OAUTH_DEFAULT_CAP),
   userKeyFlagOn: () => isFlipt(FLIPT_FEATURE_FLAGS.USER_KEY_BUZZ_LIMIT_PROXY),
 };
 

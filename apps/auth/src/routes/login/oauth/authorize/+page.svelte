@@ -121,6 +121,13 @@
         {/each}
       </ul>
 
+      {#if data.defaultBuzzLimitNotice}
+        <p class="buzz-limit-notice" role="note">
+          This app did not ask for a Buzz limit, so Civitai applies a default daily limit to what it
+          can spend on AI generation. You can set a lower limit any time in Connected apps.
+        </p>
+      {/if}
+
       <!-- Approve posts straight to the §D protocol endpoint, which issues the code and redirects to
            the client. A native (non-enhanced) submit so SvelteKit follows the cross-route 303. -->
       <form
@@ -460,6 +467,14 @@
   }
   .offline-cap-fields input {
     flex: 1;
+  }
+  .buzz-limit-notice {
+    margin: 0 0 1rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 6px;
+    background: rgba(250, 176, 5, 0.12);
+    color: #fab005;
+    font-size: 0.8125rem;
   }
   .offline-note {
     margin: 0.5rem 0 0;

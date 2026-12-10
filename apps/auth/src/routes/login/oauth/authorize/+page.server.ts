@@ -9,6 +9,8 @@ import {
   scopeLabelEntries,
 } from '$lib/server/oauth/scope';
 import { getGrantedScope } from '$lib/server/oauth/granted-scope';
+import { isGlobalFlagOn } from '$lib/server/flipt';
+import { DEFAULT_CAP_FLAG } from '$lib/server/oauth/constants';
 import { parsePrompt } from '$lib/server/oauth/prompt';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
@@ -96,6 +98,13 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     isNew: granted !== null && !hasScope(granted, bit),
   }));
 
+  // An app that can spend Buzz on AI generation and has no Buzz limit on its consent is held to a
+  // default daily limit (flag `oauth-default-cap`), so the page says so. Off, the page is unchanged.
+  const defaultBuzzLimitNotice =
+    hasScope(scope, TokenScope.AIServicesWrite) &&
+    (await isGlobalFlagOn(DEFAULT_CAP_FLAG)) &&
+    !(await consentHasBuzzLimit(locals.user.id, clientId));
+
   // Offline access (flag `oauth-offline-grant`; offline-grant.ts): the "Stay connected while you're
   // away" line, ticked only when this app already holds the grant (`granted`), with a Buzz cap
   // prefilled per offlineCapInitial (`custom`: a current cap the fields cannot show, kept unless the
@@ -174,6 +183,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
       isVerified: client.isVerified,
     },
     scopes,
+    defaultBuzzLimitNotice,
     offline,
     params: formParams,
     accounts,
@@ -253,3 +263,14 @@ export const actions: Actions = {
     );
   },
 };
+
+/** Whether the user's consent for this app sets a Buzz limit (a non-empty `buzzLimit`). */
+async function consentHasBuzzLimit(userId: number, clientId: string): Promise<boolean> {
+  const row = await db
+    .selectFrom('OauthConsent')
+    .select(['buzzLimit'])
+    .where('userId', '=', userId)
+    .where('clientId', '=', clientId)
+    .executeTakeFirst();
+  return Array.isArray(row?.buzzLimit) && row.buzzLimit.length > 0;
+}

@@ -354,6 +354,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // An OAuth app whose consent sets no Buzz cap is held to a default daily cap: the user's
+  // `apps.buzz-daily` plan cap (auth/oauth-buzz-limit.ts). Served by /api/v1/me and forwarded to
+  // the orchestrator (orchestrator/offline-spend-cap.ts). Consent-set caps stay under
+  // OAUTH_OFFLINE_GRANT. Global boolean, DEFAULT-OFF: a missing key or an unreachable Flipt reads
+  // false, which serves no default (today's behaviour).
+  OAUTH_DEFAULT_CAP = 'oauth-default-cap',
   // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
   // Flipt refuses.
   BLOCK_DELEGATE_MINT = 'block-delegate-mint',

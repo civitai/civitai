@@ -12,6 +12,8 @@ import {
   readGrantRow,
 } from './scope-grant.service';
 import { writeOauthConsent } from './oauth-consent-write';
+import { mirroredBuzzLimit, type ConsentMirrorOrigin } from './oauth-consent-limit-merge';
+import { oauthDefaultBuzzPerDay } from './user-app-caps.service';
 
 export { writeOauthConsent };
 
@@ -88,8 +90,16 @@ export async function syncOauthConsentFromGrant(opts: {
    * reads `grant.grantedScopes` directly.
    */
   scopes?: Iterable<string>;
+  /**
+   * `mint` (a block token mint) never raises the consent's Buzz limit; `grant` (the user's own
+   * consent) writes the grant's budget. Both cap it at the plan default (`mirroredBuzzLimit`).
+   */
+  origin: ConsentMirrorOrigin;
+  /** The plan default's tier read; `oauthDefaultBuzzPerDay` unless a test passes its own. */
+  planBuzzPerDay?: (userId: number) => Promise<number>;
 }): Promise<OauthConsentMirror | null> {
-  const { userId, appBlockId, scopes = [] } = opts;
+  const { userId, appBlockId, scopes = [], origin } = opts;
+  const readPlanBuzzPerDay = opts.planBuzzPerDay ?? oauthDefaultBuzzPerDay;
   const [block, grant] = await Promise.all([
     dbRead.appBlock.findUnique({ where: { id: appBlockId }, select: { appId: true } }),
     // Primary: this runs right after the grant write it mirrors.
@@ -153,11 +163,20 @@ export async function syncOauthConsentFromGrant(opts: {
   const consented = [...live, ...requested.filter((s) => !gated.has(s))];
   const scope = blockScopesToOauthScope(consented);
   const budget = await getConsentBuzzBudget({ userId, appBlockId });
-  const buzzLimit = simpleBuzzLimitToBudgets(
+  const blockLimit = simpleBuzzLimitToBudgets(
     budget == null ? null : { limit: budget, period: 'day' }
   );
+  // Read before the locked write: the tier read is I/O and stays out of the transaction.
+  const planBuzzPerDay = blockLimit ? await readPlanBuzzPerDay(userId) : 0;
 
-  await writeOauthConsent({ userId, clientId, scope, buzzLimit });
+  await writeOauthConsent({
+    userId,
+    clientId,
+    scope,
+    buzzLimit: blockLimit,
+    mergeBuzzLimit: (existing) =>
+      mirroredBuzzLimit({ origin, existing, requested: blockLimit, planBuzzPerDay }),
+  });
   return { clientId, scope };
 }
 

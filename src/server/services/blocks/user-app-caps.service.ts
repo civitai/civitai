@@ -139,6 +139,26 @@ async function resolvePlan(
 }
 
 /** How many sleeping (hibernated) apps, and how many archive bytes, one user may keep. */
+/**
+ * The daily Buzz cap an OAuth app is held to when the user's consent sets none: the `apps.buzz-daily`
+ * plan cap of the user's tier, with no opt-in. Pass `user` when the caller already holds it; else it
+ * is read. Never throws: a failed config read serves the code defaults, and a failed or empty user
+ * read serves the strictest tier's cap. The one tier read for the OAuth default (bearer lookup and
+ * the consent mirror both call it).
+ */
+export async function oauthDefaultBuzzPerDay(
+  userId: number,
+  deps: UserAppCapsDeps & { user?: { tier?: string | null } | null } = {}
+): Promise<number> {
+  const d = { ...defaults, ...deps };
+  if (deps.user) {
+    const { config } = await resolveSubject(userId, { ...d, getSessionUser: async () => null });
+    return planCapsForTier(config, deps.user.tier).planBuzzPerDay;
+  }
+  const { plan } = await resolvePlan(userId, d);
+  return plan.planBuzzPerDay;
+}
+
 export type SleepingAppLimits = { apps: number; bytes: number };
 
 export const SLEEPING_APP_LIMIT_IDS = {

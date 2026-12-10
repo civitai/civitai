@@ -41,14 +41,19 @@ function request(over: Partial<OwnKeyRequest> = {}): OwnKeyRequest {
 function reads(
   over: {
     offlineGrant?: boolean;
+    defaultCap?: boolean;
     userKey?: boolean;
   } = {}
 ) {
-  const calls = { offlineGrantFlag: 0, userKeyFlag: 0 };
+  const calls = { offlineGrantFlag: 0, defaultCapFlag: 0, userKeyFlag: 0 };
   const r: OwnKeyReads = {
     offlineGrantFlagOn: async () => {
       calls.offlineGrantFlag++;
       return over.offlineGrant ?? true;
+    },
+    defaultCapFlagOn: async () => {
+      calls.defaultCapFlag++;
+      return over.defaultCap ?? true;
     },
     userKeyFlagOn: async () => {
       calls.userKeyFlag++;
@@ -62,7 +67,7 @@ describe('an OAuth token with a cap', () => {
   it('is sent as itself, without reading its spend', async () => {
     const { r, calls } = reads();
     await expect(resolveOwnKeyToken(request(), r)).resolves.toBe(BEARER);
-    expect(calls).toEqual({ offlineGrantFlag: 1, userKeyFlag: 0 });
+    expect(calls).toEqual({ offlineGrantFlag: 1, defaultCapFlag: 0, userKeyFlag: 0 });
   });
 
   it('is left alone with its flag off, even with the personal-key flag on', async () => {
@@ -76,7 +81,7 @@ describe('a personal API key with a Buzz limit', () => {
   it('is sent as itself', async () => {
     const { r, calls } = reads();
     await expect(resolveOwnKeyToken(request({ credential: personal }), r)).resolves.toBe(BEARER);
-    expect(calls).toEqual({ offlineGrantFlag: 0, userKeyFlag: 1 });
+    expect(calls).toEqual({ offlineGrantFlag: 0, defaultCapFlag: 0, userKeyFlag: 1 });
   });
 
   it('is left alone with its flag off, even with the offline-grant flag on', async () => {
@@ -103,6 +108,6 @@ describe.each([
   ])('%s', async (_, over) => {
     const { r, calls } = reads();
     await expect(resolveOwnKeyToken(request({ credential, ...over }), r)).resolves.toBeNull();
-    expect(calls).toEqual({ offlineGrantFlag: 0, userKeyFlag: 0 });
+    expect(calls).toEqual({ offlineGrantFlag: 0, defaultCapFlag: 0, userKeyFlag: 0 });
   });
 });
