@@ -2736,8 +2736,8 @@ async function csamHeldImageIds(db: Pick<Prisma.TransactionClient, '$queryRaw'>,
  * @param userId - User ID for image ownership
  * @param ownerId - The article's author: only their own images, used nowhere else, are returned
  *   as orphans to delete.
- * @param addedUrls - The urls the save that wrote `content` added; only these may be keys issued
- *   to `userId`. Every other url is proved against the owner and the editor the hold settles against.
+ * @param addedUrls - The urls the save that wrote `content` added: these are proved against the owner
+ *   and `userId`, every other url against the owner and the editor the hold settles against.
  */
 export async function linkArticleContentImages({
   articleId,
