@@ -37,9 +37,7 @@ const SCHEMA = `
   CREATE TABLE "CosmeticShopItem" (id serial PRIMARY KEY, "cosmeticId" int, meta jsonb);
   CREATE TABLE "ItemDefinition" (id serial PRIMARY KEY, "imageUrl" text);
   CREATE TABLE "ImageCdnShopTakedown" (url text);
-  CREATE TABLE "UploadSourceHeld" (
-    key text PRIMARY KEY, "uploaderId" int NOT NULL, reason text NOT NULL DEFAULT 'capped'
-  );
+  CREATE TABLE "UploadSourceHeld" (key text PRIMARY KEY, "uploaderId" int NOT NULL);
   CREATE TABLE "CdnSyncQueued" ("entityId" int, payload jsonb);
   -- Stands in for the cdn-access migration's function: records what the sweep queued.
   CREATE FUNCTION queue_cdn_access_sync(entity_id integer, entity_type text, payload jsonb)
@@ -105,7 +103,7 @@ function deps(mode: UploadSourceSweepMode | (() => UploadSourceSweepMode), over 
     db: prisma,
     getStore: async () => ({ s3: bucket, probe: bucket, bucket: 'b', backend: 'b2' }),
     readMode: async () => (typeof mode === 'function' ? mode() : mode),
-    createSwapImage: async ({ userId, url, sourceKey }) => {
+    createChangedSourceImage: async ({ userId, url, sourceKey }) => {
       const [row] = await prisma.$queryRaw<{ id: number }[]>`
         INSERT INTO "Image" (url, "userId", metadata)
         VALUES (${url}, ${userId}, ${JSON.stringify({ rewrittenFrom: sourceKey })}::jsonb)
@@ -159,7 +157,7 @@ const signals = () =>
   prisma.$queryRaw<{ entityId: number; details: Record<string, unknown> }[]>`
     SELECT "entityId", details FROM "ModActivity" WHERE activity = 'upload-source-changed'
   `;
-const swapRows = (key: string) =>
+const changedSourceRows = (key: string) =>
   prisma.$queryRaw<{ id: number; url: string }[]>`
     SELECT id, url FROM "Image" WHERE metadata->>'rewrittenFrom' = ${key}
   `;
@@ -197,7 +195,7 @@ describe('sweepUploadSources', () => {
     expect(await entry(1)).toBeDefined();
   });
 
-  it("runs 'on' as a dry run until swap rows are hidden in every reader", async () => {
+  it("runs 'on' as a dry run until changed-source rows are hidden in every reader", async () => {
     const key = await queued({ imageId: 1 });
     const result = await sweepUploadSources(deps('on', { onAllowed: () => false }));
     expect(result).toMatchObject({ mode: 'dry-run', would_delete: 1 });
@@ -346,9 +344,9 @@ describe('sweepUploadSources', () => {
         entityId: UPLOADER,
         details: { imageId: 1, slice: 'a', sourceEtag: '"v1"', currentEtag: '"v2"' },
       });
-      const [swap] = await swapRows(key);
-      expect(swap.url).not.toBe(key);
-      expect(objects.get(swap.url)?.size).toBe(12);
+      const [changedRow] = await changedSourceRows(key);
+      expect(changedRow.url).not.toBe(key);
+      expect(objects.get(changedRow.url)?.size).toBe(12);
       expect(objects.has(key)).toBe(false);
     });
 
@@ -357,15 +355,15 @@ describe('sweepUploadSources', () => {
       rewrite(key);
       await sweepUploadSources(deps('dry-run'));
       expect(await signals()).toHaveLength(1);
-      expect(await swapRows(key)).toHaveLength(0);
+      expect(await changedSourceRows(key)).toHaveLength(0);
       expect(objects.has(key)).toBe(true);
 
       await sweepUploadSources(deps('on'));
       expect(await signals()).toHaveLength(1);
-      expect(await swapRows(key)).toHaveLength(1);
+      expect(await changedSourceRows(key)).toHaveLength(1);
     });
 
-    it('reuses a swap row an interrupted run already wrote', async () => {
+    it('reuses a changed-source row an interrupted run already wrote', async () => {
       const key = await queued({ imageId: 1 });
       rewrite(key);
       await prisma.$executeRaw`
@@ -373,7 +371,7 @@ describe('sweepUploadSources', () => {
         VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({ rewrittenFrom: key })}::jsonb)
       `;
       await sweepUploadSources(deps('on'));
-      expect(await swapRows(key)).toHaveLength(1);
+      expect(await changedSourceRows(key)).toHaveLength(1);
       expect(objects.has(key)).toBe(false);
     });
 
@@ -389,8 +387,8 @@ describe('sweepUploadSources', () => {
       rewrite(key);
       expect((await sweepUploadSources(deps('on'))).capped).toBe(1);
       expect(objects.has(key)).toBe(true);
-      expect((await entry(1)).swap).toMatchObject({ held: true });
-      expect(await swapRows(key)).toHaveLength(0);
+      expect((await entry(1)).changed).toMatchObject({ held: true });
+      expect(await changedSourceRows(key)).toHaveLength(0);
       // Listed for the CDN sync to deny, and a sync of the key queued.
       expect(await heldKeys()).toEqual([key]);
       expect(await prisma.$queryRaw`SELECT "entityId", payload FROM "CdnSyncQueued"`).toEqual([
@@ -399,28 +397,10 @@ describe('sweepUploadSources', () => {
 
       const tomorrow = Date.now() + 25 * HOUR;
       await sweepUploadSources(deps('on', { now: () => tomorrow }));
-      expect(await swapRows(key)).toHaveLength(1);
+      expect(await changedSourceRows(key)).toHaveLength(1);
       expect(objects.has(key)).toBe(false);
       expect(await signals()).toHaveLength(1);
       expect(await heldKeys()).toEqual([]);
-    });
-
-    it("ingesting a held key releases only the cap's hold, not a block's", async () => {
-      for (let i = 0; i < 3; i++)
-        await prisma.$executeRaw`
-          INSERT INTO "Image" (url, "userId", metadata)
-          VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({
-          rewrittenFrom: randomUUID(),
-        })}::jsonb)
-        `;
-      const key = await queued({ imageId: 1 });
-      rewrite(key);
-      await sweepUploadSources(deps('on'));
-      await prisma.$executeRaw`UPDATE "UploadSourceHeld" SET reason = 'blocked' WHERE key = ${key}`;
-
-      await sweepUploadSources(deps('on', { now: () => Date.now() + 25 * HOUR }));
-      expect(await swapRows(key)).toHaveLength(1);
-      expect(await heldKeys()).toEqual([key]);
     });
   });
 });

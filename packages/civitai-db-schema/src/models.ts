@@ -4844,7 +4844,12 @@ export interface ShopArtworkKeyOwner {
 export interface UploadSourceHeld {
   key: string;
   uploaderId: number;
-  reason: string;
+  heldAt: Date;
+}
+
+export interface UploadSourceBlockHold {
+  key: string;
+  imageId: number;
   heldAt: Date;
 }
 

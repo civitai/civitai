@@ -283,7 +283,7 @@ beforeEach(async () => {
   await pg.db.exec(`
     TRUNCATE "JobQueue", "Image", "Post", "ModelVersion", "Model", "ModActivity", "CsamReport",
       "ImageCdnAccess", "ImageCdnModeratorDelete", "ImageCdnAccessClaim",
-      "Cosmetic", "CosmeticShopItem", "ItemDefinition", "ImageCdnShopTakedown", "ImageCdnHardDelete", "UploadSourceHeld";
+      "Cosmetic", "CosmeticShopItem", "ItemDefinition", "ImageCdnShopTakedown", "ImageCdnHardDelete", "UploadSourceHeld", "UploadSourceBlockHold";
     INSERT INTO "Model" (id, status) VALUES (1, 'Published');
     INSERT INTO "ModelVersion" (id, "modelId", status) VALUES (1, 1, 'Published');
   `);
@@ -543,6 +543,53 @@ describe('client upload keys a row was copied from', () => {
     await syncCdnAccess();
     expect(callsFor(u(5))).toEqual(['deny']);
     expect(callsFor(K)).toEqual(['deny']);
+  });
+
+  describe('an unblock', () => {
+    const blockHolds = async () =>
+      (await sql`SELECT key, "imageId" FROM "UploadSourceBlockHold" ORDER BY "imageId"`).rows;
+
+    it("lifts the source key's deny with the row's", async () => {
+      await copied(1);
+      await scannerBlock(1);
+      await syncCdnAccess();
+      await acceptImage(1);
+      expect(await blockHolds()).toEqual([]);
+      await syncCdnAccess();
+      expect(callsFor(K)).toEqual(['deny', 'allow']);
+    });
+
+    it('keeps the key denied while another Blocked row still holds it', async () => {
+      await copied(1);
+      await copied(2);
+      await scannerBlock(1);
+      await scannerBlock(2);
+      await syncCdnAccess();
+      await acceptImage(1);
+      expect(await blockHolds()).toEqual([{ key: K, imageId: 2 }]);
+      await syncCdnAccess();
+      expect(callsFor(K)).toEqual(['deny']);
+    });
+
+    it("keeps the sweep's cap hold on the key", async () => {
+      await copied(1);
+      await sql`INSERT INTO "UploadSourceHeld" (key, "uploaderId") VALUES (${K}, ${OWNER})`;
+      await scannerBlock(1);
+      await syncCdnAccess();
+      await acceptImage(1);
+      await syncCdnAccess();
+      expect(callsFor(K)).toEqual(['deny']);
+      expect(await stateOf(K)).toBe('Denied');
+    });
+
+    it('of a row with no source key leaves the holds alone', async () => {
+      await copied(1);
+      await scannerBlock(1);
+      await image(2);
+      await scannerBlock(2);
+      await acceptImage(2);
+      expect(await blockHolds()).toEqual([{ key: K, imageId: 1 }]);
+    });
   });
 });
 

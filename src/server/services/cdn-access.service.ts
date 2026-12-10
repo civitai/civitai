@@ -109,7 +109,7 @@ export type UrlAccessFacts = {
   deletes: ModeratorDeleteFacts[];
   /** `heldUrlSql` for the url; true when it could not be read. Adds to the rows' own `held`. */
   sqlHeld?: boolean;
-  /** A client upload key the upload-source sweep holds (`UploadSourceHeld`): at least `deny`. */
+  /** A client upload key listed in `UploadSourceHeld` (sweep cap) or `UploadSourceBlockHold` (a Blocked row copied or ingested from it): at least `deny`. */
   heldUploadSource?: boolean;
 };
 
@@ -591,6 +591,8 @@ async function loadFacts(urls: string[]) {
     `,
     dbWrite.$queryRaw<{ key: string }[]>`
       SELECT key FROM "UploadSourceHeld" WHERE key = ANY(${urls})
+      UNION
+      SELECT key FROM "UploadSourceBlockHold" WHERE key = ANY(${urls})
     `,
   ]);
   const [holds, coverage, sqlHeld] = await Promise.all([

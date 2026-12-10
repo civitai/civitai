@@ -8461,14 +8461,23 @@ model ShopArtworkKeyOwner {
   recordedAt DateTime @default(now())
 }
 
-/// A client upload key the CDN sync denies while it is listed. `reason` 'capped': it changed after
-/// its server copy and waits past the uploader's daily cap for the upload-source sweep to ingest it.
-/// 'blocked': a row copied or ingested from it was blocked (trigger `upload_source_blocked_due`).
+/// A client upload key that changed after its server copy and waits for the upload-source sweep to
+/// ingest it (the uploader's daily cap was reached). The CDN sync denies the key while it is here.
 model UploadSourceHeld {
   key        String   @id
   uploaderId Int
-  reason     String   @default("capped")
   heldAt     DateTime @default(now())
+}
+
+/// A Blocked image copied or ingested from client upload key `key` (trigger `upload_source_block_hold`).
+/// The CDN sync denies the key while any row names it; the image's unblock removes its row, its
+/// deletion does not.
+model UploadSourceBlockHold {
+  key     String
+  imageId Int
+  heldAt  DateTime @default(now())
+
+  @@id([key, imageId])
 }
 
 /// A Creator Shop takedown's artwork key, kept after the listing is deleted so the url stays taken

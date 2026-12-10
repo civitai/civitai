@@ -6990,10 +6990,14 @@ export type TrustedSpokeDomain = {
   createdAt: Generated<Timestamp>;
   updatedAt: Generated<Timestamp>;
 };
+export type UploadSourceBlockHold = {
+  key: string;
+  imageId: number;
+  heldAt: Generated<Timestamp>;
+};
 export type UploadSourceHeld = {
   key: string;
   uploaderId: number;
-  reason: Generated<string>;
   heldAt: Generated<Timestamp>;
 };
 export type User = {
@@ -7894,6 +7898,7 @@ export type DB = {
   Track: Track;
   TrackLyrics: TrackLyrics;
   TrustedSpokeDomain: TrustedSpokeDomain;
+  UploadSourceBlockHold: UploadSourceBlockHold;
   UploadSourceHeld: UploadSourceHeld;
   User: User;
   UserAnnouncementMute: UserAnnouncementMute;

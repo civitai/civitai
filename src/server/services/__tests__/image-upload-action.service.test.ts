@@ -70,11 +70,11 @@ describe('getImageUploadIpEvents', () => {
     ]);
   });
 
-  it('matches a swap row on the client key its metadata names', async () => {
+  it('matches a changed-source row on the client key its metadata names', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue([
       {
         id: 1,
-        url: 'swap-copy',
+        url: 'changed-source-copy',
         sourceKey: null,
         metadata: { rewrittenFrom: 'key-one' },
         createdAt: CREATED,

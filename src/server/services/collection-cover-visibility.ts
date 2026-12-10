@@ -100,7 +100,7 @@ export function servableCollectionCoverSql({
         i."postId" IS NULL
         AND ${postlessAllowed}
         AND ${notServerCopySql}
-        -- A swap row is the server's scan copy of an upload, never a cover.
+        -- A changed-source row is the server's scan copy of an upload, never a cover.
         AND i.metadata->>'rewrittenFrom' IS NULL
       )
     )

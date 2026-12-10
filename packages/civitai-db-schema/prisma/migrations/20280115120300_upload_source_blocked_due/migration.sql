@@ -1,25 +1,27 @@
 -- Step 4 of 4. Apply after 20280115120100_upload_source_delete_type (the function names its value).
 --
--- A row copied from a client upload key ("sourceKey") or ingested from one by the upload-source
--- sweep (metadata.rewrittenFrom) that becomes Blocked:
---   - lists the key in "UploadSourceHeld" (reason 'blocked'), which the CDN sync denies for as long
---     as it is listed, so the deny outlives the row when another store still reads the key and the
---     sweep leaves it in place;
---   - queues a CDN sync for the key (a copied row's own sync, queued by the cdn-access trigger on
---     the same transition, already carries its source key; an ingested row's does not);
---   - makes a copied row's sweep row due at once, rather than a day after the copy.
+-- For a row copied from a client upload key ("sourceKey") or ingested from one by the upload-source
+-- sweep (metadata.rewrittenFrom):
+--   - into Blocked: lists (key, row) in "UploadSourceBlockHold", which the CDN sync denies while any
+--     row names the key, so the deny outlives the row when another store still reads the key; queues
+--     the key's CDN sync; makes a copied row's sweep row due at once rather than a day after the copy.
+--   - out of Blocked: removes that row's own hold and queues the key's CDN sync, so an unblock lifts
+--     the deny unless another Blocked row still holds the key. Holds of the sweep's cap
+--     ("UploadSourceHeld") are not touched.
+-- A copied row's own CDN sync (queued by the cdn-access trigger) already carries its source key; an
+-- ingested row's does not, hence the explicit queue.
 --
--- Write cost: WHEN-filtered at the row level, so only a transition into Blocked of a row with one of
--- those keys calls the function: one upsert, one queue upsert, one "JobQueue" update by primary key.
+-- Write cost: WHEN-filtered at the row level, so only a transition into or out of Blocked of a row
+-- with one of those keys calls a function: one hold upsert or delete by primary key, one queue upsert,
+-- and on block one "JobQueue" update by primary key.
 
-CREATE OR REPLACE FUNCTION upload_source_blocked_due()
+CREATE OR REPLACE FUNCTION upload_source_block_hold()
 RETURNS TRIGGER AS $$
 DECLARE
   k text := COALESCE(NEW."sourceKey", NEW.metadata->>'rewrittenFrom');
 BEGIN
-  INSERT INTO "UploadSourceHeld" (key, "uploaderId", reason)
-  VALUES (k, NEW."userId", 'blocked')
-  ON CONFLICT (key) DO UPDATE SET reason = 'blocked';
+  INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (k, NEW.id)
+  ON CONFLICT (key, "imageId") DO NOTHING;
 
   PERFORM queue_cdn_access_sync(NEW.id, 'Image', jsonb_build_object('sourceKey', k));
 
@@ -32,11 +34,22 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+CREATE OR REPLACE FUNCTION upload_source_block_release()
+RETURNS TRIGGER AS $$
+DECLARE
+  k text := COALESCE(NEW."sourceKey", NEW.metadata->>'rewrittenFrom');
+BEGIN
+  DELETE FROM "UploadSourceBlockHold" WHERE key = k AND "imageId" = NEW.id;
+  PERFORM queue_cdn_access_sync(NEW.id, 'Image', jsonb_build_object('sourceKey', k));
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
-DROP TRIGGER IF EXISTS trg_upload_source_blocked_due ON "Image";
-CREATE TRIGGER trg_upload_source_blocked_due
+DROP TRIGGER IF EXISTS trg_upload_source_block_hold ON "Image";
+CREATE TRIGGER trg_upload_source_block_hold
   AFTER UPDATE OF ingestion ON "Image"
   FOR EACH ROW
   WHEN (
@@ -44,6 +57,17 @@ CREATE TRIGGER trg_upload_source_blocked_due
     AND NEW.ingestion = 'Blocked'
     AND OLD.ingestion IS DISTINCT FROM 'Blocked'
   )
-  EXECUTE FUNCTION upload_source_blocked_due();
+  EXECUTE FUNCTION upload_source_block_hold();
+
+DROP TRIGGER IF EXISTS trg_upload_source_block_release ON "Image";
+CREATE TRIGGER trg_upload_source_block_release
+  AFTER UPDATE OF ingestion ON "Image"
+  FOR EACH ROW
+  WHEN (
+    (NEW."sourceKey" IS NOT NULL OR NEW.metadata ? 'rewrittenFrom')
+    AND OLD.ingestion = 'Blocked'
+    AND NEW.ingestion IS DISTINCT FROM 'Blocked'
+  )
+  EXECUTE FUNCTION upload_source_block_release();
 
 COMMIT;

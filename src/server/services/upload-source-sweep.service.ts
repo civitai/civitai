@@ -20,8 +20,8 @@ import { getImageUploadBackend, getImageUploadProbeBackend } from '~/utils/s3-ut
 
 /** A key is swept this long after the row that copied it was written. */
 export const UPLOAD_SOURCE_DELETE_AFTER_HOURS = 24;
-/** Swap ingests one uploader may cause in 24 h; past this a changed key is held and denied. */
-export const UPLOAD_SOURCE_SWAP_CAP_PER_DAY = 3;
+/** Changed-source ingests one uploader may cause in 24 h; past this a changed key is held and denied. */
+export const UPLOAD_SOURCE_CHANGED_CAP_PER_DAY = 3;
 /** After this many failed deletes an entry is left for the overdue alert. */
 export const UPLOAD_SOURCE_MAX_ATTEMPTS = 5;
 const BATCH_SIZE = 1000;
@@ -33,12 +33,12 @@ export type UploadSourceSweepMode = 'off' | 'dry-run' | 'on';
 
 /**
  * Set to true, in its own PR, only once every reader that lists an owner's images by id (including the
- * feed-go mirrors of `image-visibility.service`) hides swap rows (`metadata.rewrittenFrom`). Until
- * then `on` runs as `dry-run`, since `on` is what writes swap rows.
+ * feed-go mirrors of `image-visibility.service`) hides changed-source rows (`metadata.rewrittenFrom`). Until
+ * then `on` runs as `dry-run`, since `on` is what writes changed-source rows.
  */
-export const SWAP_ROWS_HIDDEN_IN_ALL_READERS = false;
+export const CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS = false;
 
-type SwapState = { signalId?: number; swapRowId?: number; held?: boolean };
+type ChangedSourceState = { signalId?: number; changedRowId?: number; held?: boolean };
 
 export type UploadSourceEntry = {
   entityId: number;
@@ -51,7 +51,7 @@ export type UploadSourceEntry = {
     sourceEtag?: string | null;
     attempts?: number;
     dryRunAt?: string;
-    swap?: SwapState;
+    changed?: ChangedSourceState;
   };
 };
 
@@ -61,8 +61,8 @@ export type UploadSourceSweepDeps = {
   db: Prisma.TransactionClient & Pick<typeof dbWrite, '$transaction'>;
   getStore: () => Promise<Store>;
   readMode: () => Promise<UploadSourceSweepMode>;
-  /** Writes the swap row through the normal create path, so it is scanned like any upload. */
-  createSwapImage: (input: {
+  /** Writes the changed-source row through the normal create path, so it is scanned like any upload. */
+  createChangedSourceImage: (input: {
     userId: number;
     url: string;
     type: 'image' | 'video' | 'audio';
@@ -70,7 +70,7 @@ export type UploadSourceSweepDeps = {
   }) => Promise<{ id: number }>;
   /** Deletes may only run against production data. */
   mayDelete: () => boolean;
-  /** Whether `on` may write swap rows: `SWAP_ROWS_HIDDEN_IN_ALL_READERS`. */
+  /** Whether `on` may write changed-source rows: `CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS`. */
   onAllowed: () => boolean;
   now: () => number;
 };
@@ -90,7 +90,7 @@ const defaultDeps: UploadSourceSweepDeps = {
     const variant = await getFliptVariant(FLIPT_FEATURE_FLAGS.UPLOAD_SOURCE_DELETE);
     return variant === 'dry-run' || variant === 'on' ? variant : 'off';
   },
-  createSwapImage: async ({ userId, url, type, sourceKey }) => {
+  createChangedSourceImage: async ({ userId, url, type, sourceKey }) => {
     // Imported here: image.service imports the copy helper this module builds on.
     const { createImage } = await import('~/server/services/image.service');
     return createImage({
@@ -102,7 +102,7 @@ const defaultDeps: UploadSourceSweepDeps = {
     });
   },
   mayDelete: () => isProd && !!env.DATABASE_IS_PROD,
-  onAllowed: () => SWAP_ROWS_HIDDEN_IN_ALL_READERS,
+  onAllowed: () => CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS,
   now: () => Date.now(),
 };
 
@@ -175,8 +175,8 @@ type EntryOutcome =
   | 'would_delete'
   | 'held'
   | 'gone'
-  | 'swap_detected'
-  | 'swap_ingested'
+  | 'source_changed'
+  | 'source_ingested'
   | 'capped'
   | 'unknown'
   | 'failed';
@@ -211,7 +211,8 @@ export async function sweepUploadSources(
       logToAxiom({
         type: 'error',
         name: 'remove-upload-sources',
-        message: "flag reads 'on' before swap rows are hidden everywhere; running as dry-run",
+        message:
+          "flag reads 'on' before changed-source rows are hidden everywhere; running as dry-run",
       });
       mode = 'dry-run';
     }
@@ -224,7 +225,7 @@ export async function sweepUploadSources(
     const outcomes = new Map<number, EntryOutcome>();
     const deletable: UploadSourceEntry[] = [];
 
-    // Swap detection first: nothing a changed key holds is deleted before it is scanned.
+    // Change detection first: nothing a changed key holds is deleted before it is scanned.
     await inBatches(entries, CONCURRENCY, async (entry) => {
       if (entry.data.orphan) return void deletable.push(entry);
       const outcome = await checkSource(deps, store, mode, entry, changed);
@@ -314,11 +315,11 @@ async function checkSource(
   if (head.status === 'unknown') return 'unknown';
   if (head.etag === sourceEtag || uploaderId === undefined) return null;
 
-  const swap: SwapState = { ...entry.data.swap };
-  if (swap.signalId === undefined) {
+  const state: ChangedSourceState = { ...entry.data.changed };
+  if (state.signalId === undefined) {
     changed.inc({ slice });
     // The signal and its marker commit together, so a later run (dry-run or on) never signals twice.
-    swap.signalId = await deps.db.$transaction(async (tx) => {
+    state.signalId = await deps.db.$transaction(async (tx) => {
       const [row] = await tx.$queryRaw<{ id: number }[]>`
         INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details)
         VALUES (NULL, 'upload-source-changed', 'user', ${uploaderId}, ${JSON.stringify({
@@ -330,17 +331,17 @@ async function checkSource(
       })}::jsonb)
         RETURNING id
       `;
-      await mergeData(tx, entry.entityId, { swap: { ...swap, signalId: row.id } });
+      await mergeData(tx, entry.entityId, { changed: { ...state, signalId: row.id } });
       return row.id;
     });
   }
-  if (mode !== 'on') return 'swap_detected';
+  if (mode !== 'on') return 'source_changed';
 
-  if (swap.swapRowId !== undefined) return null;
-  const swapRowId = await ingestSwap(deps, store, entry, uploaderId, head);
-  if (swapRowId === undefined) {
+  if (state.changedRowId !== undefined) return null;
+  const changedRowId = await ingestChangedSource(deps, store, entry, uploaderId, head);
+  if (changedRowId === undefined) {
     // Held: listed in UploadSourceHeld, which the CDN sync denies, until a later run ingests it.
-    if (!swap.held)
+    if (!state.held)
       await deps.db.$transaction(async (tx) => {
         await tx.$executeRaw`
           INSERT INTO "UploadSourceHeld" (key, "uploaderId") VALUES (${entry.data.key}, ${uploaderId})
@@ -350,18 +351,16 @@ async function checkSource(
           SELECT queue_cdn_access_sync(${entry.entityId}::int, 'Image',
             ${JSON.stringify({ sourceKey: entry.data.key })}::jsonb)
         `;
-        await mergeData(tx, entry.entityId, { swap: { ...swap, held: true } });
+        await mergeData(tx, entry.entityId, { changed: { ...state, held: true } });
       });
     return 'capped';
   }
-  if (swapRowId === null) return 'unknown';
-  // Recorded before the delete step, so a run that stops after it never ingests the key twice. Only
-  // the cap's hold is released: a 'blocked' hold (the block trigger) keeps the key denied.
+  if (changedRowId === null) return 'unknown';
+  // Recorded before the delete step, so a run that stops after it never ingests the key twice. A
+  // block hold on the key (UploadSourceBlockHold) is not the sweep's and stays.
   await deps.db.$transaction(async (tx) => {
-    await tx.$executeRaw`
-      DELETE FROM "UploadSourceHeld" WHERE key = ${entry.data.key} AND reason = 'capped'
-    `;
-    await mergeData(tx, entry.entityId, { swap: { ...swap, swapRowId, held: false } });
+    await tx.$executeRaw`DELETE FROM "UploadSourceHeld" WHERE key = ${entry.data.key}`;
+    await mergeData(tx, entry.entityId, { changed: { ...state, changedRowId, held: false } });
   });
   return null;
 }
@@ -371,7 +370,7 @@ async function checkSource(
  * it is scanned and routed like any other. Returns the row id, `undefined` past the uploader's daily
  * cap, or `null` when the copy failed (tried again next run).
  */
-async function ingestSwap(
+async function ingestChangedSource(
   deps: UploadSourceSweepDeps,
   store: Store,
   entry: UploadSourceEntry,
@@ -379,7 +378,7 @@ async function ingestSwap(
   head: { size: number | null; etag: string | null; contentType: string | null }
 ): Promise<number | null | undefined> {
   const { key } = entry.data;
-  // A swap row this key already produced (a run that stopped before recording it) is reused.
+  // A changed-source row this key already produced (a run that stopped before recording it) is reused.
   const [existing] = await deps.db.$queryRaw<{ id: number }[]>`
     SELECT id FROM "Image" WHERE "userId" = ${uploaderId} AND metadata->>'rewrittenFrom' = ${key}
     LIMIT 1
@@ -391,7 +390,7 @@ async function ingestSwap(
     SELECT count(*)::int AS count FROM "Image"
     WHERE "userId" = ${uploaderId} AND metadata ? 'rewrittenFrom' AND "createdAt" > ${since}
   `;
-  if (count >= UPLOAD_SOURCE_SWAP_CAP_PER_DAY) return undefined;
+  if (count >= UPLOAD_SOURCE_CHANGED_CAP_PER_DAY) return undefined;
   if (!head.size) return null;
 
   const destKey = randomUUID();
@@ -411,7 +410,7 @@ async function ingestSwap(
     logToAxiom({
       type: 'error',
       name: 'remove-upload-sources',
-      message: 'swap copy failed',
+      message: 'changed-source copy failed',
       error: (error as Error)?.message,
       payload: { entityId: entry.entityId },
     });
@@ -421,7 +420,7 @@ async function ingestSwap(
     return null;
   }
   void registerMediaLocation(destKey, store.backend, head.size);
-  const row = await deps.createSwapImage({
+  const row = await deps.createChangedSourceImage({
     userId: uploaderId,
     url: destKey,
     type: mediaType(head.contentType),
