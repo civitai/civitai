@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { uniq } from 'lodash-es';
 import { env } from '~/env/server';
-import { CloudflarePurgeBusyError, purgeUrlsOrThrow } from '~/server/cloudflare/client';
+import { purgeUrlsOrThrow, unpurgedUrls } from '~/server/cloudflare/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 
@@ -33,12 +33,10 @@ export async function purgeRetractedEdge(imageKey: string, urls: string[], by: P
       imageKey,
       error: safeError(error),
     });
-    // shortcut: queues the whole list, even when `purgeUrlsOrThrow` sent some of its batches; a resent
-    // url only purges again. Queue the failed batches if retries start costing rate limit.
     try {
       await dbWrite.$executeRaw`
         INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "nextAttemptAt")
-        VALUES (${imageKey}, ${unique}::text[], ${by},
+        VALUES (${imageKey}, ${unpurgedUrls(error) ?? unique}::text[], ${by},
           now() + interval '${Prisma.raw(String(FIRST_RETRY_MINUTES))} minutes')`;
     } catch (queueError) {
       logToAxiom({
@@ -54,8 +52,8 @@ export async function purgeRetractedEdge(imageKey: string, urls: string[], by: P
 }
 
 /**
- * Resends queued edge purges, at most `limit` a run, one at a time, and none after the CDN answers
- * busy: these failed on rate limits, so the retry must not add to them. Rows are claimed for
+ * Resends queued edge purges, at most `limit` a run, one at a time, and none after any failure: most
+ * failed on rate limits, so the retry must not add to them. Rows are claimed for
  * `CLAIM_MINUTES` first, so an overlapping run sends none of them again. A failure backs off; a row
  * past `RETRY_FOR_HOURS` is dropped with one error log.
  */
@@ -78,7 +76,7 @@ export async function retryRetractedEdgePurges({
       "createdAt" <= now() - interval '${Prisma.raw(String(RETRY_FOR_HOURS))} hours' AS expired
   `;
   const totals = { due: due.length, purged: 0, failed: 0, held: 0, gaveUp: 0 };
-  let busy = false;
+  let stopped = false;
   for (const row of due.sort((a, b) => a.id - b.id)) {
     if (row.expired) {
       logToAxiom({
@@ -92,7 +90,7 @@ export async function retryRetractedEdgePurges({
       continue;
     }
     // Left claimed: the next try waits out the claim, after the CDN has had time to recover.
-    if (busy) {
+    if (stopped) {
       totals.held++;
       continue;
     }
@@ -101,11 +99,13 @@ export async function retryRetractedEdgePurges({
       await dbWrite.$executeRaw`DELETE FROM "RetractedEdgePurgeRetry" WHERE id = ${row.id}`;
       totals.purged++;
     } catch (error) {
-      busy = error instanceof CloudflarePurgeBusyError;
+      stopped = true;
       totals.failed++;
+      // Narrowed to what is still unpurged; never widened.
+      const urls = unpurgedUrls(error)?.filter((url) => row.urls.includes(url)) ?? row.urls;
       await dbWrite.$executeRaw`
         UPDATE "RetractedEdgePurgeRetry"
-        SET attempts = attempts + 1,
+        SET attempts = attempts + 1, urls = ${urls}::text[],
           "nextAttemptAt" = now() + make_interval(
             mins => LEAST(${Prisma.raw(String(MAX_BACKOFF_MINUTES))},
               power(2, LEAST(attempts + 1, 6)))::int)

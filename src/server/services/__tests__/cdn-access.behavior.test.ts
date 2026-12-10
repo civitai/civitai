@@ -4473,7 +4473,7 @@ describe('edge purge retry', () => {
     (await sql`SELECT "imageKey", urls, "by", attempts FROM "RetractedEdgePurgeRetry" ORDER BY id`)
       .rows as { imageKey: string; urls: string[]; by: string; attempts: number }[];
 
-  it('stops the run at the first busy answer, so the rest wait for the next one', async () => {
+  it('stops the run at the first busy answer, and the held rows wait out their claim', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
               VALUES ('a', ARRAY['/a'], 'takedown'), ('b', ARRAY['/b'], 'hard-delete')`;
     const busy = await busyError();
@@ -4507,6 +4507,26 @@ describe('edge purge retry', () => {
       await sql`ALTER TABLE "RetractedEdgePurgeRetryGone" RENAME TO "RetractedEdgePurgeRetry"`;
     }
     expect(errorLogs('cdn-access-takedown-edge-purge-not-queued')).toHaveLength(1);
+  });
+
+  it('stops the run at any failure, not only a busy answer', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('a', ARRAY['/a'], 'takedown'), ('b', ARRAY['/b'], 'takedown')`;
+    purgeFails = 1;
+    expect(await retryRetractedEdgePurges()).toMatchObject({ failed: 1, held: 1, purged: 0 });
+  });
+
+  it('requeues only the batches a partly failed purge left unpurged', async () => {
+    const { CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+    purgeUrlsOrThrow.mockImplementationOnce(async () => {
+      throw Object.assign(
+        new CloudflarePurgeBusyError([Object.assign(new Error('429'), { statusCode: 429 })]),
+        { unpurged: ['/b'] }
+      );
+    });
+    const { purgeRetractedEdge } = await import('~/server/services/retracted-edge-purge');
+    await purgeRetractedEdge('a', ['/a', '/b'], 'takedown');
+    expect((await queued()).map((r) => r.urls)).toEqual([['/b']]);
   });
 
   it('sends at most the cap a run', async () => {
