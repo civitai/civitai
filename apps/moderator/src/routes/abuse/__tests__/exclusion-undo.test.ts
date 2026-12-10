@@ -191,6 +191,17 @@ describe('an fp verdict on a reaction-abuse finding', () => {
     expect(out.exclusion).toMatchObject({ cleared: [501], laterExclusion: [502] });
   });
 
+  it('lifts an exclusion written exactly at the margin, not one a second after', async () => {
+    // Moderation lead ruling: an fp lifts exclusions written at or before run.receivedAt + 1h.
+    recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 502] });
+    mainApp.excludedAt.set(501, '2026-06-01 01:00:00');
+    mainApp.excludedAt.set(502, '2026-06-01 01:00:01');
+
+    const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });
+
+    expect(out.exclusion).toMatchObject({ cleared: [501], laterExclusion: [502] });
+  });
+
   it('leaves an exclusion of unknown time for the explicit undo', async () => {
     mainApp.excludedAt.set(501, 'not a time');
 
@@ -270,7 +281,11 @@ describe('an fp verdict on a reaction-abuse finding', () => {
   });
 
   it('on a capped list, lifts the accounts it names and reports the rest unchecked', async () => {
-    mainApp.excluded = new Set([501, ...Array.from({ length: 4999 }, (_, i) => 10_000 + i)]);
+    const { REACTION_EXCLUSION_LIST_LIMIT } = await import('$lib/server/reaction-exclusion');
+    mainApp.excluded = new Set([
+      501,
+      ...Array.from({ length: REACTION_EXCLUSION_LIST_LIMIT - 1 }, (_, i) => 10_000 + i),
+    ]);
     recordAbuseVerdict.mockResolvedValue({ updated: 2, groupKey: 'g', userIds: [501, 503] });
 
     const out = await runAction('verdict', { findingId: '9', verdict: 'fp' });

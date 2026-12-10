@@ -307,11 +307,15 @@ describe('the endpoint returns what the panel expects', () => {
     );
 
     const { GET } = await import('../../api/user-abuse-findings/[userId]/+server');
-    const res = await (GET as (e: unknown) => Promise<Response>)({
-      params: { userId: '7' },
-      locals: {},
-    });
-    vi.unstubAllGlobals();
+    let res: Response;
+    try {
+      res = await (GET as (e: unknown) => Promise<Response>)({
+        params: { userId: '7' },
+        locals: {},
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
     // The panel destructures BOTH keys; a service that dropped `truncated` would render a cap as a
     // total, so the endpoint must pass it through rather than re-wrapping just the array.
     await expect(res.json()).resolves.toEqual({

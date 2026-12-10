@@ -80,12 +80,12 @@ export const load: PageServerLoad = async ({ params }) => {
 };
 
 /**
- * The board's FIRST write, and the only one.
+ * The board's writes: `verdict` (which, as an `fp` on a reaction-abuse run, also lifts the
+ * exclusion in the main app) and `undoExclusion`.
  *
- * 🔴 IT GRANTS NOTHING NEW. Whoever can open `/abuse` can rule; the page grant is enforced in
- * `hooks.server.ts` before any handler runs, so there is no permission check to add here and adding
- * one would be a second, drifting copy of the routing authority. Widening who reaches this board is
- * a separate, deliberate decision and is NOT made by this change.
+ * 🔴 THEY GRANT NOTHING NEW. Whoever can open `/abuse` can rule; the page grant is enforced in
+ * `hooks.server.ts` before any handler runs. `undoExclusion` re-checks that same `/abuse` grant
+ * (see there); neither action widens or narrows who reaches this board.
  *
  * 🔴 CSRF IS THE FRAMEWORK'S, DELIBERATELY. SvelteKit refuses a cross-origin form POST at the
  * `csrf.checkOrigin` gate in `handle`, which is ON by default and which `svelte.config.js` does not
