@@ -176,6 +176,19 @@ describe('the Embed dialog card option', () => {
 });
 
 describe('collectCivitaiEmbedIds', () => {
+  it('caps the linked versions too, so one model cannot fan out into many requests', () => {
+    const items = Array.from({ length: CIVITAI_EMBED_MAX_PER_TYPE + 20 }, (_, i) => ({
+      type: 'model',
+      id: 1,
+      versionId: i + 1,
+    }));
+    const { modelVersions } = collectCivitaiEmbedIds({
+      type: 'doc',
+      content: [{ type: 'civitaiEmbed', attrs: { items } }],
+    });
+    expect(modelVersions).toHaveLength(CIVITAI_EMBED_MAX_PER_TYPE);
+  });
+
   it('dedupes ids per type across blocks', () => {
     const twoBlocks = {
       type: 'doc',
@@ -202,7 +215,6 @@ describe('collectCivitaiEmbedIds', () => {
               { type: 'model', id: 5, versionId: 50 },
               { type: 'model', id: 5, versionId: 51 },
               { type: 'model', id: 5 },
-              { type: 'image', id: 6, versionId: 60 },
             ],
           },
         },

@@ -60,7 +60,8 @@ export function collectCivitaiEmbedIds(doc: JsonNode | null | undefined) {
       for (const raw of node.attrs.items) {
         const item = toCivitaiEmbedItem(raw);
         if (item && ids[item.type].size < CIVITAI_EMBED_MAX_PER_TYPE) ids[item.type].add(item.id);
-        if (item?.versionId && ids.model.has(item.id)) versions.set(item.versionId, item.id);
+        if (item?.versionId && ids.model.has(item.id) && versions.size < CIVITAI_EMBED_MAX_PER_TYPE)
+          versions.set(item.versionId, item.id);
       }
     if (Array.isArray(node.content)) node.content.forEach(walk);
   };
