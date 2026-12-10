@@ -120,6 +120,7 @@ const baseProps = {
   sandbox: 'allow-scripts',
   trustTier: 'internal' as const,
   slug: 'grid-app',
+  versionSha: 'sha_running',
   token: 'tok_abc',
   expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
   declaredScopes: ['ai:write:budgeted'],
@@ -349,6 +350,7 @@ describe('PageBlockHost — the opt-in on the confirm', () => {
       blockToken: 'tok_abc',
       workflowId: 'wf_b',
       rememberConsent: true,
+      runningVersionSha: 'sha_running',
     });
   });
 });

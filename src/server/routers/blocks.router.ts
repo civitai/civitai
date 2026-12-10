@@ -1361,10 +1361,17 @@ function mayHoldPublishStanding(
   );
 }
 
-/** Saves the opt-in against the app's current version, and records it on the Activity feed. */
-async function rememberPublishStanding(userId: number, appBlockId: string): Promise<void> {
+/**
+ * Saves the opt-in against the app's current version, only if that is the version the viewer's
+ * tab runs, and records it on the Activity feed.
+ */
+async function rememberPublishStanding(
+  userId: number,
+  appBlockId: string,
+  runningSha: string | null
+): Promise<void> {
   const scopeGrant = await import('~/server/services/blocks/scope-grant.service');
-  const versionKey = await scopeGrant.readAppPublishStandingVersionKey(appBlockId);
+  const versionKey = await scopeGrant.readAppPublishStandingVersionKey(appBlockId, { runningSha });
   if (versionKey == null) return;
   const written = await scopeGrant.optInPublishStanding({ userId, appBlockId, versionKey });
   if (written) {
@@ -1436,6 +1443,8 @@ const publishGenerationOutputsInput = z
     // The viewer ticked "don't ask again" on the confirm this publish rode on. Honoured
     // only with the flag on and outside impersonation; an older server strips it.
     rememberConsent: z.literal(true).optional(),
+    // The version sha the viewer's tab is running; the opt-in saves only if it is current.
+    runningVersionSha: z.string().max(64).nullable().optional(),
   })
   .superRefine((value, refinement) => {
     const issue = (message: string) =>
@@ -7366,8 +7375,15 @@ export const blocksRouter = router({
       }
       // The opt-in is a preference saved after the click it rode on: if it does not save, this
       // publish still stands and the next one asks again.
-      if (flagOn && input.rememberConsent === true && mayHoldPublishStanding(ctx, claims)) {
-        await rememberPublishStanding(userId, claims.appBlockId).catch(() => undefined);
+      if (
+        flagOn &&
+        input.rememberConsent === true &&
+        input.runningVersionSha !== undefined &&
+        mayHoldPublishStanding(ctx, claims)
+      ) {
+        await rememberPublishStanding(userId, claims.appBlockId, input.runningVersionSha).catch(
+          () => undefined
+        );
       }
       return result;
     }),

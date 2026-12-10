@@ -733,13 +733,22 @@ export function publishStandingVersionKey(app: {
   return `${version}|${[...new Set(app.approvedScopes)].sort().join(',')}`;
 }
 
-/** The app's current version key, read on the primary; `null` when the app is gone. */
-export async function readAppPublishStandingVersionKey(appBlockId: string): Promise<string | null> {
+/**
+ * The app's current version key, read on the primary; `null` when the app is gone. With
+ * `runningSha`, also `null` unless that is still the app's current version: an opt-in ticked in
+ * a tab running an older bundle must not bind to a version the viewer never saw.
+ */
+export async function readAppPublishStandingVersionKey(
+  appBlockId: string,
+  opts?: { runningSha: string | null }
+): Promise<string | null> {
   const row = await dbWrite.appBlock.findUnique({
     where: { id: appBlockId },
     select: { currentVersionSha: true, version: true, approvedScopes: true },
   });
-  return row ? publishStandingVersionKey(row) : null;
+  if (!row) return null;
+  if (opts && (row.currentVersionSha ?? null) !== opts.runningSha) return null;
+  return publishStandingVersionKey(row);
 }
 
 /**

@@ -3165,7 +3165,9 @@ export function PageBlockHost({
               try {
                 const result = await publishGenerationOutputsMutation.mutateAsync({
                   ...payload,
-                  ...(remember ? { rememberConsent: true as const } : {}),
+                  ...(remember
+                    ? { rememberConsent: true as const, runningVersionSha: versionSha }
+                    : {}),
                 });
                 reply({ result });
               } catch (err) {
@@ -3233,6 +3235,7 @@ export function PageBlockHost({
     reviewMode,
     publishStandingUtils,
     showPublishStandingNotice,
+    versionSha,
   ]);
 
   // GET_IMAGES_BY_IDS → blocks.getImagesByIds → IMAGES_RESULT. Per-viewer gated

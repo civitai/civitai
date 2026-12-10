@@ -390,7 +390,8 @@ describe('blocks.publishGenerationOutputs — remembering the opt-in', () => {
     });
 
   it('ticked: saves the opt-in once, against the version key, and records it', async () => {
-    await confirmed({ rememberConsent: true });
+    await confirmed({ rememberConsent: true, runningVersionSha: 'abc' });
+    expect(mockReadVersionKey).toHaveBeenCalledWith(APP_BLOCK_ID, { runningSha: 'abc' });
     expect(mockOptInPublishStanding).toHaveBeenCalledTimes(1);
     expect(mockOptInPublishStanding).toHaveBeenCalledWith({
       userId: VIEWER,
@@ -404,13 +405,26 @@ describe('blocks.publishGenerationOutputs — remembering the opt-in', () => {
     });
   });
 
+  it('a tab running an older version (key read refuses): saves nothing', async () => {
+    mockReadVersionKey.mockResolvedValue(null);
+    await confirmed({ rememberConsent: true, runningVersionSha: 'old' });
+    expect(mockOptInPublishStanding).not.toHaveBeenCalled();
+  });
+
+  it('a request naming no running version: saves nothing', async () => {
+    await confirmed({ rememberConsent: true });
+    expect(mockOptInPublishStanding).not.toHaveBeenCalled();
+  });
+
   it('unticked: saves nothing', async () => {
     await confirmed();
     expect(mockOptInPublishStanding).not.toHaveBeenCalled();
   });
 
   it('impersonating: saves nothing, the publish still stands', async () => {
-    await expect(confirmed({ rememberConsent: true }, 1)).resolves.toEqual({
+    await expect(
+      confirmed({ rememberConsent: true, runningVersionSha: 'abc' }, 1)
+    ).resolves.toEqual({
       imageIds: [901, 902],
     });
     expect(mockOptInPublishStanding).not.toHaveBeenCalled();
@@ -418,14 +432,14 @@ describe('blocks.publishGenerationOutputs — remembering the opt-in', () => {
 
   it('flag off: saves nothing and writes no Activity row', async () => {
     mockIsStandingFlagOn.mockResolvedValue(false);
-    await confirmed({ rememberConsent: true });
+    await confirmed({ rememberConsent: true, runningVersionSha: 'abc' });
     expect(mockOptInPublishStanding).not.toHaveBeenCalled();
     expect(mockRecordScopeInvocation).not.toHaveBeenCalled();
   });
 
   it('a failed opt-in write never fails the publish', async () => {
     mockOptInPublishStanding.mockRejectedValue(new Error('db down'));
-    await expect(confirmed({ rememberConsent: true })).resolves.toEqual({
+    await expect(confirmed({ rememberConsent: true, runningVersionSha: 'abc' })).resolves.toEqual({
       imageIds: [901, 902],
     });
   });

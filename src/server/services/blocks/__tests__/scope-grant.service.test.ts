@@ -19,6 +19,7 @@ const { mockDb } = vi.hoisted(() => {
       create: vi.fn<(...args: any[]) => Promise<any>>(),
       update: vi.fn<(...args: any[]) => Promise<any>>(),
     },
+    appBlock: { findUnique: vi.fn<(...args: any[]) => Promise<any>>() },
   };
   return { mockDb: db };
 });
@@ -1803,6 +1804,19 @@ describe('scope-grant.service', () => {
       const last = mockDb.appUserScopeGrant.update.mock.calls[2][0].data;
       expect(last).not.toHaveProperty('publishStandingVersion');
       expect(last).not.toHaveProperty('confirmWithinLimitMaxJob');
+    });
+
+    it('an opt-in binds only to the version the viewer’s tab is running', async () => {
+      const app = { currentVersionSha: 'new', version: '2', approvedScopes: [SPEND] };
+      mockDb.appBlock.findUnique.mockResolvedValue(app);
+      const { readAppPublishStandingVersionKey, publishStandingVersionKey } = await import(
+        '../scope-grant.service'
+      );
+      expect(await readAppPublishStandingVersionKey('ab_x', { runningSha: 'old' })).toBeNull();
+      expect(await readAppPublishStandingVersionKey('ab_x', { runningSha: 'new' })).toBe(
+        publishStandingVersionKey(app)
+      );
+      expect(await readAppPublishStandingVersionKey('ab_x')).toBe(publishStandingVersionKey(app));
     });
 
     it('the version key changes with every new approved version and with the scope set', async () => {
