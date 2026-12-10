@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	xhtml "golang.org/x/net/html"
 )
 
 // The owner view of a model description (Config.ServeDescriptionOwner): servedModelDescriptions
@@ -31,7 +32,8 @@ import (
 // Where this service cannot read a value exactly as Node reads it, the owner view is not decided and
 // the page is handed back (`v1-models-description-owner`), as it was before the port: a value that is
 // not ASCII (JS toLowerCase is not Go's), a tag written with a character reference (htmlparser2's
-// attribute decoding is not x/net/html's), an `edge-media` url other than a bare uuid, an absolute
+// attribute decoding is not x/net/html's), a link losing its href beside an empty-valued attribute
+// (sanitize-html writes that bare or drops it), an `edge-media` url other than a bare uuid, an absolute
 // URL of the plain shape ownerEdgeURL reads, or one with no `:` (which no URL parser reads as
 // absolute), and raw text nested deeper than maxRawTextDepth. A withheld url that is not ASCII leaves
 // the whole description undecided.
@@ -77,19 +79,42 @@ func ownerDescription(text string, linked []descriptionImage) (string, bool) {
 		}
 		return !names(src, raw)
 	}
+	stripHref := func(href string, raw []byte) bool {
+		strip := names(href, raw)
+		if strip && hasEmptyAttr(raw, "href") {
+			// sanitize-html writes the link again without its href, and an empty attribute it writes
+			// bare (` data-id`) or drops (a nonBooleanAttributes one, `title=""`), which tagWithout
+			// does not: not decided here.
+			decided = false
+		}
+		return strip
+	}
 	var filter func(text string, depth int) string
 	filter = func(text string, depth int) string {
 		if depth > maxRawTextDepth {
 			decided = false
 			return ""
 		}
-		return filterMarkup(text, mediumKept, names, func(raw string) string { return filter(raw, depth+1) })
+		return filterMarkup(text, mediumKept, stripHref, func(raw string) string { return filter(raw, depth+1) })
 	}
 	out := filter(text, 0)
 	if !decided {
 		return "", false
 	}
 	return out, true
+}
+
+// hasEmptyAttr reports whether the start tag raw carries an attribute other than except whose value is
+// empty (`data-id`, `title=""`).
+func hasEmptyAttr(raw []byte, except string) bool {
+	z := xhtml.NewTokenizer(bytes.NewReader(raw))
+	z.Next()
+	for _, a := range z.Token().Attr {
+		if a.Key != except && a.Val == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // withheldFromAuthor is withheldFromAuthor (content-served-body.ts): held for csam review
