@@ -5,10 +5,8 @@ import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 /**
- * Says how many picker results the viewer's settings hid. The browsing-level count and its
- * "Change" control only appear for an account that can raise its own level; for any other
- * account the level-hidden models stay uncounted, so the notice never hints at content they
- * can't enable.
+ * Says how many picker results the viewer's settings hid. The level count is withheld from an
+ * account that can't raise its level: for that account it could only describe content it can't enable.
  */
 export function HiddenModelsNotice({
   hiddenByBrowsingLevel,

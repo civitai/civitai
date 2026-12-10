@@ -22,10 +22,10 @@ const store = createContentSettingsStore({
   domain: 'green',
 } as never);
 
-function Probe() {
+function Probe({ hiddenByPreferences = 0 }: { hiddenByPreferences?: number }) {
   return (
     <Context.Provider value={store}>
-      <HiddenModelsNotice hiddenByBrowsingLevel={3} hiddenByPreferences={0} />
+      <HiddenModelsNotice hiddenByBrowsingLevel={3} hiddenByPreferences={hiddenByPreferences} />
     </Context.Provider>
   );
 }
@@ -69,5 +69,13 @@ describe('HiddenModelsNotice', () => {
     await expect.element(page.getByText('rendered')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('browsing level');
     expect(document.querySelectorAll('button')).toHaveLength(0);
+  });
+
+  test('a viewer who cannot raise their level still sees models hidden by other settings', async () => {
+    renderWithProviders(<Probe hiddenByPreferences={2} />, { flags: { canViewNsfw: false } });
+    await expect
+      .element(page.getByText('2 models hidden by your other settings.'))
+      .toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('browsing level');
   });
 });
