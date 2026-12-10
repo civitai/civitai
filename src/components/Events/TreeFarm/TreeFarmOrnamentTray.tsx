@@ -120,16 +120,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
               </UnstyledButton>
             </Popover.Target>
             <Popover.Dropdown>
-              {/* Capped and scrolled: a full collection is taller than the screen. */}
-              <div
-                className="grid grid-cols-4 gap-2"
-                style={{
-                  maxHeight: 'min(60vh, 320px)',
-                  overflowY: 'auto',
-                  overscrollBehavior: 'contain',
-                }}
-                role="list"
-              >
+              <div className="grid grid-cols-4 gap-2" role="list">
                 {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
               </div>
             </Popover.Dropdown>
