@@ -5,7 +5,7 @@ import { useSubnavBottom } from '~/hooks/useSubnavBottom';
 
 const useDockStore = create<{ docked: boolean }>(() => ({ docked: false }));
 
-/** True once the page's inline feed controls have scrolled under the sub-nav, or above the scroller when it is hidden. */
+/** True once the page's inline feed controls are at least half under the sub-nav, or above the scroller when it is hidden. */
 export const useFeedControlsDocked = () => useDockStore((state) => state.docked);
 
 /** Wraps a landing page's inline feed controls. While scrolled past, the sub-nav shows its own copy (`SubNav2`'s `dockFilters`). */
@@ -32,7 +32,9 @@ export function FeedControlsAnchor({
       const node = ref.current;
       if (!node) return;
       const covered = scroller.getBoundingClientRect().top + subnavBottomRef.current;
-      const docked = node.getBoundingClientRect().bottom <= covered;
+      // Half covered docks: the wrapper's edge can sit a pixel or two past the controls' own.
+      const { top, height } = node.getBoundingClientRect();
+      const docked = top + height / 2 <= covered;
       if (useDockStore.getState().docked !== docked) useDockStore.setState({ docked });
     });
   }, []);
