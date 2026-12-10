@@ -94,7 +94,7 @@ func TestServeParitySeriesWithoutTheGallery(t *testing.T) {
 		}
 	}
 	// Every outcome but node_not_found (remix-gallery-visibility's alone) and skipped_training_data_omitted
-	// (the model list's alone).
+	// (the model list's and model-versions' alone).
 	if infinite != len(ServeParityOutcomes)-2 {
 		t.Fatalf("control: %d infinite serve-parity series, want %d", infinite, len(ServeParityOutcomes)-2)
 	}

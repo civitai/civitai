@@ -1072,7 +1072,7 @@ export async function getShowcaseOrnaments(
   return shown;
 }
 
-/** Ignores the showcase off switch on purpose: every board card shows an ornament. */
+/** Ignores the showcase off switch on purpose: the pick, else the first owned ornament not withheld. */
 export function boardShowcases(
   userIds: number[],
   rows: ShowcasePickRow[],

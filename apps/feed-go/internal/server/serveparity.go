@@ -94,7 +94,7 @@ const (
 	// ParitySkippedTrainingDataOmitted: the answer left every Training Data file out on a rules drift
 	// (computed trainingDataOmitted, FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT). It differs from Node's
 	// by design while Node lists one of those files, so it is never replayed nor counted as a match or
-	// a mismatch. On the model list only (`[id]` is not replayed).
+	// a mismatch. Reachable where parityOutcomeReachable says.
 	ParitySkippedTrainingDataOmitted = "skipped_training_data_omitted"
 )
 
@@ -104,7 +104,7 @@ var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySki
 	ParitySkippedTrainingDataOmitted}
 
 // parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
-// remix-gallery-visibility only, skipped_training_data_omitted on the model list only.
+// remix-gallery-visibility only, skipped_training_data_omitted on the model list and model-versions only.
 func parityOutcomeReachable(endpoint, outcome string) bool {
 	switch outcome {
 	case ParityNodeNotFound:
