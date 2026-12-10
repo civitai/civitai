@@ -42,6 +42,7 @@ vi.mock('~/server/services/scan-label-flag.service', () => ({
 }));
 
 import {
+  AGE_OOD_PROBABILITY_LIMIT,
   IMAGE_SCANNING_LOG,
   isImageScanningWorkflow,
   parseImageScanningSteps,
@@ -494,6 +495,44 @@ describe('parseImageScanningSteps', () => {
         undefined,
         'ran',
         false,
+        false,
+      ],
+      // PR #12002 security review: a detection the classifier could not judge is not a clear verdict.
+      ...(
+        [
+          ['an out-of-domain detection', { isOod: true }],
+          [
+            'an ood probability over the limit',
+            { oodProbability: AGE_OOD_PROBABILITY_LIMIT + 0.01 },
+          ],
+          ['a detection warning', { warning: 'low_quality' }],
+        ] as const
+      ).map(([name, fields]) => [
+        `${name}, otherwise clear`,
+        ran({
+          detections: [detection('21-24', false), { ...detection('25-29', false), ...fields }],
+        }),
+        noHuman,
+        'unknown',
+        false,
+        false,
+      ]),
+      [
+        'an ood probability at the limit',
+        ran({
+          detections: [{ ...detection('21-24', false), oodProbability: AGE_OOD_PROBABILITY_LIMIT }],
+        }),
+        undefined,
+        'ran',
+        false,
+        false,
+      ],
+      [
+        'a minor flag on an out-of-domain detection',
+        ran({ minorDetected: true, detections: [{ ...detection('13-17', true), isOod: true }] }),
+        undefined,
+        'ran',
+        true,
         false,
       ],
       ['no detections, no human seen', ran(), noHuman, 'ran', false, false],
