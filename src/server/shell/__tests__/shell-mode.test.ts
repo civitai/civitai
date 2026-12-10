@@ -208,6 +208,8 @@ describe('shellRefusal on the model page', () => {
     expect(await refusal(model(url), MODELS)).toBe('page-path');
     // Decided from the URL alone: the kill switch was never evaluated.
     expect(flipt.entities).toEqual([]);
+    // ...and before the cookies: with none at all it is still page-path.
+    expect(await refusal(model(url, { cookie: '' }), MODELS)).toBe('page-path');
   });
 
   it('refuses with route-kill-switch while shell-models-master is off', async () => {

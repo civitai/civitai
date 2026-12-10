@@ -50,9 +50,10 @@ export const SHELL_ROUTES = {
     flag: 'shellModels',
     // Its own switch, so the model shell can be stopped without stopping the image shell.
     killSwitch: 'shellModelsMaster',
-    // Only an id plus ONE slug segment, the canonical form (`slugit`: lowercase `[a-z0-9-]`). A
-    // bare id redirects to it whenever the name has a slug, so a shell there would cost a
-    // page-data request and then a full render; any other shape gets the full render directly.
+    // Only an id plus ONE lowercase `[a-z0-9-]` segment, the shape `slugit` produces. A bare id
+    // redirects to the slug URL whenever the name has a slug, so a shell there would cost a
+    // page-data request and then a full render; it, and any other shape, gets the full render
+    // directly. A stale slug of the right shape still passes and still redirects (after the shell).
     pagePath: /^\/models\/[0-9]{1,16}\/[a-z0-9-]{1,300}$/,
   },
 } as const satisfies Record<
