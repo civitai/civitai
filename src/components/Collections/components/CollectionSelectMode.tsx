@@ -1,13 +1,28 @@
-import { Button, Center, Checkbox, Group, Loader, Paper, Text, Title } from '@mantine/core';
+import {
+  Badge,
+  Button,
+  Center,
+  Checkbox,
+  Chip,
+  Group,
+  Loader,
+  Paper,
+  Text,
+  Title,
+} from '@mantine/core';
 import { IconTrash, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { useRouter } from 'next/router';
+import { useEffect, useMemo, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
+import { resolveSelectModeSort } from '~/components/Collections/collection-sort';
 import {
+  collectionItemStatusColor,
   getCollectionItemReviewData,
   useRefreshCollectionFeeds,
 } from '~/components/Collections/collection.utils';
+import { Tooltip } from '~/components/MantineOverlays';
 import { removeBatches } from '~/components/Profile/Folders/folder-rows';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
@@ -36,6 +51,11 @@ const allStatuses = [
   CollectionItemStatus.REVIEW,
   CollectionItemStatus.REJECTED,
 ];
+const statusLabels: Record<CollectionItemStatus, string> = {
+  [CollectionItemStatus.ACCEPTED]: 'Visible',
+  [CollectionItemStatus.REVIEW]: 'Pending',
+  [CollectionItemStatus.REJECTED]: 'Rejected',
+};
 
 /**
  * The collection page's select mode: the collection's items as a grid, any number picked
@@ -55,18 +75,36 @@ export function CollectionSelectMode(props: SelectModeProps) {
 
 type SelectModeProps = {
   collection: { id: number; type: CollectionType };
+  isContest: boolean;
   onDone: () => void;
 };
 
-function SelectModeGrid({ collection, onDone }: SelectModeProps) {
+function SelectModeGrid({ collection, isContest, onDone }: SelectModeProps) {
   const refreshCollectionFeeds = useRefreshCollectionFeeds();
   const browsingLevel = useBrowsingLevelDebounced();
   const actions = useActions();
   const selected = useSelection();
   const [removing, setRemoving] = useState(false);
+  const [statuses, setStatuses] = useState(allStatuses);
   const remove = trpc.collection.removeFromCollection.useMutation();
 
-  const filters = { collectionId: collection.id, browsingLevel, statuses: allStatuses };
+  const { query } = useRouter();
+  const { sort, exact } = resolveSelectModeSort({
+    type: collection.type,
+    querySort: typeof query.sort === 'string' ? query.sort : undefined,
+    isContest,
+  });
+  // A selection made in one listing would act on items the new one may not show.
+  useEffect(() => {
+    actions.clear();
+  }, [sort, actions]);
+  const changeStatuses = (value: string[]) => {
+    if (!value.length) return;
+    setStatuses(value as CollectionItemStatus[]);
+    actions.clear();
+  };
+
+  const filters = { collectionId: collection.id, browsingLevel, statuses, sort };
   const { data, isLoading, isFetching, fetchNextPage, hasNextPage } =
     trpc.collection.getAllCollectionItems.useInfiniteQuery(filters, {
       getNextPageParam: (lastPage) => lastPage.nextCursor,
@@ -163,9 +201,24 @@ function SelectModeGrid({ collection, onDone }: SelectModeProps) {
           </Button>
         </Group>
       </Paper>
-      <Text size="sm" c="dimmed">
-        Pick the items to take out of this collection. Shift-click picks a range.
-      </Text>
+      <Group justify="space-between" gap="xs">
+        <Text size="sm" c="dimmed">
+          Pick the items to take out of this collection. Shift-click picks a range.
+          {!exact &&
+            (isContest
+              ? ' Listed by Recently Added, since the collection shuffles contest entries.'
+              : " Listed by Recently Added, since this view can't use the collection's sort.")}
+        </Text>
+        <Chip.Group value={statuses} onChange={changeStatuses} multiple>
+          <Group gap="xs">
+            {allStatuses.map((status) => (
+              <Chip key={status} value={status} size="xs">
+                {statusLabels[status]}
+              </Chip>
+            ))}
+          </Group>
+        </Chip.Group>
+      </Group>
       {isLoading ? (
         <Center py="xl">
           <Loader />
@@ -207,7 +260,16 @@ function SelectableCollectionItem({ data: item }: MasonryRenderItemProps<Collect
       className={clsx(isSelected && 'opacity-60')}
       image={reviewData.image}
       header={
-        <div className="flex w-full justify-end">
+        <div className="flex w-full items-start justify-between">
+          {item.status && item.status !== CollectionItemStatus.ACCEPTED ? (
+            <Tooltip label="Not visible in the collection">
+              <Badge variant="filled" color={collectionItemStatusColor[item.status]}>
+                {statusLabels[item.status]}
+              </Badge>
+            </Tooltip>
+          ) : (
+            <span />
+          )}
           <Checkbox checked={isSelected} readOnly size="lg" aria-label="Select item" />
         </div>
       }

@@ -8,8 +8,6 @@ import { CollectionItemStatus } from '~/shared/utils/prisma/enums';
  * REJECTED. An auto-featured row stays a tombstone. Ids are invented.
  */
 
-vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
-
 const { updateCollectionItemsStatus } = await import('~/server/services/collection.service');
 
 const COLLECTION_ID = 10;
@@ -19,11 +17,16 @@ const OWN_ITEM = 1;
 const SUBMITTED_ITEM = 2;
 const AUTO_FEATURED_ITEM = 3;
 
-const row = (id: number, addedById: number, note: string | null = null) => ({
+const row = (
+  id: number,
+  addedById: number,
+  note: string | null = null,
+  status: CollectionItemStatus = CollectionItemStatus.ACCEPTED
+) => ({
   id,
   addedById,
   note,
-  status: CollectionItemStatus.ACCEPTED,
+  status,
   rejectionReason: null,
   rejectionDetail: null,
   imageId: id + 100,
@@ -34,7 +37,8 @@ const row = (id: number, addedById: number, note: string | null = null) => ({
 
 const ROWS = [
   row(OWN_ITEM, OWNER),
-  row(SUBMITTED_ITEM, SUBMITTER),
+  // Already rejected with no reason, so re-rejecting it sends the submitter nothing.
+  row(SUBMITTED_ITEM, SUBMITTER, null, CollectionItemStatus.REJECTED),
   // The auto-feature user owns this collection and added the row.
   row(AUTO_FEATURED_ITEM, OWNER, 'auto-featured:500'),
 ];

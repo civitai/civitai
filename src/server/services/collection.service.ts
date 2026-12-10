@@ -32,6 +32,7 @@ import type { CoverageAudience } from '~/server/services/generation/coverage-sou
 import { FEATURED_MODEL_COLLECTION_ID } from '~/server/common/constants';
 import {
   ArticleSort,
+  CollectionItemSort,
   CollectionReviewSort,
   CollectionSort,
   ImageSort,
@@ -2747,6 +2748,76 @@ function createCollectionCursor(seed: number, sortKey: number, id: number): stri
   return `${seed}:${sortKey}:${id}`;
 }
 
+function collectionItemSortKey(type: CollectionType, sort: CollectionItemSort) {
+  const direction: 'ASC' | 'DESC' = sort === CollectionItemSort.Oldest ? 'ASC' : 'DESC';
+  const byItem = { join: Prisma.empty, key: 'ci.id', tie: 'ci.id', direction };
+  if (sort === CollectionItemSort.RecentlyAdded) return byItem;
+  // Keys and null placement follow each type's feed (getModelsRaw, getPostSortClauses,
+  // getArticles, getAllImages); COALESCE puts the nulls where that feed's ORDER BY does, so a
+  // row comparison can page through them.
+  switch (type) {
+    case CollectionType.Model:
+      return {
+        join: Prisma.sql`LEFT JOIN "ModelMetric" mm ON mm."modelId" = ci."modelId"`,
+        key: `COALESCE(mm."lastVersionAt", '${
+          direction === 'DESC' ? '-infinity' : 'infinity'
+        }'::timestamp)`,
+        tie: 'ci."modelId"',
+        direction,
+      };
+    case CollectionType.Post:
+      return {
+        join: Prisma.sql`LEFT JOIN "Post" p ON p.id = ci."postId"`,
+        key: `COALESCE(p."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."postId"',
+        direction,
+      };
+    case CollectionType.Article:
+      return {
+        join: Prisma.sql`LEFT JOIN "Article" a ON a.id = ci."articleId"`,
+        key: `COALESCE(a."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."articleId"',
+        direction,
+      };
+    case CollectionType.Image:
+    case CollectionType.Music:
+      return { join: Prisma.empty, key: 'ci."imageId"', tie: 'ci.id', direction };
+    default:
+      return byItem;
+  }
+}
+
+/**
+ * ORDER BY and keyset cursor for a collection item read in the collection page's own sort.
+ * The cursor item's position is read only within `cursorScope`, so an id outside it pages to
+ * nothing.
+ */
+export function collectionItemSortSql({
+  type,
+  sort,
+  cursorId,
+  cursorScope,
+}: {
+  type: CollectionType;
+  sort: CollectionItemSort;
+  cursorId?: number;
+  cursorScope: Prisma.Sql;
+}) {
+  const { join, key, tie, direction } = collectionItemSortKey(type, sort);
+  const dir = Prisma.raw(direction);
+  const position = Prisma.raw(`${key}, ${tie}`);
+  const cursorCondition = cursorId
+    ? Prisma.sql`AND (${position}) ${Prisma.raw(direction === 'DESC' ? '<' : '>')} (
+        SELECT ${position} FROM "CollectionItem" ci ${join} WHERE ci.id = ${cursorId} ${cursorScope}
+      )`
+    : Prisma.empty;
+  return {
+    join,
+    orderBy: Prisma.sql`${Prisma.raw(key)} ${dir}, ${Prisma.raw(tie)} ${dir}`,
+    cursorCondition,
+  };
+}
+
 export type CollectionItemsResult = {
   items: CollectionItemExpanded[];
   nextCursor?: string;
@@ -2793,6 +2864,7 @@ export const getCollectionItemsByCollectionId = async ({
     forReview,
     awaitingHumanReview,
     reviewSort,
+    sort,
     collectionTagId,
   } = input;
 
@@ -2841,7 +2913,7 @@ export const getCollectionItemsByCollectionId = async ({
     return dbWrite.collection.findUniqueOrThrow(collectionFindArgs);
   });
 
-  const useRandomSort = !forReview && collection.mode === CollectionMode.Contest;
+  const useRandomSort = !forReview && !sort && collection.mode === CollectionMode.Contest;
 
   // The system user stamps every item it touches, accept and reject included, so the stamp alone
   // means "the AI saw this". Only a stamped item still sitting in REVIEW is waiting on a person.
@@ -2969,12 +3041,23 @@ export const getCollectionItemsByCollectionId = async ({
         )}`
       : Prisma.sql``;
 
+    const itemSort = sort
+      ? collectionItemSortSql({
+          type: collection.type,
+          sort,
+          cursorId: parsedCursor.id,
+          cursorScope: Prisma.sql`AND ci."collectionId" = ${collectionId} ${ownItemsCondition}`,
+        })
+      : undefined;
+
     // Cursor condition for compound ordering (createdAt, id)
     // The cursor item is looked up only among the items this viewer may list.
     const cursorItemScope = Prisma.sql`AND "collectionId" = ${collectionId} ${
       requireRead && !readsAll ? Prisma.sql`AND "addedById" = ${user?.id}` : Prisma.sql``
     }`;
-    const cursorCondition = parsedCursor.id
+    const cursorCondition = itemSort
+      ? itemSort.cursorCondition
+      : parsedCursor.id
       ? sortDirection === 'DESC'
         ? Prisma.sql`AND (
             ci."createdAt" < (SELECT "createdAt" FROM "CollectionItem" WHERE id = ${parsedCursor.id} ${cursorItemScope})
@@ -3014,7 +3097,11 @@ export const getCollectionItemsByCollectionId = async ({
         ci."postId",
         ci."imageId",
         ci."articleId",
-        ${forReview ? Prisma.sql`ci."status"::text as status,` : Prisma.sql``}
+        ${
+          forReview || statuses.some((status) => status !== CollectionItemStatus.ACCEPTED)
+            ? Prisma.sql`ci."status"::text as status,`
+            : Prisma.sql``
+        }
         ${
           forReview
             ? Prisma.sql`ci."rejectionReason"::text as "rejectionReason", ci."rejectionDetail",`
@@ -3027,6 +3114,7 @@ export const getCollectionItemsByCollectionId = async ({
           ? Prisma.sql`LEFT JOIN "Image" i ON ci."imageId" = i.id`
           : Prisma.sql``
       }
+      ${itemSort?.join ?? Prisma.sql``}
       WHERE ci."collectionId" = ${collectionId}
         AND ci."status" IN (${Prisma.raw(statusArray)})
         ${tagCondition}
@@ -3035,7 +3123,9 @@ export const getCollectionItemsByCollectionId = async ({
         ${reviewVisibleCondition}
         ${ownItemsCondition}
         ${cursorCondition}
-      ORDER BY ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC
+      ORDER BY ${
+        itemSort?.orderBy ?? Prisma.sql`ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC`
+      }
       LIMIT ${limit + 1}
     `;
 
