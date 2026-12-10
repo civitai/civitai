@@ -53,12 +53,10 @@ describe('KNIGHTS_TAG_REVIEW_TOKEN scope', () => {
       '/api/mod/image-tag-moderate'
     );
   });
-  it('unset knights token: only MOD works on the scoped path', () => {
+  it('unset knights token: nothing is configured on the scoped path', () => {
     delete process.env.KNIGHTS_TAG_REVIEW_TOKEN;
-    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', KNIGHTS)))).toBe(401);
-    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND)))).toBe(
-      'authenticated'
-    );
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', KNIGHTS)))).toBe(503);
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND)))).toBe(503);
   });
   it('knights token set, MOD unset: other routes fail closed 503, scoped path works', () => {
     delete process.env.MOD_INBOUND_TOKEN;

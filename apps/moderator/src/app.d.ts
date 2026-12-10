@@ -1,5 +1,6 @@
 import type { SessionUser } from '@civitai/auth';
 import type { PermissionSet } from '$lib/permissions';
+import type { AcceptedCredential } from '$lib/server/webhook-endpoint';
 
 // See https://svelte.dev/docs/kit/types#app.d.ts
 declare global {
@@ -27,6 +28,9 @@ declare global {
        *  `cases-read`: the case feed's read credential, accepted only by `defineCasesReadEndpoint`.
        *  `case-detail`: one case for a named moderator. */
       tokenClient?: 'webhook' | 'cases' | 'cases-read' | 'case-detail';
+      /** The service credential that authenticated this request; every token-callable endpoint
+       *  re-checks it with `credentialMay`. */
+      tokenCredential?: AcceptedCredential;
       /** Set to 'sheet' by `hooks.server.ts` only when the held-media sheet cookie authenticated this
        *  request in place of the web session. */
       heldCredential?: 'sheet';

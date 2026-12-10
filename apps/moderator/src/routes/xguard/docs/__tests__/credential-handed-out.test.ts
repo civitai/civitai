@@ -7,10 +7,8 @@ import { describe, expect, it } from 'vitest';
  * WHICH credential the XGuard docs tell an operator to ask for.
  *
  * 🔴 This page is the human distribution channel for a service token, so what it names is what
- * people end up holding. It once told operators to ask for `WEBHOOK_TOKEN` — which this app accepted
- * AT THE TIME, so nothing was broken and nothing failed — but that token is shared with the main app,
- * while `MOD_INBOUND_TOKEN` is accepted here and nowhere else. XGuard's API is an inbound-only
- * consumer, so every operator onboarded through this page was handed more reach than the job needed.
+ * people end up holding: `XGUARD_INBOUND_TOKEN`, the one credential `CREDENTIAL_SCOPE` accepts on
+ * these endpoints and on no others.
  * 🔴 PAST TENSE THROUGHOUT, deliberately: this app NO LONGER accepts `WEBHOOK_TOKEN` at all — it was
  * dropped from `acceptedTokens()`, so an operator still holding it now gets a 401.
  *
@@ -26,11 +24,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const page = readFileSync(join(HERE, '../+page.svelte'), 'utf8');
 const readme = readFileSync(join(HERE, '../../../../../xguard-lab/README.md'), 'utf8');
 
-describe('the XGuard docs hand out the inbound-only token', () => {
-  it('the "ask for" instruction names MOD_INBOUND_TOKEN', () => {
+describe('the XGuard docs hand out the XGuard token', () => {
+  it('the "ask for" instruction names XGUARD_INBOUND_TOKEN', () => {
     const ask = /Ask a moderator admin for\s*<code[^>]*>([A-Z_]+)<\/code>/.exec(page);
     expect(ask, 'the getting-access step must still name a specific variable').toBeTruthy();
-    expect(ask![1]).toBe('MOD_INBOUND_TOKEN');
+    expect(ask![1]).toBe('XGUARD_INBOUND_TOKEN');
   });
 
   it('the curl example an operator copies uses the same token', () => {
@@ -38,7 +36,7 @@ describe('the XGuard docs hand out the inbound-only token', () => {
     // leaves the page telling you to ask for one credential and paste another.
     const curl = /curl -H "Authorization: Bearer \$([A-Z_]+)"/.exec(page);
     expect(curl, 'the page must still carry a copy-pasteable example').toBeTruthy();
-    expect(curl![1]).toBe('MOD_INBOUND_TOKEN');
+    expect(curl![1]).toBe('XGUARD_INBOUND_TOKEN');
   });
 
   it('the lab README points the same way, and says why', () => {
@@ -48,7 +46,7 @@ describe('the XGuard docs hand out the inbound-only token', () => {
     // 🔴 The old phrasing pinned here was `Hand out MOD_INBOUND_TOKEN, not WEBHOOK_TOKEN` — a
     // CONTRAST that only made sense while both were accepted. Once the legacy class was dropped the
     // README had to state it outright, so this asserts the current claim rather than the old one.
-    expect(readme).toMatch(/Hand out `MOD_INBOUND_TOKEN`/);
+    expect(readme).toMatch(/Hand out `XGUARD_INBOUND_TOKEN`/);
     expect(readme, 'it must say this is the ONLY accepted credential').toMatch(
       /only credential these endpoints accept/
     );

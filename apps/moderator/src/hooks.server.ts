@@ -208,6 +208,7 @@ export const handle: Handle = async ({ event, resolve }) => {
           : token.credential === 'MOD_CASE_DETAIL_TOKEN'
           ? 'case-detail'
           : 'webhook';
+      event.locals.tokenCredential = token.credential;
       event.locals.grants = {};
       return resolve(event);
     }

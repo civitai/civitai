@@ -25,3 +25,15 @@ export async function moderatorById(userId: number) {
     });
   return { id: userId, roles: rows.map((r) => r.role) };
 }
+
+/** An account a caller names that is not acting as a moderator (Knights' consensus voter): it must
+ *  exist and be neither banned nor deleted, checked on the primary like a moderator above. */
+export async function activeUserById(userId: number) {
+  const user = await dbWrite
+    .selectFrom('User')
+    .select(['bannedAt', 'deletedAt'])
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  if (!user || user.bannedAt || user.deletedAt)
+    throw Object.assign(new Error('This account is not active.'), { status: 403, public: true });
+}

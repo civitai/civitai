@@ -55,25 +55,24 @@
     <h2 class="mb-1 text-base font-semibold text-white">Getting access</h2>
     <ol class="ml-4 list-decimal text-sm text-dark-2">
       <li class="mb-1">
-        Ask a moderator admin for <code class="font-mono text-dark-1">MOD_INBOUND_TOKEN</code>. It
-        is a service secret, not a per-person credential — but it is <strong>inbound-only</strong>:
-        this app accepts it and nothing else does, so it cannot be used anywhere but here. It is now
-        the <strong>only</strong> credential these endpoints accept.
-        <code class="font-mono text-dark-1">WEBHOOK_TOKEN</code> used to be accepted here as well and
-        <strong>no longer is</strong> — it reaches far beyond this app, which is why it was dropped.
-        If a caller of yours started returning 401, that is the reason: it needs the token above.
+        Ask a moderator admin for <code class="font-mono text-dark-1">XGUARD_INBOUND_TOKEN</code>.
+        It is a service secret, not a per-person credential, and it is accepted only on
+        <code class="font-mono text-dark-1">/api/xguard/*</code> and
+        <code class="font-mono text-dark-1">/api/scan-labels/quota</code>. The other service tokens
+        this app accepts are not valid here.
+        <code class="font-mono text-dark-1">WEBHOOK_TOKEN</code> is not accepted by this app at all
+        and <strong>no longer is</strong> anywhere: a caller presenting it gets a 401.
       </li>
       <li class="mb-1">
-        Send it as <code class="font-mono text-dark-1">?token=</code> or
-        <code class="font-mono text-dark-1">Authorization: Bearer &lt;token&gt;</code> on any
-        <code class="font-mono text-dark-1">/api/xguard/*</code> request — either works.
+        Send it as <code class="font-mono text-dark-1">Authorization: Bearer &lt;token&gt;</code>.
+        A <code class="font-mono text-dark-1">?token=</code> query parameter is not accepted.
       </li>
       <li>
         There is no user behind it. Nothing you do through the API is attributed to a person, and the
         only way to revoke access is to rotate the token for everyone.
       </li>
     </ol>
-    <pre class="mt-3 overflow-x-auto rounded-lg bg-dark-8 p-3 font-mono text-xs text-dark-1">curl -H "Authorization: Bearer $MOD_INBOUND_TOKEN" \
+    <pre class="mt-3 overflow-x-auto rounded-lg bg-dark-8 p-3 font-mono text-xs text-dark-1">curl -H "Authorization: Bearer $XGUARD_INBOUND_TOKEN" \
   https://moderator.civitai.com/api/xguard/me</pre>
   </section>
 

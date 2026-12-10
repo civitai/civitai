@@ -59,24 +59,29 @@ const { handle, CREDENTIAL_ATTRIBUTION_EVENT } = await import('../hooks.server')
 /**
  * Fixture values, chosen pairwise distinct and distinct from every constant an assertion below names —
  * neither secret spells a credential class, the path is not `/api/`, the method is not the `GET` a
- * bare `new Request()` would default to, and the user-agent is not a substring of anything else. A
+ * bare `new Request()` would default to (and is one the path's scope accepts), and the user-agent is not a substring of anything else. A
  * fixture that can only ever produce the value an assertion hardcodes cannot see a hardcode mutant.
  */
 const INBOUND_SECRET = 'sk-inbound-9f31c2';
 const LEGACY_SECRET = 'sk-legacy-4a70de';
 const CASES_SECRET = 'sk-cases-77b0e1';
 const PATH = '/api/mod/abuse-report';
-const METHOD = 'PATCH';
+const METHOD = 'POST';
 const USER_AGENT = 'civitai-web/2026.08 (delegated-moderation)';
 
-function eventFor(options: { query?: string; authorization?: string; path?: string }) {
+function eventFor(options: {
+  query?: string;
+  authorization?: string;
+  path?: string;
+  method?: string;
+}) {
   const url = new URL(`https://moderator.civitai.com${options.path ?? PATH}`);
   if (options.query !== undefined) url.searchParams.set('token', options.query);
   const headers = new Headers({ 'user-agent': USER_AGENT });
   if (options.authorization !== undefined) headers.set('authorization', options.authorization);
   return {
     url,
-    request: new Request(url, { method: METHOD, headers }),
+    request: new Request(url, { method: options.method ?? METHOD, headers }),
     locals: {} as Record<string, unknown>,
     route: { id: PATH },
   };
@@ -178,7 +183,7 @@ describe('inbound credential attribution', () => {
   // lines naming the same class cannot satisfy it.
   it('both accepted classes emit from one deployment', async () => {
     await run(eventFor({ query: INBOUND_SECRET }));
-    await run(eventFor({ query: CASES_SECRET }));
+    await run(eventFor({ query: CASES_SECRET, path: '/api/mod/case-intake' }));
     expect(new Set(emitted().map((e) => e.credential))).toEqual(
       new Set(['MOD_INBOUND_TOKEN', 'MOD_CASES_TOKEN'])
     );
@@ -230,7 +235,7 @@ describe('what must NOT be recorded', () => {
     const { response, resolve } = await run(eventFor({ query: LEGACY_SECRET }));
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
-      message: 'Neither MOD_INBOUND_TOKEN nor MOD_CASES_TOKEN is configured on this deployment.',
+      message: 'MOD_INBOUND_TOKEN is not configured on this deployment.',
     });
     expect(resolve).not.toHaveBeenCalled();
     expect(logToAxiom).not.toHaveBeenCalled();
@@ -260,7 +265,7 @@ describe('locals.tokenClient stays exactly "webhook"', () => {
   });
 
   it("is 'cases' for MOD_CASES_TOKEN, which the general wrappers refuse", async () => {
-    const event = eventFor({ query: CASES_SECRET });
+    const event = eventFor({ query: CASES_SECRET, path: '/api/mod/case-intake' });
     await run(event);
     expect(event.locals.tokenClient).toBe('cases');
   });
@@ -374,7 +379,7 @@ describe('the case feed read credential', () => {
   const READ_SECRET = 'sk-cases-read-3e91';
   const FEED = '/api/cases/feed';
   const feedEvent = (secret: string, caller?: string) => {
-    const event = eventFor({ authorization: `Bearer ${secret}`, path: FEED });
+    const event = eventFor({ authorization: `Bearer ${secret}`, path: FEED, method: 'GET' });
     if (caller) event.request.headers.set('x-caller', caller);
     return Object.assign(event, { getClientAddress: () => '198.51.100.4' });
   };
@@ -391,6 +396,7 @@ describe('the case feed read credential', () => {
       expect.objectContaining({
         credential: 'MOD_CASES_READ_TOKEN',
         path: FEED,
+        method: 'GET',
         payload: { ip: '198.51.100.4', caller: 'legal-watch' },
       }),
     ]);
@@ -399,8 +405,10 @@ describe('the case feed read credential', () => {
   it('logs an error and does not accept it when it shares a value with another class', async () => {
     setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_READ_TOKEN: INBOUND_SECRET });
     const event = feedEvent(INBOUND_SECRET);
-    await run(event);
-    expect(event.locals.tokenClient).toBe('webhook');
+    const { response } = await run(event);
+    // Dropped, it leaves nothing configured on the feed: MOD_INBOUND_TOKEN is not accepted there.
+    expect(response.status).toBe(503);
+    expect(event.locals.tokenClient).toBeUndefined();
     expect(logAxiomError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({ credential: 'MOD_CASES_READ_TOKEN' })
