@@ -776,18 +776,19 @@ describe('upsertBounty — create path', () => {
   });
 
   it("refuses a deadline before tomorrow (UTC) and one on the start date's own day", async () => {
-    const hour = 60 * 60 * 1000;
-    const soon = create({
-      startsAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + hour).toISOString(),
-    });
-    const sameDay = create({
-      startsAt: new Date(Date.UTC(2031, 5, 1, 2)).toISOString(),
-      expiresAt: new Date(Date.UTC(2031, 5, 1, 23)).toISOString(),
-    });
-
-    await expect(soon).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(sameDay).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2031-06-01T12:00:00.000Z'));
+      // The start is yesterday, so only the deadline floor can refuse an end an hour from now.
+      await expect(
+        create({ startsAt: '2031-05-31T13:00:00.000Z', expiresAt: '2031-06-01T13:00:00.000Z' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        create({ startsAt: '2031-06-02T02:00:00.000Z', expiresAt: '2031-06-02T23:00:00.000Z' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('judges the start date against the current day, not the day the module loaded', async () => {
