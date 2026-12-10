@@ -7,7 +7,8 @@ import { startExport } from '$lib/server/cases/cases.service';
 import type { RequestHandler } from './$types';
 
 /**
- * The batch's unsent rows for the fallback sender: row ids and notice ids, no addresses.
+ * The batch's unsent rows for the fallback sender: row ids and notice ids, no addresses. Needs `cases.pii`
+ * as well as `cases.act`: an import file's notice ids are free text and can carry names.
  *
  * Exporting holds the batch's in-app sends until its sent.jsonl is imported: from here the fallback may
  * send these rows, and until then they still read as unsent, so a send from the app would repeat them.
@@ -16,6 +17,7 @@ import type { RequestHandler } from './$types';
  */
 export const POST: RequestHandler = async ({ params, locals }) => {
   if (!locals.grants['cases.act']) error(403, denied('cases.act'));
+  if (!locals.grants['cases.pii']) error(403, denied('cases.pii'));
   if (!BATCH_ID.test(params.batchId)) error(404, 'Unknown batch.');
   let rows;
   try {

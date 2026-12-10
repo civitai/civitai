@@ -26,7 +26,6 @@ import {
   ORNAMENT_NOTES_PER_HOUR,
   TREE_CAPACITY,
   TREE_FARM_2026_EVENT,
-  TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import {
   isStickerKeptOffImage,
@@ -36,6 +35,7 @@ import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerComment } from '~/shared/utils/sticker-placement';
 import { getOrnamentScale } from './ornament-scale';
+import { getLoadInMs } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
@@ -249,7 +249,7 @@ export async function placeOrnament({
       treeId: result.treeId,
       ornaments: result.ornaments,
       full: result.full,
-      shipsAt: shipsAt(result.fullAt),
+      shipsAt: shipsAt(result.fullAt, await getLoadInMs()),
     });
   } catch (error) {
     logToAxiom({ name: 'treefarm.live', type: 'warning', message: (error as Error).message });
@@ -272,9 +272,9 @@ export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, 
   return row?.n ?? 0;
 }
 
-/** When a full tree ships, given when it filled. */
-export const shipsAt = (fullAt: Date | null) =>
-  fullAt ? new Date(fullAt.getTime() + TREE_LOAD_IN_MS) : null;
+/** When a full tree ships, given when it filled and the load-in (getLoadInMs). */
+export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
+  fullAt ? new Date(fullAt.getTime() + loadInMs) : null;
 
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 

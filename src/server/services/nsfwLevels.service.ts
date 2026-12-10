@@ -1,8 +1,9 @@
-import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
+import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import {
   ImageConnectionType,
+  MODEL_DESCRIPTION_CONNECTION_TYPES,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
@@ -102,6 +103,11 @@ async function getImageConnectedEntities(imageIds: number[]) {
     crucibleIds: connections
       .filter((x) => x.entityType === ImageConnectionType.CrucibleStartingImage)
       .map((x) => x.entityId),
+    modelIds: uniq(
+      connections
+        .filter((x) => MODEL_DESCRIPTION_CONNECTION_TYPES.includes(x.entityType))
+        .map((x) => x.entityId)
+    ),
     comicProjectIds,
     collectionIds: collectionItems.map((x) => x.collectionId),
     model3dIds: model3ds.map((x) => x.id),
@@ -386,15 +392,9 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
   return changes;
 }
 
-export async function updateArticleNsfwLevels(
-  articleIds: number[],
-  tx?: Prisma.TransactionClient,
-  /** Leave out images a kept delete hid, as if deleted. */
-  { excludeKeptHidden = false }: { excludeKeptHidden?: boolean } = {}
-) {
+/** Images a kept delete hid are left out, as if deleted. */
+export async function updateArticleNsfwLevels(articleIds: number[], tx?: Prisma.TransactionClient) {
   if (!articleIds.length) return;
-  const visible = (alias: string) =>
-    excludeKeptHidden ? Prisma.raw(`AND NOT ${keptHiddenSqlText(alias)}`) : Prisma.empty;
   // Run the UPDATE under the caller's transaction when one is supplied so the
   // write participates in any advisory lock / snapshot the caller established
   // (see updateArticleImageScanStatus). The search index queue call below is
@@ -402,48 +402,7 @@ export async function updateArticleNsfwLevels(
   const dbClient = tx ?? dbWrite;
   const articles = await dbClient.$queryRaw<{ id: number }[]>(Prisma.sql`
       WITH level AS (
-        SELECT
-          a.id,
-          GREATEST(
-            -- Cover and banner are a single row per article, so max() is effectively identity.
-            COALESCE(max(cover."nsfwLevel"), 0),
-            COALESCE(max(banner."nsfwLevel"), 0),
-            -- Content images can be many-per-article. Take the highest rating
-            -- rather than bit_or'ing them: image nsfwLevel values are powers of
-            -- 2 (PG=1, PG13=2, R=4, X=8, XXX=16), so integer max == highest
-            -- rating. bit_or would produce multi-bit masks that leak through
-            -- the downstream (nsfwLevel & browsingLevel) != 0 filter when an
-            -- article mixes PG + NSFW images.
-            COALESCE(max(content_imgs."nsfwLevel"), 0)
-          ) AS "nsfwLevel"
-        FROM "Article" a
-
-        -- Cover image (left join - may not exist).
-        -- Include Blocked covers too: a blocked cover has a real nsfwLevel
-        -- (32 == NsfwLevel.Blocked) and MUST contribute to the derivation so
-        -- the article drops out of any browsingLevel that doesn't include
-        -- Blocked — otherwise a post-publish cover block silently leaves the
-        -- article at its author-declared PG/PG13 level.
-        LEFT JOIN "Image" cover
-          ON a."coverId" = cover.id
-          AND cover."ingestion" IN ('Scanned', 'Blocked')
-          ${visible('cover')}
-
-        -- Banner image: same rule as the cover.
-        LEFT JOIN "Image" banner
-          ON a."bannerId" = banner.id
-          AND banner."ingestion" IN ('Scanned', 'Blocked')
-          ${visible('banner')}
-
-        -- Content images (left join - may not exist)
-        LEFT JOIN "ImageConnection" ic
-          ON ic."entityId" = a.id
-          AND ic."entityType" = 'Article'
-        LEFT JOIN "Image" content_imgs
-          ON ic."imageId" = content_imgs.id
-          AND content_imgs."ingestion" = 'Scanned'
-          ${visible('content_imgs')}
-
+        ${Prisma.raw(articleImageLevelText())}
         WHERE a.id IN (${Prisma.join(articleIds)})
         GROUP BY a.id
       ),
@@ -647,15 +606,38 @@ export async function updateCollectionsNsfwLevels(collectionIds: number[]) {
 
 export async function updateModelNsfwLevels(modelIds: number[]) {
   if (!modelIds.length) return;
+  // A non-mature model's level is its Published versions' levels and the mature levels of its
+  // scanned description images (`Model` connections): a description image only raises it, never adds
+  // a safe bit, which would list a mature model where safe content shows. One with no Published
+  // version keeps its stored level and only gains bits. A mature model's level is set by the CASE
+  // below, which description images do not enter.
   const models = await dbWrite.$queryRaw<{ id: number; userId: number }[]>(Prisma.sql`
     WITH level AS (
       SELECT
-        mv."modelId" as "id",
-        bit_or(mv."nsfwLevel") "nsfwLevel"
-      FROM "ModelVersion" mv
-      WHERE mv."modelId" IN (${Prisma.join(modelIds)})
-      AND mv.status = 'Published'
-      GROUP BY mv."modelId"
+        m.id,
+        (
+          SELECT bit_or(mv."nsfwLevel")
+          FROM "ModelVersion" mv
+          WHERE mv."modelId" = m.id AND mv.status = 'Published'
+        ) AS "versionLevel",
+        COALESCE((
+          SELECT bit_or(i."nsfwLevel")
+          FROM "ImageConnection" ic
+          JOIN "Image" i ON i.id = ic."imageId"
+          WHERE ic."entityType" = ${ImageConnectionType.Model}
+            AND ic."entityId" = m.id
+            AND i.ingestion = 'Scanned'
+            AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
+        ), 0) & ${nsfwBrowsingLevelsFlag} AS "descriptionLevel"
+      FROM "Model" m
+      WHERE m.id IN (${Prisma.join(modelIds)})
+    ), next AS (
+      SELECT
+        level.id,
+        level."versionLevel",
+        COALESCE(level."versionLevel", m."nsfwLevel") | level."descriptionLevel" AS "nsfwLevel"
+      FROM level
+      JOIN "Model" m ON m.id = level.id
     )
     UPDATE "Model" m
     SET "nsfwLevel" = (
@@ -679,12 +661,32 @@ export async function updateModelNsfwLevels(modelIds: number[]) {
             AND i."acceptableMinor" = FALSE
             AND i."tosViolation" = FALSE
             AND i.ingestion = 'Scanned'
+            -- Fails closed: every image linked to the .com face description (ModelSfw) is scanned and within
+            -- .com's level. An image with no linked row is not checked here.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "ImageConnection" fc
+              JOIN "Image" fi ON fi.id = fc."imageId"
+              WHERE fc."entityType" = ${ImageConnectionType.ModelSfw}
+                AND fc."entityId" = m.id
+                AND NOT (
+                  fi.ingestion = 'Scanned'
+                  AND fi."nsfwLevel" != 0
+                  AND (fi."nsfwLevel" & ${sfwBrowsingLevelsFlag}) = fi."nsfwLevel"
+                  AND fi."needsReview" IS NULL
+                  AND fi."tosViolation" = FALSE
+                )
+            )
         ), 0)
-        ELSE level."nsfwLevel"
+        ELSE next."nsfwLevel"
       END
     )
-    FROM level
-    WHERE level.id = m.id AND (level."nsfwLevel" != m."nsfwLevel" OR m.nsfw = TRUE)
+    FROM next
+    WHERE next.id = m.id
+      AND (
+        (m.nsfw = TRUE AND next."versionLevel" IS NOT NULL)
+        OR (m.nsfw = FALSE AND next."nsfwLevel" != m."nsfwLevel")
+      )
     RETURNING m.id, m."userId";
   `);
   await modelsSearchIndex.queueUpdate(

@@ -6,13 +6,14 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const h = vi.hoisted(() => ({
-  flags: { imageSearchUpload: true, moreLikeThis: true },
+  flags: { imageSearchUpload: true, moreLikeThis: true } as Record<string, boolean>,
   status: vi.fn(),
   prepare: vi.fn(),
   anchor: vi.fn(),
   claimDay: vi.fn(),
   searchSlot: vi.fn(),
   search: vi.fn(),
+  alerts: vi.fn(),
 }));
 
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
@@ -26,6 +27,7 @@ vi.mock('~/server/services/image-search-upload.service', async (importOriginal) 
   resolveSearchUploadAnchor: h.anchor,
   claimSearchUploadUserDay: h.claimDay,
   claimSearchUploadSearchSlot: h.searchSlot,
+  getNoSourceRefusalAlerts: h.alerts,
 }));
 vi.mock('~/server/services/semantic-image-search.service', async (importOriginal) => ({
   ...(await importOriginal<typeof SemanticSearch>()),
@@ -77,6 +79,20 @@ describe('imageSearchUpload', () => {
     expect(h.prepare).not.toHaveBeenCalled();
   });
 
+  it('reads the kept no-source alerts for a moderator only', async () => {
+    const alert = { reason: 'minor', userId: 5, workflowId: 'wf-1', at: new Date().toISOString() };
+    h.alerts.mockResolvedValue([alert]);
+    await expect(caller(USER).noSourceRefusalAlerts()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller(MOD, { subject: 'app-1', tokenScope: BigInt(1) }).noSourceRefusalAlerts()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller(MOD, { apiKeyId: 1, apiKeyType: 'User' }).noSourceRefusalAlerts()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.alerts).not.toHaveBeenCalled();
+    await expect(caller(MOD).noSourceRefusalAlerts()).resolves.toEqual([alert]);
+  });
+
   it("refuses a moderator's scoped app credential, which carries no moderator view", async () => {
     await expect(status(MOD, { subject: 'app-1', tokenScope: BigInt(1) })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -115,6 +131,50 @@ describe('imageSearchUpload', () => {
       { userId: 8, uploadId: UPLOAD, url: BLOB, isModerator: true },
     ]);
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ uploadAnchor: ANCHOR }));
+  });
+
+  it("searches with the feed's filters, never a query or image of the caller's", async () => {
+    const postedAfter = new Date('2026-11-01T00:00:00Z');
+    await caller(MOD).search({
+      uploadId: UPLOAD,
+      uploadUrl: BLOB,
+      browsingLevel: 1,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+      // Not upload-search fields: the parser drops them.
+      ...({ query: 'fox', imageId: 9 } as object),
+    });
+    const [{ input }] = h.search.mock.calls[0];
+    expect(input).toEqual({
+      browsingLevel: 1,
+      limit: 50,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+    });
+  });
+
+  it('narrows by resource only with its flag, as the feed search does', async () => {
+    const byResource = () =>
+      caller(MOD).search({
+        uploadId: UPLOAD,
+        uploadUrl: BLOB,
+        browsingLevel: 1,
+        modelVersionIds: [7],
+      });
+    await expect(byResource()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.search).not.toHaveBeenCalled();
+
+    h.flags = { ...h.flags, imageSearchResources: true };
+    await byResource();
+    expect(h.search.mock.calls[0][0].input).toMatchObject({ modelVersionIds: [7] });
   });
 
   it("refuses a search by API key, a moderator's included", async () => {

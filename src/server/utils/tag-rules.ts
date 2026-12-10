@@ -383,3 +383,112 @@ export function scanTagsNeedMinorReview({
   const signals = new Set(signalTags.map(normalizeScanTagName));
   return imageTags.some((tag) => signals.has(normalizeScanTagName(tag.name)));
 }
+
+/** The age classifier's verdict on one image or video frame. */
+export type AgeVerdict = {
+  /** `ran`: a verdict to act on. `no-person`: nothing to judge. `unknown`: skipped, failed or absent. */
+  state: 'ran' | 'no-person' | 'unknown';
+  skipReason: string | null;
+  minor: boolean;
+  child: boolean;
+  personCount: number;
+};
+
+/** Codes for the scan audit row. */
+export const MINOR_DECISION_ROUTE = {
+  none: 'md_r0',
+  review: 'md_r1',
+  noHold: 'md_r2',
+  ruled: 'md_r3',
+} as const;
+export const MINOR_DECISION_SOURCE = {
+  none: 'md_s0',
+  model: 'md_s1',
+  explicitTag: 'md_s2',
+  tagFallback: 'md_s3',
+} as const;
+export const MINOR_EXPLICIT_ORIGIN = { stored: 'md_x1', prompt: 'md_x2', both: 'md_x3' } as const;
+export const MINOR_EXPLICIT_SET = { includesExisting: 'md_e0', newOnly: 'md_e1' } as const;
+
+const BELOW_R_STILL_HOLD = false;
+
+export type MinorDecision = {
+  minor: boolean;
+  review: boolean;
+  route: (typeof MINOR_DECISION_ROUTE)[keyof typeof MINOR_DECISION_ROUTE];
+  source: (typeof MINOR_DECISION_SOURCE)[keyof typeof MINOR_DECISION_SOURCE];
+  flaggedFrames: number;
+  tagFallback: boolean;
+};
+
+/** An explicit-tag hit, for measurement only. `newOnly`: no hit tag already sets minor by name. */
+export type MinorExplicitHit = { stored: boolean; prompt: boolean; newOnly: boolean };
+
+/** What a scan's minor decision recorded, for its audit rows. */
+export type MinorAuditDecision = {
+  record: MinorDecision;
+  tagRuleMinor: boolean;
+  explicit?: MinorExplicitHit;
+};
+
+/**
+ * A scan's minor decision: whether to mark the image minor and send it to review. Off, `tagRule`
+ * decides; `record` is what on would decide, kept so the audit can count it.
+ */
+export function decideMinor({
+  on,
+  ageFrames,
+  explicitTagHit,
+  tagRule,
+  checkedLevel,
+  isVideo,
+  standingClearRuling,
+}: {
+  on: boolean;
+  /** One verdict per frame; empty when the scan carried none. */
+  ageFrames: AgeVerdict[];
+  explicitTagHit: boolean;
+  tagRule: { minor: boolean; review: boolean };
+  checkedLevel: number;
+  isVideo: boolean;
+  /** Read only when on. */
+  standingClearRuling: boolean;
+}): { minor: boolean; review: boolean; record: MinorDecision } {
+  const flaggedFrames = ageFrames.filter((f) => f.state === 'ran' && (f.minor || f.child)).length;
+  const modelHit = flaggedFrames > 0;
+  const unknown = !modelHit && (!ageFrames.length || ageFrames.some((f) => f.state === 'unknown'));
+  const fallback = unknown && tagRule.minor;
+  const minor = modelHit || explicitTagHit || fallback;
+  const review =
+    (minor && (isMinorRestrictedScanLevel(checkedLevel) || isVideo || BELOW_R_STILL_HOLD)) ||
+    (unknown && tagRule.review);
+  const source = modelHit
+    ? MINOR_DECISION_SOURCE.model
+    : explicitTagHit
+    ? MINOR_DECISION_SOURCE.explicitTag
+    : fallback
+    ? MINOR_DECISION_SOURCE.tagFallback
+    : MINOR_DECISION_SOURCE.none;
+  const route = review
+    ? MINOR_DECISION_ROUTE.review
+    : minor
+    ? MINOR_DECISION_ROUTE.noHold
+    : MINOR_DECISION_ROUTE.none;
+  const shadow: MinorDecision = {
+    minor,
+    review,
+    route,
+    source,
+    flaggedFrames,
+    tagFallback: fallback,
+  };
+
+  if (!on) return { ...tagRule, record: shadow };
+  if (standingClearRuling)
+    return {
+      minor: false,
+      review: false,
+      record: { ...shadow, minor: false, review: false, route: MINOR_DECISION_ROUTE.ruled },
+    };
+  return { minor, review, record: shadow };
+}

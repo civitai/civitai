@@ -63,7 +63,7 @@ describe('article nsfwLevel recompute', () => {
     await db.exec(`
       CREATE TYPE "ReportReason" AS ENUM ('NSFW', 'TOSViolation');
       CREATE TYPE "ReportStatus" AS ENUM ('Pending', 'Actioned', 'Unactioned');
-      CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, ingestion text NOT NULL);
+      CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, ingestion text NOT NULL, metadata jsonb);
       CREATE TABLE "Article" (
         id int PRIMARY KEY, "coverId" int, "bannerId" int, "nsfwLevel" int NOT NULL DEFAULT 0,
         "userNsfwLevel" int NOT NULL DEFAULT 0, "moderatorNsfwLevel" int
@@ -132,6 +132,7 @@ describe('article ingestion recompute', () => {
         writes.push(Prisma.sql(strings, ...values));
         return 1;
       }),
+      $queryRaw: vi.fn(async () => []),
       imageConnection: { findMany: vi.fn(async () => []) },
       article: {
         findUniqueOrThrow: vi.fn(async () => ({

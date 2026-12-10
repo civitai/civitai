@@ -5,6 +5,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { isSystemAccountMeta } from '@civitai/auth';
 import {
   lockRunnerAuthorizationForMint,
+  readOfflineConsent,
   readRunnerAuthorizationForGrant,
 } from '@civitai/db-queries/recipe-runner';
 import { MemorializedAccountError } from '$lib/server/auth/account-refusal';
@@ -35,14 +36,14 @@ import { createAppAccessToken } from './token-helpers';
 // `authorization_id` and `authorization_handle`; the answer is an opaque Access token with exactly
 // RUNNER_TOKEN_SCOPE for 15 minutes, and no refresh token.
 //
-// Every refusal after client authentication answers one of two errors: `unauthorized_client` while the
-// client may not use the grant at all (the flag is off, or the client is not an enabled runner), and
-// `invalid_grant` for anything about the authorization, its handle, the consent or the user. The reason is
-// only in the `runner_grant.refused` audit event. No log field ever carries the handle or its hash.
+// After client authentication, a refusal is `unauthorized_client` while the client may not use the grant
+// at all (the flag is off, or the client is not an enabled runner), and `invalid_grant` for anything about
+// the authorization, its handle, the consent or the user. A rate limit answers 429, and a limiter or lookup
+// that fails answers `temporarily_unavailable`. The reason is only in the `runner_grant.refused` audit event.
+// No log field ever carries the handle or its hash.
 
 export const RUNNER_GRANT = 'urn:civitai:grant:runner';
 
-/** How long a runner token lives. */
 export const RUNNER_TOKEN_TTL = 15 * 60;
 
 const AUTHORIZATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -247,12 +248,11 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
     if (!(authorization.expiresAt.getTime() > now.getTime())) {
       return notUsable('authorization expired');
     }
-    const consent = await offlineDb()
-      .selectFrom('OauthConsent')
-      .select(['offlineGrantedAt', 'offlineBuzzLimit', 'offlineBuzzPeriod'])
-      .where('userId', '=', authorization.userId)
-      .where('clientId', '=', client.id)
-      .executeTakeFirst();
+    const consent = await readOfflineConsent(
+      db as unknown as Kysely<DB>,
+      authorization.userId,
+      client.id
+    );
     if (!consent || consent.offlineGrantedAt == null) return notUsable('no offline grant');
     if (
       typeof consent.offlineBuzzLimit !== 'number' ||

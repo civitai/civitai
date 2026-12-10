@@ -69,6 +69,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   trpc: {
     appListings: {
+      // The "What's new" section (nothing to show here).
+      getReleaseNotes: { useQuery: () => ({ data: null }) },
       listAvailable: { useQuery: () => ({ data: { items: [] }, isLoading: false }) },
       getMyReview: { useQuery: () => ({ data: null, isLoading: false }) },
       upsertReview: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },

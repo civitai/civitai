@@ -96,6 +96,9 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   AppListingPublishRequest: { subject: ['submittedByUserId'], staff: ['reviewedByUserId'] },
   AppListingReport: { subject: ['reporterUserId'], staff: ['resolvedByUserId'] },
   AppListingModerationEvent: { subject: ['actorUserId'] },
+  // An app version's release notes, the submitter's: their typed notes and the notes generated
+  // for their app. A moderator who corrected them is written as `[staff]`.
+  AppReleaseNote: { subject: ['submittedByUserId'], staff: ['editedByUserId'] },
   // The review-thread messages the user wrote. Who was notified (a reviewer, for a developer's
   // reply) is written as `[staff]`; a moderator's reply to them is the moderator's row, not theirs.
   AppReviewMessage: { subject: ['authorUserId'], staff: ['recipientUserId'] },
@@ -201,6 +204,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   BidRecurring: { subject: ['userId'] },
   NewOrderPlayer: { subject: ['userId'] },
   ChallengeEntryStanding: { subject: ['userId'] },
+  ChallengeEntryFee: { subject: ['userId'] },
   ChallengeJudge: { subject: ['userId'] },
   ChallengeEngagement: { subject: ['userId'] },
   ChallengeWinner: { subject: ['userId'] },
@@ -255,6 +259,8 @@ export const EXCLUDED: Record<string, string> = {
     'status history of withdrawal requests, keyed by the staff member who changed it; the requests themselves are exported',
   ModelPermissionSnapshot: 'internal audit snapshot',
   ModActivity: 'staff audit log; the user id there is the moderator',
+  LandingSpotlight:
+    'staff curation of the landing heroes; names the user only as the moderator (or their agent) who added the row',
   FeaturePageCommentMirror:
     'push bookkeeping for Feature Pages comments (ids and states only); the comments themselves are exported as CommentV3',
   FeaturePageAuthorErasure:
@@ -277,6 +283,8 @@ export const EXCLUDED: Record<string, string> = {
   CsamQueueSetAside: 'safety record; never exported',
   CsamReportAudit: 'safety record; never exported',
   CsamFlagRelease: 'safety record; never exported',
+  SearchUploadAlert:
+    'safety record of refused search uploads (detection internals); never exported',
   PersonalDataExport: 'this export log itself',
   PurchasableReward:
     'catalog item; names the user only as its staff author (purchases are exported)',

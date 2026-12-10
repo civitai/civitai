@@ -3,8 +3,8 @@ import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { logToAxiom } from '~/server/logging/client';
-import { getLineSlots } from '~/server/events/tree-farm/tuning';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { getLineSlots, getLoadInMs } from '~/server/events/tree-farm/tuning';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
 import { fetchThroughCache, refreshFetchThroughCache } from '~/server/utils/cache-helpers';
@@ -20,15 +20,15 @@ import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_STARTS_AT,
   TREE_FARM_2026_EVENT,
-  TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
 import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
 import { lineTopicId, sendLineChanged } from './live';
-import { isTreeFarmPreview, treesShippedSql } from './boards.service';
+import { isTreeFarmPreview, openRungsIfReached, treesShippedSql } from './boards.service';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
+import { countShippedTree } from './trees-per-hour';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
   bandsNearest,
@@ -342,7 +342,10 @@ async function freshTreesCollectionId() {
  * effects run after, so a job and a poll can never both publish. A shipped tree whose post is still
  * a draft is repaired by `repairShipped`.
  */
-async function shipTree(treeId: number, { endOfEvent = false } = {}) {
+async function shipTree(
+  treeId: number,
+  { endOfEvent = false, loadInMs }: { endOfEvent?: boolean; loadInMs: number }
+) {
   const shipped = await dbWrite.$transaction(async (tx) => {
     const [tree] = await tx.$queryRaw<
       { id: number; status: string; imageId: number | null; fullAt: Date | null }[]
@@ -352,8 +355,7 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     `;
     if (!tree?.imageId) return null;
     if (tree.status !== 'full' && !(endOfEvent && tree.status === 'line')) return null;
-    if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + TREE_LOAD_IN_MS > Date.now()))
-      return null;
+    if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + loadInMs > Date.now())) return null;
 
     const ornaments = await countOrnaments(tx, tree.imageId);
     if (!endOfEvent && ornaments < TREE_CAPACITY) {
@@ -376,6 +378,7 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     `;
     return false;
   }
+  await countShippedTree();
   // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
   const published = await publishTree(shipped.id).catch((error) => {
     logToAxiom({
@@ -516,6 +519,7 @@ async function stageTrees(now = new Date()) {
 
 /** Ship what is due and refill the slots. Safe to run from any number of callers at once. */
 export async function shipDueTrees({ endOfEvent = false } = {}) {
+  const loadInMs = await getLoadInMs();
   const due = endOfEvent
     ? await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree" WHERE event = ${EVENT} AND status IN ('line', 'full')
@@ -523,14 +527,12 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
         WHERE event = ${EVENT} AND status = 'full'
-          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(
-            String(TREE_LOAD_IN_MS / 1000)
-          )})
+          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(String(loadInMs / 1000))})
       `;
   let shipped = 0;
   const ids: number[] = [];
   for (const { id } of due) {
-    const result = await shipTree(id, { endOfEvent });
+    const result = await shipTree(id, { endOfEvent, loadInMs });
     if (!result) continue;
     shipped++;
     if (result.published) ids.push(id);
@@ -658,9 +660,18 @@ export async function refreshLineCache({
   shipped = null as number[] | null,
   read = readLine,
   send = sendLineChanged,
+  openRungs = openRungsIfReached,
 } = {}) {
+  // Taken before the read: a count read just before the start includes preview play, so its rung gate
+  // must judge it as preview too.
+  const readAt = new Date();
   const line = await refreshFetchThroughCache(LINE_CACHE_KEY, read, LINE_CACHE_OPTIONS);
   send(line?.treesShipped ?? null, false, shipped);
+  // Not awaited: a cold rung cache can wait on its refill lock, which must not hold up the line job.
+  if (line)
+    void openRungs(line.treesShipped, readAt).catch((e) =>
+      logToAxiom({ type: 'error', name: 'tree-farm-rung-on-ship', error: safeError(e) })
+    );
 }
 
 async function liveLineTopic() {
@@ -682,8 +693,8 @@ async function shipOnRead() {
 
 /**
  * The line as the event page polls it. Also ships what is due (fire-and-forget, at most once per
- * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~TREE_LOAD_IN_MS after it
- * fills rather than at the next job tick. Never generates: only the job submits.
+ * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships within seconds of its load-in
+ * (getLoadInMs) ending rather than at the next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
   if (isTreeLineOn() && Date.now() < TREE_FARM_2026_ENDS_AT.getTime())
@@ -699,6 +710,7 @@ export async function getLine() {
   const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
     ? await fetchThroughCache(LINE_CACHE_KEY, readLine, LINE_CACHE_OPTIONS)
     : { trees: [], treesShipped: 0 };
+  const loadInMs = await getLoadInMs();
   return {
     capacity: TREE_CAPACITY,
     liveTopic: await liveLineTopic(),
@@ -714,7 +726,7 @@ export async function getLine() {
       postId: t.postId,
       status: t.status,
       ornaments: t.ornaments,
-      shipsAt: shipsAt(t.fullAt),
+      shipsAt: shipsAt(t.fullAt, loadInMs),
       image: {
         id: t.imageId,
         url: t.url,

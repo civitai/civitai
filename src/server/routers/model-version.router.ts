@@ -81,11 +81,11 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
-import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const versionFileUrlsForOwner = ownerOnlyFileUrls<
@@ -111,8 +111,7 @@ const versionFileUrlsForOwner = ownerOnlyFileUrls<
       files: isModelDeletedOrTakenDown(data.model) ? withoutEpochUrls(files) : files,
     };
   },
-  withoutLockedEpochUrls: (data) =>
-    isWeightsLocked(data.flags) ? { ...data, files: withoutEpochUrls(data.files) } : data,
+  lockedFiles: (data, viewer) => lockedVersion(data, viewer),
 });
 
 // Per-procedure because `modelId` does not mean the same thing in every input here. On `upsert` it

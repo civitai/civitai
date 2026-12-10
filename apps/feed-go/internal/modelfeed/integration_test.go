@@ -19,6 +19,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/integtest"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // integSeedModels resets the fixture:
@@ -494,7 +495,7 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 	integSeedModels(t, pool)
 	day := func(d int) time.Time { return time.Date(2026, 6, d, 0, 0, 0, 0, time.UTC) }
 	ranged := func(q PageQuery, from, to int) []int {
-		q.PublishedGte, q.PublishedLt = day(from), day(to+1)
+		q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = day(from), day(to+1), true, true
 		return integIDs(integPage(t, pool, q))
 	}
 	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
@@ -514,4 +515,69 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 		NewCreators: true, NewCreatorUserIDs: []int{3101902, 3101999}})), []int{3101002})
 	integWant(t, "an empty board", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1,
 		NewCreators: true})), []int{})
+}
+
+// The earliest published days against Postgres (DESIGN.md §15.2.9). A year-1 range is bound and run
+// as any other: no seeded model is published then, an empty page. A year-0 gte, or the year-10000 lt
+// after 9999-12-31, is why the page query is never sent for one (publishedBoundRefused): as Node binds
+// it (the Date's toISOString, a text parameter Postgres reads as timestamp(3)) Postgres refuses it,
+// while the same statement with Go's time.Time runs.
+func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedModels(t, pool)
+	d := func(y int, m time.Month, dd int) time.Time { return time.Date(y, m, dd, 0, 0, 0, 0, time.UTC) }
+	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
+	q := base
+	q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = d(1, 1, 1), d(1, 1, 6), true, true
+	if err := publishedBoundRefused(q); err != nil {
+		t.Fatalf("year 1: %v, want it computed", err)
+	}
+	integWant(t, "year 1", integIDs(integPage(t, pool, q)), []int{})
+	// Positive control: the same statement shape returns the seed's models for their own day.
+	q.PublishedGte, q.PublishedLt = d(2026, 6, 2), d(2026, 6, 3)
+	integWant(t, "the publish day", integIDs(integPage(t, pool, q)), []int{3101001, 3101002})
+
+	// Each bound Postgres refuses as Node binds it: a year-0 gte (22008) and the year-10000 lt after
+	// 9999-12-31 (22009). Bound as Go times (pgx: 1 BC, binary year 10000) the same statement runs.
+	ctx := integtest.Ctx(t)
+	for _, c := range []struct {
+		name    string
+		gte, lt time.Time
+		msg     string
+		state   string
+	}{
+		{"year 0", d(0, 12, 31), d(1, 1, 3), `date/time field value out of range: "0000-12-31T00:00:00.000Z"`, "22008"},
+		{"year 10000", d(9999, 12, 31), d(10000, 1, 1), `time zone displacement out of range: "+010000-01-01T00:00:00.000Z"`, "22009"},
+	} {
+		rq := base
+		rq.PublishedGte, rq.PublishedLt, rq.HasPublishedGte, rq.HasPublishedLt = c.gte, c.lt, true, true
+		stmt, err := rq.Build()
+		if err != nil {
+			t.Fatalf("%s: Build: %v", c.name, err)
+		}
+		rows, err := pool.Query(ctx, stmt.Text, stmt.Args...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if err != nil {
+			t.Fatalf("%s bound as a Go time: %v, want it run", c.name, err)
+		}
+		nodeArgs := make([]any, len(stmt.Args))
+		for i, a := range stmt.Args {
+			nodeArgs[i] = a
+			if tm, ok := a.(time.Time); ok {
+				nodeArgs[i] = jsISOString(tm)
+			}
+		}
+		rows, err = pool.Query(ctx, stmt.Text, nodeArgs...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if want := "ERROR: " + c.msg + " (SQLSTATE " + c.state + ")"; err == nil || err.Error() != want {
+			t.Fatalf("%s bound as Node binds it: %v, want %s", c.name, err, want)
+		}
+		if a, ok := nodeanswer.From(publishedBoundRefused(rq)); !ok || a.TRPCMessage != c.msg {
+			t.Fatalf("%s: publishedBoundRefused %+v %v, want %s", c.name, a, ok, c.msg)
+		}
+	}
 }

@@ -102,7 +102,7 @@ describe('the Up next panel', () => {
     player().addToUpNext(rain);
     await openPanel();
 
-    await expect.element(panel().getByText('3 songs · 10 min')).toBeInTheDocument();
+    await expect.element(panel().getByText('3 up next · 10 min')).toBeInTheDocument();
     await expect.element(panel().getByText('QUEUED BY YOU')).toBeInTheDocument();
     await expect.element(panel().getByText('NEXT FROM NIGHT DRIVE')).toBeInTheDocument();
     const rows = panel()
@@ -147,12 +147,12 @@ describe('the Up next panel', () => {
       .toBeInTheDocument();
     expect(
       panel()
-        .getByText(/\d+ songs?/)
+        .getByText(/\d+ up next/)
         .elements()
     ).toHaveLength(0);
 
     player().addToUpNext(palm);
-    await expect.element(panel().getByText('1 song · 3 min')).toBeInTheDocument();
+    await expect.element(panel().getByText('1 up next · 3 min')).toBeInTheDocument();
     expect(panel().getByText('Nothing queued', { exact: false }).elements()).toHaveLength(0);
   });
 
@@ -308,7 +308,7 @@ describe('the Up next panel', () => {
     await openPanel();
 
     await expect.element(panel().getByText('REPEATING')).toBeInTheDocument();
-    await expect.element(panel().getByText('2 songs', { exact: false })).toBeInTheDocument();
+    await expect.element(panel().getByText('2 up next', { exact: false })).toBeInTheDocument();
     await expect
       .element(panel().getByText('Nothing queued', { exact: false }))
       .not.toBeInTheDocument();

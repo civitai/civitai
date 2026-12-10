@@ -15,6 +15,7 @@ import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { isPageRenderAuthContext } from './page-render-auth-context';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
+import { recordPersonalApiKeyAuthentication } from './api-key-client-signals';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
 import { decodePreviewSessionCookie, previewCookieSignInEnabled } from './preview-session-cookie';
@@ -121,6 +122,7 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
+        recordPersonalApiKeyAuthentication(req, result);
       }
     }
     return req.context.session as Session | null;

@@ -144,7 +144,7 @@ func TestServeParityRemixVisibilitySeeded(t *testing.T) {
 		}
 	}
 	// No other replayed route counts node_not_found: their 404s stay upstream_status.
-	for _, e := range []string{EndpointInfinite, EndpointV1Models, EndpointV1Images} {
+	for _, e := range []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images} {
 		if _, ok := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": "node_not_found"}); ok {
 			t.Errorf("feed_go_serve_parity_total{%s,node_not_found} seeded", e)
 		}

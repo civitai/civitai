@@ -46,8 +46,10 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// + feed_unavailable on infinite (serve only); + not_found on v1-models-id (serve only); +
 	// fixed_answer on the 22 public routes (serve only; site-search's is the profanity refusal); +
 	// training_data_omitted on v1-models and v1-models-id (serve only).
-	if n := testutil.CollectAndCount(m.Requests); n != 22*4+1-18+7*4+1-1+21+1+1+22+2 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 146", n)
+	// v1-model-versions (23rd public route, no shadow): served, fallback, error (no served_empty),
+	// region_blocked, not_found, fixed_answer and training_data_omitted.
+	if n := testutil.CollectAndCount(m.Requests); n != 23*4+1-19+7*4+1-1+22+1+2+23+3 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 153", n)
 	}
 	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}
 	// The shadow's endpoints: model-associated (shadow only) and every public route but site-search (its
@@ -235,8 +237,10 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
 	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
 	// its serve-parity results. A curried vector collects the whole family.
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+6+6+4 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 6 + 6 + 4", n)
+	// v1-model-versions is replayed too, x 5 (match, match_empty, fields, membership, bad_request: one
+	// object, so no order; no cached answer).
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+6+6+4+5 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 6 + 6 + 4 + 5", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {
@@ -276,7 +280,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded); and the generationDataRequiresLogin serve series
 	// (TestFlagStateFallbackReasonsAreSeeded).
-	const want = 22*5 + 7*3 + 4*3 + 402 + 2 + 1 + 7
+	const want = 23*5 + 7*3 + 4*3 + 413 + 2 + 1 + 7
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -395,6 +399,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-conditional", "v1-models-host", "v1-models-origin", "v1-models-path", "v1-models-id",
 		"v1-models-id-unread",
 	},
+	EndpointV1ModelVersions: {
+		"method", "region-blocked", "crawler-user-agent", "bearer-token", "v1-model-versions-session-cookie",
+		"v1-model-versions-etag", "v1-model-versions-conditional", "v1-model-versions-path", "v1-model-versions-id",
+		"v1-models-host", "v1-model-versions-region",
+	},
 	EndpointV1Images: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
 		"v1-images-conditional", "v1-images-session-cookie", "input-unknown-key",
@@ -504,8 +513,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 402 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 402", total)
+	if total != 413 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 413", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -679,7 +688,7 @@ func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

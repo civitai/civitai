@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decideMinor } from '~/server/utils/tag-rules';
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
@@ -42,6 +43,7 @@ vi.mock('~/server/services/scan-label-flag.service', () => ({
 }));
 
 import {
+  AGE_OOD_PROBABILITY_LIMIT,
   IMAGE_SCANNING_LOG,
   isImageScanningWorkflow,
   parseImageScanningSteps,
@@ -171,6 +173,7 @@ describe('processImageScanningWorkflow', () => {
       workflowId: 'wf',
       prompt: 'a prompt',
       negativePrompt: undefined,
+      ageFrames: expect.any(Array),
       log: IMAGE_SCANNING_LOG,
     });
     expect(mockRemoveJobQueue).toHaveBeenCalledWith([7]);
@@ -197,6 +200,30 @@ describe('processImageScanningWorkflow', () => {
       blockedFor: null,
       log: IMAGE_SCANNING_LOG,
     });
+  });
+
+  it("hands the outcome's minor decision to the scan audit, and none without an audit", async () => {
+    const minorDecision = { record: { route: 'md_r1' }, tagRuleMinor: true };
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+      audit: { minorDecision },
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(expect.objectContaining({ minorDecision }));
+
+    vi.clearAllMocks();
+    pipeline.loadImageForScan.mockResolvedValue(image);
+    pipeline.resolveScanOutcome.mockResolvedValue({
+      ingestion: 'Scanned',
+      blockedFor: null,
+      reviewKey: null,
+    });
+    await deliver('succeeded', [scanStep, hashStep]);
+    expect(mockRecordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ minorDecision: undefined })
+    );
   });
 
   it('signals the outcome the pipeline resolved, blocked included', async () => {
@@ -428,10 +455,152 @@ describe('parseImageScanningSteps', () => {
       csam: false,
       ageDetections: [detection('21-24', false)],
       minorDetected: false,
+      ageFrames: [{ state: 'ran', skipReason: null, minor: false, child: false, personCount: 0 }],
       blockedReason: null,
       aiRecognition: { label: 'AI', score: 0.9 },
       animeRecognition: { label: 'real', score: 0.7 },
       perceptualHash: '6F51B11C49611E0E',
+    });
+  });
+
+  describe('reads the age verdict', () => {
+    const noHuman = { ran: true, status: 'ran', label: 'no_human' };
+    const human = { ran: true, status: 'ran', label: 'human' };
+    const ran = (fields: Record<string, unknown> = {}) => ({
+      status: 'ran',
+      ran: true,
+      detections: [],
+      minorDetected: false,
+      ...fields,
+    });
+    const verdictOf = (age: unknown, humanRecognition?: unknown) =>
+      parseImageScanningSteps(
+        [parserScanStep(scanOutput({ jointAgeClassification: age, humanRecognition }))],
+        'wf'
+      ).ageFrames;
+
+    it.each([
+      ['a minor flag', ran({ minorDetected: true }), undefined, 'ran', true, false],
+      ['a child flag', ran({ childDetected: true }), undefined, 'ran', false, true],
+      [
+        'a flag on a failed run',
+        { ran: false, error: 'x', minorDetected: true },
+        undefined,
+        'ran',
+        true,
+        false,
+      ],
+      [
+        'clear detections',
+        ran({ detections: [detection('21-24', false)] }),
+        undefined,
+        'ran',
+        false,
+        false,
+      ],
+      ...(
+        [
+          ['an out-of-domain detection', { isOod: true }],
+          [
+            'an ood probability over the limit',
+            { oodProbability: AGE_OOD_PROBABILITY_LIMIT + 0.01 },
+          ],
+          ['a detection warning', { warning: 'fixture_warning' }],
+        ] as const
+      ).map(([name, fields]) => [
+        `${name}, otherwise clear`,
+        ran({
+          detections: [detection('21-24', false), { ...detection('25-29', false), ...fields }],
+        }),
+        noHuman,
+        'unknown',
+        false,
+        false,
+      ]),
+      [
+        'an ood probability at the limit',
+        ran({
+          detections: [{ ...detection('21-24', false), oodProbability: AGE_OOD_PROBABILITY_LIMIT }],
+        }),
+        undefined,
+        'ran',
+        false,
+        false,
+      ],
+      [
+        'a minor flag on an out-of-domain detection',
+        ran({ minorDetected: true, detections: [{ ...detection('13-17', true), isOod: true }] }),
+        undefined,
+        'ran',
+        true,
+        false,
+      ],
+      ['no detections, no human seen', ran(), noHuman, 'ran', false, false],
+      ['no detections, a human seen', ran(), human, 'unknown', false, false],
+      ['no detections, no recognizer', ran(), undefined, 'unknown', false, false],
+      ['an error', ran({ error: 'boom' }), noHuman, 'unknown', false, false],
+      ['no classifier', undefined, noHuman, 'unknown', false, false],
+      [
+        'a no-person skip the recognizer agrees with',
+        { status: 'skipped', ran: false, skipReason: 'no_human_detection', detections: [] },
+        noHuman,
+        'no-person',
+        false,
+        false,
+      ],
+      [
+        'a no-person skip with no recognizer',
+        { status: 'skipped', ran: false, skipReason: 'no_human_detection', detections: [] },
+        undefined,
+        'unknown',
+        false,
+        false,
+      ],
+    ])('%s', (_, age, recognizer, state, minor, child) => {
+      expect(verdictOf(age, recognizer)).toEqual([
+        expect.objectContaining({ state, minor, child }),
+      ]);
+    });
+
+    it('keeps the skip reason of an unknown verdict', () => {
+      expect(
+        verdictOf({ status: 'skipped', ran: false, skipReason: 'too_small', detections: [] })
+      ).toEqual([expect.objectContaining({ state: 'unknown', skipReason: 'too_small' })]);
+    });
+
+    // Decision (Mod Lead, scan-age-verdict pre-flip): change only with Mod Lead sign-off.
+    it('reads an unflagged out-of-domain minor-band detection as unknown, so a minor tag still marks it', () => {
+      const ageFrames = verdictOf(
+        ran({ detections: [{ ...detection('13-17', false), isOod: true }] })
+      );
+      expect(ageFrames).toEqual([expect.objectContaining({ state: 'unknown', minor: false })]);
+      expect(
+        decideMinor({
+          on: true,
+          ageFrames,
+          explicitTagHit: false,
+          tagRule: { minor: true, review: false },
+          checkedLevel: 1,
+          isVideo: false,
+          standingClearRuling: false,
+        })
+      ).toMatchObject({ minor: true, record: { tagFallback: true } });
+    });
+
+    it('keeps one verdict per video frame', () => {
+      const scan = parseImageScanningSteps(
+        [
+          frames(
+            scanOutput(),
+            scanOutput({ jointAgeClassification: ran({ minorDetected: true }) })
+          ),
+        ],
+        'wf'
+      );
+      expect(scan.ageFrames.map((f) => [f.state, f.minor])).toEqual([
+        ['ran', false],
+        ['ran', true],
+      ]);
     });
   });
 

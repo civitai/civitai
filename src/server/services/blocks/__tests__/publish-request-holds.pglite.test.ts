@@ -10,6 +10,7 @@ import {
   clearHold,
   getOpenHoldCountsBySlug,
   hadLateHold,
+  lockAppAndReadApproveRunning,
   markReplacedBy,
   placeHold,
   PublishRequestHeldError,
@@ -83,9 +84,14 @@ beforeAll(async () => {
     INSERT INTO "User" VALUES (900, 'mod-agent'), (901, 'mod-human');
     CREATE TABLE app_block_publish_requests (
       id TEXT PRIMARY KEY, slug TEXT, status TEXT, submitted_by_user_id INT,
-      file_summary JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ
+      file_summary JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ,
+      agent_review_override_reason TEXT
     );
     CREATE TABLE app_listing_publish_requests (id TEXT PRIMARY KEY, slug TEXT, status TEXT);
+    CREATE TABLE app_review_agent_reports (
+      id TEXT PRIMARY KEY, publish_request_id TEXT NOT NULL, status TEXT NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL, code_review JSONB, security_audit JSONB, scope_verdicts JSONB
+    );
     CREATE TABLE "ModActivity" (
       id SERIAL PRIMARY KEY, "userId" INT, activity TEXT, "entityType" TEXT, "entityId" INT,
       "createdAt" TIMESTAMPTZ DEFAULT now()
@@ -98,7 +104,7 @@ afterAll(() => db.close());
 beforeEach(async () => {
   await db.exec(`
     TRUNCATE app_publish_request_holds, app_publish_request_approve_claims, app_block_publish_requests,
-      app_listing_publish_requests, "ModActivity" RESTART IDENTITY;
+      app_listing_publish_requests, app_review_agent_reports, "ModActivity" RESTART IDENTITY;
   `);
 });
 
@@ -369,6 +375,59 @@ describe('approve claim (on-site approves past their hold check)', () => {
     expect((await db.query('SELECT 1 FROM app_publish_request_approve_claims')).rows).toHaveLength(
       0
     );
+  });
+
+  // A start reads the claim under the same app lock, so the run this refuses on is one that began
+  // before the claim; the gate's full SQL is in approve-agent-gate.pglite.test.ts.
+  it('🔴 with the agent-review lane on, refuses while the newest run is running and takes no claim', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports (id, publish_request_id, status, started_at)
+       VALUES ('arar_1', 'pubreq_a', 'running', now())`
+    );
+    await expect(claim({ agentReview: { overrideReason: null } })).rejects.toThrow(
+      PublishRequestHeldError
+    );
+    expect((await db.query('SELECT 1 FROM app_publish_request_approve_claims')).rows).toHaveLength(
+      0
+    );
+    await expect(claim()).resolves.toMatchObject({ slug: 'app-a' });
+  });
+
+  it('with the agent-review lane on, claims once the newest run completed clean', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports
+         (id, publish_request_id, status, started_at, code_review, security_audit, scope_verdicts)
+       VALUES ('arar_1', 'pubreq_a', 'complete', now(), '{}', '{}', '{}')`
+    );
+    await expect(
+      claim({ agentReview: { overrideReason: 'Reviewed the code by hand instead' } })
+    ).resolves.toMatchObject({ slug: 'app-a', agentReviewOverrideReason: null });
+  });
+
+  // The approve records this reason, so a run that failed after the approve's precheck still gets
+  // its override stored and audited.
+  it('🔴 with the agent-review lane on, returns the override reason when the newest run failed', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports (id, publish_request_id, status, started_at)
+       VALUES ('arar_1', 'pubreq_a', 'failed', now())`
+    );
+    await expect(
+      claim({ agentReview: { overrideReason: '  Reviewed the code by hand instead ' } })
+    ).resolves.toMatchObject({ agentReviewOverrideReason: 'Reviewed the code by hand instead' });
+  });
+
+  // What an agent-review start reads before inserting its running row.
+  it('🔴 lockAppAndReadApproveRunning sees a live claim on the same app only, until released', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
+    const taken = await claim();
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(true);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-b'))).resolves.toBe(false);
+    await releaseApproveClaim(raw, taken);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
   });
 });
 

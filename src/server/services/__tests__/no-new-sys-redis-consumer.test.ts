@@ -35,12 +35,9 @@ const EXEMPT = ['src/server/redis/client.ts'];
 const BASELINE: string[] = [
   'src/server/api-routes/admin/banking-change-notice.ts',
   'src/server/api-routes/admin/klein9b-notice.ts',
-  'src/pages/api/download/models/[modelVersionId].ts',
-  'src/pages/api/internal/redis-sys-usage.ts',
   'src/server/api-routes/mod/flip-phases.ts',
   'src/server/api-routes/mod/new-order/rate-limit-config.ts',
   'src/pages/api/testing/fee-allowance-boost.ts',
-  'src/pages/api/testing/redis-cluster.ts',
   'src/pages/api/v1/blocks/dev-token.ts',
   'src/pages/api/v1/blocks/submissions.ts',
   'src/pages/api/v1/blocks/withdraw.ts',
@@ -128,7 +125,6 @@ const BASELINE: string[] = [
   'src/server/services/blocks/review-autodeploy.service.ts',
   'src/server/services/blocks/submit-rate-limit.ts',
   'src/server/services/challenge.service.ts',
-  'src/server/services/chat.service.ts',
   'src/server/services/collection.service.ts',
   'src/server/services/content.service.ts',
   'src/server/services/creator-program-bankable.ts',
@@ -149,6 +145,8 @@ const BASELINE: string[] = [
   'src/server/services/generation/generation.service.ts',
   'src/server/services/huggingface-import-config.service.ts',
   'src/server/services/idempotency-key.service.ts',
+  // The queue of undecided no-source search uploads: an evicted entry would lose its refusal alert.
+  'src/server/services/image-search-upload.service.ts',
   'src/server/services/image-scan-pipeline.ts',
   'src/server/services/image-url-ownership.ts',
   'src/server/services/image.service.ts',
@@ -178,7 +176,6 @@ const BASELINE: string[] = [
   'src/server/utils/client-config.ts',
   'src/server/utils/moderation-utils.ts',
   'src/server/utils/moderator-endpoint.ts',
-  'src/server/utils/rate-limiting.ts',
 ];
 
 const MESSAGE_GROWN =

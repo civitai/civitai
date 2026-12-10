@@ -5,6 +5,7 @@ import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
@@ -103,6 +104,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
+  recordPersonalApiKeyAuthentication(req, session);
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
@@ -246,6 +248,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
       // update (recorded for the moderator); absent, such a bundle is refused 409.
       allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
+      // The developer's "What's new"; optional, screened and stored by the service.
+      changelog: parsed.data.changelog,
       // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
       // for this submitter, so with the flag off it is never verified or stored.
       // (The verifier module is loaded only when a token was sent.)

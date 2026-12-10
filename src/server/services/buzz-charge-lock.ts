@@ -56,9 +56,8 @@ export const CHARGE_LOCKED_REFUND = { timeoutMs: 10_000, retries: 0 };
 export const CHARGE_REFUND_RETRY_PAUSE_MS = 250;
 /**
  * `recordKeyedCharge`'s `refundAttempts` for a record refusal the caller treats as routine (an
- * appeal already pending, a crucible past its entry cutoff): a retry of the action is refused before
- * it reaches the charge, so it cannot continue from one, and a single failed refund would leave the
- * fee charged for nothing.
+ * appeal already pending, a crucible past its entry cutoff): the client may never retry the action,
+ * so a single failed refund would leave the fee charged for nothing.
  */
 export const ROUTINE_REFUSAL_REFUND_ATTEMPTS = 3;
 

@@ -104,7 +104,6 @@ const UNGATED: Record<string, Reason> = {
   'pages/api/internal/blocks/git-push.ts': 'service',
   'pages/api/internal/blocks/review-build-callback.ts': 'service',
   'pages/api/internal/blocks/storage/[[...path]].ts': 'service',
-  'pages/api/internal/blocks/workflow-completed.ts': 'service',
   'pages/api/internal/dev-tunnel-gate.ts': 'service',
   'pages/api/internal/game-frame/reports/games/[slug].ts': 'service',
   'pages/api/internal/game-frame/reports/index.ts': 'service',

@@ -163,6 +163,12 @@ const (
 	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
 	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
 	GetAllUserNotFound Kind = "getall-user-not-found"
+	// GetAllPublishedBoundRefused: model.getAll's 500 INTERNAL_SERVER_ERROR to a published range whose
+	// bound Postgres refuses as Node binds it (a gte in year 0, an lt in year 10000;
+	// modelfeed.publishedBoundRefused), written client-safe as errorFormatter writes it. Not decided by
+	// the request alone (an early empty page or a cursor's 400 answers first). No switch of its own: marked only with the published-range port on
+	// (modelfeed.Ports.PublishedRange, FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+	GetAllPublishedBoundRefused Kind = "getall-published-bound-refused"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"

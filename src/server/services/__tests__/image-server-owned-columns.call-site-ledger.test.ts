@@ -173,7 +173,7 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
     serverColumns: [],
   },
   // Server-built rows: nothing from a client image object is spread.
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     sites: 1,
     spreads: [],
     serverColumns: [],
@@ -614,7 +614,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         'if (input.heroImageId !== null && input.heroImageId !== project.heroImageId) { await getOwnedImageOrThrow(input.heroImageId, ctx.user.id); }',
     },
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
@@ -744,10 +744,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         "if (image.userId !== userId) { return throwBadRequestError('You can only submit your own images'); }",
     },
   },
-  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
-    writes: ['imageId: null'],
-    decision: 'clears',
-  },
   'src/server/services/image.service.ts#createEntityImages': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
@@ -765,6 +761,12 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   'src/server/services/image.service.ts#updateImageNsfwLevel': {
     writes: ['imageId: id'],
     decision: 'subject',
+  },
+  // Called only from the /api/mod/landing-spotlight create route; assertCover also requires the
+  // official account's public PG image on that model.
+  'src/server/services/landing-spotlight.service.ts#createSpotlight': {
+    writes: ['coverImageId: content.coverImageId'],
+    decision: 'moderator-route',
   },
   'src/server/services/model3d.service.ts#upsertModel3DFromWorkflow': {
     writes: ['thumbnailImageId', 'sourceImageId'],
@@ -891,6 +893,11 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {
     writes: ['ServiceDealFile.imageId'],
+    decision: 'clears',
+  },
+  // The entrant withdraws their own entry: the image is detached, never set.
+  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
+    writes: ['CrucibleEntry.imageId'],
     decision: 'clears',
   },
   'src/server/services/creator-service-deal-file.service.ts#releaseEntryCopies': {

@@ -42,6 +42,7 @@ import {
   isMediaName,
   sniffEntry,
   SNIFF_BYTES,
+  torchArchiveDataPkl,
   ZipRejectedError,
   type OpenedZip,
   type ZipEntry,
@@ -321,9 +322,6 @@ const AUDIO_FORMATS: Record<string, (head: Buffer) => boolean> = {
   ogg: (head) => head.subarray(0, 4).toString('latin1') === 'OggS',
 };
 
-/** Entries torch.save and torch.jit.save write, all under one root folder. */
-const TORCH_ENTRY =
-  /^[^/]+\/(data\.pkl|constants\.pkl|attributes\.pkl|version|byteorder|\.format_version|\.storage_alignment|serialization_id|\.data\/(serialization_id|version)|(data|constants)\/\d+|code\/__torch__(\/.+)?\.(py|pkl|py\.debug_pkl)|extra\/.+)$/;
 const TORCH_MAX_ENTRIES = 50_000;
 /** Tensor storage: torch.save's data/N and torch.jit.save's constants/N. */
 const TORCH_TENSOR = /^[^/]+\/(data|constants)\/\d+$/;
@@ -333,13 +331,7 @@ const ICON_LIKE = Buffer.from([0, 0, 1, 0]);
 async function isTorchArchive(file: ClaimedFinal) {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   const paths = await listZipPaths(source, TORCH_MAX_ENTRIES);
-  const roots = new Set(paths.map((path) => path.split('/')[0]));
-  if (
-    roots.size !== 1 ||
-    !paths.some((path) => /^[^/]+\/data\.pkl$/.test(path)) ||
-    !paths.every((path) => path.endsWith('/') || TORCH_ENTRY.test(path))
-  )
-    return false;
+  if (!torchArchiveDataPkl(paths)) return false;
   // Unzipped, every entry is a file of its own, and the archive is delivered without its images
   // being scanned: none may be a picture, a video or an archive. Tensor bytes are opaque, so a
   // stream is looked for only where a file of one would start, and only the image formats a
@@ -468,6 +460,31 @@ async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
  */
 export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) =>
   TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
+
+/**
+ * Whether unpack accepted this Final as an image: not an archive, not a video name, without the
+ * video marker, and holding the entry `unpackImage` writes once the preview step has read its bytes
+ * as an image. Its malware scan is submitted only after unpack succeeded, and that entry must still
+ * pass its content scan for the Final to pass.
+ */
+export const acceptedAsImage = (file: {
+  fileName: string;
+  hasEntries: boolean;
+  scannedEtag: string | null;
+}) =>
+  file.hasEntries &&
+  fileExtension(file.fileName) !== 'zip' &&
+  !isFinalVideoName(file.fileName) &&
+  !acceptedAsVideo(file);
+
+const acceptedAs = (file: { fileName: string; hasEntries: boolean; scannedEtag: string | null }) =>
+  acceptedAsVideo(file)
+    ? 'video'
+    : acceptedAsImage(file)
+    ? 'image'
+    : acceptedAsText(file)
+    ? 'text'
+    : undefined;
 
 async function finalBytes(file: ClaimedFinal): Promise<DocumentBytes> {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
@@ -753,16 +770,16 @@ export async function settleMalwareScans({
   for (const file of waiting) {
     const { id, workflowId, stale } = file;
     if (shouldStop()) return counts;
-    const reading = await getFinalScanReading(workflowId, {
-      acceptedAs: acceptedAsVideo(file) ? 'video' : acceptedAsText(file) ? 'text' : undefined,
-    }).catch((error) => {
-      logUnpack(
-        'malware scan read failed',
-        { fileId: id, workflowId, error: (error as Error)?.message },
-        'error'
-      );
-      return null;
-    });
+    const reading = await getFinalScanReading(workflowId, { acceptedAs: acceptedAs(file) }).catch(
+      (error) => {
+        logUnpack(
+          'malware scan read failed',
+          { fileId: id, workflowId, error: (error as Error)?.message },
+          'error'
+        );
+        return null;
+      }
+    );
     const sameWorkflow = Prisma.sql`"id" = ${id}::int AND "malwareScanWorkflowId" = ${workflowId}::text
       AND "malwareScanStatus" = 'Pending'::"ServiceDealFileScanStatus"`;
     if (reading === 'Passed' || reading === 'Failed') {

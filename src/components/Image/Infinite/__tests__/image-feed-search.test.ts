@@ -44,6 +44,17 @@ describe('toSemanticImageSearchInput', () => {
     expect(toSemanticImageSearchInput({ ...base, query: 'cat' }).preferTagIds).toBeUndefined();
   });
 
+  // The server refuses steer texts with a query, so a ?query= left beside ?steer= must not send them.
+  it('sends steer texts only for "more like this"', () => {
+    const base = { filters: {}, browsingLevel: 1, steer: 'monochrome', steerNot: 'people' };
+    expect(toSemanticImageSearchInput({ ...base, imageId: 6 })).toMatchObject({
+      steerText: 'monochrome',
+      steerNotText: 'people',
+    });
+    const withQuery = toSemanticImageSearchInput({ ...base, imageId: 6, query: 'cat' });
+    expect([withQuery.steerText, withQuery.steerNotText]).toEqual([undefined, undefined]);
+  });
+
   it('sends the filters the index can apply and never the ones it cannot', () => {
     const input = toSemanticImageSearchInput({
       query: 'castle',

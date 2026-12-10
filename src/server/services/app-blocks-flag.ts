@@ -178,14 +178,14 @@ export const APP_BLOCKS_RUNTIME_FLAG = 'app-blocks-runtime-enabled';
  *     context. Governs the UI mount, the tRPC gates, token ISSUANCE (mint), and
  *     listForModel. (This function — `isAppBlocksEnabled`.)
  *   - `app-blocks-pipeline-enabled` — BUILD/PUBLISH PIPELINE (Decision 1, #2536).
- *     Global flag for the machine webhooks (`build-callback`, `git-push`,
- *     `workflow-completed`). (`isAppBlocksPipelineEnabled`.)
+ *     Global flag for the machine webhooks (`build-callback`, `git-push`).
+ *     (`isAppBlocksPipelineEnabled`.)
  *   - `app-blocks-runtime-enabled` — RUNTIME TOKEN VERIFICATION (Decision 4).
  *     Global flag for verifying ALREADY-MINTED block JWTs for deployed blocks:
  *     the JWKS endpoint and the `withBlockScope` middleware.
  *     (`isAppBlocksRuntimeEnabled`.)
  *
- * The UI mount, the workflow-completed callback, every write endpoint, every
+ * The UI mount, every write endpoint, every
  * token-issuance path, and listForModel all gate on this flag. When the flag
  * is off:
  *   - BlockSlot renders nothing (handled in `useFeatureFlags()` path).
@@ -217,8 +217,8 @@ export const APP_BLOCKS_RUNTIME_FLAG = 'app-blocks-runtime-enabled';
  *   empty context), which can never match the `moderators` segment. They split
  *   into two groups:
  *
- *   1. The build/publish **PIPELINE** webhooks (`build-callback`, `git-push`,
- *      `workflow-completed`) gate on the dedicated global
+ *   1. The build/publish **PIPELINE** webhooks (`build-callback`, `git-push`)
+ *      gate on the dedicated global
  *      `app-blocks-pipeline-enabled` flag via `isAppBlocksPipelineEnabled()`
  *      (Decision 1). This decouples "can the pipeline run" from the
  *      mod-segmented user flag, so a mod-approved block can actually build and

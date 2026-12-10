@@ -1,4 +1,6 @@
 import { initTRPC, TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
   clampRequestBrowsingLevels,
   requestDomainBrowsingLevelCap,
@@ -21,6 +23,11 @@ import { trpcProcedureDuration, trpcClientReadCapabilityRequests } from '~/serve
 import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 import { recordTrpcCall } from '~/server/prom/route-traffic.metrics';
 import { recordSsrPrefetchCall } from '~/server/prom/ssr-prefetch-calls.metrics';
+import {
+  TRPC_PROCEDURE_VIA_PLACEHOLDER,
+  trpcProcedureVia,
+  type TrpcProcedureVia,
+} from '~/server/prom/trpc-procedure-via';
 import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
@@ -305,7 +312,9 @@ function runRecordProcedureDuration<T>(
   shape: Readonly<TrpcRequestShape> | undefined,
   next: () => Promise<T>,
   /** False for a feed-go parity replay: the procedure metrics count real callers only. */
-  metrics = true
+  metrics = true,
+  /** The histogram's `via` label (trpc-procedure-via.ts): `-` on every path but image.getInfinite. */
+  via: TrpcProcedureVia | typeof TRPC_PROCEDURE_VIA_PLACEHOLDER = TRPC_PROCEDURE_VIA_PLACEHOLDER
 ): Promise<T> {
   const startedAt = performance.now();
   return next().then(
@@ -320,7 +329,7 @@ function runRecordProcedureDuration<T>(
       // the always-on slow-log — avoids startTimer's separate hrtime capture +
       // Object.assign per procedure. Same histogram semantics (wall-clock seconds).
       if (metrics && TRPC_PROCEDURE_METRICS)
-        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+        trpcProcedureDuration.observe({ path, via }, durationMs / 1000);
       if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({ path, type, durationMs, ok, errorCode, userId });
       return result;
@@ -328,7 +337,7 @@ function runRecordProcedureDuration<T>(
     (err) => {
       const durationMs = performance.now() - startedAt;
       if (metrics && TRPC_PROCEDURE_METRICS)
-        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+        trpcProcedureDuration.observe({ path, via }, durationMs / 1000);
       if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({
         path,
@@ -365,6 +374,11 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
         })
       : undefined;
   const shape = caller ? trpcRequestShape(path, caller, ctx.req) : undefined;
+  // How an image.getInfinite call reached the app; the constant `-` on every other path.
+  const via =
+    metrics && TRPC_PROCEDURE_METRICS
+      ? trpcProcedureVia(path, { cache: ctx.cache, req: ctx.req })
+      : TRPC_PROCEDURE_VIA_PLACEHOLDER;
   // When the long-task LABELS tier is armed, wrap the procedure in an ALS store
   // tagged with its path so a detected synchronous block can be attributed to the
   // running procedure. This costs one AsyncLocalStorage.run() per request — the
@@ -375,7 +389,8 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   // The result is remembered under the same route so its serialize, which a batch runs later in
   // its response stream, carries it too (the transformer above).
   if (longTaskLabelsArmed || pyroscopeArmed) {
-    const run = () => runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
+    const run = () =>
+      runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics, via);
     const route = `trpc:${path}`;
     const profiled = pyroscopeArmed
       ? () =>
@@ -386,7 +401,7 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
       : run;
     return longTaskLabelsArmed ? runWithLongTaskLabel(`trpc:${path}`, profiled) : profiled();
   }
-  return runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
+  return runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics, via);
 });
 
 // An unreachable database (or no pooled connection in time) answers a retryable 503 with a generic
@@ -491,16 +506,24 @@ const isEmailVerified = middleware(({ ctx, next }) => {
 // An impersonated session acts as the user, never as a moderator: `user` is the impersonated
 // account, so a moderator impersonating another moderator would otherwise act in their name.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
-  if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
-  if (!user.isModerator)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have permission to perform this action',
-    });
-  assertSessionOrFullUserKey(ctx);
+  let moderator: NonNullable<typeof user>;
+  try {
+    if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+    if (!user.isModerator)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to perform this action',
+      });
+    assertSessionOrFullUserKey(ctx);
+    moderator = user;
+  } catch (e) {
+    if (e instanceof TRPCError)
+      recordPrivilegedRouteRejection(ctx.req, getHTTPStatusCodeFromError(e));
+    throw e;
+  }
   return next({
-    ctx: { ...ctx, user, acceptableOrigin },
+    ctx: { ...ctx, user: moderator, acceptableOrigin },
   });
 });
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   MAX_REMIX_ANSWER_CHARS,
   MAX_REMIX_BRANCHES,
+  MAX_REMIX_IMAGE_ASKS,
   MAX_REMIX_EFFECTS,
   MAX_READ_DOCS,
   TIMEOUT_DEFAULT_MS,
@@ -123,6 +124,21 @@ export const RemixReplayRequest = z.strictObject({
       base: RemixLog,
       branches: z.array(RemixLog).max(MAX_REMIX_BRANCHES).optional(),
       autoAnswer: z.literal('first').optional(),
+      /**
+       * The images the log's `image` answers name, by id. A url is a handle the host swaps for
+       * the image when it submits a step, so the app never holds the image's address.
+       */
+      references: z
+        .array(
+          z.strictObject({
+            imageId: z.number().int().positive(),
+            url: z.string().regex(/^remix-image:[1-9]\d{0,2}$/),
+            width: Dimension,
+            height: Dimension,
+          })
+        )
+        .max(MAX_REMIX_IMAGE_ASKS)
+        .optional(),
     })
     .refine((i) => (i.branches ?? []).every((b) => i.base.length + b.length <= MAX_REMIX_EFFECTS), {
       message: `base plus a branch holds at most ${MAX_REMIX_EFFECTS} entries`,

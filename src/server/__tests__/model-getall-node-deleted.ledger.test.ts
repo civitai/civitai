@@ -40,30 +40,6 @@ const REMOVED_SYMBOLS = [
   'getModelsInfiniteHandler',
   'GetModelsInfiniteReturnType',
   'getPersonalLeadIdsForFeed',
-  // model.service.ts: the personal Hot lead's compute (the Go service computes it now)
-  'getPersonalLeadModelIds',
-  'computePersonalLead',
-  'pickPersonalLead',
-  'personalLeadSources',
-  'getPersonalLeadCandidates',
-  'candidatesL1',
-  'candidatesRefreshing',
-  'PERSONAL_LEAD_K',
-  'PERSONAL_LEAD_STAKE_LIMIT',
-  'PERSONAL_LEAD_BUDGET_MS',
-  'PERSONAL_LEAD_TTL_S',
-  'PERSONAL_LEAD_TIMEOUT_TTL_S',
-  'PERSONAL_LEAD_CANDIDATES_FRESH_MS',
-  'PERSONAL_LEAD_CANDIDATES_L1_MS',
-  'PersonalLeadStake',
-  // ...and the recency weighting main added to it (#11913) before the deletion merged: the Go service's
-  // copy (personal_lead_page1.go) is the only one.
-  'leadDecay',
-  'PersonalLeadFollow',
-  'PERSONAL_LEAD_HALF_LIFE_MS',
-  'PERSONAL_LEAD_FOLLOW_MAX_AGE_MS',
-  'PERSONAL_LEAD_FOLLOWS_BUDGET_MS',
-  'PERSONAL_LEAD_FOLLOWS_LIMIT',
   // feed-go-shadow.ts: the Node shadow sample and Go-first probe of model.getAll
   'FEED_GO_SHADOW_MODEL_GET_ALL_PROCEDURE',
   'FEED_GO_SHADOW_MODEL_GET_ALL_PATH',
@@ -161,7 +137,9 @@ const CACHE_WRITERS: CacheRow[] = [
     },
   },
   {
-    // Node wrote it in getPersonalLeadModelIds (deleted); the Go service writes it on page 1.
+    // The Go service writes it on page 1. Node's getPersonalLeadModelIds still writes it too, for its
+    // surviving caller (the models landing For-You shelf), which is not a dependable writer: it runs
+    // only behind `modelsLanding`, for a viewer in the lead's cohort.
     key: 'packed:caches:personal-hot-lead:<userId>:<browsingLevel>',
     writer: {
       file: 'apps/feed-go/internal/modelfeed/personal_lead_page1.go',
@@ -181,6 +159,35 @@ const CACHE_WRITERS: CacheRow[] = [
     },
   },
 ];
+
+/**
+ * The personal Hot lead's compute stays in Node: model.getAll's lead went to the Go service, but the
+ * models landing For-You shelf (model-landing.service.ts) calls getPersonalLeadModelIds. The pair is
+ * pinned as a relationship: the shelf imports it from model.service.ts, and model.service.ts still
+ * exports it and the compute it runs. Deleting the compute breaks the shelf; this names why.
+ */
+const KEPT_LEAD_EXPORTS = [
+  'getPersonalLeadModelIds',
+  'computePersonalLead',
+  'pickPersonalLead',
+  'leadDecay',
+  'PersonalLeadStake',
+  'PersonalLeadFollow',
+];
+
+describe('the personal Hot lead compute is kept for its surviving Node caller', () => {
+  it('the landing shelf imports getPersonalLeadModelIds from model.service.ts', () => {
+    expect(read('src/server/services/model-landing.service.ts')).toMatch(
+      /import \{[^}]*\bgetPersonalLeadModelIds\b[^}]*\} from '~\/server\/services\/model\.service';/
+    );
+  });
+
+  it.each(KEPT_LEAD_EXPORTS)('model.service.ts still exports %s', (symbol) => {
+    expect(read('src/server/services/model.service.ts')).toMatch(
+      new RegExp(`^export (?:async function|function|type) ${escape(symbol)}\\b`, 'm')
+    );
+  });
+});
 
 describe('the keys whose writer the deletion changes keep a writer', () => {
   it('names each key once', () => {

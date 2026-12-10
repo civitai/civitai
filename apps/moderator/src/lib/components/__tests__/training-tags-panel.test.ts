@@ -10,6 +10,7 @@ import * as format from '$lib/format';
 import * as keepLastCore from '$lib/keep-last';
 import * as previewFile from '$lib/model-preview-file';
 import type { ModelFile } from '$lib/server/model-files.service';
+import * as captions from '$lib/training-captions';
 import * as view from '$lib/training-tags-view';
 import type { TrainingTagsView } from '$lib/training-tags-view';
 
@@ -20,6 +21,7 @@ import type { TrainingTagsView } from '$lib/training-tags-view';
   keepLastCore,
   previewFile,
   view,
+  captions,
 };
 
 /**
@@ -124,7 +126,11 @@ beforeAll(async () => {
       ],
       [/import type \{ ModelFile \} from '[^']+';/, ''],
       [
-        /import \{ TRAINING_TAGS_VIEW, type TrainingTagsView \} from '\$lib\/training-tags-view';/,
+        /import \{ CAPTIONS_CAVEAT \} from '\$lib\/training-captions';/,
+        `const { CAPTIONS_CAVEAT } = ${LIB}.captions;`,
+      ],
+      [
+        /import \{\s*TRAINING_TAGS_VIEW,\s*type TrainingTagsResponse,\s*type TrainingTagsView,\s*\} from '\$lib\/training-tags-view';/,
         `const { TRAINING_TAGS_VIEW } = ${LIB}.view;`,
       ],
     ])
@@ -227,5 +233,14 @@ describe('the training tags panel', () => {
       expect(text, name).toContain(said[name]);
       svelte.unmount(app);
     }
+  });
+
+  it('names the captions as the source, with their own caveat, when the tags came from them', async () => {
+    answer(200, { ...okView, source: 'captions' });
+    const { text, app } = await open();
+    expect(text).toContain("so these are counted from the version's training dataset");
+    expect(text).toContain(captions.CAPTIONS_CAVEAT);
+    expect(text).not.toContain(CAVEAT);
+    svelte.unmount(app);
   });
 });

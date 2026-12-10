@@ -765,6 +765,9 @@ export const updateImageAcceptableMinorRateLimits = usageLimits('images.acceptab
 export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
 export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
 
+/** The client's key is minted once per paid request and resent on its retries: one charge per request. */
+export const requestPaidMinorReviewSchema = z.object({ id: z.number(), idempotencyKey: z.string().uuid() });
+
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({
   id: z.number(),

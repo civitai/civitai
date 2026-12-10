@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { act, useRef } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
+import { FooterAd, ImageDetailFooterAd } from '~/components/Ads/AdhesiveAd';
 import { AdBanner, AdFeed, AdPostBanner, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AdsContext } from '~/components/Ads/AdsProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
@@ -15,12 +15,17 @@ afterEach(() => {
   cleanup();
 });
 
-async function renderOn(domain: 'com' | 'red', ui: ReactNode, containerWidth?: number) {
+async function renderOn(
+  domain: 'com' | 'red',
+  ui: ReactNode,
+  containerWidth?: number,
+  { adsBlocked = false, adsEnabled = true } = {}
+) {
   return await renderWithProviders(
     <AdsContext.Provider
       value={{
-        adsBlocked: false,
-        adsEnabled: true,
+        adsBlocked,
+        adsEnabled,
         adTagAllowed: true,
         useDirectAds: domain === 'red',
       }}
@@ -50,16 +55,9 @@ describe('ad placements by domain', () => {
     expect(container.querySelector('.box-content')).not.toBeNull();
   });
 
-  it('leaves the footer and the post-image banner to Sparteo on .com', async () => {
-    const { container } = await renderOn(
-      'com',
-      <>
-        <AdhesiveAd />
-        <AdPostBanner />
-      </>
-    );
+  it('leaves the post-image banner to Sparteo on .com', async () => {
+    const { container } = await renderOn('com', <AdPostBanner />);
     expect(container.querySelector('.civ-p')).toBeNull();
-    expect(container.querySelector('[data-adhesive-ad]')).toBeNull();
   });
 
   // No Tailwind in component tests, so assert the inline variable, not the computed colour.
@@ -114,8 +112,57 @@ describe('ad placements by domain', () => {
     expect(container.querySelector('.civ-p-feed')).not.toBeNull();
   });
 
-  it('keeps the footer on .red', async () => {
-    const { container } = await renderOn('red', <AdhesiveAd />);
-    expect(container.querySelector('[data-adhesive-ad]')).not.toBeNull();
+  it('gives image detail a Sparteo footer box on .com', async () => {
+    const { container } = await renderOn('com', <ImageDetailFooterAd />);
+    expect(container.querySelector('.civ-p-sticky-footer')).not.toBeNull();
+  });
+
+  it('gives image detail the direct footer bar on .red', async () => {
+    const { container } = await renderOn('red', <ImageDetailFooterAd />);
+    expect(container.querySelector('.box-content')).not.toBeNull();
+    expect(container.querySelector('.civ-p')).toBeNull();
+  });
+
+  it('lets the .com footer ad support-us image be closed', async () => {
+    const { container } = await renderOn('com', <FooterAd />, undefined, { adsBlocked: true });
+    expect(container.querySelector('a[href="/pricing"]')).not.toBeNull();
+    const close = container.querySelector<HTMLButtonElement>('button[aria-label="Close ad"]');
+    expect(close).not.toBeNull();
+    act(() => close!.click());
+    expect(container.querySelector('a[href="/pricing"]')).toBeNull();
+  });
+
+  it('gives the unblocked .com footer box no close button', async () => {
+    const { container } = await renderOn('com', <FooterAd />);
+    expect(container.querySelector('.civ-p-sticky-footer')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Close ad"]')).toBeNull();
+  });
+
+  it('gives a blocked browser no close button when the footer ad is not rendered', async () => {
+    const { container } = await renderOn('com', <FooterAd />, undefined, {
+      adsBlocked: true,
+      adsEnabled: false,
+    });
+    expect(container.querySelector('button[aria-label="Close ad"]')).toBeNull();
+  });
+
+  it.each(['com', 'red'] as const)(
+    'lets the image detail support-us image be closed on .%s',
+    async (domain) => {
+      const { container } = await renderOn(domain, <ImageDetailFooterAd />, undefined, {
+        adsBlocked: true,
+      });
+      const close = container.querySelector<HTMLButtonElement>('button[aria-label="Close ad"]');
+      expect(close).not.toBeNull();
+      act(() => close!.click());
+      expect(container.querySelector('a[href="/pricing"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Close ad"]')).toBeNull();
+    }
+  );
+
+  it('gives the unblocked image detail box no close button', async () => {
+    const { container } = await renderOn('com', <ImageDetailFooterAd />);
+    expect(container.querySelector('.civ-p-sticky-footer')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Close ad"]')).toBeNull();
   });
 });

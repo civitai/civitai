@@ -197,6 +197,27 @@ func TestEvalCaptureServeParity(t *testing.T) {
 	}
 }
 
+// T2 under FEED_GO_SERVE_PARITY_ENDPOINT_RATES: the replay is drawn at the endpoint's own rate, so its
+// capture is weighted 1 / that rate, never 1 / the global one (here 0, which would read as unknown).
+func TestEvalCaptureServeParityEndpointRate(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	node := nodeAnswering(`{"json":{"items":[{"id":9}]}}`)
+	rec := &fakeRecorder{}
+	s, _ := paritySrv(reg, resolving(func() (*computed, error) { return &computed{payload: []byte(servedPayload)}, nil }), node)
+	s.Parity.Rate = 0
+	s.Parity.Rates = map[string]float64{EndpointInfinite: 0.25}
+	s.Parity.Random = func() float64 { return 0 }
+	s.EvalCapture = &EvalCapture{Recorder: rec}
+	r := parityRequest()
+	r.Header.Set("Cookie", "__Secure-civitai-token=abc")
+	s.ServeInfiniteHTTP(httptest.NewRecorder(), r)
+	s.shadows.Wait()
+	got := rec.got()
+	if len(got) != 1 || got[0].Weight != 4 {
+		t.Fatalf("captures %+v, want one weighted 4 (1 / the endpoint's 0.25)", got)
+	}
+}
+
 // T3: at FEED_GO_EVAL_CAPTURE_SERVE_RATE, a served request is captured as served, a hand-back with its
 // reason, a compute error as error; with no Node answer, weight 1 / the rate; a request not picked is
 // not captured.

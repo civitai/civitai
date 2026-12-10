@@ -121,20 +121,16 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
   modelFaceSite,
-  neutralVersionName,
-  neutralVersionText,
   resolveModelFace,
   servedModelFace,
   servedModelText,
   showsSfwFace,
-  withServedLinkedComponentNames,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
-import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -283,10 +279,6 @@ const loadModelVersion = async ({
             user: { select: { id: true } },
             availability: true,
             meta: true,
-            modelVersions: {
-              select: { id: true, status: true, publishedAt: true },
-              orderBy: { index: 'asc' },
-            },
           },
         },
         files: withFiles
@@ -461,7 +453,6 @@ const loadModelVersion = async ({
       meta: modelMeta,
       nsfwLevel,
       sfwCoverImageId,
-      modelVersions: siblings,
       ...model
     } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
@@ -474,11 +465,10 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
-    const servedLinkedComponents =
-      isOwnerOrMod || servedFace === 'neutral'
-        ? linkedComponents
-        : withServedLinkedComponentNames(
+    // The editor keeps what the owner linked.
+    const servedLinkedComponents = isOwnerOrMod
+      ? linkedComponents
+      : withServedModelNames(
             linkedComponents,
             await getServedModelNames(
               linkedComponents.map((c) => c.modelId),
@@ -494,7 +484,7 @@ const loadModelVersion = async ({
       description: servedFace === 'own' ? version.description : null,
       model: {
         ...resolveModelFace(model, servedFace === 'face'),
-        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
+        name: servedModelText(model, servedFace).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
@@ -535,29 +525,7 @@ const loadModelVersion = async ({
     // The owner's download name would show the stored name to a viewer served another one.
     if (servedFace === 'face')
       return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
-    if (servedFace !== 'neutral') return served;
-
-    // Numbered among the versions the model page lists, so both give it the same name.
-    const listedIds = siblings
-      .filter((sibling) =>
-        canViewModelVersionStatus({
-          viewer: ownerViewer,
-          ownerId: model.user.id,
-          modelStatus: model.status as ModelStatus,
-          versionStatus: sibling.status as ModelStatus,
-          publishedAt: sibling.publishedAt,
-        })
-      )
-      .map((sibling) => sibling.id);
-    const [neutral] = neutralVersionText(
-      [{ ...served, files: served.files ?? [] }],
-      getDisplayName(model.type)
-    );
-    return {
-      ...neutral,
-      name: neutralVersionName(listedIds, id),
-      files: served.files && neutral.files,
-    };
+    return served;
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);

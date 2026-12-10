@@ -137,10 +137,7 @@ function GenerationStateProvider({ children }: { children: React.ReactNode }) {
     const { limits, available } = generationStatus;
     const queuedRequests = queued.map((request) => {
       const wf = request as unknown as WorkflowData;
-      const quantity = wf.steps.reduce(
-        (acc, step) => acc + ((step.params?.quantity as number) ?? 1),
-        0
-      );
+      const quantity = wf.outputCount || ((wf.params?.quantity as number) ?? 1);
       return {
         id: request.id,
         complete: wf.completedCount,

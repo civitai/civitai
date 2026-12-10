@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
+  describePublishConfirm,
   describePublishSelection,
+  rememberOutputKinds,
+  type PublishOutputKinds,
   resolvePublishGenerationOutputsRequest,
   advanceReviewConsentLatch,
   AUTO_RETRY_BACKOFF_MS,
@@ -2449,5 +2452,101 @@ describe('describePublishSelection: what the confirm says is published', () => {
     ],
   ])('%j → %s', (items, phrase) => {
     expect(describePublishSelection(items)).toBe(phrase);
+  });
+
+  const kinds = () => {
+    const known: PublishOutputKinds = new Map();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', status: 'succeeded', outputs: [{ url: 'u', kind: 'image' }] },
+        {
+          workflowId: 'clips',
+          status: 'succeeded',
+          outputs: [
+            { url: 'a', kind: 'video' },
+            { url: 'b', kind: 'video' },
+            { url: 'c', kind: 'video' },
+            { url: 'd' },
+          ],
+        },
+      ],
+    });
+    return known;
+  };
+
+  it.each([
+    [[{ workflowId: 'img', imageIndexes: [0] }], '1 image'],
+    [[{ workflowId: 'clips', imageIndexes: [0, 1, 2] }], '3 clips'],
+    [
+      [
+        { workflowId: 'img', imageIndexes: [0] },
+        { workflowId: 'clips', imageIndexes: [1] },
+      ],
+      '1 image and 1 clip from 2 generations',
+    ],
+    // One selected output of unknown kind: the count alone.
+    [[{ workflowId: 'clips', imageIndexes: [2, 3] }], '2 results'],
+    [[{ workflowId: 'unseen', imageIndexes: [0] }], '1 result'],
+    [[{ workflowId: 'clips' }], 'these results'],
+  ])('with reported kinds: %j → %s', (items, phrase) => {
+    expect(describePublishSelection(items, kinds())).toBe(phrase);
+  });
+
+  it('a later reply replaces what an earlier one reported for the same workflow', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [{ workflowId: 'img', status: 'succeeded', outputs: [{ pending: true }] }],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+  });
+
+  it('a workflow still running is not remembered, and forgets what an earlier reply said', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', status: 'processing', outputs: [{ url: 'u', kind: 'image' }] },
+        { workflowId: 'new', status: 'processing', outputs: [{ url: 'v', kind: 'video' }] },
+      ],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+    expect(describePublishSelection([{ workflowId: 'new', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+  });
+});
+
+describe('describePublishConfirm: the pronoun agrees with the count', () => {
+  it.each([
+    [
+      [{ workflowId: 'a', imageIndexes: [0] }],
+      'Publish 1 result to “Live Characters”’s shared grid? It is scanned, then becomes visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a', imageIndexes: [0, 1] }],
+      'Publish 2 results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [
+        { workflowId: 'a', imageIndexes: [0] },
+        { workflowId: 'b', imageIndexes: [0] },
+      ],
+      'Publish 2 results from 2 generations to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a' }],
+      'Publish these results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+  ])('%j', (items, message) => {
+    expect(describePublishConfirm(items, undefined, 'Live Characters')).toBe(message);
+  });
+
+  it('names "this app" when the app has no name', () => {
+    expect(describePublishConfirm([{ workflowId: 'a', imageIndexes: [0] }], undefined, null)).toBe(
+      'Publish 1 result to this app’s shared grid? It is scanned, then becomes visible to other viewers of this app.'
+    );
   });
 });

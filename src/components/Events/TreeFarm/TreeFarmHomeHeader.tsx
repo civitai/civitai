@@ -11,7 +11,7 @@ import {
   eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
-import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { TreeFarmRewardThumb } from './TreeFarmRewardThumb';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalCard';
 import {
@@ -123,7 +123,7 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
             className="bg-clip-text text-transparent"
             style={{ backgroundImage: `linear-gradient(90deg, ${BULB_COLORS.join(', ')})` }}
           >
-            Hang an ornament.
+            Add your ornament.
           </span>
         </Text>
         <SlimGoal goal={goal} />
@@ -172,16 +172,14 @@ function SlimGoal({ goal }: { goal: TreeFarmGoal }) {
 
   return (
     <div className="flex max-w-[480px] items-center gap-2.5">
-      <div
-        className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/55 ring-1 ring-inset ring-white/10 [&>div]:!w-auto [&_img]:max-h-8 [&_img]:w-auto [&_img]:object-contain"
-        title={reward?.name}
-      >
-        {reward ? (
-          <CosmeticSample cosmetic={reward as never} size="sm" sampleText={sampleName} />
-        ) : (
-          <IconGift size={20} aria-hidden />
-        )}
-      </div>
+      <TreeFarmRewardThumb
+        reward={reward as never}
+        slot="chip"
+        sampleText={sampleName}
+        className="size-9 rounded-lg bg-black/55 ring-1 ring-inset ring-white/10"
+        imgMax="[&_img]:max-h-8"
+        fallback={<IconGift size={20} aria-hidden />}
+      />
       <TreeFarmGoalBar goal={goal} className="min-w-0 flex-1" />
     </div>
   );

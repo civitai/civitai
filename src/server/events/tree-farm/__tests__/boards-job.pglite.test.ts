@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -75,7 +75,7 @@ const [FIRST] = TREE_FARM_MILESTONES;
 const FIRST_AT = 50;
 const FIRST_RUNG_ID = 1000;
 const TREE_IMAGE = 501;
-// Ornament counts 3, 3, 1: competition ranks 1, 1, 3.
+// Ornament counts 3, 3, 1: dense ranks 1, 1, 2 on the boards and the roster.
 const ORNAMENTS = { 1: 3, 2: 3, 3: 1 } as const;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -141,9 +141,22 @@ function installFakeBoardRedis() {
     };
     return chain;
   });
-  // Redis counts a negative stop from the end: -1 is the last member.
-  r.zRangeWithScores.mockImplementation(async (key: string, start: number, stop: number) =>
-    sorted(key).slice(start, stop < 0 ? sorted(key).length + stop + 1 : stop + 1)
+  // Score bounds as Redis takes them: `(` makes one exclusive, and `+inf` is unbounded.
+  const bound = (value: string | number) =>
+    value === '+inf' ? Infinity : Number(String(value).replace('(', ''));
+  const withinMin = (score: number, min: string | number) =>
+    String(min).startsWith('(') ? score > bound(min) : score >= bound(min);
+  // By rank, Redis counts a negative stop from the end: -1 is the last member. By score with REV,
+  // the bounds come max first.
+  r.zRangeWithScores.mockImplementation(
+    async (key: string, start: number | string, stop: number | string, opts?: { BY?: string }) => {
+      if (opts?.BY === 'SCORE')
+        return sorted(key).filter(
+          (entry) => entry.score <= bound(start) && withinMin(entry.score, stop)
+        );
+      const [from, to] = [Number(start), Number(stop)];
+      return sorted(key).slice(from, to < 0 ? sorted(key).length + to + 1 : to + 1);
+    }
   );
   r.zRem.mockImplementation(async (key: string, value: string) =>
     zsets.get(key)?.delete(value) ? 1 : 0
@@ -155,13 +168,11 @@ function installFakeBoardRedis() {
   r.zScore.mockImplementation(
     async (key: string, value: string) => zsets.get(key)?.get(value) ?? null
   );
-  // A min to `+inf`; `(` makes the min exclusive, as in Redis.
-  r.zCount.mockImplementation(async (key: string, min: string) => {
-    const exclusive = min.startsWith('(');
-    const bound = Number(exclusive ? min.slice(1) : min);
-    return sorted(key).filter((entry) => (exclusive ? entry.score > bound : entry.score >= bound))
-      .length;
-  });
+  // A min to `+inf`.
+  r.zCount.mockImplementation(
+    async (key: string, min: string) =>
+      sorted(key).filter((entry) => withinMin(entry.score, min)).length
+  );
   return { zsets };
 }
 
@@ -180,7 +191,15 @@ const firstRungStart = async () =>
     )
   ).rows[0].availableStart;
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(async () => {
+  // The job runs at AFTER_START and stamps rungs with Postgres now(), which follows the faked
+  // Date: frozen there, the two clocks agree whatever the real time is.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(AFTER_START);
   // The board read's user lookup is not served by this schema; its failure (which the read
   // survives) drops the harness connection.
   await h.recover();
@@ -242,7 +261,7 @@ const WRITTEN = {
   ornaments: [
     [1, 3],
     [1, 3],
-    [3, 1],
+    [2, 1],
   ],
   trees: [
     [1, 1],
@@ -266,6 +285,8 @@ describe('refreshTreeFarmBoards gates', () => {
   describe('in the preview, before the start', () => {
     const PREVIEW = new Date(PREVIEW_FROM.getTime() + DAY_MS);
     beforeEach(async () => {
+      // The board reads take the clock: after the start they read preview writes as empty.
+      vi.setSystemTime(PREVIEW);
       await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1`, [PREVIEW]);
       await h.pg.query(`UPDATE "Placement" SET "createdAt" = $1`, [PREVIEW]);
@@ -322,6 +343,34 @@ describe('refreshTreeFarmBoards gates', () => {
     expect(await refreshTreeFarmBoards(AFTER_START, g)).toEqual({ skipped: 'machinery off' });
     expect(fake.zsets.size).toBe(0);
     expect(await firstRungStart()).toBeNull();
+  });
+
+  it('gives the goal the pace over the trailing hours, leaving older ships out', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const now = new Date(START.getTime() + 6 * HOUR);
+    // 30 of the 50 shipped inside the 3 h before the run; 20 shipped 5 h before it.
+    await h.pg.query(`UPDATE "EventTree" SET "shippedAt" = $1 WHERE id > 20`, [
+      new Date(now.getTime() - 2 * HOUR),
+    ]);
+    await refreshTreeFarmBoards(now, gates(false));
+    expect((await getTreeFarmGoal()).pace).toEqual({ trees: 30, hours: 3, asOf: now });
+  });
+
+  it('reads a goal record written before the pace existed as no pace', async () => {
+    await redisMock.redis.set(
+      boardKeys().goal,
+      JSON.stringify({ treesShipped: 50, updatedAt: AFTER_START.toISOString() })
+    );
+    const goal = await getTreeFarmGoal();
+    expect(goal.treesShipped).toBe(50);
+    expect(goal.pace).toBeNull();
+  });
+
+  it('measures the pace over only the time since the start, in the first hours', async () => {
+    // All 50 shipped in the first 90 minutes: 50 over 1.5 h, not over a 3 h window.
+    const now = new Date(START.getTime() + 90 * 60 * 1000);
+    await refreshTreeFarmBoards(now, gates(false));
+    expect((await getTreeFarmGoal()).pace).toEqual({ trees: 50, hours: 1.5, asOf: now });
   });
 
   // The flag on for testers only: boards fill, but a reached rung must stay closed.
@@ -611,15 +660,15 @@ describe('the roster', () => {
     expect((await roster('ornaments')).items.map((i) => [i.rank, i.userId, i.stats])).toEqual([
       [1, 2, [3, 3, 1]],
       [1, 1, [2, 3, 1]],
-      [3, 3, [0, 1, 1]],
+      [2, 3, [0, 1, 1]],
     ]);
   });
 
-  it('ranks a page that starts inside a tie by position after its first row', async () => {
+  it('ranks a page that starts inside a tie with no gap after it', async () => {
     const page = await roster('ornaments', 1, 2);
     expect(page.items.map((i) => [i.rank, i.userId])).toEqual([
       [1, 1],
-      [3, 3],
+      [2, 3],
     ]);
   });
 
@@ -767,8 +816,8 @@ describe('the roster', () => {
     expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
   });
 
-  // civitai/civitai#11950: with no valid pick, show the first ornament; "off", which the picker's
-  // None tile stores, shows none.
+  // civitai/civitai#11950: with no valid pick, show the first ornament. The boards ignore "off"
+  // (the picker's None tile).
   describe('showcase', () => {
     const pick = (userId: number, cosmeticId: number | typeof SHOWCASE_OFF) =>
       h.pg.query(
@@ -791,41 +840,57 @@ describe('the roster', () => {
       expect(await showcase([1, 2])).toEqual([O1, O4]);
     });
 
-    it('shows nothing for a player who switched the showcase off', async () => {
+    it('shows the first ornament of a player who switched the showcase off', async () => {
       await pick(2, SHOWCASE_OFF);
-      expect(await showcase([1, 2])).toEqual([O1, undefined]);
+      expect(await showcase([1, 2])).toEqual([O1, O4]);
     });
 
-    // The roster's user lookup fails on this schema (42P01, no "Image" table) and can drop the shared
-    // harness connection under the concurrent showcase read, which degrades the roster to no showcase.
-    // Retry on any other failed read: how the dropped connection surfaces varies by runner.
-    const rosterOnLiveConnection = async () => {
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        let dropped = false;
-        dbMock.dbRead.$queryRaw.mockImplementation((async (...args: never[]) => {
-          try {
-            return await (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
-          } catch (e) {
-            if (!String(e).includes('42P01')) [dropped, lastError] = [true, e];
-            throw e;
-          }
-        }) as never);
-        const page = await getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
-        if (!dropped) return page;
-        await h.recover();
-      }
-      throw new Error(`the roster read failed 5 times in a row; last: ${String(lastError)}`);
+    // This schema has no "Image" table: answer the roster's profile-picture read empty, since a
+    // failed query can drop the shared harness connection under the showcase reads running beside it.
+    const roster = () => {
+      dbMock.dbRead.$queryRaw.mockImplementation(((...args: never[]) => {
+        const text = String((args[0] as { sql?: string })?.sql ?? args[0]);
+        if (/JOIN\s+"Image"/.test(text)) return Promise.resolve([]);
+        return (h.prisma.$queryRaw as (...a: never[]) => Promise<unknown>)(...args);
+      }) as never);
+      return getTreeFarmRoster({ sort: 'owned', viewerId: 1 });
     };
 
-    it('carries the default and the off switch onto the roster rows', async () => {
+    it('carries the default onto the roster rows, off switch or not', async () => {
       await pick(2, SHOWCASE_OFF);
-      const page = await rosterOnLiveConnection();
+      const page = await roster();
       expect(page.items.map((i) => [i.userId, i.showcase?.cosmeticId ?? null])).toEqual([
-        [2, null],
+        [2, O4],
         [1, O1],
         [3, null],
       ]);
+    });
+
+    // Player 3 owns no ornament; what they hung stands in, unless every shelf hides it.
+    const hang = (cosmeticId: number) =>
+      h.pg.query(
+        `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 3`,
+        [cosmeticId]
+      );
+
+    it('shows the ornament hung most by a player who owns none', async () => {
+      await hang(O2);
+      expect(await showcase([3])).toEqual([O2]);
+    });
+
+    it('shows no hung ornament that the shop withholds', async () => {
+      await hang(O2);
+      dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+        {
+          cosmeticId: O2,
+          addedById: 7,
+          status: 'Rejected',
+          meta: { displayApproved: false },
+          rejectionReason: 'withheld',
+          cosmetic: { createdById: 7 },
+        },
+      ] as never);
+      expect(await showcase([3])).toEqual([undefined]);
     });
 
     it('skips a first ornament withheld from the shop for the next one', async () => {
@@ -888,6 +953,10 @@ describe('the roster', () => {
     const page = await roster('ornaments', 1, 1);
     expect(page.items.map((i) => [i.rank, i.userId])).toEqual([[1, 1]]);
     expect(page.nextCursor).toBe(2);
-    expect((await roster('ornaments', 2, 1)).nextCursor).toBeNull();
+    await h.recover();
+    // Two players above share one count, so the next place is 2.
+    const after = await roster('ornaments', 2, 1);
+    expect(after.items.map((i) => [i.rank, i.userId])).toEqual([[2, 3]]);
+    expect(after.nextCursor).toBeNull();
   });
 });

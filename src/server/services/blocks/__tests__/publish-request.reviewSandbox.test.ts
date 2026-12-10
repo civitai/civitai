@@ -236,6 +236,27 @@ describe('previewRequest', () => {
     expect(buildingCall).toBeDefined();
   });
 
+  it('sends the review build callback to the internal base URL when one is set', async () => {
+    vi.stubEnv('APP_BLOCKS_BUILD_CALLBACK_BASE_URL', 'http://web.internal.example:3000');
+    try {
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+        id: PUBREQ,
+        status: 'pending',
+        slug: 'my-app',
+        bundleKey: ZIP_BUNDLE_KEY,
+        forgejoCommitSha: null,
+      });
+      await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+      expect(mockTriggerReviewBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callbackUrl: 'http://web.internal.example:3000/api/internal/blocks/review-build-callback',
+        })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('records the started review run under the name the trigger returned', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,

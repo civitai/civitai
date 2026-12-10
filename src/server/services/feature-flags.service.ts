@@ -114,6 +114,9 @@ const featureFlags = createFeatureFlags({
   // gallery feed; its own flag, so each can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/image.getInfinite`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportInfinite: { availability: [], fliptKey: 'feed-go-transport-infinite' },
+  // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
+  // CLOSED when absent or Flipt is down.
+  paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -289,6 +292,16 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // The signed-in `/models/[id]` static shell (dark prototype): opens
+  // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
+  // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
+  // fails CLOSED — no static cohort, so nobody gets it until a Flipt rollout turns `shell-models` on.
+  shellModels: { availability: [], fliptKey: 'shell-models' },
+  // Kill switch for the `/models/[id]` static shell alone (`SHELL_ROUTES` `killSwitch`), on top of
+  // `shellMaster`: while off, no model request gets a shell whatever its cookie says, and the
+  // image shell is untouched. Read with no user (entity `anonymous`), so `enabled` IS the switch.
+  // `[]`: dark, and fails CLOSED when the key is absent or Flipt is down.
+  shellModelsMaster: { availability: [], fliptKey: 'shell-models-master' },
   // Kill switch for every static shell render (`~/server/shell/shell-mode`): while off, no request
   // gets a shell whatever its cookie says. Read with no user (entity `anonymous`), so it is one
   // switch for everyone, never a per-user rollout. `[]`: dark, and fails CLOSED when the key is
@@ -634,6 +647,9 @@ const featureFlags = createFeatureFlags({
   similarImagesHoverPreview: { availability: [], fliptKey: 'similar-images-hover-preview' },
   // "More like this" steering: Prefer a tag within the closest matches. Checked on top of `moreLikeThis`.
   moreLikeThisSteer: { availability: ['mod'], fliptKey: 'more-like-this-steer' },
+  // "More like this" steered by typed text (More of / Less of). Checked on top of `moreLikeThis`.
+  // Dark: Flipt is its only switch.
+  moreLikeThisText: { availability: [], fliptKey: 'more-like-this-text' },
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`
   // and never wider than it. Dark for everyone, mods included, until Flipt turns it on.
   imageSearchUpload: { availability: [], fliptKey: 'image-search-upload' },
@@ -654,6 +670,16 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
+  // today's page. A user Flipt grants can switch them off in account settings.
+  modelsLanding: {
+    toggleable: true,
+    default: true,
+    displayName: 'Models page shelves',
+    description: 'Show the Featured, Hot, For you and Recently viewed rows above the models feed.',
+    availability: [],
+    fliptKey: 'models-landing',
+  },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -669,12 +695,13 @@ const featureFlags = createFeatureFlags({
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
   buzz: ['public'],
   referralProgramV2: { availability: ['public'], fliptKey: 'referral-program-v2' },
+  // Off while the assistant provider is unavailable and being replaced. Not toggleable while off:
+  // a user's saved toggle would turn it back on. To restore: `toggleable: true, default: true`
+  // and `availability: ['user']`.
   assistant: {
-    toggleable: true,
-    default: true,
     displayName: 'CivBot Assistant',
     description: `A helpful chat assistant that can answer questions about Stable Diffusion, Civitai, and more! We're still training it, so please report any issues you find!`,
-    availability: ['user'],
+    availability: [],
   },
   assistantPersonality: ['bronze', 'silver', 'gold'],
   bounties: ['blue', 'red', 'public'],
@@ -905,6 +932,7 @@ const featureFlags = createFeatureFlags({
   // fallback (on for every anonymous request), not the on-switch: the rollout is
   // `enabled: false` plus a segment rule.
   userHubs: { availability: [], fliptKey: 'user-hubs' },
+  imageHotSort: { availability: [], fliptKey: 'image-hot-sort' },
   // Rewrite orchestrator blob URLs to the Cloudflare-fronted proxy for RU users
   // (their ISPs DPI-block the bare orchestration origin). `availability: []` =
   // DARK by default and FAILS CLOSED (empty availability → static eval false when

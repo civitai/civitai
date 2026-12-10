@@ -72,6 +72,7 @@ export type {
   RevocationDegradedVerdict,
   RevocationFailureReason,
   RevocationOutcome,
+  RevocationWarmOutcome,
 } from './revocation-check';
 export {
   buildAuthorizeRedirect,

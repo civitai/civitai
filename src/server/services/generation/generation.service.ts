@@ -62,7 +62,6 @@ import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import {
   type ModelFaceSite,
   type ServedModelNames,
-  servedVersionName,
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
@@ -107,6 +106,7 @@ import {
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
 import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
@@ -887,6 +887,9 @@ type PerEntryMarkerKey =
 const hasStringId = (value: unknown): value is { id: string } =>
   !!value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string';
 
+// How long a process trusts a migration marker it has read set before reading it again.
+const PER_ENTRY_MARKER_RECHECK_MS = 60_000;
+
 /**
  * A config store kept as one sysRedis hash (field = entry id), migrated on first
  * use from an older single JSON array in the features hash. The array is left in
@@ -917,22 +920,40 @@ function perEntryStore<T extends { id: string }>({
   const ensureMigrated = async () => {
     if (!(await sysRedis.get(markerKey))) await migrate();
   };
+  const parse = (values: Record<string, string>) =>
+    parseEntries(
+      schema,
+      Object.values(values).map((value) => fromJson(value))
+    );
+  // The marker is never cleared, so for PER_ENTRY_MARKER_RECHECK_MS after this process read it set, a read
+  // needs only the hash; an empty hash reads the marker alone. A marker found missing is forgotten
+  // until it is read set again, so a store that lost it migrates, and retries a failed copy, as
+  // before. The recheck bounds how long a process that saw the marker can serve a hash another
+  // process half-copied after the marker was lost: it re-reads the marker and finishes the copy.
+  let markerSeenAt: number | null = null;
+  const markerFresh = () =>
+    markerSeenAt !== null && Date.now() - markerSeenAt < PER_ENTRY_MARKER_RECHECK_MS;
+  const migrateAndRead = async () => {
+    markerSeenAt = null;
+    await migrate();
+    return sysRedis.hGetAll(hashKey);
+  };
 
   return {
     async read(): Promise<T[]> {
+      if (markerFresh()) {
+        const stored = await sysRedis.hGetAll(hashKey);
+        if (Object.keys(stored).length > 0) return parse(stored);
+        if (await sysRedis.get(markerKey)) return [];
+        return parse(await migrateAndRead());
+      }
       const [migrated, stored] = await Promise.all([
         sysRedis.get(markerKey),
         sysRedis.hGetAll(hashKey),
       ]);
-      let values = stored;
-      if (!migrated) {
-        await migrate();
-        values = await sysRedis.hGetAll(hashKey);
-      }
-      return parseEntries(
-        schema,
-        Object.values(values).map((value) => fromJson(value))
-      );
+      if (!migrated) return parse(await migrateAndRead());
+      markerSeenAt = Date.now();
+      return parse(stored);
     },
     async save(entry: T) {
       await ensureMigrated();
@@ -1638,11 +1659,6 @@ export async function getResourceData(
 
     return {
       ...item,
-      name: servedNames
-        ? servedVersionName(servedNames, ownerModel.id, item.id, item.name)
-        : item.name,
-      // A neutral model's trigger words are not served, as `neutralVersionText` drops them.
-      ...(servedNames?.neutral.has(ownerModel.id) ? { trainedWords: [] } : {}),
       model,
       // Merged in after the cache read (see mergePaidAccess) from PaidAccess — NOT stored in the 1h
       // resourceDataCache, whose TTL would serve stale gating terms after a config change.
@@ -2080,6 +2096,38 @@ export function prefersHashMatch(candidate: HashMatch, existing: HashMatch | und
   return candidate.fileId < existing.fileId;
 }
 
+/** The files an image's meta hashes name, with what `prefersHashMatch` ranks them by. */
+export async function readImageMetaHashMatches(hashes: string[]) {
+  return dbRead.$queryRaw<
+    Array<{
+      hash: string;
+      modelVersionId: number;
+      fileId: number;
+      versionPublished: boolean;
+      isOfficial: boolean;
+      versionDate: Date;
+      excludeFromAutoDetection: boolean;
+    }>
+  >`
+    SELECT
+      LOWER(mfh.hash::text) AS hash,
+      mf."modelVersionId",
+      mf.id AS "fileId",
+      mv.status = 'Published' AS "versionPublished",
+      COALESCE(m."isOfficial", false) AS "isOfficial",
+      COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
+      COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
+    FROM "ModelFileHash" mfh
+    JOIN "ModelFile" mf ON mf.id = mfh."fileId"
+    JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
+    JOIN "Model" m ON m.id = mv."modelId"
+    WHERE mfh.hash IN (${Prisma.join(hashes)})
+      AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
+      AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
+      AND NOT ${weightsLockedSql('mv')}
+  `;
+}
+
 export async function resolveImageMeta({
   input,
   user,
@@ -2100,35 +2148,7 @@ export async function resolveImageMeta({
   const uniqueHashes = [...new Set(hashCandidates.map((c) => c.hash))];
 
   if (uniqueHashes.length > 0) {
-    // Batch query: hash → ModelFileHash → ModelFile → ModelVersion
-    // Same JOIN chain as get_image_resources.sql lines 98-104
-    const hashResults = await dbRead.$queryRaw<
-      Array<{
-        hash: string;
-        modelVersionId: number;
-        fileId: number;
-        versionPublished: boolean;
-        isOfficial: boolean;
-        versionDate: Date;
-        excludeFromAutoDetection: boolean;
-      }>
-    >`
-      SELECT
-        LOWER(mfh.hash::text) AS hash,
-        mf."modelVersionId",
-        mf.id AS "fileId",
-        mv.status = 'Published' AS "versionPublished",
-        COALESCE(m."isOfficial", false) AS "isOfficial",
-        COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
-        COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
-      FROM "ModelFileHash" mfh
-      JOIN "ModelFile" mf ON mf.id = mfh."fileId"
-      JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-      JOIN "Model" m ON m.id = mv."modelId"
-      WHERE mfh.hash IN (${Prisma.join(uniqueHashes)})
-        AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
-        AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
-    `;
+    const hashResults = await readImageMetaHashMatches(uniqueHashes);
 
     // Build a map of hash → best matching modelVersionId
     const bestByHash = new Map<string, (typeof hashResults)[0]>();

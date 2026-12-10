@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// personalLeadVectors is testdata/personal_lead_vectors.json. Node's pickPersonalLead test also
-// read it until model.getAll's Node implementation was deleted (DESIGN.md §20.2); this service's
-// pickPersonalLead and leadDecay are now its only reader. The ranking policy it pins (30-day
+// personalLeadVectors is testdata/personal_lead_vectors.json, which Node's pickPersonalLead test
+// (src/server/services/__tests__/personal-hot-lead.test.ts) reads too: the same inputs must give the
+// same lead on both sides, and leadDecay the same bits as V8's. The ranking policy it pins (30-day
 // half-life, 180-day follow cap, Notify undecayed) is set in DESIGN.md §15.2.3 and PR #11913.
 type personalLeadVectors struct {
 	Decay []struct {

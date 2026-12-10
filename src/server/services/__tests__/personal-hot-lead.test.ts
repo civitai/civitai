@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -29,11 +31,366 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
   return { loadKyselyDb: async () => ({ kyselyRead: kysely(() => replica.pg!) }) };
 });
 
-import { refreshPersonalLeadCandidates } from '~/server/services/model.service';
+import {
+  computePersonalLead,
+  getPersonalLeadModelIds,
+  leadDecay,
+  pickPersonalLead,
+  refreshPersonalLeadCandidates,
+  type PersonalLeadCandidate,
+  type PersonalLeadFollow,
+  type PersonalLeadStake,
+} from '~/server/services/model.service';
 
+const VIEWER = 1;
+const PG = 1;
+const R = 4;
 const now = Date.now();
 const day = 24 * 60 * 60 * 1000;
 const ago = (days: number) => new Date(now - days * day);
+
+const candidate = (c: Partial<PersonalLeadCandidate> & { modelId: number; userId: number }) => ({
+  hotScore: 0,
+  versionPublishedAt: ago(1),
+  versionNsfwLevel: PG,
+  ...c,
+});
+const pick = (args: Partial<Parameters<typeof pickPersonalLead>[0]>) =>
+  pickPersonalLead({
+    viewerId: VIEWER,
+    browsingLevel: PG,
+    stake: [],
+    follows: [],
+    hiddenModelIds: new Set(),
+    hiddenUserIds: new Set(),
+    candidates: [],
+    now,
+    ...args,
+  }).ids;
+const followed = (...userIds: number[]): PersonalLeadFollow[] =>
+  userIds.map((userId) => ({ userId, followedAt: ago(1) }));
+
+describe('pickPersonalLead', () => {
+  it('leads with a liked model whose new version came out after the like, even with no engagement yet', () => {
+    expect(
+      pick({
+        stake: [{ modelId: 10, userId: 50, touchedAt: ago(5) }],
+        candidates: [
+          candidate({ modelId: 10, userId: 50, hotScore: null, versionPublishedAt: ago(1) }),
+        ],
+      })
+    ).toEqual([10]);
+  });
+
+  it('skips a liked model whose newest version predates the like', () => {
+    expect(
+      pick({
+        stake: [{ modelId: 10, userId: 50, touchedAt: ago(1) }],
+        candidates: [candidate({ modelId: 10, userId: 50, versionPublishedAt: ago(3) })],
+      })
+    ).toEqual([]);
+  });
+
+  it('puts the stake arm before the creator arm, Hot order within each, and gives a creator one creator-arm slot', () => {
+    expect(
+      pick({
+        stake: [
+          { modelId: 10, userId: 50, touchedAt: ago(9) },
+          { modelId: 11, userId: 50, touchedAt: ago(9) },
+        ],
+        follows: followed(60),
+        candidates: [
+          candidate({ modelId: 20, userId: 60, hotScore: 900 }),
+          candidate({ modelId: 21, userId: 60, hotScore: 800 }),
+          candidate({ modelId: 22, userId: 50, hotScore: 700 }), // a stake model's creator
+          candidate({ modelId: 10, userId: 50, hotScore: 1 }),
+          candidate({ modelId: 11, userId: 50, hotScore: 2 }),
+        ],
+      })
+    ).toEqual([11, 10, 20, 22]);
+  });
+
+  it('drops muted, hidden, blocked, own and over-level models', () => {
+    expect(
+      pick({
+        stake: [
+          { modelId: 10, userId: 50, touchedAt: ago(9) },
+          { modelId: 11, userId: 51, touchedAt: ago(9), muted: true },
+        ],
+        follows: followed(60, 61, VIEWER),
+        hiddenModelIds: new Set([20]),
+        hiddenUserIds: new Set([61]),
+        candidates: [
+          candidate({ modelId: 10, userId: 50, versionNsfwLevel: R }), // over the viewer's level
+          candidate({ modelId: 11, userId: 51 }), // muted
+          candidate({ modelId: 20, userId: 60 }), // hidden model
+          candidate({ modelId: 21, userId: 61 }), // hidden or blocked creator
+          candidate({ modelId: 22, userId: VIEWER }), // their own
+          candidate({ modelId: 23, userId: 60 }),
+        ],
+      })
+    ).toEqual([23]);
+  });
+
+  it('drops a muted model even when its creator is followed, and the viewer’s own liked model', () => {
+    expect(
+      pick({
+        stake: [
+          { modelId: 11, userId: 60, touchedAt: ago(9), muted: true },
+          { modelId: 12, userId: VIEWER, touchedAt: ago(9) },
+        ],
+        follows: followed(60),
+        candidates: [
+          candidate({ modelId: 11, userId: 60 }),
+          candidate({ modelId: 12, userId: VIEWER }),
+        ],
+      })
+    ).toEqual([]);
+  });
+
+  it('caps the lead at k', () => {
+    const stake = Array.from({ length: 9 }, (_, i) => ({
+      modelId: i + 1,
+      userId: 50,
+      touchedAt: ago(9),
+    }));
+    const candidates = stake.map((s) => candidate({ modelId: s.modelId, userId: 50 }));
+    expect(pick({ stake, candidates, k: 6 })).toHaveLength(6);
+  });
+});
+
+// The fixture feed-go's pickPersonalLead test reads too: the same inputs give the same lead on both
+// sides, and leadDecay gives feed-go's leadDecay bits. The ranking policy it pins (30-day half-life,
+// 180-day follow cap, Notify undecayed) is set in apps/feed-go/DESIGN.md §15.2.3 and PR #11913.
+describe('pickPersonalLead parity with feed-go', () => {
+  type Vectors = {
+    decay: { ageMs: number; w: number }[];
+    cases: {
+      name: string;
+      viewerId: number;
+      browsingLevel: number;
+      now: number;
+      k: number;
+      stake: {
+        modelId: number;
+        userId: number;
+        touchedMs: number;
+        muted?: boolean;
+        notify?: boolean;
+      }[];
+      follows: { userId: number; followedMs: number }[];
+      hiddenModelIds: number[];
+      hiddenUserIds: number[];
+      candidates: {
+        modelId: number;
+        userId: number;
+        hotScore: number | null;
+        versionPublishedMs: number | null;
+        versionNsfwLevel: number;
+      }[];
+      want: number[];
+    }[];
+  };
+  const vectors: Vectors = JSON.parse(
+    fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../apps/feed-go/internal/modelfeed/testdata/personal_lead_vectors.json'
+      ),
+      'utf8'
+    )
+  );
+
+  it('reads a fixture that still holds its cases', () => {
+    expect(vectors.cases.length).toBeGreaterThanOrEqual(12);
+    expect(vectors.decay.length).toBeGreaterThanOrEqual(11);
+  });
+
+  it.each(vectors.decay)('leadDecay($ageMs) is $w', ({ ageMs, w }) => {
+    expect(leadDecay(ageMs)).toBe(w);
+  });
+
+  it.each(vectors.cases)('$name', (c) => {
+    const stake: PersonalLeadStake[] = c.stake.map(({ touchedMs, ...s }) => ({
+      ...s,
+      touchedAt: new Date(touchedMs),
+    }));
+    expect(
+      pickPersonalLead({
+        viewerId: c.viewerId,
+        browsingLevel: c.browsingLevel,
+        now: c.now,
+        k: c.k,
+        stake,
+        follows: c.follows.map((f) => ({ userId: f.userId, followedAt: new Date(f.followedMs) })),
+        hiddenModelIds: new Set(c.hiddenModelIds),
+        hiddenUserIds: new Set(c.hiddenUserIds),
+        candidates: c.candidates.map(({ versionPublishedMs, ...x }) => ({
+          ...x,
+          versionPublishedAt: versionPublishedMs === null ? null : new Date(versionPublishedMs),
+        })),
+      }).ids
+    ).toEqual(c.want);
+  });
+});
+
+describe('getPersonalLeadModelIds', () => {
+  const args = { userId: VIEWER, browsingLevel: PG, firstPage: true };
+  const lead = { ids: [10], stakeArm: 1, creatorArm: 0, followsTimedOut: false };
+  const packedGet = redisMock.redis.packed.get;
+  const packedSet = redisMock.redis.packed.set;
+  beforeEach(() => {
+    packedGet.mockReset();
+    packedSet.mockReset().mockResolvedValue('OK');
+  });
+
+  it('serves no lead and computes nothing when the Redis read fails', async () => {
+    packedGet.mockRejectedValue(new Error('cluster down'));
+    const compute = vi.fn().mockResolvedValue(lead);
+    expect(await getPersonalLeadModelIds(args, compute)).toEqual([]);
+    expect(compute).not.toHaveBeenCalled();
+    expect(packedSet).not.toHaveBeenCalled();
+  });
+
+  it('serves the cached lead on any page', async () => {
+    packedGet.mockResolvedValue([10, 11]);
+    const compute = vi.fn();
+    expect(await getPersonalLeadModelIds({ ...args, firstPage: false }, compute)).toEqual([10, 11]);
+    expect(compute).not.toHaveBeenCalled();
+  });
+
+  it('computes only on page 1: a miss on a later page excludes nothing', async () => {
+    packedGet.mockResolvedValue(null);
+    const compute = vi.fn().mockResolvedValue(lead);
+    expect(await getPersonalLeadModelIds({ ...args, firstPage: false }, compute)).toEqual([]);
+    expect(compute).not.toHaveBeenCalled();
+  });
+
+  it('caches and returns a lead computed within the budget', async () => {
+    packedGet.mockResolvedValue(null);
+    expect(await getPersonalLeadModelIds(args, vi.fn().mockResolvedValue(lead))).toEqual([10]);
+    expect(packedSet).toHaveBeenCalledWith(
+      `packed:caches:personal-hot-lead:${VIEWER}:${PG}`,
+      [10],
+      {
+        EX: 3600,
+      }
+    );
+  });
+
+  it('past the budget, serves no lead and caches an empty one, so page 2 hides nothing', async () => {
+    packedGet.mockResolvedValue(null);
+    const slow = vi.fn(
+      () => new Promise<typeof lead>((resolve) => setTimeout(() => resolve(lead), 1000))
+    );
+    expect(await getPersonalLeadModelIds(args, slow)).toEqual([]);
+    expect(packedSet).toHaveBeenCalledWith(expect.any(String), [], { EX: 60 });
+  });
+
+  it('serves no lead and caches nothing when the compute fails', async () => {
+    packedGet.mockResolvedValue(null);
+    expect(await getPersonalLeadModelIds(args, vi.fn().mockRejectedValue(new Error('db')))).toEqual(
+      []
+    );
+    expect(packedSet).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the candidate list is not ready', async () => {
+    packedGet.mockResolvedValue(null);
+    expect(
+      await getPersonalLeadModelIds(args, vi.fn().mockResolvedValue('no-candidates' as const))
+    ).toEqual([]);
+    expect(packedSet).not.toHaveBeenCalled();
+  });
+});
+
+describe('computePersonalLead', () => {
+  it('feeds likes, engagements, follows and hidden lists into the pick', async () => {
+    let followsSince: Date | undefined;
+    const result = await computePersonalLead(VIEWER, PG, {
+      getCandidates: async () => [
+        candidate({ modelId: 10, userId: 50 }), // liked
+        candidate({ modelId: 11, userId: 51 }), // favourited
+        candidate({ modelId: 12, userId: 52 }), // muted
+        candidate({ modelId: 20, userId: 60 }), // followed creator
+        candidate({ modelId: 21, userId: 61 }), // creator who blocked the viewer
+        candidate({ modelId: 22, userId: 62 }), // hidden model
+      ],
+      listStake: async () => ({
+        likes: [{ modelId: 10, userId: 50, touchedAt: ago(9) }],
+        engagements: [
+          { modelId: 11, userId: 51, type: 'Favorite' as const, touchedAt: ago(9) },
+          { modelId: 12, userId: 52, type: 'Mute' as const, touchedAt: ago(9) },
+        ],
+      }),
+      listFollows: async (_userId, since) => {
+        followsSince = since;
+        return followed(60, 61, 62);
+      },
+      getHidden: async () => ({
+        hiddenModels: [{ id: 22 }],
+        hiddenUsers: [],
+        blockedUsers: [],
+        blockedByUsers: [{ id: 61 }],
+      }),
+    });
+    expect(result !== 'no-candidates' && result.ids.sort()).toEqual([10, 11, 20]);
+    // The read itself drops follows older than 180 days, not only the pick.
+    expect(Math.abs(followsSince!.getTime() - ago(180).getTime())).toBeLessThan(60_000);
+  });
+
+  it('keeps an old Notify engagement undecayed, ahead of a fresher like', async () => {
+    const result = await computePersonalLead(VIEWER, PG, {
+      getCandidates: async () => [
+        candidate({ modelId: 11, userId: 51, hotScore: 150 }), // liked 60 days ago: 150 x 0.25
+        candidate({ modelId: 10, userId: 50, hotScore: 100 }), // Notify 300 days ago: 100 x 1
+      ],
+      listStake: async () => ({
+        likes: [{ modelId: 11, userId: 51, touchedAt: ago(60) }],
+        engagements: [{ modelId: 10, userId: 50, type: 'Notify' as const, touchedAt: ago(300) }],
+      }),
+      listFollows: async () => [],
+      getHidden: async () => ({
+        hiddenModels: [],
+        hiddenUsers: [],
+        blockedUsers: [],
+        blockedByUsers: [],
+      }),
+    });
+    expect(result !== 'no-candidates' && result.ids).toEqual([10, 11]);
+  });
+
+  it('drops a follow read past its budget and still picks from the stake', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = computePersonalLead(VIEWER, PG, {
+        getCandidates: async () => [
+          candidate({ modelId: 10, userId: 50 }), // liked
+          candidate({ modelId: 20, userId: 60 }), // followed creator
+        ],
+        listStake: async () => ({
+          likes: [{ modelId: 10, userId: 50, touchedAt: ago(9) }],
+          engagements: [],
+        }),
+        listFollows: () => new Promise<PersonalLeadFollow[]>(() => undefined),
+        getHidden: async () => ({
+          hiddenModels: [],
+          hiddenUsers: [],
+          blockedUsers: [],
+          blockedByUsers: [],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
+      expect(result !== 'no-candidates' && [result.ids, result.followsTimedOut]).toEqual([
+        [10],
+        true,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 const CANDIDATE_TABLES = `
   CREATE TABLE "ModelMetric" (
@@ -47,10 +404,10 @@ const CANDIDATE_TABLES = `
 `;
 
 /**
- * The global candidate list's writer. model.getAll's Node implementation (which computed the
- * personal Hot lead and refreshed this list as a side effect) is deleted; the Go feed service reads
- * the list and never writes it, so its writer is the `model-feed-cache-writers` job's call of this (the
- * cache-writer job PR, which ships first).
+ * The global candidate list's writer. The Go feed service reads the list and never writes it; its
+ * writers are the `model-feed-cache-writers` job's call of this, and the background refresh a stale
+ * Node read starts (getPersonalLeadCandidates, reached from the models landing For-You shelf since
+ * model.getAll's Node implementation was deleted).
  * The key, the entry's shape and the TTL are the Go service's reader's contract
  * (apps/feed-go internal/modelfeed parsePersonalLeadCandidates): pinned as literals.
  */
@@ -194,7 +551,6 @@ describe('listRecentFollows', () => {
     expect(capped.map((r) => r.userId)).toEqual([50, 55]);
   });
 });
-
 
 describe('listModelStake', () => {
   let pg: PGlite;

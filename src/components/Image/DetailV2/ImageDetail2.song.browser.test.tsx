@@ -143,7 +143,11 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
   ...(await o<object>()),
   StorylineChapterRail: stub,
 }));
-vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({ ...(await o<object>()), AdhesiveAd: stub }));
+vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({
+  ...(await o<object>()),
+  AdhesiveAd: stub,
+  ImageDetailFooterAd: stub,
+}));
 vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
   AdSide: () => <div data-testid="ad-side" />,
@@ -180,9 +184,15 @@ vi.mock('~/components/Image/DownloadImage', async (o) => ({
   ...(await o<object>()),
   DownloadImage: ({
     children,
+    title,
   }: {
     children: (a: { onClick: () => void; isLoading: boolean; progress: number }) => ReactNode;
-  }) => <>{children({ onClick: () => undefined, isLoading: false, progress: 0 })}</>,
+    title?: string;
+  }) => (
+    <span data-testid="download" data-title={title}>
+      {children({ onClick: () => undefined, isLoading: false, progress: 0 })}
+    </span>
+  ),
 }));
 vi.mock('~/components/Metrics', async (o) => ({
   ...(await o<object>()),
@@ -414,6 +424,21 @@ describe('a song in the image detail view', () => {
     await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Save' }).first()).toBeInTheDocument();
     expect(document.querySelector('[data-testid="remix-menu"]')).toBeNull();
+  });
+
+  test('downloads under the song’s title', async () => {
+    state.image = song({ title: 'Midnight Arcade' });
+    await renderDetail();
+    await expect
+      .element(page.getByTestId('download').first())
+      .toHaveAttribute('data-title', 'Midnight Arcade');
+  });
+
+  test('an image keeps its stored name, even with a title in its metadata', async () => {
+    state.image = { ...song({ title: 'Midnight Arcade' }), type: 'image' };
+    await renderDetail();
+    await expect.element(page.getByTestId('download').first()).toBeInTheDocument();
+    expect(page.getByTestId('download').first().element().hasAttribute('data-title')).toBe(false);
   });
 
   test('is today’s image page while the music flag is off', async () => {

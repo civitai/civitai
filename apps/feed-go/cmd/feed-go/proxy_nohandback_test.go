@@ -35,3 +35,31 @@ func TestFallbackProxyDropsTheNoHandbackHeader(t *testing.T) {
 		t.Fatalf("control header not forwarded: %v", got)
 	}
 }
+
+// Every request the fallback proxy hands back to the Node app carries the hand-back marker, so the
+// app can tell a hand-back from a caller that reached it directly (its `via` label on
+// image.getInfinite). The name is a wire contract with the app (FEED_GO_HANDED_BACK_HEADER in
+// src/server/prom/trpc-procedure-via.ts), so it is a literal here. A client's own value is replaced.
+func TestFallbackProxyMarksTheHandBack(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inbound := range []string{"", "spoofed"} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "http://green.example.test/api/trpc/image.getInfinite?input=%7B%7D", nil)
+		if inbound != "" {
+			req.Header.Set("X-Feed-Go-Handed-Back", inbound)
+		}
+		fallbackProxy(target, fallbackIdleTimeout, nil, nil).ServeHTTP(httptest.NewRecorder(), req)
+		got := <-seen
+		if v := got.Values("X-Feed-Go-Handed-Back"); len(v) != 1 || v[0] != "1" {
+			t.Fatalf("inbound %q: X-Feed-Go-Handed-Back upstream = %q, want exactly [\"1\"]", inbound, v)
+		}
+	}
+}
