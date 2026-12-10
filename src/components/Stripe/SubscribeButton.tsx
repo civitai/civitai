@@ -313,6 +313,6 @@ type Props = {
   forceProvider?: PaymentProvider;
   /** The plan-change amount the member was shown (`PlanChangeCharge`), for an existing membership. */
   confirmed?: { amountDue: number; currency: string };
-  /** A move to a lower tier: skips the green purchase acknowledgement, which words a purchase. */
+  /** A move to a lower tier; the green purchase acknowledgement does not apply. */
   isDowngrade?: boolean;
 };
