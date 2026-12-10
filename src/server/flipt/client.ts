@@ -393,10 +393,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // in-flight cap with the other mirrored routes, with its own per-second bucket. Default OFF.
   // See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
-  // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
-  // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
-  // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
-  // the other mirrored routes, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored model.getAll, whose Node implementation is deleted (the Go feed service
+  // computes it; the procedure forwards there). Declared only because ports/manifest.json still names
+  // it as that port's shadow flag; the sign-off edit that moves the port to `go-only` removes this
+  // entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
   // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
   // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
@@ -1062,8 +1062,11 @@ export enum FLIPT_FEATURE_FLAGS {
   LICENSING_FEE_PERCENT_OF_COMPUTE = 'licensing-fee-percent-of-compute',
   // On: page 1 of a signed-in viewer's default Hot model feed leads with models they liked,
   // favourited or set Notify on that have a new version, then one per followed or staked creator
-  // (getPersonalLeadModelIds). EVALUATED PER VIEWER — entityId = the user
-  // id, context = `buildFliptContext(user)`. Off, unknown or Flipt down: plain Hot.
+  // (computed by the Go feed service, apps/feed-go DESIGN.md §15.2.3; model.getAll's Node
+  // implementation is deleted). EVALUATED PER VIEWER — entityId = the user id, context =
+  // `buildFliptContext(user)`; feed events read it too (pages/api/track/batch.ts), and it gates the
+  // models landing For-You shelf (model-landing.service.ts, Node's getPersonalLeadModelIds). Off,
+  // unknown or Flipt down: plain Hot, and no shelf.
   PERSONAL_HOT_LEAD = 'personal-hot-lead',
 }
 

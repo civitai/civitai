@@ -1492,11 +1492,11 @@ The shadow comparison needs Node to serve the request. Once a route is served fr
 user, Node answers only the fallbacks, and the body parity of what Go serves goes dark. The
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
-`model-getall`, `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity
-it has), `v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
-`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same
-request to the Node app and compares Node's body with what Go served. Not `as-posts` (§20.1),
-`site-search` (§20.3) or `v1-models-id` (§20.7) any more: the Node app's implementation of each is
+`remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity it has),
+`v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
+`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's
+body with what Go served. Not `as-posts` (§20.1), `model-getall` (§20.2), `site-search` (§20.3) or
+`v1-models-id` (§20.7) any more: the Node app's implementation of each is
 deleted, so a replay would reach the app's forwarder back to this service and compare this service
 with itself (§18.6 "Serve-side parity" is the record of how site search was replayed).
 
@@ -3395,6 +3395,12 @@ procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
+> **Node implementation deleted** (§20.2): the procedure forwards to this service. §15.1 is the record
+> of what was ported; the code is at `git show 8f0866153c:src/server/controllers/model.controller.ts`
+> (`getModelsInfiniteHandler`, `getModelsFeed`). The personal Hot lead's compute
+> (`getPersonalLeadModelIds`, `src/server/services/model.service.ts`) stays in the app for the models
+> landing For-You shelf. The shadow endpoint below is no longer mounted.
+
 The model browse feed (`/models`, a creator's models, a tag's models): `src/server/routers/model.router.ts`
 (`publicProcedure`, input `getAllModelsSchema`) → `getModelsInfiniteHandler` / `getModelsFeed`
 (`src/server/controllers/model.controller.ts`) → `getModelsWithImagesAndModelVersions` → `getModelsRaw`
@@ -3545,7 +3551,8 @@ Node's whichever are on.
   stable sort on `max(hotScore ?? 0, 0)` × a recency weight: a model's strongest touch (`leadDecay` of a
   like or favourite's age, half-life 30 days, linear between half-lives so Node and Go agree bit for
   bit; 1 for Notify), a creator's strongest follow or touch; `now` is read once per compute. Both
-  sides are pinned by `internal/modelfeed/testdata/personal_lead_vectors.json`. The viewer's own, muted, hidden and blocked-owner models and versions
+  sides are pinned by `internal/modelfeed/testdata/personal_lead_vectors.json` (Node's copy stays for
+  the models landing For-You shelf, §20.2). The viewer's own, muted, hidden and blocked-owner models and versions
   outside the browsing level are dropped; the first 6 (`PERSONAL_LEAD_K`). The lead is cached at the
   entry for an hour (`PERSONAL_LEAD_TTL_S`), msgpackr's bytes for the list (so the later-page read,
   Go's or Node's, sees it). Past the budget the page has no lead and `[]` is cached for 60 s
@@ -3554,9 +3561,10 @@ Node's whichever are on.
   (Hot order), then the main pages with lead and official ids excluded
   (`[...leadItems, ...pinned.items, ...results]`). Hand-backs, each with nothing written: a candidate
   list that is missing, stale (`cachedAt` older than 5 min), unreadable or misshapen
-  (`model-getall-personal-hot-lead-candidates`: Node serves a stale list while it refreshes it in the
-  background, and gives no lead on a missing one; this service never refreshes the list, so handing
-  those pages back is what keeps it refreshed); a hidden-preferences hash lacking a field
+  (`model-getall-personal-hot-lead-candidates`: Node served a stale list while it refreshed it in the
+  background, and gave no lead on a missing one; this service never refreshes the list. Since Node's
+  implementation was deleted (§20.2) the app's `model-feed-cache-writers` job
+  (`src/server/jobs/model-feed-cache-writers.ts`) rewrites it every 3 minutes, so a fresh list no longer depends on a page being handed back); a hidden-preferences hash lacking a field
   `getAllHiddenForUser` would fill from the database, or holding one this side cannot read
   (`model-getall-personal-hot-lead-hidden`);
   a failed compute (`model-getall-personal-hot-lead-failed`: Node answers its own failure with no lead,
@@ -4150,6 +4158,8 @@ in this service.
 | event decoration flags                                              | as §8                                                                                                                           | `FEED_GO_DECORATION_EVENTS`, as §8 (the one event lists Model among its entities)                                        |
 
 ### 15.4 The Node sampler (flag `feed-go-shadow-model-getall`, default OFF)
+
+> **Removed** with Node's implementation (§20.2); recorded here as it ran.
 
 The same mechanism as the gallery's (§7): `src/server/trpc/feed-go-shadow.ts` keeps a table of the
 mirrored tRPC procedures (endpoint label, compare URL, flag); `begin` samples a GET of one of them,
@@ -6110,7 +6120,8 @@ endpoints are captured (`evalcapture.Supported`); every other endpoint is skippe
   fallback reason, a closed set (`evalcapture.UnresolvedReasons`): `bearer-token` (every `bearer-*`
   reason: an API credential, never looked up by a tap), `session-cache-miss`, `session-cache-cleared`,
   `session-id-mismatch`, `other` (anything else). Seeded at 0 for the endpoints each source captures
-  (shadow and serve: the four first-wave endpoints; serve-parity: the three tRPC ones; corpus-only:
+  (shadow and serve: the four first-wave endpoints; serve-parity: `infinite`, the one tRPC route
+  still replayed; corpus-only:
   `v1-models-id` and `infinite`, `refused` included; every unresolved reason for every source but corpus-only, which
   resolves no viewer and is seeded `bearer-token` only, below). It counts rows queued; a row the
   writers drop afterwards (a batch ClickHouse refused after its retries, shutdown) is counted in
@@ -6516,8 +6527,8 @@ itself can only turn its own request's hand-back into this 503: it reads nothing
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
 **The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; its callers are `image.getImagesAsPostsInfinite`
-through `callFeedGoForwardTrpc`, §20.1, and site search and `GET /api/v1/models/[id]` through
-`serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
+and `model.getAll` through `callFeedGoForwardTrpc`, §20.1 and §20.2, and site search and
+`GET /api/v1/models/[id]` through `serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -6591,6 +6602,39 @@ the deleted implementation rebuilt on a miss, and the Node writers that still fi
 `src/server/__tests__/images-as-posts-node-deleted.ledger.test.ts`: none lost its only writer. A miss
 this service falls back on there (`gallery-settings-miss`; `metrics-miss` without a ClickHouse reader)
 is now a 503 until a surviving Node path fills the key.
+
+### 20.2 Deleted: `model.getAll` (`model-getall`)
+
+The Node app's implementation of the models feed is deleted. The procedure keeps its input schema and
+middleware (`skipEdgeCache`, `edgeCacheIt`) and answers through the app's forwarder (`model.router.ts`).
+With it went:
+
+- the app's shadow sample of it and its Go-first probe POST (`feed-go-shadow.ts`), and this service's
+  shadow endpoint for it (`/internal/shadow/model.getAll` is no longer mounted;
+  `ShadowModelGetAllHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`);
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable);
+- the app's official-checkpoint pin (§15.2.2) and its personal Hot lead on this feed (§15.2.3).
+  `getModelsFeed` stays in the app for its one other caller (the embed availability check, signed out
+  and by id), as the plain read loop. The lead's compute itself (`getPersonalLeadModelIds`) stays: the
+  models landing For-You shelf (`src/server/services/model-landing.service.ts`, behind `modelsLanding`)
+  calls it.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/model.getAll`, read-only, never
+calls Node; nothing posts to it any more), and its golden fixtures.
+
+The deploy lists `model-getall` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_FALLBACK_URL` set). The
+cache keys the deleted implementation rebuilt on a miss, and their writers now, are pinned in
+`src/server/__tests__/model-getall-node-deleted.ledger.test.ts` (the keys whose writer the deletion
+changes). Two had no other dependable Node writer: the personal Hot lead's candidate list
+(`packed:caches:personal-hot-lead-candidates`) and the models new-creators boards
+(`packed:caches:new-creators:new_creators`, `…-red`). The app's `model-feed-cache-writers` job (every
+3 minutes, `src/server/jobs/model-feed-cache-writers.ts`: `refreshPersonalLeadCandidates`, and
+`refreshNewCreatorBoard` over `FEED_NEW_CREATOR_BOARDS`) writes both. The per-viewer lead entry
+(`packed:caches:personal-hot-lead:<userId>:<level>`) is written by this service on page 1 with
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` on; Node's `getPersonalLeadModelIds` writes it too, but only
+for the landing shelf (behind `modelsLanding`), so it is not a writer this route can depend on. Every fallback of §15.2 is a 503 with
+hand-back off.
 
 ### 20.3 Site search (`POST /api/search/[...path]`): Node's implementation deleted
 

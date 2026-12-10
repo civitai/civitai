@@ -117,7 +117,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, site search and GET /api/v1/models/[id]), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and
+// GET /api/v1/models/[id]), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
 // `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
@@ -150,7 +151,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
 	// the golden and port tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
-	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
+	// No shadow endpoint for model.getAll (ProcedureModelGetAll): the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowModelGetAllHandler stays: the golden and port
+	// tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	// No shadow endpoint for site search (SearchPath): the Node app's implementation is deleted, so it
 	// has no answer to post here. The golden tests drive the public route's compute (searchCompute)
