@@ -6,13 +6,16 @@ import { nowPaymentsRouter } from '~/server/routers/nowpayments.router';
 import { paddleRouter } from '~/server/routers/paddle.router';
 import { paypalRouter } from '~/server/routers/paypal.router';
 import { redeemableCodeRouter } from '~/server/routers/redeemableCode.router';
+import { referralRouter } from '~/server/routers/referral.router';
+import { subscriptionsRouter } from '~/server/routers/subscriptions.router';
 import { runEnforceTokenScope } from '~/server/services/oauth/enforce-token-scope';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
- * Completing a purchase or redeeming a paid code or gift credits the caller's account, so it is
- * done from a signed-in browser session only: each such procedure carries `blockApiKeys`, and an
- * API key or OAuth token is refused before the handler runs, whatever its scope.
+ * Completing a purchase, redeeming a paid code or gift, or claiming or redeeming prepaid membership
+ * or referral tokens credits the caller's account, and buying a membership with Buzz spends from
+ * it, so each is done from a signed-in browser session only: each such procedure carries `blockApiKeys`, and an API key or OAuth token is refused before
+ * the handler runs, whatever its scope. Decided in #12251.
  *
  * The refusals go through the REAL routers and middleware chain with nothing mocked: a refused
  * call never reaches its handler. The session case runs the same token-scope middleware against
@@ -45,17 +48,6 @@ type AnyRouter = { _def: { procedures: Record<string, { _def: { meta?: any } }> 
 
 /** Each gated procedure: its router, and a call with a valid input. */
 const PROCEDURES: Record<string, [AnyRouter, (b: Bearer) => Promise<unknown>]> = {
-  'paddle.processCompleteBuzzTransaction': [
-    paddleRouter as never,
-    (b) => paddleRouter.createCaller(ctx(b)).processCompleteBuzzTransaction({ id: 'txn_1' }),
-  ],
-  'paddle.purchaseBuzzWithSubscription': [
-    paddleRouter as never,
-    (b) =>
-      paddleRouter
-        .createCaller(ctx(b))
-        .purchaseBuzzWithSubscription({ unitAmount: 1000, currency: 'USD' }),
-  ],
   'buzz.completeStripeBuzzPurchase': [
     buzzRouter as never,
     (b) =>
@@ -82,6 +74,22 @@ const PROCEDURES: Record<string, [AnyRouter, (b: Bearer) => Promise<unknown>]> =
   'merch.claimByKey': [
     merchRouter as never,
     (b) => merchRouter.createCaller(ctx(b)).claimByKey({ key: 'merch-key-1' }),
+  ],
+  'subscriptions.claimPrepaidToken': [
+    subscriptionsRouter as never,
+    (b) => subscriptionsRouter.createCaller(ctx(b)).claimPrepaidToken({ tokenId: 'token-1' }),
+  ],
+  'subscriptions.claimAllPrepaidTokens': [
+    subscriptionsRouter as never,
+    (b) => subscriptionsRouter.createCaller(ctx(b)).claimAllPrepaidTokens(),
+  ],
+  'subscriptions.purchaseWithBuzz': [
+    subscriptionsRouter as never,
+    (b) => subscriptionsRouter.createCaller(ctx(b)).purchaseWithBuzz({ priceId: 'pri_1' }),
+  ],
+  'referral.redeem': [
+    referralRouter as never,
+    (b) => referralRouter.createCaller(ctx(b)).redeem({ offerIndex: 0 }),
   ],
 };
 const NAMES = Object.keys(PROCEDURES);
@@ -130,20 +138,34 @@ describe('purchase completion and redemption are session-only', () => {
         ...sessionOnly('membershipGift', membershipGiftRouter),
         ...sessionOnly('merch', merchRouter),
         ...sessionOnly('buzz', buzzRouter),
+        ...sessionOnly('subscriptions', subscriptionsRouter),
+        ...sessionOnly('referral', referralRouter),
       ].sort()
     ).toEqual(
       [
         'buzz.completeStripeBuzzPurchase',
-        // Tipping spends Buzz; it was session-only before purchase completion was.
+        // Tipping spends Buzz.
         'buzz.tipUser',
         'membershipGift.accept',
         'merch.claimByKey',
         'nowPayments.reconcileMyDeposits',
-        'paddle.processCompleteBuzzTransaction',
-        'paddle.purchaseBuzzWithSubscription',
         'paypal.processBuzzOrder',
         'redeemableCode.consume',
+        'referral.redeem',
+        'subscriptions.claimAllPrepaidTokens',
+        'subscriptions.claimPrepaidToken',
+        // Spends Buzz on a membership.
+        'subscriptions.purchaseWithBuzz',
       ].sort()
     );
+  });
+
+  // purchaseWithBuzz is built on a procedure that already sets meta; the flag must merge into it,
+  // not replace it.
+  it('subscriptions.purchaseWithBuzz keeps its required scope alongside blockApiKeys', () => {
+    expect(metaOf('subscriptions.purchaseWithBuzz')).toEqual({
+      requiredScope: TokenScope.UserWrite,
+      blockApiKeys: true,
+    });
   });
 });

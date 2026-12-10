@@ -6,10 +6,13 @@ import {
   withheldSortReason,
 } from '~/components/Filters/sort-availability';
 import { ImageSort, ImageSortHidden, ModelSort } from '~/server/common/enums';
+import type { FilterSubTypes } from '~/providers/FiltersProvider';
+import parity from './sort-availability.parity.json';
+import { feedSortExempt } from '~/server/utils/image-feed-sort';
 
 // The three availabilities the rule distinguishes. `.green` is the domain that
-// withholds Newest and Oldest outright; SFW-by-choice withholds Newest on the
-// images feed alone; a moderator is offered everything.
+// withholds Newest and Oldest outright; SFW-by-choice (also a guest on .red)
+// withholds Newest on the images and videos feeds; a moderator is offered everything.
 const green = { isModerator: false, canViewNsfw: false, showNsfw: false };
 const sfwByChoice = { isModerator: false, canViewNsfw: true, showNsfw: false };
 const moderator = { isModerator: true, canViewNsfw: false, showNsfw: false };
@@ -38,6 +41,26 @@ describe('resolveFeedSort', () => {
     expect(resolveFeedSort({ type: 'images', value: ImageSort.Oldest }, sfwByChoice)).toBe(
       ImageSort.Oldest
     );
+  });
+
+  // hq:newest_sort_withheld_vg9h: /videos answers Newest the way /images does.
+  it('withholds Newest on videos exactly where it does on images', () => {
+    const matureOn = { isModerator: false, canViewNsfw: true, showNsfw: true };
+    for (const type of ['images', 'videos'] as const) {
+      expect(isSortAvailable({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(false);
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(
+        ImageSort.MostReactions
+      );
+      expect(withheldSortReason({ type, value: ImageSort.Newest }, sfwByChoice), type).toBe(
+        'Newest needs mature content turned on.'
+      );
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, matureOn), type).toBe(
+        ImageSort.Newest
+      );
+      expect(resolveFeedSort({ type, value: ImageSort.Newest }, moderator), type).toBe(
+        ImageSort.Newest
+      );
+    }
   });
 
   it('does not touch a feed that is not made of images', () => {
@@ -152,5 +175,27 @@ describe('withheldSortReason', () => {
 
   it('says nothing on a feed that keeps its sort', () => {
     expect(withheldSortReason({ type: 'models', value: ModelSort.Newest }, green)).toBeNull();
+  });
+});
+
+describe('resolveFeedSort parity cases', () => {
+  // The same file drives apps/feed-go's browsing.ResolveFeedSort test, so the two rules cannot drift.
+  it('serves every case in sort-availability.parity.json', () => {
+    for (const { type, sort, want, ...availability } of parity.cases) {
+      expect(
+        resolveFeedSort({ type: type as FilterSubTypes, value: sort }, availability),
+        JSON.stringify({ type, sort, ...availability })
+      ).toBe(want);
+    }
+  });
+});
+
+describe('feedSortExempt parity cases', () => {
+  // The `exempt` cases drive apps/feed-go's browsing.FeedSortExempt test too.
+  it('exempts every case in sort-availability.parity.json that wants it', () => {
+    expect(parity.exempt.length).toBeGreaterThan(0);
+    for (const { name, collectionId, userId, sessionUserId, want } of parity.exempt) {
+      expect(feedSortExempt({ collectionId, userId }, sessionUserId || undefined), name).toBe(want);
+    }
   });
 });

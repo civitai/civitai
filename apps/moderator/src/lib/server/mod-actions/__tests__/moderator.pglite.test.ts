@@ -21,12 +21,13 @@ vi.mock('../../db', () => ({
 }));
 vi.mock('../../page-access', () => ({ loadPageAccessGrants: async () => ({}) }));
 
-const { moderatorById } = await import('../moderator');
+const { activeUserById, moderatorById } = await import('../moderator');
 
 const ACTIVE = 11;
 const BANNED = 12;
 const DEMOTED = 13;
 const UNKNOWN = 14;
+const DELETED = 15;
 
 let db: PGlite;
 
@@ -35,10 +36,12 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS "User" ("id" INTEGER PRIMARY KEY);
     ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isModerator" BOOLEAN,
-      ADD COLUMN IF NOT EXISTS "bannedAt" TIMESTAMP(3);
+      ADD COLUMN IF NOT EXISTS "bannedAt" TIMESTAMP(3),
+      ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
     CREATE TABLE IF NOT EXISTS "UserRole" ("userId" INTEGER, "role" TEXT);
     INSERT INTO "User" ("id", "isModerator", "bannedAt") VALUES
       (${ACTIVE}, true, NULL), (${BANNED}, true, now()), (${DEMOTED}, false, NULL);
+    INSERT INTO "User" ("id", "isModerator", "deletedAt") VALUES (${DELETED}, false, now());
     INSERT INTO "UserRole" VALUES
       (${ACTIVE}, 'moderator:lists'), (${BANNED}, 'moderator:lists'), (${DEMOTED}, 'moderator:lists'),
       (${UNKNOWN}, 'moderator:lists');
@@ -69,5 +72,19 @@ describe('moderatorById', () => {
       public: true,
       message: 'This account is not an active moderator.',
     });
+  });
+});
+
+describe('activeUserById', () => {
+  it('accepts an existing account that is not a moderator', async () => {
+    await expect(activeUserById(DEMOTED)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['banned', BANNED],
+    ['deleted', DELETED],
+    ['not a user at all', UNKNOWN],
+  ])('refuses an account %s', async (_case, id) => {
+    await expect(activeUserById(id)).rejects.toMatchObject({ status: 403, public: true });
   });
 });

@@ -158,6 +158,7 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 		// A sample with no description (a sampler that predates it): the key was not sent.
 		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
+	ctx = r.withSignalClient(ctx, req)
 	if opts.QueryToken && NoAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
 		return r.imagesQueryToken(ctx, req, opts)
 	}
@@ -333,10 +334,13 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 	if marks.ShortOfScope && opts.KeyScope == "enforce" {
 		// applySessionScope under `enforce`: no session for a key short of the scope, whoever its
 		// user is (a banned or memorialized user, or one getBearerTokenUser drops, is no session
-		// either), so the user is not read.
+		// either), so the user is not read. getSessionFromBearerToken read it before the scope was
+		// applied, and the app recorded the key then.
+		r.noteKey(ctx, apiKey, false, nil, nil)
 		return marks, class, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	if err != nil || u == nil {
 		return marks, class, err
 	}

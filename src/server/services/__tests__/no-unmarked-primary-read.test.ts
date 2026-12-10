@@ -236,7 +236,7 @@ const BASELINE: Counts = {
   'src/server/services/orchestrator/training/training-canary.ts': 1,
   'src/server/services/orchestrator/training/training-state.ts': 1,
   'src/server/services/orchestrator/training/training.orch.ts': 1,
-  'src/server/services/paddle.service.ts': 17,
+  'src/server/services/paddle.service.ts': 14,
   'src/server/services/paid-access.service.ts': 3,
   'src/server/services/personal-data-export/personal-data-export.service.ts': 6,
   'src/server/services/placement-escrow.service.ts': 16,

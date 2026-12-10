@@ -16,7 +16,6 @@ import { requireAppBlocksAuthorCredential } from '~/server/trpc/app-blocks-autho
 
 export const appAccessRequestRouter = router({
   // No rate limiter: the one-pending-row index already caps a person at one open request.
-  // A personal API key may not request App Blocks access: a session (or `civitai login`) only.
   submit: protectedProcedure
     .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))

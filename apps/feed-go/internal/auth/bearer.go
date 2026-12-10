@@ -410,6 +410,8 @@ func plainToken(s string) bool {
 
 // cachedAPIKey is the principal cache entry's `apiKey` (CachedApiKey), as far as this service reads it.
 type cachedAPIKey struct {
+	// id is the row's `id` (0 when the entry holds none that reads as a positive integer).
+	id     int
 	userID int
 	scope  int64
 	typ    string
@@ -451,6 +453,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 		return nil, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	if err != nil || u == nil {
 		return nil, withKeyHash(err, hash)
 	}
@@ -638,6 +641,9 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
+	if id, ok := hydrate.Int(row["id"]); ok && id > 0 {
+		out.id = id
+	}
 	if scope&scopeMintOnly != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}

@@ -510,7 +510,10 @@ describe('blockApiKeys ledger', () => {
         'consentQuoteGrant',
         'consentQuoteGrantStanding',
         'consentTrainingQuote',
+        // The GitHub repository a personal API key may submit the app from (owner, session only).
+        'confirmActionsRepositoryLink',
         'createPostFromApp',
+        'getActionsRepositoryLink',
         'getReactionsForApp',
         // The viewer's standing spend consent and the limit it runs within.
         'optInConfirmWithinLimit',
@@ -527,6 +530,7 @@ describe('blockApiKeys ledger', () => {
         'recordMediaUploadBatchItem',
         'setReactionFromApp',
         'startMediaUploadBatch',
+        'unlinkActionsRepository',
         'unlockOutput',
       ].sort()
     );

@@ -10,7 +10,9 @@ vi.mock('cloudflare', () => ({
 
 // The client is built when the module loads, from these.
 envMock.set({ CF_ZONE_ID: 'zone', CF_API_TOKEN: 'token' });
-const { purgeUrlsOrThrow, CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+const { purgeUrlsOrThrow, CloudflarePurgeBusyError, unpurgedUrls } = await import(
+  '~/server/cloudflare/client'
+);
 
 /** The client's HTTP error: a status on `statusCode`. */
 const httpError = (statusCode: number) =>
@@ -63,5 +65,17 @@ describe('purgeUrlsOrThrow', () => {
     const error = await purgeUrlsOrThrow(urls).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AggregateError);
     expect(error).not.toBeInstanceOf(CloudflarePurgeBusyError);
+  });
+
+  it('names only the failed batches as unpurged', async () => {
+    mockCfPurge.mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(httpError(500));
+    const error = await purgeUrlsOrThrow(urls).catch((e: unknown) => e);
+    expect(unpurgedUrls(error)).toEqual(urls.slice(100, 200));
+  });
+
+  it('names the batches a 429 left unsent as unpurged', async () => {
+    mockCfPurge.mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(rateLimited());
+    const error = await purgeUrlsOrThrow(urls).catch((e: unknown) => e);
+    expect(unpurgedUrls(error)).toEqual(urls.slice(100));
   });
 });
