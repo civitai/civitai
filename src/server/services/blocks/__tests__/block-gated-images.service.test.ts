@@ -28,7 +28,10 @@ import {
   resolveViewerBrowsingLevel,
 } from '~/server/services/blocks/block-gated-images.service';
 import { hiddenTagsExclusionSql } from '~/server/services/blocks/block-gated-images.logic';
-import { appPublishedRatingCeiling } from '~/server/services/blocks/app-published-rating-ceiling';
+import {
+  appPublishedRatingCeiling,
+  isWithinAppRating,
+} from '~/server/services/blocks/app-published-rating-ceiling';
 import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
@@ -540,5 +543,12 @@ describe('published outputs and the app content rating', () => {
     expect(before[0]).toMatchObject({ status: 'visible' });
     const after = await readAsApp([clean(1, { nsfwLevel: NsfwLevel.X })], { block: appBlock('g') });
     expect(after).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+});
+
+describe('isWithinAppRating', () => {
+  it('never admits an unrated level, whatever the ceiling', () => {
+    expect(isWithinAppRating(0, allBrowsingLevelsFlag)).toBe(false);
+    expect(isWithinAppRating(NsfwLevel.PG, allBrowsingLevelsFlag)).toBe(true);
   });
 });

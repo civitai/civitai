@@ -1,3 +1,4 @@
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -70,6 +71,15 @@ const { NsfwLevel } = await import('~/server/common/enums');
 const { allBrowsingLevelsFlag } = await import('~/shared/constants/browsingLevel.constants');
 
 const CONTENT = 'https://orchestrator.example/content/abc';
+const APP_ID = 'app_1';
+// An `x` app by default, so only the viewer's level decides; the app-rating cases set their own.
+beforeEach(() => {
+  dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+    appId: APP_ID,
+    contentRating: 'x',
+  } as never);
+});
+
 const claims = {
   blobId: 'BLOB1',
   workflowId: 'wf-1',
@@ -241,6 +251,7 @@ describe('resolveWorkflowMediaRefs (GET_WORKFLOW_MEDIA)', () => {
     viewerId: 99,
     viewerBrowsingLevel: NsfwLevel.PG,
     hiddenOwnerIds: new Set<number>(),
+    appRatingCeiling: allBrowsingLevelsFlag,
   };
 
   it('a replayed ref is re-judged for the replaying viewer, not the one who stored it', async () => {
@@ -293,6 +304,7 @@ describe('resolveWorkflowMediaRefs (GET_WORKFLOW_MEDIA)', () => {
 describe('resolveWorkflowMediaForBlockClaims (the bridge and REST body)', () => {
   const tokenClaims = {
     sub: 'user:99',
+    appId: APP_ID,
     appBlockId: 'apb_1',
     maxBrowsingLevel: allBrowsingLevelsFlag,
     viewerBrowsingLevel: NsfwLevel.PG,
@@ -347,6 +359,7 @@ describe('resolveWorkflowMediaForBlockClaims (the bridge and REST body)', () => 
 describe("replayed refs vs the viewer's hidden and blocked users", () => {
   const tokenClaims = {
     sub: 'user:99',
+    appId: APP_ID,
     appBlockId: 'apb_1',
     maxBrowsingLevel: allBrowsingLevelsFlag,
     viewerBrowsingLevel: allBrowsingLevelsFlag,
@@ -402,6 +415,7 @@ describe("replayed refs vs the viewer's hidden and blocked users", () => {
 describe('a token whose viewer level is 0', () => {
   const tokenClaims = {
     sub: 'user:99',
+    appId: APP_ID,
     appBlockId: 'apb_1',
     maxBrowsingLevel: allBrowsingLevelsFlag,
   };
@@ -439,6 +453,7 @@ describe('🔴 the media brake is judged per viewer, at the route, on replay and
         viewerId,
         viewerBrowsingLevel: NsfwLevel.PG,
         hiddenOwnerIds: new Set<number>(),
+        appRatingCeiling: allBrowsingLevelsFlag,
         refs: [sealBlockMediaRef(claims)!],
       })
     )[0];
@@ -659,6 +674,7 @@ describe('🔴 a viewer whose session does not resolve is anonymous downstream',
       (
         await resolveBlockOutputRules({
           sub: 'user:99',
+          appId: APP_ID,
           appBlockId: 'apb_1',
           maxBrowsingLevel: allBrowsingLevelsFlag,
           viewerBrowsingLevel: NsfwLevel.R,
@@ -730,6 +746,7 @@ describe('🔴 a viewer whose session does not resolve is anonymous downstream',
       viewerId: claims.ownerId,
       viewerBrowsingLevel: R_PLUS,
       hiddenOwnerIds: new Set<number>(),
+      appRatingCeiling: allBrowsingLevelsFlag,
       refs: [sealBlockMediaRef({ ...claims, privateGen: true })!],
     });
     expect(item).toEqual({ status: 'hidden', reason: 'private' });
@@ -741,8 +758,58 @@ describe('🔴 a viewer whose session does not resolve is anonymous downstream',
       viewerId: claims.ownerId,
       viewerBrowsingLevel: R_PLUS,
       hiddenOwnerIds: new Set<number>(),
+      appRatingCeiling: allBrowsingLevelsFlag,
       refs: [sealBlockMediaRef({ ...claims, privateGen: true })!],
     });
     expect(item.status).toBe('visible');
+  });
+});
+
+// Per the moderation ruling on published app outputs (civitai/civitai#12265): a shared ref of an
+// app's output reaches another viewer no higher than the app's content rating; its owner still
+// sees their own.
+describe('shared workflow media and the app content rating', () => {
+  const asViewer = async (sub: string, contentRating: string, blob: BlobState) => {
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ appId: APP_ID, contentRating } as never);
+    const { media } = await resolveWorkflowMediaForBlockClaims({
+      claims: {
+        sub,
+        appId: APP_ID,
+        appBlockId: 'apb_1',
+        maxBrowsingLevel: allBrowsingLevelsFlag,
+        viewerBrowsingLevel: allBrowsingLevelsFlag,
+      },
+      refs: [sealBlockMediaRef(claims)!],
+    });
+    if (media[0].status !== 'visible') return media[0];
+    blobState.mockResolvedValue(blob);
+    return resolveBlockMediaFetch(media[0].url.slice('/api/v1/blocks/media/'.length));
+  };
+  const OTHER = 'user:99';
+  const OWNER = `user:${claims.ownerId}`;
+
+  it('withholds an R output of a "g" app from another viewer whose level admits R', async () => {
+    expect(await asViewer(OTHER, 'g', rated('r'))).toEqual({
+      state: 'hidden',
+      reason: 'above_level',
+    });
+  });
+
+  it('serves the same R output to its owner', async () => {
+    expect(await asViewer(OWNER, 'g', rated('r'))).toEqual({
+      state: 'redirect',
+      location: CONTENT,
+    });
+  });
+
+  it('serves the R output of an "r" app to another viewer (control)', async () => {
+    expect(await asViewer(OTHER, 'r', rated('r'))).toEqual({
+      state: 'redirect',
+      location: CONTENT,
+    });
+  });
+
+  it('withholds an unrated output from another viewer', async () => {
+    expect(await asViewer(OTHER, 'x', rated('na'))).toMatchObject({ state: 'hidden' });
   });
 });
