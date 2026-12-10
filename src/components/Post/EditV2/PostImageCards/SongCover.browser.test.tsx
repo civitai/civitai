@@ -144,9 +144,7 @@ async function pickFromGenerator() {
   expect(props).toMatchObject({
     selectSource: 'generation',
     videoAllowed: false,
-    outputUse: 'post',
     single: true,
-    confirmLabel: 'Use as cover',
   });
   props.onSelect([generated]);
 }

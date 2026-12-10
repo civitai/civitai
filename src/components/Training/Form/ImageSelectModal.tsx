@@ -157,7 +157,10 @@ export type ImageSelectModalProps = {
   selectSource?: ImageSelectSource;
   /** What the picked outputs are for; outputs that can't be used for it aren't listed. */
   outputUse?: OutputUse;
-  /** Pick exactly one item: a click replaces the selection, and there is no count or "Deselect All". */
+  /**
+   * Pick exactly one item: a click replaces the selection, a click on the picked item clears it,
+   * and there is no count or "Deselect All".
+   */
   single?: boolean;
   /** The confirm button's text. Defaults to "Import". */
   confirmLabel?: string;
