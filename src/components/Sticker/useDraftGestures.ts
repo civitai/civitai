@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Gesture } from '~/components/Sticker/draft-gesture';
-import { knobRotation, rotate, wrapRotation } from '~/components/Sticker/draft-gesture';
+import { knobRotation, rotate } from '~/components/Sticker/draft-gesture';
+import { wrapDegrees } from '~/shared/utils/sticker-track';
 import { capScaleFromWidth, STICKER_PLACEMENT_MIN_SCALE } from '~/shared/utils/sticker-placement';
 import { pointerToSurfaceFraction, useDraftStoreHook } from '~/store/sticker-placement-draft.store';
 
@@ -74,7 +75,7 @@ export function useDraftGestures(maxScale: number) {
         const dx = pointerX - current.x * bounds.width;
         const dy = pointerY - current.y * bounds.height;
         const angle = knobRotation(dx, dy, active.knobBelow) - (active.grab ?? 0);
-        move(active.draftId, { rotation: wrapRotation(angle) });
+        move(active.draftId, { rotation: wrapDegrees(angle) });
         return;
       }
 
