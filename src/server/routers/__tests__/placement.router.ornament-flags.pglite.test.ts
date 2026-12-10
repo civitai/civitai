@@ -1,3 +1,4 @@
+import type { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,11 +29,18 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isFliptSync: (key: string) => (FLIPT_ON.has(key) ? true : null),
 }));
-// The tree's sizes are a KeyValue row; pin the compiled ones so the cap below is known.
-vi.mock('~/server/events/tree-farm/ornament-scale', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getOrnamentScale: async () => TREE_ORNAMENT_SCALE,
+// Kysely reads (the tree's size row) run on the same PGlite. No KeyValue row is seeded, so the tree
+// uses its compiled sizes.
+const kyselyPg = vi.hoisted(() => ({
+  db: undefined as unknown as PGlite,
 }));
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { fakeKyselyDbLazy } = await import('~/test-utils/kysely-raw-fake');
+  const { pgliteRaw } = await import('~/server/events/__tests__/pglite-prisma');
+  const run = (strings: readonly string[], ...values: unknown[]) =>
+    pgliteRaw(kyselyPg.db).queryRaw(strings as TemplateStringsArray, ...values);
+  return fakeKyselyDbLazy(run, run);
+});
 vi.mock('~/server/flipt/tester-segment', async () => {
   return (await import('~/test-utils/testerFlagFake')).testerFlagModule;
 });
@@ -52,6 +60,7 @@ const SCHEMA = `
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
     type "CosmeticType" NOT NULL
   );
+  CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);
   CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -103,6 +112,7 @@ beforeAll(async () => {
   // Loads the Flipt module the synchronous flag reads answer from.
   await getFeatureFlagsAsync({});
   h = await startPglitePrisma(SCHEMA);
+  kyselyPg.db = h.pg;
   await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
 });
 afterAll(async () => {
