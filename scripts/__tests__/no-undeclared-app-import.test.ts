@@ -4,6 +4,7 @@ import path from 'path';
 import { builtinModules } from 'module';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { runtimeImports } from '../ports/node-deps.mjs';
 
 /**
  * Runtime source under `apps/<app>/src` imports only packages that app's own package.json
@@ -35,31 +36,7 @@ function scriptText(file: string, text: string): string {
   return [...text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
 }
 
-function isTypeOnly(node: ts.ImportDeclaration | ts.ExportDeclaration): boolean {
-  if (ts.isExportDeclaration(node)) {
-    if (node.isTypeOnly) return true;
-    const ex = node.exportClause;
-    return (
-      !!ex &&
-      ts.isNamedExports(ex) &&
-      ex.elements.length > 0 &&
-      ex.elements.every((e) => e.isTypeOnly)
-    );
-  }
-  const clause = node.importClause;
-  if (!clause) return false; // side-effect import
-  if (clause.isTypeOnly) return true;
-  const named = clause.namedBindings;
-  return (
-    !clause.name &&
-    !!named &&
-    ts.isNamedImports(named) &&
-    named.elements.length > 0 &&
-    named.elements.every((e) => e.isTypeOnly)
-  );
-}
-
-/** Packages a file loads at runtime: static imports and re-exports that are not type-only, and `import('x')`. */
+/** Packages a file loads at runtime: non-type-only imports and re-exports, `import('x')` and `require('x')`. */
 export function importedPackages(file: string, text: string): string[] {
   const kind = /\.tsx$/.test(file)
     ? ts.ScriptKind.TSX
@@ -68,25 +45,10 @@ export function importedPackages(file: string, text: string): string[] {
     : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(file, scriptText(file, text), ts.ScriptTarget.Latest, false, kind);
   const found = new Set<string>();
-  const add = (spec: string) => {
+  for (const spec of runtimeImports(sf)) {
     const name = packageName(spec);
     if (name) found.add(name);
-  };
-  const visit = (node: ts.Node) => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-      if (ts.isStringLiteral(node.moduleSpecifier) && !isTypeOnly(node))
-        add(node.moduleSpecifier.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      add(node.arguments[0].text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  }
   return [...found];
 }
 
