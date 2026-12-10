@@ -78,7 +78,7 @@ describe('applyIngestionSideEffects: models index', () => {
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ levelImageIds: [IMAGE_ID] });
   });
 
-  // Compared across the scan-age-verdict flip.
+  // The rollout compares this counter across the scan-age-verdict flip: keep its name and meaning.
   it('counts a scan sent to minor review, and only that', async () => {
     const before = await scanMinorCounts();
     await applyIngestionSideEffects({

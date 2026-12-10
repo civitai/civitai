@@ -79,7 +79,6 @@ describe('a standing not-a-minor ruling', () => {
     expect(await stands()).toBe(true);
   });
 
-  // Fails closed: a kept ruling logged at the clear's own timestamp ends it.
   it('ends at a kept ruling with the same timestamp', async () => {
     await db.query(
       `INSERT INTO "ModActivity" ("entityType", "entityId", activity, details, "createdAt")

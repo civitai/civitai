@@ -103,7 +103,7 @@ describe('queueDocumentsForImageMinorChanges', () => {
     expect(modelsSearchIndex.queueUpdate).not.toHaveBeenCalled();
   });
 
-  // Compared across the scan-age-verdict flip.
+  // The rollout compares this counter across the scan-age-verdict flip: keep its name and meaning.
   it('counts a fan-out that queues an image, and only that', async () => {
     const before = await scanMinorCounts();
     arm({ models: [600], minorFlagged: [] });

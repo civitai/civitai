@@ -138,8 +138,8 @@ export const minorClearedSql = (alias: string) =>
   `(${minorReleasedSql(alias)} OR ${minorQueueAcceptUnflaggedSql(alias)})`;
 
 /** SQL: the image whose id is `imageIdExpr` has a moderator's not-a-minor ruling that no kept ruling
- *  (`minorKeptSql`) and no owner's own flag came after. One lookup on ModActivity's (entityType,
- *  entityId, createdAt) index. */
+ *  (`minorKeptSql`) and no owner's own flag came at or after; a tie ends the clear, failing closed.
+ *  One lookup on ModActivity's (entityType, entityId, createdAt) index. */
 export const standingMinorClearSql = (imageIdExpr: string) => `EXISTS (
   SELECT 1 FROM "ModActivity" r
   WHERE r."entityType" = 'image' AND r."entityId" = ${imageIdExpr}
