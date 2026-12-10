@@ -55,6 +55,7 @@ import {
 } from '~/server/services/text-scan/flag-snapshot';
 import {
   checkEntityImageKeys,
+  copyEntityImageUploads,
   createEntityImages,
   updateEntityImages,
   enqueueImageIngestion,
@@ -336,6 +337,7 @@ export const createBounty = async ({
 
   let imagesToIngest: IngestImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
+  const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });
 
   // The bounty row with its files and images, on the caller's transaction. `id` is set only for a
   // keyed creation, whose charge names the id (see createKeyedBuzzBounty).
@@ -386,6 +388,7 @@ export const createBounty = async ({
         tx,
         userId,
         keysCheckedFor,
+        copies,
         entityId: bounty.id,
         entityType: 'Bounty',
       });
@@ -660,6 +663,7 @@ export const updateBountyById = async ({
 
   let imagesToIngest: IngestImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
+  const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });
   let nsfwChanged = false;
 
   const bounty = await dbWrite.$transaction(
@@ -804,6 +808,7 @@ export const updateBountyById = async ({
           entityType: 'Bounty',
           userId,
           keysCheckedFor,
+          copies,
           shownImageIds,
         });
       }

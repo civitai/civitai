@@ -90,6 +90,9 @@ export const FAIL_CLOSED_RATE_LIMIT_SCOPES: readonly string[] = [
   'merch',
   // Each watermark check is a workflow the site's system account pays Buzz for.
   'isThisAi',
+  // upsert charges the bounty's Buzz; awarding an entry pays it.
+  'bounty',
+  'bountyEntry',
 ];
 
 /** Routers whose rate-limited procedures use the per-process fallback count. See above. */

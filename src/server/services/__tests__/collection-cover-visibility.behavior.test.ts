@@ -108,6 +108,7 @@ const VIEWER_REMOVED = 210; // the viewer's own removed image
 const VIEW_ONLY_UPLOAD = 211; // postless upload by a contributor without manage rights
 const SONG_COVER = 299; // stranger's song on a published public post
 const OTHER_MANAGER_UPLOAD = 212; // postless upload by a manager of a different collection
+const OWNER_SWAP_ROW = 9701; // the server's scan copy of the owner's upload (metadata.rewrittenFrom)
 const PENDING_SCAN = 214; // stranger's image whose scan hasn't finished
 const OWNER_REMOVED = 215; // the collection owner's own removed upload
 const REMOVED_LEVEL = 213; // stranger's image, Scanned with no reason but rated at the removed level
@@ -215,6 +216,8 @@ beforeAll(async () => {
       (${MINOR_R}, ${VIEWER}, 5, 4, true),
       (${MINOR_PG13}, ${VIEWER}, 5, 2, true),
       (${UNFLAGGED_R}, ${VIEWER}, 5, 4, NULL);
+    INSERT INTO "Image" ("id", "userId", "postId", "ingestion", "metadata") VALUES
+      (${OWNER_SWAP_ROW}, ${OWNER}, NULL, 'Scanned', '{"rewrittenFrom": "k"}');
     INSERT INTO "Image" ("id", "userId", "postId", "ingestion", "blockedFor") VALUES (${OWNER_REMOVED}, ${OWNER}, NULL, 'Blocked', 'Moderated');
     INSERT INTO "Image" ("id", "userId", "postId", "nsfwLevel", "modelRestricted") VALUES
       (${RESTRICTED_R},        ${STRANGER}, 1, 4, true),
@@ -264,6 +267,7 @@ describe('which covers a stranger is shown', () => {
     ["another user's upload", STRANGER_UPLOAD],
     ["the upload of a contributor who can't manage the collection", VIEW_ONLY_UPLOAD],
     ["the upload of another collection's manager", OTHER_MANAGER_UPLOAD],
+    ["the server's scan copy of the owner's upload", OWNER_SWAP_ROW],
     ['an image rated at the removed level', REMOVED_LEVEL],
     ['an image still being scanned', PENDING_SCAN],
     ['an image with no rating', UNRATED],

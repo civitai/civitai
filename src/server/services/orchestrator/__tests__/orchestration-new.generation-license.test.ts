@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 const mocks = vi.hoisted(() => ({
-  assertInputs: vi.fn(async () => undefined),
+  assertInputs: vi.fn(async () => new Map()),
   assertLicense: vi.fn(),
   resolveSourceImageIds: vi.fn(async () => [] as number[]),
 }));

@@ -783,6 +783,7 @@ export const JobQueueType = {
   CsamArchive: 'CsamArchive',
   PendingDelete: 'PendingDelete',
   UpdateArticleImages: 'UpdateArticleImages',
+  UploadSourceDelete: 'UploadSourceDelete',
 } as const;
 export type JobQueueType = (typeof JobQueueType)[keyof typeof JobQueueType];
 export const VaultItemStatus = {

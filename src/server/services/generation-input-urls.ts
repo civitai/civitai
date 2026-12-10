@@ -64,24 +64,91 @@ const BARE_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * Stored urls a generation reads (a reference panel's image): refused if any image on them is
  * blocked, or if one names no stored object (a `blob:` or `data:` url holds no key to check).
  */
-export async function assertStoredImageUrlsUnblocked(urls: string[]) {
+export async function assertStoredImageUrlsUnblocked(urls: string[]): Promise<UploadCopies> {
   if (urls.some(isUnfinishedUploadUrl)) throw generationImageUnavailableError();
   const keys = [...new Set(urls.flatMap(keysIn))];
-  if (!keys.length) return;
-  const blocked = await dbWrite.$queryRaw<unknown[]>`
-    SELECT 1 FROM "Image" WHERE url = ANY(${[
-      ...keys,
-      ...urls,
-    ]}::text[]) AND "blockedFor" IS NOT NULL
-    LIMIT 1
+  if (!keys.length) return new Map();
+  const lookup = [...keys, ...urls];
+  // A copied upload's row holds the client key as `sourceKey`.
+  const rows = await dbWrite.$queryRaw<
+    { url: string; sourceKey: string | null; blocked: boolean }[]
+  >`
+    SELECT url, "sourceKey", ("blockedFor" IS NOT NULL) AS blocked FROM "Image"
+    WHERE url = ANY(${lookup}::text[]) OR "sourceKey" = ANY(${lookup}::text[])
   `;
-  if (blocked.length) throw generationImageUnavailableError();
+  if (rows.some((r) => r.blocked)) throw generationImageUnavailableError();
+  return copiesOf(rows, keys);
+}
+
+/**
+ * Client upload key → the server copy a generation reads instead (see `rewriteCopiedUploadKeys`).
+ * Only keys some row was copied from are in it.
+ */
+export type UploadCopies = ReadonlyMap<string, string>;
+
+/** Each key a row was copied from, to that row's url; the caller's own row first. */
+function copiesOf(
+  rows: { url: string; sourceKey: string | null; userId?: number }[],
+  keys: string[],
+  userId?: number
+): Map<string, string> {
+  const wanted = new Set(keys);
+  const copies = new Map<string, string>();
+  for (const row of rows) {
+    if (!row.sourceKey || row.url === row.sourceKey || !wanted.has(row.sourceKey)) continue;
+    if (!copies.has(row.sourceKey) || row.userId === userId) copies.set(row.sourceKey, row.url);
+  }
+  return copies;
+}
+
+/** Any key spelling `KEY_LIKE` accepts, inside a longer string. */
+const KEY_LIKE_IN = /\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\}?/gi;
+
+/**
+ * `value` with every client upload key in `copies` replaced by its server copy, so the
+ * orchestrator fetches the copy and never the key a client can still write. Call it on what is
+ * submitted, after the gate that returned `copies`. Returns `value` itself when `copies` is empty.
+ *
+ * Throws when a copied key survives in a spelling the replacement does not read (an encoded url):
+ * that input would still fetch the client's key.
+ */
+export function rewriteCopiedUploadKeys<T>(value: T, copies: UploadCopies): T {
+  if (!copies.size) return value;
+  const rewritten = rewriteKeys(value, copies, 0) as T;
+  const left: string[] = [];
+  collectStrings(rewritten, left, 0);
+  for (const text of left)
+    if (keysInTextWithin(text).some((key) => copies.has(key)))
+      throw generationImageUnavailableError();
+  return rewritten;
+}
+
+function rewriteKeys(value: unknown, copies: UploadCopies, depth: number): unknown {
+  if (depth > 32) throw generationImageUnavailableError();
+  if (typeof value === 'string')
+    return value.replace(KEY_LIKE_IN, (found) => copies.get(canonicalKey(found)) ?? found);
+  if (Array.isArray(value)) return value.map((item) => rewriteKeys(item, copies, depth + 1));
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype)
+    return Object.fromEntries(
+      Object.entries(value).map(([field, item]) => [field, rewriteKeys(item, copies, depth + 1)])
+    );
+  return value;
+}
+
+function collectStrings(value: unknown, out: string[], depth: number) {
+  if (depth > 32) return;
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out, depth + 1);
+  else if (value && typeof value === 'object')
+    for (const item of Object.values(value)) collectStrings(item, out, depth + 1);
 }
 
 type AppSourceRefusal = 'held' | 'unscannable' | 'pending' | 'unrowed' | 'store-unreadable';
 
 type InputImageRow = {
   url: string;
+  /** The client key a copied upload's row was copied from. */
+  sourceKey: string | null;
   userId: number;
   visible: boolean;
   /** Blocked, a violation, or a deal file's or review's copy: refused whoever owns it. */
@@ -140,8 +207,8 @@ async function assertKeysUsable({
   imagesOnly?: boolean;
   /** Most keys one check reads; the image lookup still goes `MAX_KEYS` at a time. */
   maxKeys?: number;
-}) {
-  if (!keys.length) return;
+}): Promise<Map<string, string>> {
+  if (!keys.length) return new Map();
   if (keys.length > maxKeys) throw generationImageUnavailableError();
 
   const lookup = [...new Set([...keys, ...urls])];
@@ -149,7 +216,7 @@ async function assertKeysUsable({
   for (let i = 0; i < lookup.length; i += MAX_KEYS)
     rows.push(
       ...(await dbWrite.$queryRaw<InputImageRow[]>`
-        SELECT i.url, i."userId",
+        SELECT i.url, i."sourceKey", i."userId",
           (i."blockedFor" IS NOT NULL OR i."tosViolation" OR p."tosViolation" IS TRUE
             OR ${serverCopySql('i')}) AS blocked,
           (i.ingestion = 'Scanned' AND i."blockedFor" IS NULL AND i."needsReview" IS NULL
@@ -161,6 +228,7 @@ async function assertKeysUsable({
         FROM "Image" i
         LEFT JOIN "Post" p ON p.id = i."postId"
         WHERE i.url = ANY(${lookup.slice(i, i + MAX_KEYS)}::text[])
+          OR i."sourceKey" = ANY(${lookup.slice(i, i + MAX_KEYS)}::text[])
       `)
     );
   if (rows.some((r) => r.blocked)) throw generationImageUnavailableError();
@@ -168,7 +236,12 @@ async function assertKeysUsable({
   // One pass over the rows (`keysIn` once each), not keys × rows.
   const rowsByKey = new Map(keys.map((key): [string, InputImageRow[]] => [key, []]));
   for (const row of rows)
-    for (const key of new Set([row.url, ...keysIn(row.url)])) rowsByKey.get(key)?.push(row);
+    for (const key of new Set([
+      row.url,
+      ...keysIn(row.url),
+      ...(row.sourceKey ? [row.sourceKey] : []),
+    ]))
+      rowsByKey.get(key)?.push(row);
   for (const keyRows of rowsByKey.values()) {
     const own = keyRows.some((r) => r.userId === userId);
     if (appBlock && keyRows.some((r) => r.held || !r.scanComplete)) {
@@ -189,8 +262,9 @@ async function assertKeysUsable({
     if (!keyRows.every((r) => r.visible)) throw generationImageUnavailableError();
   }
 
+  const copies = copiesOf(rows, keys, userId);
   const unrowed = keys.filter((key) => !rowsByKey.get(key)?.length);
-  if (!unrowed.length) return;
+  if (!unrowed.length) return copies;
   if (imagesOnly) {
     // Only an issue record to someone else marks it as ours; an unrecorded uuid may be anyone's id.
     // One issue-record and request-log read over every unrowed key.
@@ -214,7 +288,7 @@ async function assertKeysUsable({
       appBlock.refusing('unrowed');
       throw appSourceUnusableError();
     }
-    return;
+    return copies;
   }
   try {
     await assertClientKeysIssuedToCaller({ urls: unrowed, userId, now, site: 'generation-input' });
@@ -227,6 +301,7 @@ async function assertKeysUsable({
     appBlock.refusing('unrowed');
     throw appSourceUnusableError();
   }
+  return copies;
 }
 
 /**
@@ -241,11 +316,11 @@ export async function assertGenerationInputUrlsUsable({
   urls: (string | null | undefined)[];
   userId: number;
   now?: Date;
-}) {
+}): Promise<UploadCopies> {
   const given = urls.filter((url): url is string => !!url);
   if (given.some((url) => !BARE_KEY.test(url))) throw generationImageUnavailableError();
   const keys = [...new Set(given)];
-  await assertKeysUsable({ keys, urls: [], userId, now });
+  return assertKeysUsable({ keys, urls: [], userId, now });
 }
 
 // #region [any generation input]
@@ -914,9 +989,9 @@ export async function assertGenerationInputsUsable({
    */
   opaqueInput?: boolean;
   now?: Date;
-}) {
+}): Promise<UploadCopies> {
   const given = [...new Set(urls.filter((url): url is string => !!url))];
-  if (!given.length) return;
+  if (!given.length) return new Map();
   const caller = isApiCaller ? 'api' : 'session';
   /** `pageLink`: a plain link to one of our pages, counted as `external` (`isPlainPageLink`). */
   const refuse = (cls: GenerationInputUrlClass, pageLink = false) => {
@@ -1030,7 +1105,7 @@ export async function assertGenerationInputsUsable({
   }
 
   try {
-    await assertKeysUsable({
+    const copies = await assertKeysUsable({
       keys: [...keys],
       urls: keyedUrls,
       userId,
@@ -1044,7 +1119,7 @@ export async function assertGenerationInputsUsable({
     // would cost too much; an unchecked remainder could be padded around, so it is refused.
     if (imageOnlyKeys.length > IMAGE_ONLY_MAX_KEYS)
       throw new TRPCError({ code: 'BAD_REQUEST', message: TOO_MANY_IDS_MESSAGE });
-    await assertKeysUsable({
+    const imageOnlyCopies = await assertKeysUsable({
       keys: imageOnlyKeys,
       urls: [],
       userId,
@@ -1056,6 +1131,7 @@ export async function assertGenerationInputsUsable({
     if (hostSources.length) recordAppBlockHostSources(entry, hostSources, appBlockLog);
     if (appBlock)
       for (const cls of accepted) appBlockSourceAcceptedCounter.inc({ entry, class: cls });
+    return new Map([...copies, ...imageOnlyCopies]);
   } catch (error) {
     if (error instanceof TRPCError && error.code === 'BAD_REQUEST')
       refusalCounter.inc({ entry, class: 'key', caller, mode: 'refuse' });

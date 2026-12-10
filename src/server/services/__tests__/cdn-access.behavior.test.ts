@@ -39,6 +39,11 @@ const BLOCKED_QUEUE_MIGRATION = path.join(
   '20260806130000_blocked_image_delete_queue_completeness/migration.sql'
 );
 const CDN_ACCESS_MIGRATION = path.join(MIGRATIONS, '20261111120000_cdn_access_sync/migration.sql');
+const UPLOAD_SOURCE_MIGRATIONS = [
+  '20280115120000_image_source_key',
+  '20280115120100_upload_source_delete_type',
+  '20280115120300_upload_source_blocked_due',
+].map((name) => path.join(MIGRATIONS, name, 'migration.sql'));
 const CDN_ACCESS_FIXES_MIGRATION = path.join(
   MIGRATIONS,
   '20261121120000_cdn_access_sync_fixes/migration.sql'
@@ -232,7 +237,8 @@ beforeAll(async () => {
       "nsfwLevel" int NOT NULL DEFAULT 0,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       name text,
-      type text NOT NULL DEFAULT 'image'
+      type text NOT NULL DEFAULT 'image',
+      metadata jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE "ModActivity" (
       id serial PRIMARY KEY,
@@ -266,6 +272,7 @@ beforeAll(async () => {
   await pg.db.exec(readFileSync(PERSIST_RETRY_MIGRATION, 'utf8'));
   await pg.db.exec(readFileSync(SHOP_TAKEDOWN_MIGRATION, 'utf8'));
   await pg.db.exec(readFileSync(HARD_DELETE_MIGRATION, 'utf8'));
+  for (const file of UPLOAD_SOURCE_MIGRATIONS) await pg.db.exec(readFileSync(file, 'utf8'));
 });
 
 afterAll(async () => {
@@ -276,7 +283,7 @@ beforeEach(async () => {
   await pg.db.exec(`
     TRUNCATE "JobQueue", "Image", "Post", "ModelVersion", "Model", "ModActivity", "CsamReport",
       "ImageCdnAccess", "ImageCdnModeratorDelete", "ImageCdnAccessClaim",
-      "Cosmetic", "CosmeticShopItem", "ItemDefinition", "ImageCdnShopTakedown", "ImageCdnHardDelete";
+      "Cosmetic", "CosmeticShopItem", "ItemDefinition", "ImageCdnShopTakedown", "ImageCdnHardDelete", "UploadSourceHeld";
     INSERT INTO "Model" (id, status) VALUES (1, 'Published');
     INSERT INTO "ModelVersion" (id, "modelId", status) VALUES (1, 1, 'Published');
   `);
@@ -467,6 +474,77 @@ const stateOf = async (url: string) =>
       | { state: string }
       | undefined
   )?.state;
+
+describe('client upload keys a row was copied from', () => {
+  const K = u(900);
+  const copied = (id: number, userId = OWNER) =>
+    sql`INSERT INTO "Image" (id, "userId", url, "sourceKey") VALUES (${id}, ${userId}, ${u(
+      id
+    )}, ${K})`;
+  /** A sweep row an hour old, not yet due. */
+  const sweepRow = (id: number) =>
+    sql`INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt", data)
+        VALUES ('UploadSourceDelete', 'Image', ${id}, now() - interval '1 hour',
+                ${JSON.stringify({ key: K })}::jsonb)`;
+
+  it('blocking the copy denies the source key with it', async () => {
+    await copied(1);
+    await scannerBlock(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+    expect(callsFor(K)).toEqual(['deny']);
+  });
+
+  it('caps the source key at deny when another owner still serves it', async () => {
+    await copied(1);
+    await image(2, { userId: OWNER + 1, url: K });
+    await moderatorBlock(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['retract']);
+    expect(callsFor(K)).toEqual(['deny']);
+  });
+
+  it('denies a key the upload-source sweep holds, with no row left on it', async () => {
+    await sql`INSERT INTO "UploadSourceHeld" (key, "uploaderId") VALUES (${K}, ${OWNER})`;
+    await sql`SELECT queue_cdn_access_sync(77, 'Image', ${JSON.stringify({
+      sourceKey: K,
+    })}::jsonb)`;
+    await syncCdnAccess();
+    expect(callsFor(K)).toEqual(['deny']);
+    expect(await stateOf(K)).toBe('Denied');
+    expect((await queued()).n).toBe(0);
+  });
+
+  it("makes the copy's sweep row due at once when the copy is blocked", async () => {
+    await copied(1);
+    await sweepRow(1);
+    await scannerBlock(1);
+    const [row] = (
+      await sql`SELECT "createdAt" < now() - interval '23 hours' AS due FROM "JobQueue"
+                WHERE type = 'UploadSourceDelete'`
+    ).rows as { due: boolean }[];
+    expect(row.due).toBe(true);
+  });
+
+  it('keeps the source key denied after the blocked copy is deleted', async () => {
+    await copied(1);
+    await scannerBlock(1);
+    await syncCdnAccess();
+    await sql`DELETE FROM "Image" WHERE id = 1`;
+    await reconcileCdnAccess();
+    expect(callsFor(K)).toEqual(['deny']);
+    expect(await stateOf(K)).toBe('Denied');
+  });
+
+  it('denies the source key of a blocked row the sweep ingested from it', async () => {
+    await sql`INSERT INTO "Image" (id, "userId", url, metadata)
+              VALUES (5, ${OWNER}, ${u(5)}, ${JSON.stringify({ rewrittenFrom: K })}::jsonb)`;
+    await scannerBlock(5);
+    await syncCdnAccess();
+    expect(callsFor(u(5))).toEqual(['deny']);
+    expect(callsFor(K)).toEqual(['deny']);
+  });
+});
 
 describe('image takedowns', () => {
   it('a moderator block denies and retracts', async () => {

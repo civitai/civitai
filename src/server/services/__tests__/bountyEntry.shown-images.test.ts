@@ -6,6 +6,7 @@ vi.mock('~/server/services/blocklist.service', () => ({
   throwOnBlockedUserContent: vi.fn(),
 }));
 vi.mock('~/server/services/image.service', () => ({
+  copyEntityImageUploads: vi.fn(async () => new Map()),
   checkEntityImageKeys: vi.fn(async () => []),
   createEntityImages: vi.fn(async () => []),
   updateEntityImages: vi.fn(async () => []),

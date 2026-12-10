@@ -121,7 +121,7 @@ beforeAll(async () => {
     CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, type "MediaType" NOT NULL,
-      url text NOT NULL, metadata jsonb, ingestion text NOT NULL DEFAULT 'Pending',
+      url text NOT NULL, "sourceKey" text, metadata jsonb, ingestion text NOT NULL DEFAULT 'Pending',
       "nsfwLevel" int NOT NULL DEFAULT 0, "blockedFor" text, "updatedAt" timestamp
     );
     CREATE TABLE "Track" (
@@ -173,9 +173,12 @@ beforeEach(async () => {
     where,
     select,
   }: {
-    where: { url: string };
+    where: { OR: [{ url: string }, { sourceKey: string }] };
     select?: Record<string, boolean>;
-  }) => picked((await rows('url = $1', [where.url]))[0], select)) as never);
+  }) => {
+    const [{ url }, { sourceKey }] = where.OR;
+    return picked((await rows('url = $1 OR "sourceKey" = $2', [url, sourceKey]))[0], select);
+  }) as never);
   dbMock.dbWrite.image.create.mockImplementation((async ({
     data,
   }: {

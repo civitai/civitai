@@ -3706,6 +3706,11 @@ export type Image = {
   pHash: string | null;
   name: string | null;
   url: string;
+  /**
+   * The client upload key this row's `url` was copied from. Set only by `copyClientUpload`, never
+   * from input. Read by the upload-IP lookup, generation-input matching and the source sweep.
+   */
+  sourceKey: string | null;
   userId: number;
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
@@ -6985,6 +6990,12 @@ export type TrustedSpokeDomain = {
   createdAt: Generated<Timestamp>;
   updatedAt: Generated<Timestamp>;
 };
+export type UploadSourceHeld = {
+  key: string;
+  uploaderId: number;
+  reason: Generated<string>;
+  heldAt: Generated<Timestamp>;
+};
 export type User = {
   id: Generated<number>;
   name: string | null;
@@ -7883,6 +7894,7 @@ export type DB = {
   Track: Track;
   TrackLyrics: TrackLyrics;
   TrustedSpokeDomain: TrustedSpokeDomain;
+  UploadSourceHeld: UploadSourceHeld;
   User: User;
   UserAnnouncementMute: UserAnnouncementMute;
   UserCosmetic: UserCosmetic;

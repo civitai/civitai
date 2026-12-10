@@ -73,11 +73,8 @@ type Decision =
 /** Every insert site, keyed by enclosing function, with its decision and its site count. */
 const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> = {
   'src/server/services/image.service.ts#createImage': { decision: 'createImage-strip', sites: 1 },
-  'src/server/services/image.service.ts#createEntityImages': {
-    decision: 'in-function-strip',
-    sites: 1,
-  },
-  'src/server/services/image.service.ts#updateEntityImages': {
+  // Shared by createEntityImages and updateEntityImages.
+  'src/server/services/image.service.ts#insertEntityImageRows': {
     decision: 'in-function-strip',
     sites: 1,
   },
@@ -299,7 +296,7 @@ function checkDecision(decision: Decision, site: Site): string | null {
       if (
         // The row's only spread is the client-column helper; `metadata` follows it (after any
         // plain `column: value` entries), so the stripped copy plus the stamp is what lands.
-        !/\.\.\.pickClientImageColumns\(image\),(?:\s*\w+:\s*[\w.]+,)*\s*metadata:\s*blockProvenance\s*\?\s*\{\s*\.\.\.metadata,\s*\[blockProvenance\.key\]:\s*blockProvenance\.appId\s*\}\s*:\s*(?:feedbackCapture\s*\?\s*\{\s*\.\.\.metadata,\s*\[FEEDBACK_CAPTURE_METADATA_KEY\]:\s*feedbackCapture\s*\}\s*:\s*)?metadata,/.test(
+        !/\.\.\.pickClientImageColumns\(image\),(?:\s*\w+:\s*[\w.?]+,)*\s*metadata:\s*blockProvenance\s*\?\s*\{\s*\.\.\.metadata,\s*\[blockProvenance\.key\]:\s*blockProvenance\.appId\s*\}\s*:\s*(?:feedbackCapture\s*\?\s*\{\s*\.\.\.metadata,\s*\[FEEDBACK_CAPTURE_METADATA_KEY\]:\s*feedbackCapture\s*\}\s*:\s*)?metadata,/.test(
           region
         )
       )

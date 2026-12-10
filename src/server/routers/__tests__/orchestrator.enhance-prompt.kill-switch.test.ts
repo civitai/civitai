@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
     status: { mode: string; message: string };
   },
   getOrchestratorToken: vi.fn(async () => 'token'),
-  assertInputs: vi.fn(async () => undefined),
+  assertInputs: vi.fn(async () => new Map()),
   enhancePrompt: vi.fn(async () => ({ id: 'workflow' })),
 }));
 

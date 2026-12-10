@@ -96,7 +96,13 @@ export function servableCollectionCoverSql({
         AND ${notOnTakenDownModelSql}
         AND ${withinHeldGallerySql(heldExempt)}
       )
-      OR (i."postId" IS NULL AND ${postlessAllowed} AND ${notServerCopySql})
+      OR (
+        i."postId" IS NULL
+        AND ${postlessAllowed}
+        AND ${notServerCopySql}
+        -- A swap row is the server's scan copy of an upload, never a cover.
+        AND i.metadata->>'rewrittenFrom' IS NULL
+      )
     )
   )`;
 }

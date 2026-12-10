@@ -258,6 +258,7 @@ export const articleRouter = router({
         onlyCountSuccess: true,
       })
     )
+    .use(rateLimit(usageLimits('posts.image-saves')))
     .mutation(upsertArticleHandler),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.ArticlesDelete })

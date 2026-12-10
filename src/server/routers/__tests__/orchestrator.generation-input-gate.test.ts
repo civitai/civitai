@@ -8,7 +8,7 @@ import type * as OrchestrationNew from '~/server/services/orchestrator/orchestra
 // `orchestrator.router` relies on the canonical env mock.
 
 const h = vi.hoisted(() => ({
-  assertInputs: vi.fn(),
+  assertInputs: vi.fn(async () => new Map()),
   generateFromGraph: vi.fn(async () => ({})),
   whatIfFromGraph: vi.fn(async () => ({})),
   imageUpload: vi.fn(async () => ({})),
@@ -130,7 +130,7 @@ describe('orchestrator generation inputs', () => {
   // The kill switch is applied inside `submitPresetImageGen` from the user it is handed: a free,
   // non-moderator caller must arrive as one, or a forced tier or moderator flag is a bypass.
   it('iterateGenerate submits as the signed-in user, for the generation kill switch', async () => {
-    h.assertInputs.mockResolvedValue(undefined);
+    h.assertInputs.mockResolvedValue(new Map());
     await orchestratorRouter
       .createCaller({
         user: {
@@ -157,7 +157,7 @@ describe('orchestrator generation inputs', () => {
   });
 
   it('POSITIVE CONTROL: each route proceeds when the check passes', async () => {
-    h.assertInputs.mockResolvedValue(undefined);
+    h.assertInputs.mockResolvedValue(new Map());
     await caller().imageUpload({ sourceImage: REF });
     expect(h.imageUpload).toHaveBeenCalledTimes(1);
     await caller().getIterateCostEstimate({ referenceImages: [ref] });
@@ -243,7 +243,7 @@ describe('orchestrator.enhancePrompt images', () => {
     ],
     ['an AIR', 'urn:air:sdxl:image:civitai:1@1'],
   ])('refuses %s as an image at the input', async (_, image) => {
-    h.assertInputs.mockResolvedValue(undefined);
+    h.assertInputs.mockResolvedValue(new Map());
     await expect(caller().enhancePrompt(clientPayload([image]))).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -251,7 +251,7 @@ describe('orchestrator.enhancePrompt images', () => {
   });
 
   it('POSITIVE CONTROL: the payload the client sends runs when the check passes', async () => {
-    h.assertInputs.mockResolvedValue(undefined);
+    h.assertInputs.mockResolvedValue(new Map());
     await caller().enhancePrompt(clientPayload([BLOB, REF]));
     await caller().enhancePrompt(clientPayload(null));
     expect(h.enhancePrompt).toHaveBeenCalledTimes(2);

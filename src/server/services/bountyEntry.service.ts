@@ -13,6 +13,7 @@ import {
 import { getFilesByEntity, updateEntityFiles } from '~/server/services/file.service';
 import {
   checkEntityImageKeys,
+  copyEntityImageUploads,
   createEntityImages,
   updateEntityImages,
   enqueueImageIngestion,
@@ -156,6 +157,7 @@ export const upsertBountyEntry = async ({
 
   let imagesToIngest: IngestImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
+  const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });
 
   const result = await dbWrite.$transaction(async (tx) => {
     if (id) {
@@ -185,6 +187,7 @@ export const upsertBountyEntry = async ({
           tx,
           userId,
           keysCheckedFor,
+          copies,
           shownImageIds: replaceImages ? 'all' : shownImageIds,
           maxLinked: constants.bounties.maxEntryImagesForEdit,
           entityId: entry.id,
@@ -224,6 +227,7 @@ export const upsertBountyEntry = async ({
           tx,
           userId,
           keysCheckedFor,
+          copies,
           entityId: entry.id,
           entityType: 'BountyEntry',
         });

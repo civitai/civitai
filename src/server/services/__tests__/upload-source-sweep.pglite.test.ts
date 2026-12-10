@@ -1,0 +1,426 @@
+import { CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import type { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import {
+  sweepUploadSources,
+  type UploadSourceEntry,
+  type UploadSourceSweepDeps,
+  type UploadSourceSweepMode,
+} from '~/server/services/upload-source-sweep.service';
+
+/**
+ * The upload-source sweep against real tables: which queued source keys it deletes, which it leaves
+ * to the stores that still read them, and how a key that changed after its copy is signalled and
+ * ingested before it goes. Storage is an in-memory bucket behind the S3 commands the sweep sends.
+ */
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const SCHEMA = `
+  CREATE TYPE "JobQueueType" AS ENUM ('ReplacedImageDelete', 'UploadSourceDelete');
+  CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
+  CREATE TABLE "JobQueue" (
+    type "JobQueueType" NOT NULL, "entityType" "EntityType" NOT NULL, "entityId" int NOT NULL,
+    "createdAt" timestamp(3) NOT NULL DEFAULT now(), data jsonb,
+    PRIMARY KEY ("entityType", "entityId", type)
+  );
+  CREATE TABLE "Image" (
+    id serial PRIMARY KEY, url text NOT NULL, "sourceKey" text, "userId" int NOT NULL, metadata jsonb,
+    "createdAt" timestamp(3) NOT NULL DEFAULT now()
+  );
+  CREATE TABLE "ComicPanel" (id serial PRIMARY KEY, "imageUrl" varchar(500), metadata jsonb);
+  CREATE TABLE "Feedback" (id serial PRIMARY KEY, context jsonb NOT NULL DEFAULT '{}');
+  CREATE TABLE "ArticleContentLinkHold" ("articleId" int PRIMARY KEY, deferred text[] NOT NULL DEFAULT '{}');
+  CREATE TABLE "Cosmetic" (id serial PRIMARY KEY, data jsonb);
+  CREATE TABLE "CosmeticShopItem" (id serial PRIMARY KEY, "cosmeticId" int, meta jsonb);
+  CREATE TABLE "ItemDefinition" (id serial PRIMARY KEY, "imageUrl" text);
+  CREATE TABLE "ImageCdnShopTakedown" (url text);
+  CREATE TABLE "UploadSourceHeld" (
+    key text PRIMARY KEY, "uploaderId" int NOT NULL, reason text NOT NULL DEFAULT 'capped'
+  );
+  CREATE TABLE "CdnSyncQueued" ("entityId" int, payload jsonb);
+  -- Stands in for the cdn-access migration's function: records what the sweep queued.
+  CREATE FUNCTION queue_cdn_access_sync(entity_id integer, entity_type text, payload jsonb)
+  RETURNS void AS $$ INSERT INTO "CdnSyncQueued" VALUES (entity_id, payload) $$ LANGUAGE sql;
+  CREATE TABLE "ModActivity" (
+    id serial PRIMARY KEY, "userId" int, activity text NOT NULL, "entityType" text, "entityId" int,
+    details jsonb, "createdAt" timestamp(3) NOT NULL DEFAULT now()
+  );
+`;
+const TABLES = [
+  'JobQueue',
+  'Image',
+  'ComicPanel',
+  'Feedback',
+  'ArticleContentLinkHold',
+  'Cosmetic',
+  'CosmeticShopItem',
+  'ItemDefinition',
+  'ImageCdnShopTakedown',
+  'ModActivity',
+  'UploadSourceHeld',
+  'CdnSyncQueued',
+];
+
+const UPLOADER = 7;
+const HOUR = 3600 * 1000;
+
+type StoredObject = { etag: string; size: number; contentType: string };
+let objects: Map<string, StoredObject>;
+let failDeletes: boolean;
+
+const notFound = () => Object.assign(new Error('NotFound'), { name: 'NotFound' });
+const bucket = {
+  async send(command: unknown) {
+    if (command instanceof HeadObjectCommand) {
+      const o = objects.get(command.input.Key!);
+      if (!o) throw notFound();
+      return { ContentLength: o.size, ETag: o.etag, ContentType: o.contentType };
+    }
+    if (command instanceof DeleteObjectCommand) {
+      if (failDeletes) throw new Error('storage down');
+      objects.delete(command.input.Key!);
+      return {};
+    }
+    if (command instanceof CopyObjectCommand) {
+      const source = decodeURI(command.input.CopySource!).split('/').slice(1).join('/');
+      const o = objects.get(source);
+      if (!o) throw notFound();
+      if (command.input.CopySourceIfMatch && command.input.CopySourceIfMatch !== o.etag)
+        throw new Error('PreconditionFailed');
+      objects.set(command.input.Key!, { ...o, etag: `"${randomUUID()}"` });
+      return {};
+    }
+    throw new Error(`unexpected command ${(command as object).constructor.name}`);
+  },
+};
+
+let db: Awaited<ReturnType<typeof startPglitePrisma>>;
+let prisma: PrismaClient;
+
+function deps(mode: UploadSourceSweepMode | (() => UploadSourceSweepMode), over = {}) {
+  return {
+    db: prisma,
+    getStore: async () => ({ s3: bucket, probe: bucket, bucket: 'b', backend: 'b2' }),
+    readMode: async () => (typeof mode === 'function' ? mode() : mode),
+    createSwapImage: async ({ userId, url, sourceKey }) => {
+      const [row] = await prisma.$queryRaw<{ id: number }[]>`
+        INSERT INTO "Image" (url, "userId", metadata)
+        VALUES (${url}, ${userId}, ${JSON.stringify({ rewrittenFrom: sourceKey })}::jsonb)
+        RETURNING id
+      `;
+      return row;
+    },
+    mayDelete: () => true,
+    onAllowed: () => true,
+    now: () => Date.now(),
+    ...over,
+  } as unknown as UploadSourceSweepDeps;
+}
+
+/** A client upload copied away from, queued `ageHours` ago. Returns its key. */
+async function queued({
+  imageId,
+  ageHours = 25,
+  etag = '"v1"',
+  data = {},
+}: {
+  imageId: number;
+  ageHours?: number;
+  etag?: string;
+  data?: object;
+}) {
+  const key = randomUUID();
+  objects.set(key, { etag: '"v1"', size: 10, contentType: 'image/png' });
+  await prisma.$executeRaw`
+    INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt", data)
+    VALUES ('UploadSourceDelete', 'Image', ${imageId}, ${new Date(Date.now() - ageHours * HOUR)},
+            ${JSON.stringify({
+              key,
+              slice: 'a',
+              uploaderId: UPLOADER,
+              sourceEtag: etag,
+              ...data,
+            })}::jsonb)
+  `;
+  return key;
+}
+
+async function entry(imageId: number) {
+  const [row] = await prisma.$queryRaw<{ data: UploadSourceEntry['data'] }[]>`
+    SELECT data FROM "JobQueue" WHERE type = 'UploadSourceDelete' AND "entityId" = ${imageId}
+  `;
+  return row?.data;
+}
+
+const signals = () =>
+  prisma.$queryRaw<{ entityId: number; details: Record<string, unknown> }[]>`
+    SELECT "entityId", details FROM "ModActivity" WHERE activity = 'upload-source-changed'
+  `;
+const swapRows = (key: string) =>
+  prisma.$queryRaw<{ id: number; url: string }[]>`
+    SELECT id, url FROM "Image" WHERE metadata->>'rewrittenFrom' = ${key}
+  `;
+const heldKeys = async () =>
+  (await prisma.$queryRaw<{ key: string }[]>`SELECT key FROM "UploadSourceHeld"`).map((r) => r.key);
+/** Rewrites a stored upload, as a client holding its upload grant could. */
+const rewrite = (key: string) =>
+  objects.set(key, { etag: '"v2"', size: 12, contentType: 'image/png' });
+
+beforeAll(async () => {
+  db = await startPglitePrisma(SCHEMA);
+  prisma = db.prisma;
+});
+afterAll(() => db?.stop());
+beforeEach(async () => {
+  objects = new Map();
+  failDeletes = false;
+  await prisma.$executeRawUnsafe(
+    `TRUNCATE ${TABLES.map((t) => `"${t}"`).join(', ')} RESTART IDENTITY`
+  );
+});
+
+describe('sweepUploadSources', () => {
+  it('deletes a due source key no store reads and drops its entry', async () => {
+    const key = await queued({ imageId: 1 });
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
+    expect(await entry(1)).toBeUndefined();
+  });
+
+  it('leaves a key inside its 24 h window alone', async () => {
+    const key = await queued({ imageId: 1, ageHours: 23 });
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+    expect(await entry(1)).toBeDefined();
+  });
+
+  it("runs 'on' as a dry run until swap rows are hidden in every reader", async () => {
+    const key = await queued({ imageId: 1 });
+    const result = await sweepUploadSources(deps('on', { onAllowed: () => false }));
+    expect(result).toMatchObject({ mode: 'dry-run', would_delete: 1 });
+    expect(objects.has(key)).toBe(true);
+  });
+
+  it('reads nothing while the flag is off', async () => {
+    await queued({ imageId: 1 });
+    const spy = vi.spyOn(prisma, '$queryRaw');
+    const result = await sweepUploadSources(deps('off'));
+    expect(spy).not.toHaveBeenCalled();
+    expect(result.mode).toBe('off');
+    spy.mockRestore();
+  });
+
+  it('dry-run counts the key, deletes nothing and moves on to the next entries', async () => {
+    const key = await queued({ imageId: 1 });
+    const first = await sweepUploadSources(deps('dry-run'));
+    expect(first.would_delete).toBe(1);
+    expect(objects.has(key)).toBe(true);
+    expect((await entry(1)).dryRunAt).toBeTruthy();
+    // A second dry run skips what the first counted.
+    expect((await sweepUploadSources(deps('dry-run'))).would_delete).toBeUndefined();
+    // `on` ignores the stamp.
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
+  });
+
+  it.each([
+    [
+      'image',
+      (k: string) => prisma.$executeRaw`INSERT INTO "Image" (url, "userId") VALUES (${k}, 1)`,
+    ],
+    [
+      'comic-panel',
+      (k: string) =>
+        prisma.$executeRaw`INSERT INTO "ComicPanel" ("imageUrl") VALUES (${`https://img.example/${k}`})`,
+    ],
+    [
+      'comic-panel-source',
+      (k: string) =>
+        prisma.$executeRaw`INSERT INTO "ComicPanel" (metadata) VALUES (${JSON.stringify({
+          sourceImageUrl: k,
+        })}::jsonb)`,
+    ],
+    [
+      'feedback',
+      (k: string) =>
+        prisma.$executeRaw`INSERT INTO "Feedback" (context) VALUES (${JSON.stringify({
+          screenshotId: k,
+        })}::jsonb)`,
+    ],
+    [
+      'article-hold',
+      (k: string) =>
+        prisma.$executeRaw`INSERT INTO "ArticleContentLinkHold" ("articleId", deferred) VALUES (1, ${[
+          k,
+        ]})`,
+    ],
+    [
+      'shop',
+      (k: string) => prisma.$executeRaw`INSERT INTO "ItemDefinition" ("imageUrl") VALUES (${k})`,
+    ],
+  ])('keeps a key %s still reads', async (store, seed) => {
+    const key = await queued({ imageId: 1 });
+    await seed(key);
+    const result = await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+    expect(result.heldBy).toEqual({ [store]: 1 });
+    expect(await entry(1)).toBeUndefined();
+  });
+
+  it("does not count another row's sourceKey as a holder", async () => {
+    const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "Image" (url, "userId", "sourceKey") VALUES (${randomUUID()}, 1, ${key})`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
+  });
+
+  it('deletes an orphan copy unless a row holds it', async () => {
+    const free = randomUUID();
+    const taken = randomUUID();
+    for (const [id, key] of [
+      [-1, free],
+      [-2, taken],
+    ] as const) {
+      objects.set(key, { etag: '"c"', size: 10, contentType: 'image/png' });
+      await prisma.$executeRaw`
+        INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt", data)
+        VALUES ('UploadSourceDelete', 'Image', ${id}, ${new Date(Date.now() - 25 * HOUR)},
+                ${JSON.stringify({ key, orphan: true })}::jsonb)
+      `;
+    }
+    await prisma.$executeRaw`INSERT INTO "Image" (url, "userId") VALUES (${taken}, 1)`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(free)).toBe(false);
+    expect(objects.has(taken)).toBe(true);
+    expect(await entry(-1)).toBeUndefined();
+    expect(await entry(-2)).toBeUndefined();
+  });
+
+  it('drops the entry of a key that is already gone', async () => {
+    const key = await queued({ imageId: 1 });
+    objects.delete(key);
+    expect((await sweepUploadSources(deps('on'))).gone).toBe(1);
+    expect(await entry(1)).toBeUndefined();
+  });
+
+  it('counts a failed delete on the entry and keeps it', async () => {
+    const key = await queued({ imageId: 1 });
+    failDeletes = true;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+    expect((await entry(1)).attempts).toBe(1);
+    // Nothing else is queued for the key.
+    const [{ count }] = await prisma.$queryRaw<
+      { count: number }[]
+    >`SELECT count(*)::int AS count FROM "JobQueue"`;
+    expect(count).toBe(1);
+  });
+
+  it('reads the flag per batch: a brake mid-run stops the next batch', async () => {
+    await prisma.$executeRaw`
+      INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt", data)
+      SELECT 'UploadSourceDelete', 'Image', i, now() - interval '25 hours',
+             jsonb_build_object('key', gen_random_uuid()::text, 'orphan', true)
+      FROM generate_series(1, 1001) i
+    `;
+    let reads = 0;
+    await sweepUploadSources(deps(() => (reads++ === 0 ? 'on' : 'off')));
+    const [{ count }] = await prisma.$queryRaw<
+      { count: number }[]
+    >`SELECT count(*)::int AS count FROM "JobQueue"`;
+    expect(count).toBe(1);
+    expect(reads).toBe(2);
+  });
+
+  describe('a key changed after its copy', () => {
+    it('is signalled on the uploader, ingested once as a normal upload, then deleted', async () => {
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      await sweepUploadSources(deps('on'));
+
+      const [signal] = await signals();
+      expect(signal).toMatchObject({
+        entityId: UPLOADER,
+        details: { imageId: 1, slice: 'a', sourceEtag: '"v1"', currentEtag: '"v2"' },
+      });
+      const [swap] = await swapRows(key);
+      expect(swap.url).not.toBe(key);
+      expect(objects.get(swap.url)?.size).toBe(12);
+      expect(objects.has(key)).toBe(false);
+    });
+
+    it('dry-run writes only the signal, and a later `on` run neither signals nor ingests twice', async () => {
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      await sweepUploadSources(deps('dry-run'));
+      expect(await signals()).toHaveLength(1);
+      expect(await swapRows(key)).toHaveLength(0);
+      expect(objects.has(key)).toBe(true);
+
+      await sweepUploadSources(deps('on'));
+      expect(await signals()).toHaveLength(1);
+      expect(await swapRows(key)).toHaveLength(1);
+    });
+
+    it('reuses a swap row an interrupted run already wrote', async () => {
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      await prisma.$executeRaw`
+        INSERT INTO "Image" (url, "userId", metadata)
+        VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({ rewrittenFrom: key })}::jsonb)
+      `;
+      await sweepUploadSources(deps('on'));
+      expect(await swapRows(key)).toHaveLength(1);
+      expect(objects.has(key)).toBe(false);
+    });
+
+    it('past the daily cap is held: kept, marked, not ingested, and ingested once the cap allows', async () => {
+      for (let i = 0; i < 3; i++)
+        await prisma.$executeRaw`
+          INSERT INTO "Image" (url, "userId", metadata)
+          VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({
+          rewrittenFrom: randomUUID(),
+        })}::jsonb)
+        `;
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      expect((await sweepUploadSources(deps('on'))).capped).toBe(1);
+      expect(objects.has(key)).toBe(true);
+      expect((await entry(1)).swap).toMatchObject({ held: true });
+      expect(await swapRows(key)).toHaveLength(0);
+      // Listed for the CDN sync to deny, and a sync of the key queued.
+      expect(await heldKeys()).toEqual([key]);
+      expect(await prisma.$queryRaw`SELECT "entityId", payload FROM "CdnSyncQueued"`).toEqual([
+        { entityId: 1, payload: { sourceKey: key } },
+      ]);
+
+      const tomorrow = Date.now() + 25 * HOUR;
+      await sweepUploadSources(deps('on', { now: () => tomorrow }));
+      expect(await swapRows(key)).toHaveLength(1);
+      expect(objects.has(key)).toBe(false);
+      expect(await signals()).toHaveLength(1);
+      expect(await heldKeys()).toEqual([]);
+    });
+
+    it("ingesting a held key releases only the cap's hold, not a block's", async () => {
+      for (let i = 0; i < 3; i++)
+        await prisma.$executeRaw`
+          INSERT INTO "Image" (url, "userId", metadata)
+          VALUES (${randomUUID()}, ${UPLOADER}, ${JSON.stringify({
+          rewrittenFrom: randomUUID(),
+        })}::jsonb)
+        `;
+      const key = await queued({ imageId: 1 });
+      rewrite(key);
+      await sweepUploadSources(deps('on'));
+      await prisma.$executeRaw`UPDATE "UploadSourceHeld" SET reason = 'blocked' WHERE key = ${key}`;
+
+      await sweepUploadSources(deps('on', { now: () => Date.now() + 25 * HOUR }));
+      expect(await swapRows(key)).toHaveLength(1);
+      expect(await heldKeys()).toEqual([key]);
+    });
+  });
+});

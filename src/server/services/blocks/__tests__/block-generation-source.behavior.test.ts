@@ -213,6 +213,7 @@ beforeAll(async () => {
       "modelRestricted" boolean NOT NULL DEFAULT false,
       "userId" int NOT NULL,
       url text NOT NULL,
+      "sourceKey" text,
       type text NOT NULL DEFAULT 'image',
       "postId" int,
       "nsfwLevel" int NOT NULL DEFAULT 0,

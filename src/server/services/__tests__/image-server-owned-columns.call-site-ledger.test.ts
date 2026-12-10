@@ -136,19 +136,11 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
       'if (image.postId != null) await assertPostOwnedBy({ postId: image.postId, userId: image.userId });',
     ],
   },
-  'src/server/services/image.service.ts#createEntityImages': {
+  // Shared by createEntityImages and updateEntityImages; `userId` is the caller's, never the client's.
+  'src/server/services/image.service.ts#insertEntityImageRows': {
     sites: 1,
     spreads: ['pickClientImageColumns(image)'],
     serverColumns: [],
-  },
-  'src/server/services/image.service.ts#updateEntityImages': {
-    sites: 1,
-    spreads: ['pickClientImageColumns(image)'],
-    serverColumns: [],
-    guards: [
-      'const owned = await dbClient.image.count({ where: { id: { in: linkIds }, userId } });' +
-        ' if (owned !== new Set(linkIds).size) throw throwAuthorizationError();',
-    ],
   },
   // An existing cover is connected by id; the `create` branches (update and create) write client
   // columns only.

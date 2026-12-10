@@ -586,7 +586,7 @@ vi.mock('~/server/services/subscriptions.service', () => ({
 // it passes, so the placeholder image urls below reach the quote and budget logic under test.
 vi.mock('~/server/services/generation-input-urls', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  assertGenerationInputsUsable: async () => undefined,
+  assertGenerationInputsUsable: async () => new Map(),
 }));
 // W3 flow A — the submit path dynamic-imports recordSpendAttribution from
 // here. Mock the whole module so we drive the spend-write behavior; the

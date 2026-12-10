@@ -2223,6 +2223,9 @@ model Image {
   pHash             BigInt?
   name              String?
   url               String
+  /// The client upload key this row's `url` was copied from. Set only by `copyClientUpload`, never
+  /// from input. Read by the upload-IP lookup, generation-input matching and the source sweep.
+  sourceKey         String?
   user              User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId            Int
   createdAt         DateTime                @default(now())
@@ -8408,6 +8411,9 @@ enum JobQueueType {
   /// Written by the "Image" triggers (`queue_articles_for_image`); `update-nsfw-levels` drains it
   /// with a re-rate that never takes an article out of Blocked.
   UpdateArticleImages
+  /// A client upload key whose bytes were copied to a server key (`Image.sourceKey`), or an orphan
+  /// copy from a failed save. `remove-upload-sources` deletes it after 24 h once nothing holds it.
+  UploadSourceDelete
 }
 
 /// What the image CDN has been told about one stored url: `Denied`, or `Retracted` (denied, with
@@ -8453,6 +8459,16 @@ model ShopArtworkKeyOwner {
   key        String   @id
   userId     Int
   recordedAt DateTime @default(now())
+}
+
+/// A client upload key the CDN sync denies while it is listed. `reason` 'capped': it changed after
+/// its server copy and waits past the uploader's daily cap for the upload-source sweep to ingest it.
+/// 'blocked': a row copied or ingested from it was blocked (trigger `upload_source_blocked_due`).
+model UploadSourceHeld {
+  key        String   @id
+  uploaderId Int
+  reason     String   @default("capped")
+  heldAt     DateTime @default(now())
 }
 
 /// A Creator Shop takedown's artwork key, kept after the listing is deleted so the url stays taken

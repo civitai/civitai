@@ -1,4 +1,10 @@
 import { modelFaceReader } from '~/server/utils/browsing-level';
+import {
+  copyClientUpload,
+  uploadCopyQueueWrites,
+  type CopiedUpload,
+  type CopyUploadOption,
+} from '~/server/services/upload-copy.service';
 import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
@@ -6412,6 +6418,7 @@ export async function createImage({
   storedObjectReading,
   assertPostOwnedBy = createPostOwnerCheck(),
   clientUrl,
+  copyUpload,
   allowAudio,
   ...image
 }: ImageSchema & {
@@ -6454,6 +6461,11 @@ export async function createImage({
    * `alsoIssuedTo` when the client is acting on another user's behalf.
    */
   clientUrl?: true | { alsoIssuedTo: number };
+  /**
+   * `url` is a client upload key the caller has checked: store a server copy of it instead, when
+   * the slice's flag is on for `userId` (see `copyClientUpload`).
+   */
+  copyUpload?: CopyUploadOption;
 }) {
   // Before any read, write, upload or ingest.
   if (clientUrl) assertBareUploadKeys([image.url]);
@@ -6636,6 +6648,20 @@ export async function createImage({
     postId: image.postId ?? null,
   });
 
+  // A measured object is copied only at the version measured, and the reading names the copy.
+  const copied = copyUpload
+    ? await copyClientUpload({
+        key: image.url,
+        userId: image.userId,
+        expectEtag: storedObjectReading?.etag,
+        ...copyUpload,
+      })
+    : null;
+  if (copied) {
+    image.url = copied.url;
+    if (storedObjectReading) storedObjectReading = { ...storedObjectReading, etag: copied.etag };
+  }
+
   const meta = sanitizeProvenance(
     image.meta as Record<string, unknown> | null | undefined,
     verifiedSourceImageIds
@@ -6651,34 +6677,39 @@ export async function createImage({
     select: { bannedAt: true },
   });
   const ownerBanned = !!owner?.bannedAt;
-  const result = await dbWrite.image.create({
-    data: {
-      ...pickClientImageColumns(image),
-      userId: image.userId,
-      postId: image.postId,
-      index: image.index,
-      metadata: blockProvenance
-        ? { ...metadata, [blockProvenance.key]: blockProvenance.appId }
-        : feedbackCapture
-        ? { ...metadata, [FEEDBACK_CAPTURE_METADATA_KEY]: feedbackCapture }
-        : metadata,
-      meta: (meta as Prisma.JsonObject) ?? Prisma.JsonNull,
-      generationProcess: meta ? getImageGenerationProcess(meta as ImageMetaProps) : null,
-      tools: !!toolIds?.length
-        ? { createMany: { data: toolIds.map((toolId) => ({ toolId })) } }
-        : undefined,
-      techniques: !!techniqueIds?.length
-        ? { createMany: { data: techniqueIds.map((techniqueId) => ({ techniqueId })) } }
-        : undefined,
-      ingestion: ownerBanned
-        ? ImageIngestionStatus.Blocked
-        : skipIngestion
-        ? ImageIngestionStatus.PendingManualAssignment
-        : undefined,
-      blockedFor: ownerBanned ? BlockedReason.Moderated : undefined,
-      nsfwLevel: ownerBanned ? NsfwLevel.Blocked : undefined,
-    },
-    select: { id: true },
+  const result = await dbWrite.$transaction(async (tx) => {
+    const row = await tx.image.create({
+      data: {
+        ...pickClientImageColumns(image),
+        sourceKey: copied?.sourceKey,
+        userId: image.userId,
+        postId: image.postId,
+        index: image.index,
+        metadata: blockProvenance
+          ? { ...metadata, [blockProvenance.key]: blockProvenance.appId }
+          : feedbackCapture
+          ? { ...metadata, [FEEDBACK_CAPTURE_METADATA_KEY]: feedbackCapture }
+          : metadata,
+        meta: (meta as Prisma.JsonObject) ?? Prisma.JsonNull,
+        generationProcess: meta ? getImageGenerationProcess(meta as ImageMetaProps) : null,
+        tools: !!toolIds?.length
+          ? { createMany: { data: toolIds.map((toolId) => ({ toolId })) } }
+          : undefined,
+        techniques: !!techniqueIds?.length
+          ? { createMany: { data: techniqueIds.map((techniqueId) => ({ techniqueId })) } }
+          : undefined,
+        ingestion: ownerBanned
+          ? ImageIngestionStatus.Blocked
+          : skipIngestion
+          ? ImageIngestionStatus.PendingManualAssignment
+          : undefined,
+        blockedFor: ownerBanned ? BlockedReason.Moderated : undefined,
+        nsfwLevel: ownerBanned ? NsfwLevel.Blocked : undefined,
+      },
+      select: { id: true },
+    });
+    if (copied) await writeCopyQueue(tx, [uploadCopyQueueWrites(row.id, image.userId, copied)]);
+    return row;
   });
 
   // The upload page reads these in the browser; API and script uploads arrive without them, and
@@ -6818,6 +6849,107 @@ export async function checkEntityImageKeys({
   return urls;
 }
 
+/** Client upload key → its server copy, from {@link copyEntityImageUploads}. */
+export type EntityImageCopies = Map<string, CopiedUpload>;
+
+/**
+ * Copies the client uploads an entity write will store, 4 at a time, before the caller opens its
+ * transaction (it does storage IO). Pass the result to `createEntityImages` / `updateEntityImages`
+ * as `copies`. `urls` must already be checked (`checkEntityImageKeys`). If any copy fails, the
+ * copies already made are queued for deletion and the error is thrown.
+ */
+export async function copyEntityImageUploads({
+  urls,
+  userId,
+  ...option
+}: CopyUploadOption & { urls: string[]; userId: number }): Promise<EntityImageCopies> {
+  const limit = pLimit(4);
+  const unique = [...new Set(urls)];
+  const settled = await Promise.allSettled(
+    unique.map((key) => limit(() => copyClientUpload({ key, userId, ...option })))
+  );
+  const copies: EntityImageCopies = new Map();
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled' && result.value) copies.set(unique[i], result.value);
+  });
+  // Copies already made stay queued for the sweep (see `copyClientUpload`).
+  const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  return copies;
+}
+
+/** Queues the sweep of each copied upload's source and drops the copy's own entry. */
+async function writeCopyQueue(
+  tx: Prisma.TransactionClient,
+  writes: ReturnType<typeof uploadCopyQueueWrites>[]
+) {
+  const add = writes.map((w) => w.add).filter(isDefined);
+  const drop = writes.map((w) => w.drop).filter(isDefined);
+  if (add.length) await tx.jobQueue.createMany({ data: add, skipDuplicates: true });
+  if (drop.length)
+    await tx.jobQueue.deleteMany({
+      where: {
+        type: 'UploadSourceDelete',
+        entityType: 'Image',
+        entityId: { in: drop.map((d) => d.entityId) },
+      },
+    });
+}
+
+/**
+ * Inserts an entity write's new image rows, on their server copies where `copies` has one, with
+ * the copies' sweep rows. Returns the inserted rows.
+ */
+async function insertEntityImageRows(
+  dbClient: Prisma.TransactionClient,
+  images: ImageReferenceInput[],
+  userId: number,
+  copies?: EntityImageCopies
+) {
+  const stored = images.map((image) => ({ image, copy: copies?.get(image.url) }));
+  await dbClient.image.createMany({
+    data: stored.map(({ image, copy }) => ({
+      ...pickClientImageColumns(image),
+      url: copy?.url ?? image.url,
+      sourceKey: copy?.sourceKey,
+      // Same strip as `createImage`: nothing that reaches an Image row keeps a
+      // provenance claim it didn't prove. These rows have no post, so they can't
+      // reach a remix gallery today — but the invariant is "no unproven claim on
+      // any row", not "on the rows that currently matter".
+      meta:
+        (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
+          | Prisma.JsonObject
+          | undefined) ?? Prisma.JsonNull,
+      metadata: stripBlockProvenanceMetadata(image.metadata),
+      userId,
+      resources: undefined,
+    })),
+  });
+
+  const imageRecords = await dbClient.image.findMany({
+    select: { id: true, url: true, type: true, width: true, height: true },
+    where: {
+      url: { in: stored.map(({ image, copy }) => copy?.url ?? image.url) },
+      ingestion: ImageIngestionStatus.Pending,
+      userId,
+    },
+  });
+
+  if (copies?.size) {
+    const byUrl = new Map([...copies.values()].map((c) => [c.url, c]));
+    await writeCopyQueue(
+      dbClient,
+      imageRecords
+        .map((record) => {
+          const copy = byUrl.get(record.url);
+          return copy ? uploadCopyQueueWrites(record.id, userId, copy) : null;
+        })
+        .filter(isDefined)
+    );
+  }
+  return imageRecords;
+}
+
 /** Entity writes insert rows without `createImage`, so they refuse songs themselves. */
 function assertNoAudio(images: ImageReferenceInput[]) {
   if (images.some((i) => i.type === MediaType.audio))
@@ -6831,6 +6963,7 @@ export const createEntityImages = async ({
   images,
   userId,
   keysCheckedFor,
+  copies,
 }: {
   tx?: Prisma.TransactionClient;
   entityId?: number;
@@ -6839,6 +6972,8 @@ export const createEntityImages = async ({
   userId: number;
   /** Urls already passed through `assertClientKeysIssuedToCaller` for `userId`. */
   keysCheckedFor?: string[];
+  /** Server copies of the new images' uploads, from `copyEntityImageUploads`. */
+  copies?: EntityImageCopies;
 }) => {
   const dbClient = tx ?? dbWrite;
 
@@ -6860,31 +6995,7 @@ export const createEntityImages = async ({
     userId,
     db: dbClient,
   });
-  await dbClient.image.createMany({
-    data: images.map((image) => ({
-      ...pickClientImageColumns(image),
-      // Same strip as `createImage`: nothing that reaches an Image row keeps a
-      // provenance claim it didn't prove. These rows have no post, so they can't
-      // reach a remix gallery today — but the invariant is "no unproven claim on
-      // any row", not "on the rows that currently matter".
-      meta:
-        (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
-          | Prisma.JsonObject
-          | undefined) ?? Prisma.JsonNull,
-      metadata: stripBlockProvenanceMetadata(image.metadata),
-      userId,
-      resources: undefined,
-    })),
-  });
-
-  const imageRecords = await dbClient.image.findMany({
-    select: { id: true, url: true, type: true, width: true, height: true },
-    where: {
-      url: { in: images.map((i) => i.url) },
-      ingestion: ImageIngestionStatus.Pending,
-      userId,
-    },
-  });
+  const imageRecords = await insertEntityImageRows(dbClient, images, userId, copies);
 
   const shouldAddImageResources = !!entityType && ['Bounty', 'BountyEntry'].includes(entityType);
   const batches = chunk(imageRecords, 50);
@@ -7394,6 +7505,7 @@ export const updateEntityImages = async ({
   images,
   userId,
   keysCheckedFor,
+  copies,
   shownImageIds,
   maxLinked,
 }: {
@@ -7404,6 +7516,8 @@ export const updateEntityImages = async ({
   userId: number;
   /** Urls already passed through `assertClientKeysIssuedToCaller` for `userId`. */
   keysCheckedFor?: string[];
+  /** Server copies of the new images' uploads, from `copyEntityImageUploads`. */
+  copies?: EntityImageCopies;
   /**
    * The linked images the edit form was shown. Only these can be removed by leaving them out of
    * `images`: a capped read hides some links, and ratings can change between the read and the
@@ -7484,27 +7598,7 @@ export const updateEntityImages = async ({
       userId,
       db: dbClient,
     });
-    await dbClient.image.createMany({
-      data: newImages.map((image) => ({
-        ...pickClientImageColumns(image),
-        meta:
-          (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
-            | Prisma.JsonObject
-            | undefined) ?? Prisma.JsonNull,
-        metadata: stripBlockProvenanceMetadata(image.metadata),
-        userId,
-        resources: undefined,
-      })),
-    });
-
-    imageRecords = await dbClient.image.findMany({
-      select: { id: true, url: true, type: true, width: true, height: true },
-      where: {
-        url: { in: newImages.map((i) => i.url) },
-        ingestion: ImageIngestionStatus.Pending,
-        userId,
-      },
-    });
+    imageRecords = await insertEntityImageRows(dbClient, newImages, userId, copies);
 
     links.push(...imageRecords.map((i) => i.id));
 
@@ -9300,7 +9394,13 @@ export async function setVideoThumbnail({
   const db = await getDbWithoutLag('postImages', postId);
   const image = await db.image.findUnique({
     where: { id: imageId, userId: !isModerator ? userId : undefined },
-    select: { id: true, type: true, metadata: true, userId: true },
+    select: {
+      id: true,
+      type: true,
+      metadata: true,
+      userId: true,
+      user: { select: { isModerator: true } },
+    },
   });
   if (!image)
     throw throwAuthorizationError("You don't have permission to set the thumbnail for this video.");
@@ -9308,11 +9408,14 @@ export async function setVideoThumbnail({
 
   let thumbnailId: number | undefined;
   if (customThumbnail) {
+    // The actor may be a moderator: the flag follows the video's owner.
+    const owner = { id: image.userId, isModerator: !!image.user?.isModerator };
     const thumbnail = await createImage({
       ...pickClientImageColumns(customThumbnail),
       userId: image.userId,
       metadata: { parentId: image.id },
       clientUrl: { alsoIssuedTo: userId },
+      copyUpload: { slice: 'a', flagUser: owner },
     });
     thumbnailId = thumbnail.id;
   }

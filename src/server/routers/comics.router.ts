@@ -163,6 +163,7 @@ import {
   assertGenerationInputsUsable,
   assertGenerationInputUrlsUsable,
   assertStoredImageUrlsUnblocked,
+  rewriteCopiedUploadKeys,
 } from '~/server/services/generation-input-urls';
 import { env } from '~/env/server';
 import { randomUUID } from 'crypto';
@@ -1811,12 +1812,15 @@ export const comicsRouter = router({
         .optional()
     )
     .query(async ({ ctx, input }) => {
-      await assertGenerationInputsUsable({
-        urls: [input?.sourceImage?.url, ...(input?.userReferenceImages ?? []).map((r) => r.url)],
-        userId: ctx.user.id,
-        entry: 'comicsCostEstimate',
-        isApiCaller: ctx.apiKeyId != null,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputsUsable({
+          urls: [input?.sourceImage?.url, ...(input?.userReferenceImages ?? []).map((r) => r.url)],
+          userId: ctx.user.id,
+          entry: 'comicsCostEstimate',
+          isApiCaller: ctx.apiKeyId != null,
+        })
+      );
       try {
         const token = await getOrchestratorToken(ctx.user.id, ctx);
         const modelConfig = getComicModelConfig(input?.baseModel);
@@ -4219,10 +4223,13 @@ export const comicsRouter = router({
       if (!project || project.userId !== ctx.user!.id) {
         throw throwAuthorizationError();
       }
-      await assertGenerationInputUrlsUsable({
-        urls: [input.sourceImageUrl, ...(input.userReferenceImages ?? []).map((ref) => ref.url)],
-        userId: ctx.user!.id,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputUrlsUsable({
+          urls: [input.sourceImageUrl, ...(input.userReferenceImages ?? []).map((ref) => ref.url)],
+          userId: ctx.user!.id,
+        })
+      );
 
       const modelConfig = getComicModelConfig(input.baseModel ?? project.baseModel);
       const effectiveVersionId =
@@ -4360,10 +4367,13 @@ export const comicsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      await assertGenerationInputUrlsUsable({
-        urls: (input.userReferenceImages ?? []).map((ref) => ref.url),
-        userId: ctx.user!.id,
-      });
+      input = rewriteCopiedUploadKeys(
+        input,
+        await assertGenerationInputUrlsUsable({
+          urls: (input.userReferenceImages ?? []).map((ref) => ref.url),
+          userId: ctx.user!.id,
+        })
+      );
       const token = await getOrchestratorToken(ctx.user!.id, ctx).catch((error) => {
         throw throwBadRequestError(getOrchestratorErrorMessage(error));
       });
@@ -5385,10 +5395,13 @@ export const comicsRouter = router({
       }
       // Without a prompt the image is saved as the panel, and createImage checks it.
       if (input.prompt?.trim() || input.forceGenerate) {
-        await assertGenerationInputUrlsUsable({
-          urls: [input.sourceImageUrl],
-          userId: ctx.user!.id,
-        });
+        input = rewriteCopiedUploadKeys(
+          input,
+          await assertGenerationInputUrlsUsable({
+            urls: [input.sourceImageUrl],
+            userId: ctx.user!.id,
+          })
+        );
         await assertReferencePanelImageUnblocked(input.referencePanelId, input.projectId);
       }
 
@@ -5670,12 +5683,17 @@ export const comicsRouter = router({
         throw throwAuthorizationError();
       }
       // A panel without a prompt saves its source image, and createImage checks it.
-      await assertGenerationInputUrlsUsable({
-        urls: input.panels
-          .filter((p) => p.prompt?.trim() && p.sourceImageUrl)
-          .map((p) => p.sourceImageUrl),
+      const generated = (p: (typeof input.panels)[number]) =>
+        !!(p.prompt?.trim() && p.sourceImageUrl);
+      const copies = await assertGenerationInputUrlsUsable({
+        urls: input.panels.filter(generated).map((p) => p.sourceImageUrl),
         userId: ctx.user!.id,
       });
+      // Only generated panels: a saved panel's source goes through createImage's own copy.
+      input = {
+        ...input,
+        panels: input.panels.map((p) => (generated(p) ? rewriteCopiedUploadKeys(p, copies) : p)),
+      };
 
       const bulkModelConfig = getComicModelConfig(input.baseModel ?? chapter.project.baseModel);
 

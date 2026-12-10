@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type { CopyUploadOption } from '~/server/services/upload-copy.service';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { ImageReferenceInput, ImageSchema } from '~/server/schema/image.schema';
@@ -128,7 +129,9 @@ export type CoverImageDeps = {
   objectExists: (url: string) => Promise<boolean | null>;
   /** Throws {@link COVER_IMAGE_UNAVAILABLE_MESSAGE} when the caller may not use this url. */
   assertUrlUsable: (args: { url: string; userId: number; uploaderId?: number }) => Promise<void>;
-  createImage: (args: ImageSchema & { userId: number }) => Promise<{ id: number }>;
+  createImage: (
+    args: ImageSchema & { userId: number; copyUpload?: CopyUploadOption }
+  ) => Promise<{ id: number }>;
   /**
    * Called when the existence check came back indeterminate and we therefore proceeded
    * unverified. Must not throw and must not block — it exists purely to make the fail-open
@@ -178,7 +181,8 @@ async function findReusableImageId({
   // Keep this scoped to `userId`: a reused cover must be a row the caller owns, the same
   // outcome `createImage` would have produced, minus the duplicate.
   const candidates = await dbWrite.image.findMany({
-    where: { url, userId },
+    // A copied upload's row holds the client key as `sourceKey`.
+    where: { userId, OR: [{ url }, { sourceKey: url }] },
     select: {
       id: true,
       postId: true,
@@ -371,6 +375,10 @@ export async function resolveCoverImageId(
         metadata: { ...image.metadata, ...blurhashMetadata(blur) },
       }
     : image;
-  const created = await deps.createImage({ ...pickClientImageColumns(columns), userId });
+  const created = await deps.createImage({
+    ...pickClientImageColumns(columns),
+    userId,
+    copyUpload: { slice: 'a' },
+  });
   return created.id;
 }

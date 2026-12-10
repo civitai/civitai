@@ -67,13 +67,20 @@ export const FEEDBACK_CAPTURE_UPLOAD_IP_NOTE =
 
 const chTime = (d: Date) => `parseDateTimeBestEffort('${d.toISOString()}')`;
 
+/** The client key a row was made from: a server copy's source, else the key `Image.url` holds. */
+const uploadKeyOf = (image: { url: string; sourceKey: string | null; metadata: unknown }) => {
+  const rewrittenFrom = (image.metadata as { rewrittenFrom?: unknown } | null)?.rewrittenFrom;
+  return image.sourceKey ?? (typeof rewrittenFrom === 'string' ? rewrittenFrom : image.url);
+};
+
 /** The reporter a feedback page capture's stamp names, or null for any other image. */
 const captureReporterId = (image: { userId: number; metadata: unknown }) =>
   isFeedbackCaptureOwner(image.userId) ? readFeedbackCaptureStamp(image.metadata).reporterId : null;
 
 /**
  * The IP that requested each image's upload key, for `userId`'s images among `imageIds`. Matched
- * on the key that became `Image.url`; an image created without a client upload has none.
+ * on the client key the row was made from (`uploadKeyOf`); an image created without a client
+ * upload has none.
  *
  * A feedback page capture's key was requested by its reporter, so its IP is `userId`'s only when
  * `userId` is that reporter, and is then marked as a capture's upload. Otherwise it is left out.
@@ -89,7 +96,14 @@ export async function getImageUploadIpEvents({
   if (!clickhouse || !userId || !imageIds.length) return [];
   const found = await dbRead.image.findMany({
     where: { id: { in: imageIds } },
-    select: { id: true, url: true, createdAt: true, userId: true, metadata: true },
+    select: {
+      id: true,
+      url: true,
+      sourceKey: true,
+      createdAt: true,
+      userId: true,
+      metadata: true,
+    },
   });
   const captureIds = new Set<number>();
   const images = found.filter((image) => {
@@ -100,7 +114,7 @@ export async function getImageUploadIpEvents({
   });
   if (!images.length) return [];
 
-  const idByKey = new Map(images.map((i) => [i.url, i.id]));
+  const idByKey = new Map(images.map((i) => [uploadKeyOf(i), i.id]));
   const created = images.map((i) => i.createdAt.getTime());
   const from = new Date(Math.min(...created) - UPLOAD_LOOKBACK_HOURS * 3_600_000);
   const to = new Date(Math.max(...created) + UPLOAD_SKEW_HOURS * 3_600_000);

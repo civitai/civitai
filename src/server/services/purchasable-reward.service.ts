@@ -21,7 +21,12 @@ import {
   purchasableRewardDetailsModerator,
 } from '~/server/selectors/purchasableReward.selector';
 import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.service';
-import { createEntityImages, enqueueImageIngestion } from '~/server/services/image.service';
+import {
+  checkEntityImageKeys,
+  copyEntityImageUploads,
+  createEntityImages,
+  enqueueImageIngestion,
+} from '~/server/services/image.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { PurchasableRewardUsage } from '~/shared/utils/prisma/enums';
@@ -158,10 +163,13 @@ export const purchasableRewardUpsert = async ({
 }) => {
   const shouldCreateImage = coverImage && !coverImage.id;
   const [imageRecord] = shouldCreateImage
-    ? await createEntityImages({
-        userId,
-        images: [coverImage],
-      })
+    ? await (async () => {
+        // Copied before the insert, which is not in a transaction here either.
+        const images = [coverImage];
+        const keysCheckedFor = await checkEntityImageKeys({ images, userId });
+        const copies = await copyEntityImageUploads({ urls: keysCheckedFor, userId, slice: 'a' });
+        return createEntityImages({ userId, images, keysCheckedFor, copies });
+      })()
     : [];
 
   enqueueImageIngestion({

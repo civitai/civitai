@@ -1,3 +1,4 @@
+import type { Tracker } from '~/server/clickhouse/client';
 import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
 import { credentialViews, ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
@@ -2084,9 +2085,12 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  tracker,
   ...props
 }: ImageSchema & {
   user: SessionUser;
+  /** The request's tracker, so a copied upload's key is logged with the request IP. */
+  tracker?: Tracker;
   postId: number;
   generationWorkflowId?: string;
   generatedOutput?: GeneratedOutputRef;
@@ -2239,6 +2243,7 @@ export const addPostImage = async ({
     toolIds: toolId ? [toolId] : undefined,
     techniqueIds: techniqueId ? [techniqueId] : undefined,
     clientUrl: serverMintedUrl ? undefined : true,
+    copyUpload: serverMintedUrl ? undefined : { slice: 'a', flagUser: user, tracker },
   });
 
   // A song whose lyrics failed to save is kept without them and waits on its audio verdict alone.
@@ -2602,7 +2607,7 @@ export async function setSongCover({
   // cover row on this key is a retry whose first attempt stopped before the link.
   // primary: guards deleting a file key another image may use
   const existing = await dbWrite.image.findFirst({
-    where: { url: cover.url },
+    where: { OR: [{ url: cover.url }, { sourceKey: cover.url }] },
     select: { id: true, userId: true, postId: true, metadata: true },
   });
   if (existing && !isCoverOfSong(existing, song))
@@ -2616,6 +2621,7 @@ export async function setSongCover({
         metadata: { parentId: song.id },
         userId: song.userId,
         clientUrl: { alsoIssuedTo: user.id },
+        copyUpload: { slice: 'a', flagUser: user },
       })
     ).id;
 

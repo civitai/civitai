@@ -5,9 +5,9 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 /** Each comics route that sends client urls to a generation checks them before it writes or generates. */
 
 const mocks = vi.hoisted(() => ({
-  assertUsable: vi.fn(),
-  assertInputs: vi.fn(),
-  assertStoredUnblocked: vi.fn(),
+  assertUsable: vi.fn(async () => new Map()),
+  assertInputs: vi.fn(async () => new Map()),
+  assertStoredUnblocked: vi.fn(async () => new Map()),
   getOrchestratorToken: vi.fn(async () => 'token'),
   callerOwnOrchestratorToken: vi.fn(async (): Promise<string | null> => null),
   queueStatus: vi.fn(async (): Promise<object> => ({})),
@@ -223,7 +223,7 @@ describe('comics generation inputs', () => {
 
 describe('comics generation inputs the server loads', () => {
   beforeEach(() => {
-    mocks.assertUsable.mockResolvedValue(undefined);
+    mocks.assertUsable.mockResolvedValue(new Map());
     dbMock.dbRead.comicPanel.findFirst.mockResolvedValue({ imageUrl: REF });
   });
 
@@ -336,7 +336,7 @@ describe('comics generation inputs the server loads', () => {
           },
         ],
       })) as never);
-      mocks.assertUsable.mockResolvedValue(undefined);
+      mocks.assertUsable.mockResolvedValue(new Map());
       mocks.submit.mockResolvedValue({ id: 'wf', cost: { total: 0 } });
       dbMock.dbWrite.comicPanel.create.mockResolvedValue({ id: 1 } as never);
       dbMock.dbWrite.comicPanel.update.mockResolvedValue({ id: 1, status: 'Generating' } as never);
@@ -453,7 +453,7 @@ describe('comics generation inputs the server loads', () => {
   });
 
   it("getGenerationCostEstimate reads only the caller's own references", async () => {
-    mocks.assertInputs.mockResolvedValue(undefined);
+    mocks.assertInputs.mockResolvedValue(new Map());
     dbMock.dbRead.comicReference.findMany.mockResolvedValue([]);
     await caller()
       .getGenerationCostEstimate({ referenceIds: [5] })
@@ -481,7 +481,7 @@ describe('stored reference images sent to a generation', () => {
 
   /** Reference 5 holds `images`; reference 6 always holds one clean image. */
   const generateWith = async (images: ReturnType<typeof refImage>[]) => {
-    mocks.assertUsable.mockResolvedValue(undefined);
+    mocks.assertUsable.mockResolvedValue(new Map());
     dbMock.dbRead.comicReference.findMany.mockResolvedValue([
       { id: 5, name: 'A' },
       { id: 6, name: 'B' },

@@ -315,6 +315,46 @@ export async function shopArtworkUrls(urls: string[], db: Db = dbWrite): Promise
   return new Set(urls.filter((url) => keysByUrl.get(url)?.some((key) => usedKeys.has(key))));
 }
 
+export type UploadKeyStore =
+  | 'image'
+  | 'comic-panel'
+  | 'comic-panel-source'
+  | 'feedback'
+  | 'article-hold'
+  | 'shop';
+
+/**
+ * The stores that still read each of `keys` (bare upload keys), for the upload-source sweep. Another
+ * row's `sourceKey` is not a holder: a copied row never reads its source key.
+ */
+export async function uploadSourceKeyHolders(
+  keys: string[],
+  db: Db = dbWrite
+): Promise<Map<string, UploadKeyStore[]>> {
+  const holders = new Map<string, UploadKeyStore[]>();
+  if (!keys.length) return holders;
+  const rows = await db.$queryRaw<{ key: string; store: UploadKeyStore }[]>`
+    SELECT url AS key, 'image' AS store FROM "Image" WHERE url = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"imageUrl"`)}, 'comic-panel' FROM "ComicPanel"
+      WHERE ${keyIn(`"imageUrl"`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"metadata"->>'sourceImageUrl'`)}, 'comic-panel-source' FROM "ComicPanel"
+      WHERE ${keyIn(`"metadata"->>'sourceImageUrl'`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn(`"context"->>'screenshotId'`)}, 'feedback' FROM "Feedback"
+      WHERE ${keyIn(`"context"->>'screenshotId'`)} = ANY(${keys}::text[])
+    UNION
+    SELECT ${keyIn('d')}, 'article-hold' FROM "ArticleContentLinkHold", unnest(deferred) d
+      WHERE ${keyIn('d')} = ANY(${keys}::text[])
+  `;
+  const add = (key: string, store: UploadKeyStore) =>
+    holders.set(key, [...(holders.get(key) ?? []), store]);
+  for (const row of rows) add(row.key, row.store);
+  for (const key of await shopArtworkUrls(keys, db)) add(key, 'shop');
+  return holders;
+}
+
 const UPLOAD_KEY_OWNER_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** From then, every upload key in a client url needs an issue record or a row of the caller's. */
 export const UNRECORDED_KEYS_ACCEPTED_UNTIL = new Date('2026-12-09T16:00:00Z');

@@ -62,6 +62,8 @@ export const JOB_QUEUE_OVERDUE_MINUTES: Record<JobQueueType, number> = {
   // While the `article-rerate-on-image-change` flag is off, or the kept-hide trigger is missing,
   // nothing drains, so rows read overdue.
   UpdateArticleImages: 15,
+  // 7 days while the sweep runs dry; lowered to 26 h in a one-line PR before it is turned on.
+  UploadSourceDelete: 7 * MINUTES_PER_DAY,
 };
 
 /** Types nothing drains: a row of one of these is stranded on arrival, not merely waiting. */

@@ -114,6 +114,7 @@ export async function persistBlockUploadImage(opts: {
   const image = await createImage({
     url: input.url,
     clientUrl: true,
+    copyUpload: { slice: 'a' },
     name: input.name ?? undefined,
     type: 'image',
     meta,

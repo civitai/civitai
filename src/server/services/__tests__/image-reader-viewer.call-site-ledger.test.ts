@@ -393,6 +393,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'a level',
   },
+  'src/server/services/generation-input-urls.ts#assertStoredImageUrlsUnblocked': {
+    decision: 'gate-only',
+    sites: 1,
+    evidence: 'folded into a boolean in SQL',
+  },
   'src/server/services/generation-input-urls.ts#assertKeysUsable': {
     decision: 'gate-only',
     sites: 4,
