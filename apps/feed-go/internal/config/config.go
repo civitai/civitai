@@ -1217,6 +1217,15 @@ func Load() (*Config, error) {
 	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
 		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
+	if c.RecordAPIKeyClientSignal = boolEnv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", false); c.RecordAPIKeyClientSignal {
+		var err error
+		if c.APIKeyClientAccountsThreshold, err = signalThreshold("API_KEY_CLIENT_ACCOUNTS_THRESHOLD"); err != nil {
+			return nil, err
+		}
+		if c.APIKeyRejectedClientThreshold, err = signalThreshold("API_KEY_REJECTED_CLIENT_THRESHOLD"); err != nil {
+			return nil, err
+		}
+	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
@@ -1351,6 +1360,9 @@ func Load() (*Config, error) {
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
+	}
+	if c.RecordAPIKeyClientSignal && !c.BearerAuth {
+		return nil, errors.New("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
@@ -1651,6 +1663,20 @@ func envSwitchOn(v string) bool {
 // DefaultPrimaryMaxConns is the primary pool's ceiling when FEED_GO_PRIMARY_MAX_CONNS is unset: the
 // value it had as a constant, so leaving the variable unset changes nothing.
 const DefaultPrimaryMaxConns = 4
+
+// signalThreshold is the app's optionalSignalThreshold (src/env/server-schema.ts) for k: blank (after
+// trimming) is unset, 0; otherwise an integer of at least 2, or an error naming k.
+func signalThreshold(k string) (int, error) {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 2 {
+		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
+	}
+	return n, nil
+}
 
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {

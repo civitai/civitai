@@ -181,7 +181,7 @@ type ResolveOptions struct {
 
 // ResolveWith is Resolve with opts.
 func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
-	u, err := r.resolve(ctx, req, opts)
+	u, err := r.resolve(r.withSignalClient(ctx, req), req, opts)
 	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
 		f(u, err)
 	}

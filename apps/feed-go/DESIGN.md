@@ -697,6 +697,51 @@ principal cache holds no entry under its hash and the lookup falls back; the res
 token equal to a user's API key. The clock margin (rules 10, 13) narrows, but by its nature cannot
 remove, a decision the app's pod makes a few seconds differently.
 
+### 4.2.1 API-key client signals (`FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL`, default off)
+
+The app records two detection signals after each bearer lookup (`recordPersonalApiKeyAuthentication`,
+`src/server/auth/api-key-client-signals.ts`, called from `resolveSession` in
+`get-server-auth-session.ts`, `withBlockScope`'s hub-token path and the blocks and moderator endpoints).
+A request this service answers never reaches that code, so with the switch on the same signals are
+recorded here (`internal/auth/clientsignal.go`), on the same store with the same keys:
+
+- **Which credential counts.** Only a personal API key: a session whose user is set, whose key is of
+  type `User` and whose subject is `apiKey` (no OAuth client). Not a session cookie, a signed-out
+  request, a `System` key, an OAuth client's key, an `Access` token, a client-credentials, runner,
+  delegate or session-exchange key (no session), a key whose user is banned, memorialized or the
+  moderation account (no session), a provider download token or the orchestrator service token.
+  Scope does not matter. A key read on a shadow, probe or eval-capture sample is never recorded.
+- **Which address.** `getEdgeAttestedClientIp`: `cf-connecting-ip`, only beside a non-empty `cf-ray`,
+  normalized (canonical IPv6 text, an IPv4-mapped address as its dotted quad); never the transport
+  peer. A request without one records nothing. Stricter than the app on bytes Go and JavaScript could
+  read differently (`auth.EdgeClientIP`), so it never keys an address the app would not.
+- **What is written**, per address and fixed hour (`floor(epoch ms / 3600000)`), on the cache cluster
+  under `CACHE_KEY_NAMESPACE`: with `API_KEY_CLIENT_ACCOUNTS_THRESHOLD`, `MULTI HSETNX
+  caches:api-key-client-accounts:<window>:<address> <userId> <apiKeyId>; EXPIRE … 3600; HLEN …`, and
+  the request that added the threshold-th account reports; with `API_KEY_REJECTED_CLIENT_THRESHOLD`,
+  `GET caches:privileged-route-rejections:<window>:<address>` and, at or over the threshold, `SET
+  caches:api-key-rejected-client-reported:<window>:<address>:<apiKeyId> 1 NX EX 3600`, and the request
+  that claims it reports. A report is counted on `feed_go_api_key_client_signal_reports_total{signal}`
+  (the app's `civitai_api_key_*_total` counts the windows it reported: add the two) and logged under the
+  app's log name (`api-key-multi-account-client`, `api-key-used-by-rejected-client`) with the same
+  fields. The refusal count itself is written only by the app's guards.
+- **Where it hooks.** Every place a public request's API key principal is read: `resolveBearer` (the
+  tRPC procedures and site search), `DetailCredential` (`/api/v1/models/[id]`), `ListCredentialKey`
+  (`/api/v1/models`) and `imagesKey` (`/api/v1/images`). Where the route reads the key's user, that
+  answer decides; where it does not (the `[id]` route, the list's scoped key, an images key short of the
+  route's scope under `enforce`), the user is read in the background from the session cache only, and a
+  user it cannot read there records nothing (`no_session`).
+- **Never on the request's path.** Each request's signals run in one background goroutine, at most
+  `auth.MaxClientSignalsInFlight` at once (past it: dropped, `busy`), each Redis call bounded by 1 s (the
+  app's `CLUSTER_CALL_DEADLINE_MS`). No answer changes. A request handed back to the app is recorded by
+  both, which reports nothing twice (HSETNX adds an account once; the marker is claimed once). Counted
+  on `feed_go_api_key_client_signal_total{result}` (recorded, error, busy, no_session), seeded only with
+  the switch on.
+
+Load reads the two thresholds (the app's own variables, parsed as its server schema parses them) only
+with the switch on, and refuses the switch without `FEED_GO_BEARER_AUTH`; with neither threshold set,
+or in eval mode or with a frozen clock, nothing is wired.
+
 ## 5. Wire format
 
 The client decodes with a format-sniffing union (`src/shared/utils/trpc-union-transformer.ts`): an

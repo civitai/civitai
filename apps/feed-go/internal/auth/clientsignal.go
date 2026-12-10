@@ -1,7 +1,5 @@
 package auth
 
-// SCAFFOLD ONLY (red-first commit): the API surface with no behaviour; the next commit implements it.
-//
 // The API-key client signals (src/server/auth/api-key-client-signals.ts), recorded for the requests
 // this service answers, which the main app never sees and so never records
 // (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL; DESIGN.md §4.2.1). Signals only: nothing here refuses,
@@ -34,6 +32,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,19 +162,53 @@ func (s *ClientSignals) observe(result string) {
 // (Node joins the lines with ", ", which is no address) or holding a byte outside printable ASCII after
 // the ASCII whitespace is trimmed is none, and so is a `cf-ray` with no printable ASCII character.
 func EdgeClientIP(h http.Header) string {
-	return ""
+	ray := false
+	for _, v := range h.Values("Cf-Ray") {
+		for i := 0; i < len(v) && !ray; i++ {
+			ray = v[i] > 0x20 && v[i] < 0x7f
+		}
+	}
+	if !ray {
+		return ""
+	}
+	values := h.Values("Cf-Connecting-Ip")
+	if len(values) != 1 {
+		return ""
+	}
+	v := strings.Trim(values[0], " \t\n\v\f\r")
+	if v == "" || len(v) > maxTextualAddressLength || strings.Contains(v, "%") {
+		return ""
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x21 || v[i] > 0x7e {
+			return ""
+		}
+	}
+	a, err := netip.ParseAddr(v)
+	if err != nil {
+		return ""
+	}
+	// netip's text is RFC 5952's, which the WHATWG serialiser canonicalizeIpv6 uses also writes, and an
+	// IPv4 address parses only in the form it prints. An IPv4-mapped address folds to its dotted quad.
+	return a.Unmap().String()
 }
 
 // ClientWindowOf is clientWindow's window: the fixed hour now falls in, counted from the epoch
 // (`Math.floor(Date.now() / 3600000)`).
 func ClientWindowOf(now time.Time) int64 {
-	return 0
+	ms := now.UnixMilli()
+	w := ms / ClientWindow.Milliseconds()
+	if ms < 0 && ms%ClientWindow.Milliseconds() != 0 {
+		w-- // Math.floor, not truncation
+	}
+	return w
 }
 
 // ClientWindowKey is clientWindowKey: `<prefix>:<window>:<address>[:<suffix>…]`, without the store's
 // key prefix.
 func ClientWindowKey(prefix string, window int64, ip string, suffix ...string) string {
-	return ""
+	parts := append([]string{prefix, strconv.FormatInt(window, 10), ip}, suffix...)
+	return strings.Join(parts, ":")
 }
 
 type signalClientKey struct{}
@@ -185,7 +218,17 @@ type signalClientKey struct{}
 // eval-capture sample (its credential is a placeholder, and the app answered and recorded the real
 // request).
 func (r *Resolver) withSignalClient(ctx context.Context, req *http.Request) context.Context {
-	return ctx
+	if r.ClientSignals == nil || req == nil || credentialsRedacted(ctx) || credentialsRedacted(req.Context()) || sampleRead(ctx) {
+		return ctx
+	}
+	if _, sample := sampleCredentialOf(req); sample {
+		return ctx
+	}
+	ip := EdgeClientIP(req.Header)
+	if ip == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, signalClientKey{}, ip)
 }
 
 // personal is the credential recordPersonalApiKeyAuthentication reports, as far as the key decides
@@ -194,7 +237,8 @@ func (r *Resolver) withSignalClient(ctx context.Context, req *http.Request) cont
 // OAuth client: a cached entry never has one, and a row the app never caches, apiKey.uncacheable, is an
 // OAuth client's key or an `Access` token).
 func (k *cachedAPIKey) personal() bool {
-	return false
+	return k != nil && !k.uncacheable && k.typ == apiKeyTypeUser && k.id > 0 &&
+		k.scope&(scopeMintOnly|scopeSessionExchangeOnly) == 0
 }
 
 // keyStandsForSession reports whether getBearerTokenUser returns a user for the key: keyUser answered
@@ -214,6 +258,40 @@ func keyStandsForSession(u *SessionUser, err error) bool {
 // background, from the session cache only (never the hub), and a key whose user cannot be read there
 // records nothing. Never blocks, never changes the request.
 func (r *Resolver) noteKey(ctx context.Context, apiKey *cachedAPIKey, read bool, u *SessionUser, err error) {
+	s := r.ClientSignals
+	if s == nil || sampleRead(ctx) || !apiKey.personal() {
+		return
+	}
+	ip, ok := ctx.Value(signalClientKey{}).(string)
+	if !ok || ip == "" {
+		return
+	}
+	if read && !keyStandsForSession(u, err) {
+		return
+	}
+	window := ClientWindowOf(s.now())
+	if s.inFlight.Add(1) > MaxClientSignalsInFlight {
+		s.inFlight.Add(-1)
+		s.observe(ClientSignalBusy)
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	key := *apiKey
+	s.running.Add(1)
+	go func() {
+		defer s.running.Done()
+		defer s.inFlight.Add(-1)
+		if !read {
+			uctx, cancel := context.WithTimeout(withSampleRead(bg), s.timeout())
+			u, err := r.keyUser(uctx, &key)
+			cancel()
+			if !keyStandsForSession(u, err) {
+				s.observe(ClientSignalNoSession)
+				return
+			}
+		}
+		s.record(bg, ip, window, key.userID, key.id)
+	}()
 }
 
 // record runs the enabled signals for one personal key's request, in the app's order.

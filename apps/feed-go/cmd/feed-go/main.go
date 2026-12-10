@@ -599,7 +599,16 @@ func clientSignalsOn(cfg *config.Config) bool {
 // wireClientSignals hands r the client signals on the cache cluster (cache, under prefix), counted in
 // metrics (seeded at 0), when clientSignalsOn holds and r resolves API keys, and reports whether it did.
 func wireClientSignals(cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) bool {
-	return false
+	if !clientSignalsOn(cfg) || r == nil || r.APIKeys == nil || cache == nil {
+		return false
+	}
+	r.ClientSignals = &auth.ClientSignals{
+		Redis: cache, Prefix: prefix,
+		AccountsThreshold: cfg.APIKeyClientAccountsThreshold, RejectedThreshold: cfg.APIKeyRejectedClientThreshold,
+		Observe: metrics.ObserveAPIKeyClientSignal, Report: metrics.ReportAPIKeyClientSignal, Log: log,
+	}
+	metrics.SeedAPIKeyClientSignal()
+	return true
 }
 
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
