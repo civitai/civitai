@@ -462,7 +462,7 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
-import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
+import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
 import {
@@ -470,6 +470,7 @@ import {
   readKnightsSourcesConfig,
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -5138,45 +5139,26 @@ export async function filterPinnedImagesToVersion<T extends { id: number }>(
   });
 }
 
-type GetImageRaw = GetAllImagesRaw & {
-  reactions?: ReviewReactions[];
-  /** `ownerCsamMarkedSql`, read only with `ownerReviewedBlocks`, for the viewer's own blocked image. */
-  ownerCsamMarked?: boolean | null;
-  reviewId: number | null;
-  dealId: number | null;
-  sellerId: number | null;
-  postId?: number | null;
-  // User fields from JOIN (not in GetAllImagesRaw since main query uses cache)
-  username: string | null;
-  userImage: string | null;
-  deletedAt: Date | null;
-};
-export const getImage = async ({
+/** `getImage`'s statement: the image, its owner, post and review, and the viewer's reactions. */
+export function getImageStatement({
   id,
   userId,
   isModerator,
-  ownerSeesHeld = false,
+  ownerSeesHeld,
   shownReviewImageLevels,
   music,
-  ownerReviewedBlocks = false,
+  ownerReviewedBlocks,
   seesReportListed,
-  metricsGuard,
-}: GetImageInput & {
+}: {
+  id: number;
   userId?: number;
   isModerator?: boolean;
-  /** The image page's read: its stats read goes through `image-metrics-ssr-guard`. */
-  metricsGuard?: ImageMetricsGuard;
-  /** `imageVisibilityConditions`' `seesReportListed`. */
-  seesReportListed?: boolean;
-  /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
-  ownerSeesHeld?: boolean;
-  /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
+  ownerSeesHeld: boolean;
   shownReviewImageLevels?: number;
-  /** `imageVisibilityConditions`' `music`: the viewer's flag, for a read that should hide songs. */
   music?: boolean;
-  /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
-  ownerReviewedBlocks?: boolean;
-}) => {
+  ownerReviewedBlocks: boolean;
+  seesReportListed?: boolean;
+}): Prisma.Sql {
   const AND = [
     Prisma.sql`i.id = ${id}`,
     ...imageVisibilityConditions({
@@ -5190,7 +5172,7 @@ export const getImage = async ({
     }),
   ];
 
-  const rawImages = await dbRead.$queryRaw<GetImageRaw[]>`
+  return Prisma.sql`
     SELECT
       i.id,
       i.name,
@@ -5258,6 +5240,65 @@ export const getImage = async ({
     LEFT JOIN LATERAL ${reviewOfImageSql} rw ON TRUE
     WHERE ${Prisma.join(AND, ' AND ')}
   `;
+}
+
+type GetImageRaw = GetAllImagesRaw & {
+  reactions?: ReviewReactions[];
+  /** `ownerCsamMarkedSql`, read only with `ownerReviewedBlocks`, for the viewer's own blocked image. */
+  ownerCsamMarked?: boolean | null;
+  reviewId: number | null;
+  dealId: number | null;
+  sellerId: number | null;
+  postId?: number | null;
+  // User fields from JOIN (not in GetAllImagesRaw since main query uses cache)
+  username: string | null;
+  userImage: string | null;
+  deletedAt: Date | null;
+};
+export const getImage = async ({
+  id,
+  userId,
+  isModerator,
+  ownerSeesHeld = false,
+  shownReviewImageLevels,
+  music,
+  ownerReviewedBlocks = false,
+  seesReportListed,
+  metricsGuard,
+}: GetImageInput & {
+  userId?: number;
+  isModerator?: boolean;
+  /** The image page's read: its stats read goes through `image-metrics-ssr-guard`. */
+  metricsGuard?: ImageMetricsGuard;
+  /** `imageVisibilityConditions`' `seesReportListed`. */
+  seesReportListed?: boolean;
+  /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
+  ownerSeesHeld?: boolean;
+  /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
+  shownReviewImageLevels?: number;
+  /** `imageVisibilityConditions`' `music`: the viewer's flag, for a read that should hide songs. */
+  music?: boolean;
+  /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
+  ownerReviewedBlocks?: boolean;
+}) => {
+  const kyselyOn = hotReads13On();
+  // An id past int4 names no image: not found, as Prisma answered, rather than a range error.
+  if (kyselyOn && !isPgInt4(id)) throw throwNotFoundError(`No image with id ${id}`);
+  const rawImages = await runHotRead13<GetImageRaw>(
+    dbRead,
+    getImageStatement({
+      id,
+      userId,
+      isModerator,
+      ownerSeesHeld,
+      shownReviewImageLevels,
+      music,
+      ownerReviewedBlocks,
+      seesReportListed,
+    }),
+    kyselyOn,
+    'tag'
+  );
   if (!rawImages.length) throw throwNotFoundError(`No image with id ${id}`);
 
   const [
@@ -5385,9 +5426,33 @@ export const getImageResources = async ({
     withSignedOutVerdict: true,
     ownerSeesHeld,
   });
-  const resources = await dbRead.$queryRaw<
-    (ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean })[]
-  >`
+  const resources = await readImageResourcesForImage(id);
+
+  return {
+    resources,
+    visibleSignedOut: !!visibleSignedOut,
+    variesBySignIn: generationDataGateActive(features),
+  };
+};
+
+/**
+ * `getImageResources`' read: the image's published resources from `ImageResourceHelper`, on the
+ * replica. Through `runHotRead13`, so `kysely-hot-reads-13` decides the executor.
+ */
+export async function readImageResourcesForImage(id: number) {
+  const kyselyOn = hotReads13On();
+  // An id past int4 names no image: no rows, as Prisma answered, rather than a range error.
+  if (kyselyOn && !isPgInt4(id)) return [];
+  return runHotRead13<ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean }>(
+    dbRead,
+    imageResourcesForImageStatement(id),
+    kyselyOn,
+    'tag'
+  );
+}
+
+/** `readImageResourcesForImage`'s statement. */
+export const imageResourcesForImageStatement = (id: number) => Prisma.sql`
     SELECT
       irh."imageId",
       irh."reviewId",
@@ -5416,13 +5481,6 @@ export const getImageResources = async ({
       irh."imageId" = ${Prisma.sql`${id}`}
     AND irh."modelVersionId" IS NOT NULL
   `;
-
-  return {
-    resources,
-    visibleSignedOut: !!visibleSignedOut,
-    variesBySignIn: generationDataGateActive(features),
-  };
-};
 
 /**
  * The counts `getImage` puts in `stats`, for an image the viewer may open by id
@@ -5485,10 +5543,17 @@ export type ImagesForModelVersions = {
   minor?: boolean;
 };
 
-export const getImagesForModelVersion = async ({
-  modelVersionIds,
-  excludedTagIds,
-  excludedIds,
+/**
+ * `getImagesForModelVersion`'s statement. With `kyselyOn` (`kysely-hot-reads-13`) it is shaped for
+ * the pg pools: caller ids past int4 are dropped (an int4 column matches none of them, so Prisma's
+ * answer is unchanged; the pools would raise "out of range"), and the version id array is cast to
+ * `int[]` (an untyped `ARRAY[$1, ...]` resolves to text[], and `integer = text` does not exist).
+ * Null when no version id is left.
+ */
+export function imagesForModelVersionStatement({
+  modelVersionIds: askedModelVersionIds,
+  excludedTagIds: askedExcludedTagIds,
+  excludedIds: askedExcludedIds,
   excludedUserIds,
   excludePoi,
   excludeMinor,
@@ -5499,9 +5564,9 @@ export const getImagesForModelVersion = async ({
   ownerSeesHeld = false,
   asModerator = false,
   browsingLevel,
-  db,
+  kyselyOn,
 }: {
-  modelVersionIds: number | number[];
+  modelVersionIds: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5511,18 +5576,24 @@ export const getImagesForModelVersion = async ({
   include?: Array<'meta' | 'tags'>;
   user?: SessionUser;
   pending?: boolean;
-  /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
   ownerSeesHeld?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
   asModerator?: boolean;
   browsingLevel?: number;
-  // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
-  // cache always repopulates from primary; default reads still use the lagged
-  // replica.
-  db?: typeof dbRead;
-}) => {
-  if (!Array.isArray(modelVersionIds)) modelVersionIds = [modelVersionIds];
-  if (!modelVersionIds.length) return [] as ImagesForModelVersions[];
+  kyselyOn: boolean;
+}): Prisma.Sql | null {
+  const modelVersionIds = kyselyOn ? int4Only(askedModelVersionIds) : askedModelVersionIds;
+  if (!modelVersionIds.length) return null;
+  // Dropping an excluded tag id keeps its clause (`nsfwLevel != 0` holds without it): a list left
+  // empty becomes `IN (NULL)`, which matches no tag, as the dropped ids matched none.
+  const excludedTagIds =
+    kyselyOn && askedExcludedTagIds?.length
+      ? ((ids) => (ids.length ? ids : [null]))(int4Only(askedExcludedTagIds))
+      : askedExcludedTagIds;
+  // `i.id NOT IN (...)` of ids no image has excludes nothing, so a list left empty drops the clause.
+  const excludedIds = kyselyOn && askedExcludedIds ? int4Only(askedExcludedIds) : askedExcludedIds;
+  const versionIdArray = kyselyOn
+    ? Prisma.sql`ARRAY[${Prisma.join(modelVersionIds)}]::int[]`
+    : Prisma.sql`ARRAY[${Prisma.join(modelVersionIds)}]`;
 
   const userId = user?.id;
   const isModerator = user?.isModerator ?? false;
@@ -5587,7 +5658,7 @@ export const getImagesForModelVersion = async ({
       SELECT
         i.id,
         full_mv.id::int AS "modelVersionId"
-      FROM unnest(ARRAY[${Prisma.join(modelVersionIds)}]) AS full_mv(id)
+      FROM unnest(${versionIdArray}) AS full_mv(id)
       CROSS JOIN LATERAL
       (
         SELECT
@@ -5643,7 +5714,67 @@ export const getImagesForModelVersion = async ({
     JOIN "Post" p ON p.id = i."postId"
     ORDER BY i."postId", i."index", i.id
   `;
-  const images = await (db ?? dbRead).$queryRaw<ImagesForModelVersions[]>(query);
+  return query;
+}
+
+export const getImagesForModelVersion = async ({
+  modelVersionIds,
+  excludedTagIds,
+  excludedIds,
+  excludedUserIds,
+  excludePoi,
+  excludeMinor,
+  imagesPerVersion = 1,
+  include = [],
+  user,
+  pending,
+  ownerSeesHeld = false,
+  asModerator = false,
+  browsingLevel,
+  db,
+}: {
+  modelVersionIds: number | number[];
+  excludedTagIds?: number[];
+  excludedIds?: number[];
+  excludedUserIds?: number[];
+  excludePoi?: boolean;
+  excludeMinor?: boolean;
+  imagesPerVersion?: number;
+  include?: Array<'meta' | 'tags'>;
+  user?: SessionUser;
+  pending?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
+  ownerSeesHeld?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
+  asModerator?: boolean;
+  browsingLevel?: number;
+  // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
+  // cache always repopulates from primary; default reads still use the lagged
+  // replica.
+  db?: typeof dbRead;
+}) => {
+  if (!Array.isArray(modelVersionIds)) modelVersionIds = [modelVersionIds];
+  if (!modelVersionIds.length) return [] as ImagesForModelVersions[];
+
+  const kyselyOn = hotReads13On();
+  const query = imagesForModelVersionStatement({
+    modelVersionIds,
+    excludedTagIds,
+    excludedIds,
+    excludedUserIds,
+    excludePoi,
+    excludeMinor,
+    imagesPerVersion,
+    include,
+    user,
+    pending,
+    ownerSeesHeld,
+    asModerator,
+    browsingLevel,
+    kyselyOn,
+  });
+  if (!query) return [] as ImagesForModelVersions[];
+  const images = await runHotRead13<ImagesForModelVersions>(db ?? dbRead, query, kyselyOn, 'sql');
 
   // const remainingModelVersionIds = modelVersionIds.filter(
   //   (x) => !images.some((i) => i.modelVersionId === x)

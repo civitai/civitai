@@ -6,6 +6,7 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { REVOCATIONS_KEY } from '~/server/services/model-version-access.service';
 import { getPaidAccess } from '~/server/services/paid-access.service';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { lookupModelVersionAccess, modelVersionAccessCache } from '~/server/redis/caches';
 import type { SupportedAvailabilityResources } from '../schema/base.schema';
 
@@ -36,6 +37,141 @@ export type EntityAccessDataType = {
   userId: number;
   availability: Availability;
 };
+
+/**
+ * The owner and availability of each of `entityIds`, for every entity type but ModelVersion (read
+ * through its cache), on the replica. `kysely-hot-reads-13` decides the executor; an id past int4
+ * names no entity, so it is left out on that path, as Prisma matched no row for it.
+ */
+export function entityAvailabilityStatement(
+  entityType: Exclude<SupportedAvailabilityResources, 'ModelVersion'>,
+  entityIds: number[]
+): Prisma.Sql {
+  return entityType === 'Article'
+    ? Prisma.sql`
+    SELECT
+      a."id" as "entityId",
+      a."userId" as "userId",
+      a."availability" as "availability"
+    FROM "Article" a
+    WHERE id IN (${Prisma.join(entityIds, ',')})
+  `
+    : entityType === 'Post'
+    ? Prisma.sql`
+    SELECT
+      p."id" as "entityId",
+      p."userId" as "userId",
+      p."availability" as "availability"
+    FROM "Post" p
+    WHERE id IN (${Prisma.join(entityIds, ',')})
+  `
+    : entityType === 'Model'
+    ? Prisma.sql`
+    SELECT
+      m."id" as "entityId",
+      m."userId" as "userId",
+      m."availability" as "availability"
+    FROM "Model" m
+    WHERE id IN (${Prisma.join(entityIds, ',')})
+  `
+    : entityType === 'Collection'
+    ? Prisma.sql`
+    SELECT
+      c."id" as "entityId",
+      c."userId" as "userId",
+      c."availability" as "availability"
+    FROM "Collection" c
+    WHERE id IN (${Prisma.join(entityIds, ',')})
+  `
+    : entityType === 'Bounty'
+    ? Prisma.sql`
+    SELECT
+      b."id" as "entityId",
+      b."userId" as "userId",
+      b."availability" as "availability"
+    FROM "Bounty" b
+    WHERE id IN (${Prisma.join(entityIds, ',')})
+  `
+    : entityType === 'ComicChapter'
+    ? Prisma.sql`
+    SELECT
+      cc."id" as "entityId",
+      cp."userId" as "userId",
+      cc."availability" as "availability"
+    FROM "ComicChapter" cc
+    JOIN "ComicProject" cp ON cc."projectId" = cp.id
+    WHERE cc."id" IN (${Prisma.join(entityIds, ',')})
+  `
+    : Prisma.sql`SELECT NULL::int as "entityId", NULL::int as "userId", NULL::"Availability" as "availability" WHERE false`;
+}
+
+async function readEntityAvailability(
+  entityType: Exclude<SupportedAvailabilityResources, 'ModelVersion'>,
+  askedIds: number[]
+): Promise<EntityAccessDataType[]> {
+  const kyselyOn = hotReads13On();
+  const entityIds = kyselyOn ? int4Only(askedIds) : askedIds;
+  if (!entityIds.length) return [];
+  return runHotRead13<EntityAccessDataType>(
+    dbRead,
+    entityAvailabilityStatement(entityType, entityIds),
+    kyselyOn,
+    'sql'
+  );
+}
+
+/**
+ * `userId`'s EntityAccess rows to `entityIds`, on the primary (so an unlock shows at once).
+ * `kysely-hot-reads-13` decides the executor; an id past int4 names no entity, so it is left out
+ * on that path, as Prisma matched no row for it.
+ */
+export function userEntityAccessStatement({
+  entityType,
+  entityIds,
+  userId,
+  permissions,
+}: {
+  entityType: SupportedAvailabilityResources;
+  entityIds: number[];
+  userId: number;
+  permissions?: number;
+}): Prisma.Sql {
+  return Prisma.sql`
+    SELECT
+      ea."accessToId" "entityId",
+      ${
+        !!permissions
+          ? Prisma.sql`(${permissions} & ea."permissions") != 0`
+          : entityType === 'ModelVersion'
+          ? // A moderator's revoke keeps the row, with no permissions, as the purchase record. Only
+            // such a row is refused: grants from before permissions existed hold 0 and still count.
+            Prisma.sql`(ea."permissions" != 0 OR NOT (${asJsonbObjectSql(
+              'ea."meta"'
+            )} ? ${REVOCATIONS_KEY}::text))`
+          : Prisma.sql`true`
+      } as "hasAccess",
+      ea."permissions",
+      ea."meta"
+    FROM "EntityAccess" ea
+    WHERE ea."accessToId" IN (${Prisma.join(entityIds, ', ')})
+      AND ea."accessToType" = ${entityType}
+      AND ea."accessorType" = 'User' AND ea."accessorId" = ${userId}
+  `;
+}
+
+async function readUserEntityAccess(
+  args: Parameters<typeof userEntityAccessStatement>[0]
+): Promise<EntityAccessRaw[]> {
+  const kyselyOn = hotReads13On();
+  const entityIds = kyselyOn ? int4Only(args.entityIds) : args.entityIds;
+  if (!entityIds.length) return [];
+  return runHotRead13<EntityAccessRaw>(
+    dbWrite,
+    userEntityAccessStatement({ ...args, entityIds }),
+    kyselyOn,
+    'tag'
+  );
+}
 
 export const hasEntityAccess = async ({
   entityType,
@@ -75,65 +211,7 @@ export const hasEntityAccess = async ({
     if (unresolved.length > 0)
       data = data.concat(Object.values(await lookupModelVersionAccess(unresolved)));
   } else {
-    const query: Prisma.Sql =
-      entityType === 'Article'
-        ? Prisma.sql`
-    SELECT
-      a."id" as "entityId",
-      a."userId" as "userId",
-      a."availability" as "availability"
-    FROM "Article" a
-    WHERE id IN (${Prisma.join(entityIds, ',')})
-  `
-        : entityType === 'Post'
-        ? Prisma.sql`
-    SELECT
-      p."id" as "entityId",
-      p."userId" as "userId",
-      p."availability" as "availability"
-    FROM "Post" p
-    WHERE id IN (${Prisma.join(entityIds, ',')})
-  `
-        : entityType === 'Model'
-        ? Prisma.sql`
-    SELECT
-      m."id" as "entityId",
-      m."userId" as "userId",
-      m."availability" as "availability"
-    FROM "Model" m
-    WHERE id IN (${Prisma.join(entityIds, ',')})
-  `
-        : entityType === 'Collection'
-        ? Prisma.sql`
-    SELECT
-      c."id" as "entityId",
-      c."userId" as "userId",
-      c."availability" as "availability"
-    FROM "Collection" c
-    WHERE id IN (${Prisma.join(entityIds, ',')})
-  `
-        : entityType === 'Bounty'
-        ? Prisma.sql`
-    SELECT
-      b."id" as "entityId",
-      b."userId" as "userId",
-      b."availability" as "availability"
-    FROM "Bounty" b
-    WHERE id IN (${Prisma.join(entityIds, ',')})
-  `
-        : entityType === 'ComicChapter'
-        ? Prisma.sql`
-    SELECT
-      cc."id" as "entityId",
-      cp."userId" as "userId",
-      cc."availability" as "availability"
-    FROM "ComicChapter" cc
-    JOIN "ComicProject" cp ON cc."projectId" = cp.id
-    WHERE cc."id" IN (${Prisma.join(entityIds, ',')})
-  `
-        : Prisma.sql`SELECT NULL::int as "entityId", NULL::int as "userId", NULL::"Availability" as "availability" WHERE false`;
-
-    data = await dbRead.$queryRaw<EntityAccessDataType[]>(query);
+    data = await readEntityAvailability(entityType, entityIds);
   }
 
   const matched = entityIds.map((entityId) => ({
@@ -197,27 +275,7 @@ export const hasEntityAccess = async ({
   }
 
   // Note, we use DB write because we don't wanna have the user experience lag after unlocks.
-  const entityAccess = await dbWrite.$queryRaw<EntityAccessRaw[]>`
-    SELECT
-      ea."accessToId" "entityId",
-      ${
-        !!permissions
-          ? Prisma.sql`(${permissions} & ea."permissions") != 0`
-          : entityType === 'ModelVersion'
-          ? // A moderator's revoke keeps the row, with no permissions, as the purchase record. Only
-            // such a row is refused: grants from before permissions existed hold 0 and still count.
-            Prisma.sql`(ea."permissions" != 0 OR NOT (${asJsonbObjectSql(
-              'ea."meta"'
-            )} ? ${REVOCATIONS_KEY}::text))`
-          : Prisma.sql`true`
-      } as "hasAccess",
-      ea."permissions",
-      ea."meta"
-    FROM "EntityAccess" ea
-    WHERE ea."accessToId" IN (${Prisma.join(entityIds, ', ')})
-      AND ea."accessToType" = ${entityType}
-      AND ea."accessorType" = 'User' AND ea."accessorId" = ${userId}
-  `;
+  const entityAccess = await readUserEntityAccess({ entityType, entityIds, userId, permissions });
 
   // Complex scenario - we have mixed entities with public/private access.
   return entityIds.map((entityId) => {
