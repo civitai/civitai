@@ -218,8 +218,8 @@ export function filterPreferences<
     tags: 0,
     users: 0,
     noImages: 0,
-    // Models dropped only because every image is above the viewer's level (a subset of
-    // `noImages`). Kept out of `hiddenCount` so feeds are unchanged; the resource picker reads it.
+    // Models left with no image after at least one image was dropped for being above the viewer's
+    // level (a subset of `noImages`). Not part of `hiddenCount`.
     noImagesByLevel: 0,
     poi: 0,
     minor: 0,
