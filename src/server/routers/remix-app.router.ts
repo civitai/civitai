@@ -48,6 +48,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type { SessionUser } from '~/types/session';
 import { REMIX_RUN_LIMITS } from '~/shared/remix-apps/replay';
 import { usageLimits } from '~/shared/constants/usage-limits';
+import { requireAppBlocksAuthorCredential } from '~/server/trpc/app-blocks-author.middleware';
 
 const remixAppProcedure = protectedProcedure.use(isFlagProtected('remixApps'));
 const remixAppAdminProcedure = moderatorProcedure.use(isFlagProtected('remixApps'));
@@ -197,6 +198,9 @@ export const remixAppRouter = router({
   admin: remixAppAdminRouter,
   /** Creates or replaces the caller's own app, which waits for a mod's review out of menus. */
   submit: remixAppBuilderProcedure
+    // Files user-written app code for review: an App Blocks author action, so never on a personal
+    // API key.
+    .use(requireAppBlocksAuthorCredential)
     .use(submitRateLimit)
     .input(remixAppSubmitSchema)
     .mutation(({ ctx, input }) =>

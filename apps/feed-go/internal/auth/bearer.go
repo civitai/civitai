@@ -125,8 +125,12 @@ const (
 	ScopeRunnerOnly int64 = 1 << 33
 	// ScopeDelegateOnly is DELEGATE_ONLY_SCOPES: BlockDelegate.
 	ScopeDelegateOnly int64 = 1 << 35
-	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in; here, nowhere.
-	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly
+	// ScopeSessionExchangeOnly is SESSION_EXCHANGE_ONLY_SCOPES: ModerationImageRating. Node's
+	// getSessionFromBearerToken refuses it unconditionally (no mint opts in).
+	ScopeSessionExchangeOnly int64 = 1 << 34
+	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in, or never as a
+	// bearer session (SESSION_EXCHANGE_ONLY_SCOPES); here, nowhere.
+	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly | ScopeSessionExchangeOnly
 )
 
 // ApiKeyType values (packages/civitai-db-schema/src/enums.ts) this service tells apart.
@@ -443,7 +447,8 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	if err != nil {
 		return nil, err
 	}
-	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token.
+	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token; a
+	// session-exchange token is refused by both.
 	if apiKey.scope&scopeMintOnly != 0 {
 		return nil, nil
 	}
