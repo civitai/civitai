@@ -37,9 +37,9 @@ function setup(workflow: object | undefined, withheld = false) {
   }));
   const readWorkflow = vi.fn(async () => workflow);
   const isWithheld = vi.fn(async () => withheld);
-  const run = (parts: ReturnType<typeof part>[]) =>
+  const run = (parts: ReturnType<typeof part>[], isModerator = false) =>
     createStudioEpochArchive(
-      { userId: 7, workflowId: 'wf-1', parts },
+      { userId: 7, workflowId: 'wf-1', parts, isModerator },
       { readWorkflow, isWithheld, archive: archive as never }
     );
   return { archive, readWorkflow, isWithheld, run };
@@ -117,6 +117,15 @@ describe('a withheld run', () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
     await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
+    expect(archive).not.toHaveBeenCalled();
+  });
+
+  it("asks a moderator's check with the moderator flag, and still refuses what it withholds", async () => {
+    const { archive, isWithheld, run } = setup(trainingRun, true);
+    await expect(run([part('ckpt-1.safetensors')], true)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
     expect(archive).not.toHaveBeenCalled();
   });
 });
