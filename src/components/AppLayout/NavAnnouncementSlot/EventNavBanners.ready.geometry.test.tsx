@@ -10,6 +10,7 @@ import {
 } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { theme } from '~/providers/ThemeProvider';
 import type { NavBanner } from '~/shared/constants/nav-banner.constants';
+import { trpc } from '~/utils/trpc';
 
 const strip = (id: string, title: string): NavBanner => ({
   id,
@@ -25,6 +26,12 @@ const strip = (id: string, title: string): NavBanner => ({
 const BANNERS = [strip('event:treefarm2026', 'Holiday Tree Farm')];
 const DESKTOP = { width: 1280, height: 800 };
 
+// Reads the badge's query from the same cache: once this shows, the badge has rendered the answer.
+function ReadyCountAnswered() {
+  const { isSuccess } = trpc.treeFarm.getReadyCount.useQuery(undefined, { enabled: false });
+  return isSuccess ? <span data-testid="ready-count-answered" /> : null;
+}
+
 async function renderStrips(opts: { signedIn: boolean; ready: number }, viewport = DESKTOP) {
   const asked: string[] = [];
   const answer = (path: string) => {
@@ -33,7 +40,12 @@ async function renderStrips(opts: { signedIn: boolean; ready: number }, viewport
     if (path === 'treeFarm.getReadyCount') return opts.ready;
     return undefined;
   };
-  const strips = <EventNavBanners />;
+  const strips = (
+    <>
+      <EventNavBanners />
+      <ReadyCountAnswered />
+    </>
+  );
   await renderAtViewport(
     <MantineProvider theme={theme}>
       <ScriptedTrpcNetwork staleTime={Infinity} answer={answer}>
@@ -75,8 +87,8 @@ describe('the Tree Farm strip shows the viewer how many ornaments are ready to h
   }
 
   test('shows nothing at 0', async () => {
-    const asked = await renderStrips({ signedIn: true, ready: 0 });
-    await expect.poll(() => asked.includes('treeFarm.getReadyCount')).toBe(true);
+    await renderStrips({ signedIn: true, ready: 0 });
+    await expect.element(page.getByTestId('ready-count-answered')).toBeInTheDocument();
     expect(badges()).toHaveLength(0);
   });
 

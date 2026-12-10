@@ -9,6 +9,7 @@ import {
 } from '~/server/utils/cache-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
+import { utcDay } from '~/server/events/points/keys';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
@@ -334,9 +335,7 @@ export async function getMyTreeFarm(userId: number) {
 // starts a fresh count at the daily reset whatever the TTL left.
 const READY_COUNT_CACHE = { ttl: 5 * 60 };
 const readyCountKey = (userId: number) =>
-  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${new Date()
-    .toISOString()
-    .slice(0, 10)}` as const;
+  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${utcDay(new Date())}` as const;
 
 /** getMyTreeFarm's `readyToday` for the event strip: ornaments owned and not hung this UTC day. */
 export function getMyReadyCount(userId: number) {
