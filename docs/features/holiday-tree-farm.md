@@ -49,7 +49,8 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   pick it up within a minute). The event page's read ships what is due, and the job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
   `shipDoneAt`; the job finishes any ship that stopped part way.
 - A shipped tree shows on the images feed, Fresh Trees and the event page, but not on the Followed
-  feed of anyone following CivitaiOfficial (`followed-feed.ts`, mirrored in feed-go's `query.go`).
+  image or post feed of anyone following CivitaiOfficial (`followed-feed.ts`; the image clause is
+  mirrored in feed-go's `query.go`).
 - Sky bands follow Boise's December sun (MST all month; sunrise 7:58 to 8:18, sunset 5:06 to 5:18 PM):
   dawn 07:15, day 08:45, dusk 16:45, night 18:00.
 - Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never

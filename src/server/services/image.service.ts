@@ -3465,7 +3465,7 @@ const getAllImagesUncaptured = async (
   if (userId && followed && prefetchedUserFollows?.length) {
     isPersonalized = true; // per-user follow set
     AND.push(Prisma.sql`i."userId" IN (${Prisma.join(prefetchedUserFollows)})`);
-    const withoutTrees = followedFeedTreeExclusion(prefetchedUserFollows);
+    const withoutTrees = followedFeedTreeExclusion(prefetchedUserFollows, 'image');
     if (withoutTrees) AND.push(withoutTrees);
   }
 

@@ -20,33 +20,41 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
   h = await startPglitePrisma(`
     CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int NOT NULL);
-    CREATE TABLE "EventTree" (id int PRIMARY KEY, "imageId" int UNIQUE);
+    CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL);
+    CREATE TABLE "EventTree" (id int PRIMARY KEY, "postId" int, "imageId" int UNIQUE);
   `);
-  // 1: a shipped tree; 2: another CivitaiOfficial image; 3: a followed creator's image;
-  // tree 2 is still generating and has no image yet.
+  // Image and post 1: a shipped tree; 2: other CivitaiOfficial content; 3: a followed creator's.
+  // Tree 2 is still generating and has no post or image yet.
+  for (const table of ['Image', 'Post'])
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "${table}" (id, "userId") VALUES (1, $1), (2, $1), (3, $2)`,
+      OFFICIAL,
+      CREATOR
+    );
   await h.prisma.$executeRaw`
-    INSERT INTO "Image" (id, "userId") VALUES (1, ${OFFICIAL}), (2, ${OFFICIAL}), (3, ${CREATOR})`;
-  await h.prisma.$executeRaw`INSERT INTO "EventTree" (id, "imageId") VALUES (1, 1), (2, NULL)`;
+    INSERT INTO "EventTree" (id, "postId", "imageId") VALUES (1, 1, 1), (2, NULL, NULL)`;
 });
 
 afterAll(() => h?.stop());
 
-async function followedFeed(follows: number[]) {
-  const AND = [Prisma.sql`i."userId" IN (${Prisma.join(follows)})`];
-  const withoutTrees = followedFeedTreeExclusion(follows);
+async function followedFeed(feed: 'image' | 'post', follows: number[]) {
+  const [table, alias] = feed === 'image' ? ['"Image"', 'i'] : ['"Post"', 'p'];
+  const AND = [Prisma.sql`${Prisma.raw(alias)}."userId" IN (${Prisma.join(follows)})`];
+  const withoutTrees = followedFeedTreeExclusion(follows, feed);
   if (withoutTrees) AND.push(withoutTrees);
   const rows = await h.prisma.$queryRaw<{ id: number }[]>`
-    SELECT i.id FROM "Image" i WHERE ${Prisma.join(AND, ' AND ')} ORDER BY i.id`;
+    SELECT ${Prisma.raw(alias)}.id FROM ${Prisma.raw(table)} ${Prisma.raw(alias)}
+    WHERE ${Prisma.join(AND, ' AND ')} ORDER BY id`;
   return rows.map((r) => r.id);
 }
 
-describe('Followed feed and shipped trees', () => {
+describe.each(['image', 'post'] as const)('Followed %s feed and shipped trees', (feed) => {
   it('drops shipped trees but keeps the rest of CivitaiOfficial and other follows', async () => {
-    expect(await followedFeed([OFFICIAL, CREATOR])).toEqual([2, 3]);
+    expect(await followedFeed(feed, [OFFICIAL, CREATOR])).toEqual([2, 3]);
   });
 
   it('adds nothing to the query for a viewer who does not follow CivitaiOfficial', async () => {
-    expect(followedFeedTreeExclusion([CREATOR])).toBeUndefined();
-    expect(await followedFeed([CREATOR])).toEqual([3]);
+    expect(followedFeedTreeExclusion([CREATOR], feed)).toBeUndefined();
+    expect(await followedFeed(feed, [CREATOR])).toEqual([3]);
   });
 });
