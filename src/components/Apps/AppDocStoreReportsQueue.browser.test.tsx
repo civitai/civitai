@@ -24,6 +24,8 @@ const m = vi.hoisted(() => ({
   fail: null as null | Error,
   errors: [] as string[],
   successes: [] as string[],
+  historyCalls: [] as Record<string, unknown>[],
+  history: [] as Record<string, unknown>[],
 }));
 
 vi.mock('~/utils/notifications', async (importOriginal) => ({
@@ -36,6 +38,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const { useQuery, useMutation, useQueryClient } = await import('@tanstack/react-query');
   const LIST = ['docStore', 'listReported'];
   const GET = ['docStore', 'get'];
+  const LOG = ['docStore', 'modActions'];
   const mutation = (name: string) => ({
     useMutation: (options: Record<string, unknown>) =>
       useMutation({
@@ -73,6 +76,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           ...options,
         }),
     },
+    // The review dialog's moderation history of the document.
+    modActions: {
+      useQuery: (input: Record<string, unknown>, options: Record<string, unknown>) =>
+        useQuery({
+          queryKey: [...LOG, input],
+          queryFn: async () => {
+            m.historyCalls.push(input);
+            return { items: m.history, nextCursor: null };
+          },
+          ...options,
+        }),
+    },
     setHidden: mutation('setHidden'),
     dismissReports: mutation('dismissReports'),
     delete: mutation('delete'),
@@ -98,6 +113,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
                 docStore: {
                   listReported: { invalidate: () => client.invalidateQueries({ queryKey: LIST }) },
                   get: { invalidate: () => client.invalidateQueries({ queryKey: GET }) },
+                  modActions: { invalidate: () => client.invalidateQueries({ queryKey: LOG }) },
                 },
               },
             },
@@ -139,6 +155,7 @@ function doc(revision: number, text: string, over: Doc = {}): Doc {
     version: 3,
     reports: 4,
     reportsDismissedAt: null,
+    author: { kind: 'user', userId: 31, username: 'author-a' },
     hidden: null,
     ...over,
   };
@@ -171,6 +188,8 @@ beforeEach(() => {
   m.fail = null;
   m.errors = [];
   m.successes = [];
+  m.historyCalls = [];
+  m.history = [];
 });
 
 describe('AppDocStoreReportsQueue', () => {
@@ -296,6 +315,38 @@ describe('AppDocStoreReportsQueue', () => {
     await expect
       .poll(() => m.sent)
       .toStrictEqual([['delete', { ...TARGET, revision: 41, reason: 'illegal content' }]]);
+  });
+
+  test('the dialog shows who hid the document and its moderation history', async () => {
+    m.listResult.items = [row()];
+    m.fetchGet = async () =>
+      doc(41, 'x', {
+        hidden: { at: new Date('2026-10-03T08:00:00Z'), byUserId: 77, byUsername: 'mod-q' },
+      });
+    m.history = [
+      {
+        id: 'alme_2',
+        action: 'hide',
+        createdAt: new Date('2026-10-03T08:00:00Z'),
+        actor: { userId: 77, username: 'mod-q' },
+        reason: 'spam link',
+        collection: 'posts',
+        key: 'k-17',
+        authorUserId: 31,
+        bulkByAuthor: 31,
+        outcome: 'applied',
+      },
+    ];
+    mount();
+    await userEvent.click(page.getByRole('button', { name: 'Review' }));
+    await expect
+      .element(page.getByTestId('doc-store-review-hidden'))
+      .toHaveTextContent('Hidden by mod-q (#77)');
+    const history = page.getByTestId('doc-store-doc-history');
+    await expect.element(history).toHaveTextContent('mod-q (#77)');
+    await expect.element(history).toHaveTextContent('spam link');
+    await expect.element(history).toHaveTextContent('bulk hide of #31');
+    expect(m.historyCalls).toStrictEqual([{ ...TARGET, limit: 10 }]);
   });
 
   test('a refused action is reported and the queue is re-read', async () => {

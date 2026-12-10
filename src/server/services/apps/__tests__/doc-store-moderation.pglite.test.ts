@@ -10,6 +10,7 @@ import {
   ctx,
   expectCode,
   freshApp,
+  NS_DEV,
   NS_PROD,
   POSTS,
   PREFS,
@@ -541,6 +542,153 @@ function defineModerationSuite(rls: boolean) {
       expect(await mod.get(a, NS_PROD, 'posts', 'same')).toBeNull();
       await assertUsageConsistent(h, a, NS_PROD);
       await assertUsageConsistent(h, b, NS_PROD);
+    });
+  });
+
+  describe('per-app browse (listByApp)', () => {
+    /**
+     * App `a`, shared docs, by created_at: posts/p_old (V1) < posts/p_mid (V2, hidden) <
+     * board/b_new (V1, 2 reports) < posts/p_same1 (V1) < posts/p_same2 (V2). The last two were
+     * created in the SAME millisecond, 1µs apart, so a cursor that dropped the microseconds
+     * would skip or repeat one. Beside them, all of which must never be listed: a private doc
+     * in `a`, a doc in `a`'s dev namespace, and in app `b` a doc newer than all of them with a
+     * key `a` also has.
+     */
+    const CREATED: Record<string, string> = {
+      p_old: '2026-01-01T08:00:00.000000Z',
+      p_mid: '2026-01-02T09:30:00.000000Z',
+      b_new: '2026-01-03T10:45:00.000000Z',
+      p_same1: '2026-01-04T11:15:00.123401Z',
+      p_same2: '2026-01-04T11:15:00.123402Z',
+    };
+    const NEWEST_FIRST = [
+      'posts/p_same2',
+      'posts/p_same1',
+      'board/b_new',
+      'posts/p_mid',
+      'posts/p_old',
+    ];
+
+    async function seedBrowse() {
+      const a = freshApp('modbrA');
+      const b = freshApp('modbrB');
+      const v1 = ctx(a, NS_PROD, VIEWER_1);
+      const v2 = ctx(a, NS_PROD, VIEWER_2);
+      await store.put(v1, POSTS, 'p_old', { status: 'open' });
+      await store.put(v2, POSTS, 'p_mid', { status: 'open' });
+      await store.put(v1, BOARD, 'b_new', { text: 'hi' });
+      await store.put(v1, POSTS, 'p_same1', { status: 'open' });
+      await store.put(v2, POSTS, 'p_same2', { status: 'open' });
+      await report(a, BOARD, 'b_new', R1, R4);
+      await mod.setHidden(a, NS_PROD, 'posts', 'p_mid', true, MOD);
+      await store.put(v1, PREFS, 'mine', { a: 1 });
+      await store.put(ctx(a, NS_DEV, VIEWER_1), POSTS, 'p_dev', { status: 'open' });
+      await store.put(ctx(b, NS_PROD, VIEWER_1), POSTS, 'p_old', { status: 'open' });
+      await store.put(ctx(b, NS_PROD, VIEWER_1), POSTS, 'p_b_newest', { status: 'open' });
+      for (const [key, at] of Object.entries(CREATED)) {
+        await h.raw(
+          `UPDATE appdata.doc SET created_at = $3::timestamptz WHERE app_id = $1 AND ns = $2 AND key = $4`,
+          [a, NS_PROD, at, key]
+        );
+      }
+      await h.raw(
+        `UPDATE appdata.doc SET created_at = '2026-06-01T00:00:00Z' WHERE app_id = $1 OR ns = $2`,
+        [b, NS_DEV]
+      );
+      await h.raw(
+        `UPDATE appdata.doc SET created_at = '2026-06-02T00:00:00Z' WHERE app_id = $1 AND key = 'p_b_newest'`,
+        [b]
+      );
+      return { a, b };
+    }
+    const tagOf = (r: { collection: string; key: string }) => `${r.collection}/${r.key}`;
+    const browse = (
+      app: string,
+      opts: Partial<Parameters<DocStoreModeration['listByApp']>[2]> = {}
+    ) => mod.listByApp(app, NS_PROD, { includeHidden: true, limit: 50, ...opts });
+
+    it('lists one app’s shared docs newest first, hidden included, with reports and hidden_by', async () => {
+      const { a } = await seedBrowse();
+      const rows = await browse(a);
+      expect(rows.map(tagOf)).toEqual(NEWEST_FIRST);
+      const byTag = new Map(rows.map((r) => [tagOf(r), r]));
+      expect(byTag.get('posts/p_mid')).toMatchObject({ authorUid: VIEWER_2, hiddenBy: MOD });
+      expect(byTag.get('posts/p_mid')!.hiddenAt).toBeInstanceOf(Date);
+      expect(byTag.get('board/b_new')).toMatchObject({ reports: 2, hiddenAt: null });
+      expect(byTag.get('posts/p_old')).toMatchObject({ reports: 0, authorUid: VIEWER_1 });
+    });
+
+    it('never lists another app, another namespace, or a private doc', async () => {
+      const { a, b } = await seedBrowse();
+      const keys = (await browse(a)).map((r) => r.key);
+      expect(keys).not.toContain('p_b_newest');
+      expect(keys).not.toContain('p_dev');
+      expect(keys).not.toContain('mine');
+      // `b` holds a `p_old` too: `a` lists exactly one, and `b` lists only its own.
+      expect(keys.filter((k) => k === 'p_old')).toHaveLength(1);
+      expect((await browse(b)).map(tagOf)).toEqual(['posts/p_b_newest', 'posts/p_old']);
+      // Positive control: the dev namespace does hold its doc.
+      expect(
+        (await mod.listByApp(a, NS_DEV, { includeHidden: true, limit: 5 })).map(tagOf)
+      ).toEqual(['posts/p_dev']);
+    });
+
+    it('pages by keyset with no repeat and no skip, also within one millisecond', async () => {
+      const { a } = await seedBrowse();
+      const seen: string[] = [];
+      let after: Parameters<DocStoreModeration['listByApp']>[2]['after'];
+      for (let i = 0; i < 10; i += 1) {
+        const page = await browse(a, { limit: 2, after });
+        if (page.length === 0) break;
+        seen.push(...page.map(tagOf));
+        after = page[page.length - 1].cursor;
+      }
+      expect(seen).toEqual(NEWEST_FIRST);
+      const [first] = await browse(a, { limit: 1 });
+      expect(first.cursor).toEqual({
+        createdAt: CREATED.p_same2,
+        collection: 'posts',
+        key: 'p_same2',
+      });
+    });
+
+    it('includeHidden: false leaves hidden docs out', async () => {
+      const { a } = await seedBrowse();
+      expect((await browse(a, { includeHidden: false })).map(tagOf)).toEqual(
+        NEWEST_FIRST.filter((t) => t !== 'posts/p_mid')
+      );
+    });
+
+    it('filters by author and by collection, separately and together', async () => {
+      const { a } = await seedBrowse();
+      expect((await browse(a, { authorUid: VIEWER_2 })).map(tagOf)).toEqual([
+        'posts/p_same2',
+        'posts/p_mid',
+      ]);
+      expect((await browse(a, { collection: 'board' })).map(tagOf)).toEqual(['board/b_new']);
+      expect((await browse(a, { authorUid: VIEWER_1, collection: 'posts' })).map(tagOf)).toEqual([
+        'posts/p_same1',
+        'posts/p_old',
+      ]);
+      expect(await browse(a, { authorUid: VIEWER_2, includeHidden: false })).toHaveLength(1);
+    });
+
+    it('refuses a bad limit, cursor, author or collection, and a rev: namespace', async () => {
+      const { a } = await seedBrowse();
+      await expectCode(browse(a, { limit: 0 }), 'invalid_request');
+      await expectCode(browse(a, { limit: 102 }), 'invalid_request');
+      await expectCode(browse(a, { authorUid: -3 }), 'invalid_request');
+      await expectCode(browse(a, { collection: 'Bad-Name' }), 'invalid_request');
+      await expectCode(
+        browse(a, {
+          after: { createdAt: '2026-01-04T11:15:00.123Z', collection: 'posts', key: 'p' },
+        }),
+        'invalid_request'
+      );
+      await expectCode(
+        mod.listByApp(a, 'rev:pubreq_MODBR:9001', { includeHidden: true, limit: 5 }),
+        'invalid_request'
+      );
     });
   });
 }

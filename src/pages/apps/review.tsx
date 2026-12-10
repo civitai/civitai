@@ -3,6 +3,7 @@ import { keepPreviousData } from '@tanstack/react-query';
 import {
   IconCheck,
   IconDatabase,
+  IconDatabaseSearch,
   IconClipboardList,
   IconClock,
   IconFlag,
@@ -17,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { ActivePreviewsPanel } from '~/components/Apps/ActivePreviewsPanel';
 import { UnverifiedSubmissionsPanel } from '~/components/Apps/UnverifiedSubmissionsPanel';
+import { AppDocStoreBrowse } from '~/components/Apps/AppDocStoreBrowse';
 import { AppDocStoreReportsQueue } from '~/components/Apps/AppDocStoreReportsQueue';
 import { AppFeedbackModQueue } from '~/components/Apps/AppFeedbackModQueue';
 import { AppListingsModerationTable } from '~/components/Apps/AppListingsModerationTable';
@@ -67,7 +69,7 @@ import { trpc } from '~/utils/trpc';
  * /apps/review — Moderator review queue + history for Apps (on-site App Blocks AND
  * off-site external listings), UNIFIED into one list per tab.
  *
- * Nine tabs, and a tenth (Replies) behind a flag:
+ * Ten tabs, and an eleventh (Replies) behind a flag:
  *  - Pending  — ONE oldest-first FIFO list interleaving on-site publish requests
  *               (`blocks.listPendingRequests`) + off-site requests
  *               (`appListings.listPendingRequests`). Each row carries a kind badge
@@ -80,6 +82,9 @@ import { trpc } from '~/utils/trpc';
  *  - App feedback — users' private feedback to app developers, with hide/unhide.
  *  - Storage reports — viewer-reported shared documents in the App Blocks document store,
  *               across apps, with hide/unhide/delete (`apps.mod.docStore.*`).
+ *  - App storage — ONE app's shared documents (`?app=<AppBlock.id>`), newest first, with the
+ *               same actions, an author filter + bulk hide, and the app's moderation log
+ *               (`AppDocStoreBrowse`). Opened from "Moderate this app" in the app chrome.
  *  - Access requests — "Request access" submissions from `/apps/build`; approving grants builder
  *               access (`AppAccessRequestsQueue`). Its old home, `/moderator/app-access-requests`,
  *               redirects here.
@@ -126,6 +131,7 @@ const TAB_VALUES = [
   'sub-listings',
   'app-feedback',
   'storage-reports',
+  'app-storage',
   'access-requests',
   'replies',
 ] as const;
@@ -361,6 +367,16 @@ export default function ReviewQueuePage() {
     return 'pending';
   }, [router.query.tab, replies]);
   const threadId = typeof router.query.thread === 'string' ? router.query.thread : null;
+  // The App storage tab's app (`AppBlock.id`), set by "Moderate this app" in the app chrome.
+  const storageAppId =
+    typeof router.query.app === 'string' && router.query.app ? router.query.app : null;
+  const openStorageApp = (app: string) => {
+    void router.replace(
+      { pathname: router.pathname, query: { ...router.query, tab: 'app-storage', app } },
+      undefined,
+      { shallow: true }
+    );
+  };
 
   const setTab = (next: TabValue) => {
     void router.replace(
@@ -546,6 +562,9 @@ export default function ReviewQueuePage() {
             <Tabs.Tab value="manage" leftSection={<IconClipboardList size={14} />}>
               Manage listings
             </Tabs.Tab>
+            <Tabs.Tab value="app-storage" leftSection={<IconDatabaseSearch size={14} />}>
+              App storage
+            </Tabs.Tab>
           </Tabs.List>
 
           <Tabs.Panel value="pending" pt="md">
@@ -601,6 +620,10 @@ export default function ReviewQueuePage() {
 
           <Tabs.Panel value="storage-reports" pt="md">
             <AppDocStoreReportsQueue />
+          </Tabs.Panel>
+
+          <Tabs.Panel value="app-storage" pt="md">
+            <AppDocStoreBrowse appBlockId={storageAppId} onOpenApp={openStorageApp} />
           </Tabs.Panel>
 
           <Tabs.Panel value="access-requests" pt="md">

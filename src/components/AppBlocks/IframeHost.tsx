@@ -27,6 +27,7 @@ import {
 } from './ChromeSurface';
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
+import { ChromeModerateMenuItem } from './ChromeModerateEntry';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
 import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
@@ -853,6 +854,9 @@ export function AppBlockChrome({
           Permissions & activity
         </ChromeSurfaceItem>
       )}
+      {/* Moderators only, gated like the platform nav's "Review" link (`isModerator` is
+          `isAppReviewer`): this app's shared documents in `/apps/review`. */}
+      {isModerator && appBlockId && <ChromeModerateMenuItem appBlockId={appBlockId} />}
       {showHide && (
         <ChromeSurfaceItem
           leftSection={<IconEyeOff size={14} stroke={1.5} />}
