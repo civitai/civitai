@@ -33,8 +33,11 @@ const { ledger } = vi.hoisted(() => {
     afterCharge: null as null | (() => Promise<unknown>),
     charges: 0,
     refunds: 0,
+    /** The colours the last new charge was allowed to spend. */
+    chargedFrom: null as unknown,
     reset() {
       txs.clear();
+      ledger.chargedFrom = null;
       ledger.afterCharge = null;
       ledger.charges = 0;
       ledger.refunds = 0;
@@ -52,6 +55,7 @@ vi.mock('@civitai/buzz', async (importOriginal) => {
       async createMultiTransaction(input: {
         amount: number;
         fromAccountId: number;
+        fromAccountTypes?: unknown[];
         externalTransactionIdPrefix: string;
       }) {
         const held = legs(input.externalTransactionIdPrefix);
@@ -62,12 +66,19 @@ vi.mock('@civitai/buzz', async (importOriginal) => {
             transactionCount: held.length,
           };
         ledger.charges++;
-        // Split over two colours, as a player short of one pays: blue first, the rest yellow.
+        ledger.chargedFrom = input.fromAccountTypes;
+        // Split over two colours, as a player short of one pays: blue first, the rest yellow. A
+        // charge allowed one colour is one leg of it.
         const blue = Math.floor(input.amount / 4);
-        const made = [
-          ['blue', blue],
-          ['yellow', input.amount - blue],
-        ].map(([colour, amount]) => {
+        const only = input.fromAccountTypes?.length === 1;
+        const made = (
+          only
+            ? [['yellow', input.amount]]
+            : [
+                ['blue', blue],
+                ['yellow', input.amount - blue],
+              ]
+        ).map(([colour, amount]) => {
           const tx = {
             transactionId: `tx-${ledger.txs.size + 1}`,
             externalTransactionId: `${input.externalTransactionIdPrefix}:${colour}`,
@@ -159,6 +170,7 @@ const { treesShippedSql } = await import('~/server/events/tree-farm/boards.servi
 const { PRIVATE_PLANT_RESERVE, plantPrivateTree, refundPrivatePlants } = await import(
   '~/server/events/tree-farm/private-tree.service'
 );
+const { getMyPrivateTrees } = await import('~/server/events/tree-farm/private-tree.read');
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
 const {
@@ -365,6 +377,43 @@ describe('planting (checks 2 and 3)', () => {
     ).toEqual([{ status: 'private_open', sponsorId: SPONSOR, member: SPONSOR }]);
   });
 
+  it('charges only the colour the player picked, and every allowed colour on Auto', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 3);
+    await plantPrivateTree({ userId: SPONSOR, attemptId: 'attempt-auto' });
+    const auto = ledger.chargedFrom;
+    await plantPrivateTree({ userId: FRIEND, attemptId: 'attempt-yellow', accountType: 'yellow' });
+    expect({ auto, picked: ledger.chargedFrom }).toEqual({
+      auto: ['blue', 'green', 'yellow'],
+      picked: ['yellow'],
+    });
+  });
+
+  // Decision: only the new charge narrows to the picked colour; the held-charge match keeps every
+  // allowed colour. Narrowing the match too would refuse a retry that picked another colour as a
+  // reused key, and refund a plant that went through.
+  it('a retry that picked another colour finds the charge its key holds, not a reused key', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    // An earlier try was charged in yellow and died before recording its tree, so the client
+    // kept its key; the player then picked Blue for the retry.
+    const held = `treeFarmPlant:${SPONSOR}:attempt-1:yellow`;
+    ledger.txs.set(held, {
+      transactionId: 'tx-held',
+      externalTransactionId: held,
+      from: SPONSOR,
+      amount: PRIVATE_TREE_PRICE,
+    });
+    const retry = await plantPrivateTree({
+      userId: SPONSOR,
+      attemptId: 'attempt-1',
+      accountType: 'blue',
+    });
+    expect(retry).toMatchObject({ inviteCode: expect.any(String) });
+    expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
+      charges: 0,
+      refunds: 0,
+    });
+  });
+
   it('charges once for a retry under the same attempt key and answers with the same tree', async () => {
     await readyTrees(PRIVATE_PLANT_RESERVE + 2);
     const first = await plant();
@@ -562,5 +611,19 @@ describe('shipping a private tree (check 5)', () => {
     expect(await rows(`SELECT "userId" FROM "Post" WHERE id = ${imageId}`)).toEqual([
       { userId: OFFICIAL },
     ]);
+  });
+});
+
+describe('Your private trees', () => {
+  it('lists a tree only to its current members, never to a removed one or a stranger', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt")
+       VALUES (${id}, ${SPONSOR}, NULL), (${id}, ${FRIEND}, now())`
+    );
+    const mine = await getMyPrivateTrees({ viewerId: SPONSOR });
+    expect(mine.map((t) => [t.tree.treeId, t.memberIds])).toEqual([[id, [SPONSOR]]]);
+    expect(await getMyPrivateTrees({ viewerId: FRIEND })).toEqual([]);
+    expect(await getMyPrivateTrees({ viewerId: STRANGER })).toEqual([]);
   });
 });

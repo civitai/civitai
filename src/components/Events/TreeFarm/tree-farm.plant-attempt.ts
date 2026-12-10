@@ -24,23 +24,34 @@ export function loadPlantAttemptId(
   userId: number,
   colours: readonly string[],
   store: KeyStore | null = localStore()
-): { attemptId: string; resumed: boolean } {
+): { attemptId: string; resumed: boolean; accountType?: string } {
   try {
     const stored = store?.getItem(storageKey(userId, colours));
-    if (stored) return { attemptId: stored, resumed: true };
+    if (stored) {
+      const [attemptId, accountType] = stored.split('|');
+      return { attemptId, resumed: true, ...(accountType ? { accountType } : {}) };
+    }
   } catch {}
   return { attemptId: crypto.randomUUID(), resumed: false };
 }
 
-/** Called as the plant is sent, so a reload or another tab continues from its charge. */
+/**
+ * Called as the plant is sent, so a reload or another tab continues from its charge. The colour
+ * the player picked is kept with the key and sent again on every retry: a retry naming other
+ * colours could charge a second leg under the same key while the first is still in flight.
+ */
 export function savePlantAttemptId(
   userId: number,
   colours: readonly string[],
   attemptId: string,
-  store: KeyStore | null = localStore()
+  store: KeyStore | null = localStore(),
+  accountType?: string
 ) {
   try {
-    store?.setItem(storageKey(userId, colours), attemptId);
+    store?.setItem(
+      storageKey(userId, colours),
+      accountType ? `${attemptId}|${accountType}` : attemptId
+    );
   } catch {}
 }
 
@@ -53,7 +64,7 @@ export function clearPlantAttemptId(
 ) {
   const key = storageKey(userId, colours);
   try {
-    if (store?.getItem(key) === attemptId) store.removeItem(key);
+    if (store?.getItem(key)?.split('|')[0] === attemptId) store.removeItem(key);
   } catch {}
 }
 

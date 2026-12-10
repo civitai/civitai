@@ -1,14 +1,25 @@
-import { Button, Modal, Stack, Text } from '@mantine/core';
+import { Button, Group, Modal, Radio, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import {
+  IconChristmasTree,
+  IconCircleCheck,
+  IconReceiptRefund,
+  IconSparkles,
+  IconUsers,
+} from '@tabler/icons-react';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import { useQueryBuzz } from '~/components/Buzz/useBuzz';
+import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { CollectionInviteLink } from '~/components/Collections/CollectionInviteLink';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { NextLink } from '~/components/NextLink/NextLink';
 import { useCurrentUserRequired } from '~/hooks/useCurrentUser';
-import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { showErrorNotification } from '~/utils/notifications';
-import { numberWithCommas } from '~/utils/number-helpers';
-import { PRIVATE_TREE_PRICE } from '~/shared/constants/treefarm2026.constants';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import { Currency } from '~/shared/utils/prisma/enums';
+import {
+  PRIVATE_TREE_ACCOUNT_TYPES,
+  PRIVATE_TREE_PRICE,
+} from '~/shared/constants/treefarm2026.constants';
 import { trpc } from '~/utils/trpc';
 import {
   clearPlantAttemptId,
@@ -18,57 +29,92 @@ import {
 } from './tree-farm.plant-attempt';
 import { privateTreePath } from './tree-farm.utils';
 
-const PLANT_COLOURS: BuzzSpendType[] = ['blue', 'green', 'yellow'];
+const POINTS = [
+  { icon: IconUsers, text: 'You and up to 19 friends' },
+  { icon: IconSparkles, text: 'Ships to the feed under your name at 20 ornaments' },
+  { icon: IconReceiptRefund, text: 'Buzz back if it does not ship' },
+];
 
-/** Pays for a private tree and hands back its invite link. */
+/** Pays for a private tree and hands back its invite link; the tree shows in Your private trees. */
 export default function TreeFarmPlantDialog() {
   const dialog = useDialogContext();
   const currentUser = useCurrentUserRequired();
-  const [attempt, setAttempt] = useState(() => loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
+  const [attempt, setAttempt] = useState(() =>
+    loadPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES)
+  );
   const plant = trpc.treeFarm.plantPrivate.useMutation({
-    onSuccess: () => clearPlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId),
+    onSuccess: () =>
+      clearPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES, attempt.attemptId),
     onError: (error) => {
       if (plantErrorSettled(error.data?.code)) {
-        clearPlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId);
-        setAttempt(loadPlantAttemptId(currentUser.id, PLANT_COLOURS));
+        clearPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES, attempt.attemptId);
+        setAttempt(loadPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES));
       } else setAttempt((current) => ({ ...current, resumed: true }));
       showErrorNotification({ title: 'Could not plant a tree', error });
     },
   });
+  const [payWith, setPayWith] = useState<PayWith>('auto');
   const submit = () => {
-    savePlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId);
-    plant.mutate({ attemptId: attempt.attemptId });
+    // A resumed plant sends the colour its first try sent, never a new pick.
+    const accountType = attempt.resumed
+      ? (attempt.accountType as BuzzSpendType | undefined)
+      : payWith !== 'auto'
+      ? payWith
+      : undefined;
+    savePlantAttemptId(
+      currentUser.id,
+      PRIVATE_TREE_ACCOUNT_TYPES,
+      attempt.attemptId,
+      undefined,
+      accountType
+    );
+    // Kept on the attempt too, so "Finish planting" in this dialog resends it after a failure.
+    setAttempt((current) => ({ ...current, accountType }));
+    plant.mutate({ attemptId: attempt.attemptId, accountType });
   };
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
 
   return (
-    <Modal {...dialog} title="Plant a private tree" radius="md" centered>
+    <Modal {...dialog} title={null} withCloseButton={false} radius="lg" centered size="sm">
       {path ? (
-        <Stack gap="md" data-testid="tree-farm-planted">
-          <Text>
-            Your tree is planted. Send this link to up to 19 friends: only people with it can hang
-            ornaments on your tree.
-          </Text>
+        <Stack gap="md" align="center" data-testid="tree-farm-planted">
+          <ThemeIcon size={56} radius="xl" variant="light" color="green">
+            <IconCircleCheck size={32} />
+          </ThemeIcon>
+          <Stack gap={2} align="center">
+            <Title order={3}>Your tree is planted</Title>
+            <Text size="sm" c="dimmed">
+              It is in Your private trees. Share the link to invite friends.
+            </Text>
+          </Stack>
           <CollectionInviteLink
             joinUrl={`${window.location.origin}${path}`}
             ariaLabel="Copy your tree's invite link"
             testId="tree-farm-invite-link"
           />
-          <Button component={NextLink} href={path} radius="xl">
-            Go to your tree
+          <Button onClick={dialog.onClose} radius="xl" fullWidth>
+            Done
           </Button>
         </Stack>
       ) : (
-        <Stack gap="md">
-          <Text>
-            A tree for you and up to 19 friends. When its 20 ornaments are hung it ships to the feed
-            under your name and counts toward the community goal.
-          </Text>
-          <Text size="sm" c="dimmed">
-            Pay with Blue, Green or Yellow Buzz, in any mix. If the tree fails moderation or has not
-            shipped when the event ends, you get the Buzz back.
-          </Text>
+        <Stack gap="lg">
+          <Stack gap="xs" align="center">
+            <ThemeIcon size={56} radius="xl" variant="light" color="green">
+              <IconChristmasTree size={32} />
+            </ThemeIcon>
+            <Title order={3}>Plant a private tree</Title>
+          </Stack>
+          <Stack gap="sm">
+            {POINTS.map(({ icon: Icon, text }) => (
+              <Group key={text} gap="sm" wrap="nowrap">
+                <ThemeIcon size="md" radius="xl" variant="default">
+                  <Icon size={16} />
+                </ThemeIcon>
+                <Text size="sm">{text}</Text>
+              </Group>
+            ))}
+          </Stack>
           {attempt.resumed ? (
             // An earlier plant may have charged and not finished. Its charge may have spent the
             // balance, so the button's balance check would block the retry that continues from it.
@@ -77,23 +123,92 @@ export default function TreeFarmPlantDialog() {
               loading={plant.isPending}
               radius="xl"
               color="green"
+              fullWidth
               data-testid="tree-farm-plant-resume"
             >
-              {`Finish planting: ${numberWithCommas(PRIVATE_TREE_PRICE)} Buzz, never charged twice`}
+              Finish planting
             </Button>
           ) : (
-            <BuzzTransactionButton
-              buzzAmount={PRIVATE_TREE_PRICE}
-              exactAccountTypes={PLANT_COLOURS}
-              label={`Plant for ${numberWithCommas(PRIVATE_TREE_PRICE)}`}
-              loading={plant.isPending}
-              onPerformTransaction={submit}
-              radius="xl"
-              data-testid="tree-farm-plant"
-            />
+            <>
+              <BuzzPicker value={payWith} onChange={setPayWith} />
+              <BuzzTransactionButton
+                buzzAmount={PRIVATE_TREE_PRICE}
+                exactAccountTypes={payWith === 'auto' ? PRIVATE_TREE_ACCOUNT_TYPES : [payWith]}
+                label="Plant"
+                loading={plant.isPending}
+                onPerformTransaction={submit}
+                radius="xl"
+                fullWidth
+                data-testid="tree-farm-plant"
+              />
+            </>
+          )}
+          {attempt.resumed && (
+            <Text size="xs" c="dimmed" ta="center">
+              Picks up your last try. You are never charged twice.
+            </Text>
           )}
         </Stack>
       )}
     </Modal>
+  );
+}
+
+type PayWith = 'auto' | BuzzSpendType;
+
+/** Which Buzz pays: Auto spends PRIVATE_TREE_ACCOUNT_TYPES in order, or one colour pays it all. */
+function BuzzPicker({ value, onChange }: { value: PayWith; onChange: (v: PayWith) => void }) {
+  const { data } = useQueryBuzz(PRIVATE_TREE_ACCOUNT_TYPES);
+  return (
+    <Radio.Group value={value} onChange={(v) => onChange(v as PayWith)} label="Pay with">
+      <Stack gap="xs" mt={6}>
+        <Radio.Card value="auto" radius="md" p="sm" data-testid="tree-farm-pay-auto">
+          <Group gap="sm" wrap="nowrap">
+            <Radio.Indicator />
+            <div>
+              <Text size="sm" fw={600}>
+                Auto
+              </Text>
+              <Text size="xs" c="dimmed">
+                Uses any of your Buzz, Blue first
+              </Text>
+            </div>
+          </Group>
+        </Radio.Card>
+        {PRIVATE_TREE_ACCOUNT_TYPES.map((type) => {
+          const balance = data.accounts.find((a) => a.type === type)?.balance ?? 0;
+          const short = balance < PRIVATE_TREE_PRICE;
+          return (
+            <Radio.Card
+              key={type}
+              value={type}
+              disabled={short}
+              radius="md"
+              p="sm"
+              className={short ? 'cursor-not-allowed opacity-50' : undefined}
+              data-testid={`tree-farm-pay-${type}`}
+            >
+              <Group gap="sm" wrap="nowrap">
+                <Radio.Indicator disabled={short} />
+                <CurrencyIcon currency={Currency.BUZZ} type={type} size={18} />
+                <div className="flex-1">
+                  <Text size="sm" fw={600} tt="capitalize">
+                    {type}
+                  </Text>
+                  {short && (
+                    <Text size="xs" c="red">
+                      Not enough
+                    </Text>
+                  )}
+                </div>
+                <Text size="sm" fw={600}>
+                  {balance.toLocaleString()}
+                </Text>
+              </Group>
+            </Radio.Card>
+          );
+        })}
+      </Stack>
+    </Radio.Group>
   );
 }

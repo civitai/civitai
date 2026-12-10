@@ -8,7 +8,7 @@ import {
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
-import { getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
+import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
 import { CacheTTL } from '~/server/common/constants';
@@ -23,9 +23,11 @@ import {
 import { toQueueImage } from '~/server/utils/queue-image';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
+  PRIVATE_TREE_ACCOUNT_TYPES,
   TREE_FARM_SHIPPED_NUMBERS_MAX,
   TREE_FARM_TREE_CARDS_MAX,
 } from '~/shared/constants/treefarm2026.constants';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
@@ -102,7 +104,14 @@ export const treeFarmRouter = router({
   // plant, sent again on a retry so it is charged once.
   plantPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .input(z.object({ attemptId: z.string().uuid() }))
+    .input(
+      z.object({
+        attemptId: z.string().uuid(),
+        accountType: z
+          .enum(PRIVATE_TREE_ACCOUNT_TYPES as [BuzzSpendType, ...BuzzSpendType[]])
+          .optional(),
+      })
+    )
     .use(rateLimit(usageLimits('events.settings')))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
@@ -110,6 +119,7 @@ export const treeFarmRouter = router({
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         attemptId: input.attemptId,
+        accountType: input.accountType,
       });
     }),
   joinPrivate: protectedProcedure
@@ -124,7 +134,28 @@ export const treeFarmRouter = router({
         code: input.code,
       });
     }),
-  // The invite page: the tree, its sponsor and members, and whether the viewer is one.
+  // Your private trees on the event page: the open trees the viewer planted or joined.
+  getMyPrivate: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(z.object({ browsingLevel: z.number().int() }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
+      const trees = await getMyPrivateTrees({ viewerId: ctx.user.id });
+      return trees.map((t) => ({
+        ...t,
+        tree: {
+          ...t.tree,
+          image: toQueueImage(
+            t.tree.image,
+            domainServableLevels(ctx),
+            viewerBrowsingLevel(ctx, input.browsingLevel)
+          ),
+        },
+      }));
+    }),
+  // The invite landing: whose tree, how full, and whether the viewer has joined.
   getPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ code: z.string().min(1).max(32), browsingLevel: z.number().int() }))

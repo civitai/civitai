@@ -1,5 +1,6 @@
 // Shared by the event definition (server) and the event page (client), so it must stay free of
 // server imports.
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 
 export const TREE_FARM_2026_EVENT = 'treefarm2026';
 
@@ -23,6 +24,8 @@ export const BUFFER_LOW_AT = 5;
 
 /** Justin, hq:tree_farm_build_kjz3: "Plant price should be 1k Buzz of any color". */
 export const PRIVATE_TREE_PRICE = 1000;
+/** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
+export const PRIVATE_TREE_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
 export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
 /** The most images one getTreeCards read looks up: the official account's images on a feed page. */

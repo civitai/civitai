@@ -71,9 +71,13 @@ export function TreeFarmLineSection() {
 export const TreeCard = memo(function TreeCard({
   tree,
   title = `Tree ${tree.number}`,
+  byline,
+  footer,
 }: {
   tree: TreeFarmTree;
   title?: string;
+  byline?: React.ReactNode;
+  footer?: React.ReactNode;
 }) {
   const full = tree.status === 'full';
   return (
@@ -107,7 +111,9 @@ export const TreeCard = memo(function TreeCard({
         </div>
         <TreeFarmMeter fraction={treeFill(tree)} label={`${title} fill`} />
       </div>
+      {byline}
       <TreeFarmOrnamentTray tree={tree} />
+      {footer}
       <SpotlightGlow
         color="rgb(255 255 255 / 0.1)"
         size={360}

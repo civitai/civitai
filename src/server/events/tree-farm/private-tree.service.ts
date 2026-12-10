@@ -1,3 +1,4 @@
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
@@ -20,9 +21,9 @@ import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.servic
 import { generateCleanCode } from '~/server/utils/clean-code';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
-import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   BUFFER_LOW_AT,
+  PRIVATE_TREE_ACCOUNT_TYPES,
   PRIVATE_TREE_PRICE,
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
@@ -34,8 +35,6 @@ import { assertCanPlayTreeFarm } from './tree-farm.service';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
-/** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
-const PLANT_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The sponsor plus 19 invited, one ornament each fills the tree. */
 export const PRIVATE_TREE_MEMBER_CAP = TREE_CAPACITY;
 /** Tuning value: plants a day across all players, so private trees never starve the public line. */
@@ -86,10 +85,13 @@ export async function plantPrivateTree({
   userId,
   isModerator,
   attemptId,
+  accountType,
 }: {
   userId: number;
   isModerator?: boolean;
   attemptId: string;
+  /** The one colour the player chose to pay with; unset spends PRIVATE_TREE_ACCOUNT_TYPES in order. */
+  accountType?: BuzzSpendType;
 }): Promise<PlantedTree> {
   const prefix = plantChargePrefix(userId, attemptId);
   const context = { userId, amount: PRIVATE_TREE_PRICE };
@@ -146,7 +148,7 @@ export async function plantPrivateTree({
       expected: {
         amount: PRIVATE_TREE_PRICE,
         fromAccountId: userId,
-        fromAccountTypes: PLANT_ACCOUNT_TYPES,
+        fromAccountTypes: PRIVATE_TREE_ACCOUNT_TYPES,
         toAccountId: 0,
         type: TransactionType.Purchase,
       },
@@ -154,11 +156,13 @@ export async function plantPrivateTree({
         assertCanPlant(userId).catch((error) => {
           throw markNothingHeld(error);
         }),
+      // Only the new charge narrows to the chosen colour. `expected` keeps every allowed colour, so
+      // a retry that picked another colour still finds the charge its key already holds.
       charge: () =>
         createMultiAccountBuzzTransaction({
           amount: PRIVATE_TREE_PRICE,
           fromAccountId: userId,
-          fromAccountTypes: PLANT_ACCOUNT_TYPES,
+          fromAccountTypes: accountType ? [accountType] : PRIVATE_TREE_ACCOUNT_TYPES,
           toAccountId: 0,
           externalTransactionIdPrefix: prefix,
           description: 'Tree Farm: planted a private tree',

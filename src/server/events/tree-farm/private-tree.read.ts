@@ -17,6 +17,8 @@ type PrivateTreeRow = {
   imageId: number;
   postId: number;
   sponsorId: number;
+  inviteCode: string;
+  createdAt: Date;
   fullAt: Date | null;
   url: string;
   width: number | null;
@@ -26,28 +28,62 @@ type PrivateTreeRow = {
   ornaments: number;
 };
 
+const privateTreeSelect = Prisma.sql`
+  SELECT t.id, t.status, t."imageId", t."postId", t."sponsorId", t."inviteCode", t."createdAt",
+    t."fullAt", i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
+    (SELECT COUNT(*)::int FROM "Placement" p
+     WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
+  FROM "EventTree" t JOIN "Image" i ON i.id = t."imageId"
+`;
+
+async function membersOf(treeIds: number[]) {
+  if (!treeIds.length) return new Map<number, number[]>();
+  const rows = await dbWrite.$queryRaw<{ treeId: number; userId: number }[]>`
+    SELECT "treeId", "userId" FROM "EventTreeMember"
+    WHERE "treeId" = ANY(${treeIds}::int[]) AND "removedAt" IS NULL
+    ORDER BY "joinedAt"
+  `;
+  const byTree = new Map<number, number[]>();
+  for (const { treeId, userId } of rows)
+    byTree.set(treeId, [...(byTree.get(treeId) ?? []), userId]);
+  return byTree;
+}
+
 /**
- * The invite page's read. `tree` is in the line's shape so the line's card draws it, and is null once
- * the tree has shipped or failed, or while moderation has its image pulled.
+ * The tree in the line's shape, so the line's card draws it; null once it has shipped or failed, or
+ * while moderation has its image pulled.
  */
+async function lineShape(row: PrivateTreeRow, loadInMs: number) {
+  const open = row.status === 'private_open' || row.status === 'private_full';
+  if (!open || !(await treeImagePasses(row.imageId))) return null;
+  return {
+    treeId: row.id,
+    slot: 0,
+    number: 0,
+    imageId: row.imageId,
+    postId: row.postId,
+    ornaments: row.ornaments,
+    status: row.status === 'private_full' ? ('full' as const) : ('line' as const),
+    shipsAt: shipsAt(row.fullAt, loadInMs),
+    image: {
+      id: row.imageId,
+      url: row.url,
+      width: row.width,
+      height: row.height,
+      nsfwLevel: row.nsfwLevel,
+      type: row.type,
+    },
+  };
+}
+
+/** The invite landing's read: whose tree it is, how full, and whether the viewer has joined. */
 export async function getPrivateTree({ code, viewerId }: { code: string; viewerId: number }) {
   const [row] = await dbWrite.$queryRaw<PrivateTreeRow[]>`
-    SELECT t.id, t.status, t."imageId", t."postId", t."sponsorId", t."fullAt",
-      i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
-      (SELECT COUNT(*)::int FROM "Placement" p
-       WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
-    FROM "EventTree" t JOIN "Image" i ON i.id = t."imageId"
+    ${privateTreeSelect}
     WHERE t."inviteCode" = ${code} AND t.event = ${TREE_FARM_2026_EVENT} AND t.kind = 'private'
   `;
   if (!row) throw throwNotFoundError('That invite link is not valid');
-  const members = await dbWrite.$queryRaw<{ userId: number }[]>`
-    SELECT "userId" FROM "EventTreeMember"
-    WHERE "treeId" = ${row.id} AND "removedAt" IS NULL
-    ORDER BY "joinedAt"
-  `;
-  const memberIds = members.map((m) => m.userId);
-  const open = row.status === 'private_open' || row.status === 'private_full';
-  const showTree = open && (await treeImagePasses(row.imageId));
+  const memberIds = (await membersOf([row.id])).get(row.id) ?? [];
   return {
     status: row.status,
     sponsorId: row.sponsorId,
@@ -57,25 +93,34 @@ export async function getPrivateTree({ code, viewerId }: { code: string; viewerI
     memberCap: PRIVATE_TREE_MEMBER_CAP,
     isMember: memberIds.includes(viewerId),
     isSponsor: row.sponsorId === viewerId,
-    tree: showTree
-      ? {
-          treeId: row.id,
-          slot: 0,
-          number: 0,
-          imageId: row.imageId,
-          postId: row.postId,
-          ornaments: row.ornaments,
-          status: row.status === 'private_full' ? ('full' as const) : ('line' as const),
-          shipsAt: shipsAt(row.fullAt, await getLoadInMs()),
-          image: {
-            id: row.imageId,
-            url: row.url,
-            width: row.width,
-            height: row.height,
-            nsfwLevel: row.nsfwLevel,
-            type: row.type,
-          },
-        }
-      : null,
+    tree: await lineShape(row, await getLoadInMs()),
   };
+}
+
+/** Bounds the event page read; a player in more open trees sees the newest. */
+const MY_PRIVATE_TREES_MAX = 24;
+
+/** The open private trees the viewer planted or joined, newest first, for Your private trees. */
+export async function getMyPrivateTrees({ viewerId }: { viewerId: number }) {
+  const rows = await dbWrite.$queryRaw<PrivateTreeRow[]>`
+    ${privateTreeSelect}
+    JOIN "EventTreeMember" m ON m."treeId" = t.id AND m."userId" = ${viewerId} AND m."removedAt" IS NULL
+    WHERE t.event = ${TREE_FARM_2026_EVENT} AND t.kind = 'private'
+      AND t.status IN ('private_open', 'private_full')
+    ORDER BY t."createdAt" DESC
+    LIMIT ${MY_PRIVATE_TREES_MAX}
+  `;
+  const [members, loadInMs] = await Promise.all([membersOf(rows.map((r) => r.id)), getLoadInMs()]);
+  const trees = await Promise.all(
+    rows.map(async (row) => ({
+      sponsorId: row.sponsorId,
+      inviteCode: row.inviteCode,
+      createdAt: row.createdAt,
+      memberIds: members.get(row.id) ?? [],
+      memberCap: PRIVATE_TREE_MEMBER_CAP,
+      tree: await lineShape(row, loadInMs),
+    }))
+  );
+  // A tree whose image moderation has pulled is left out until it is back.
+  return trees.flatMap(({ tree, ...rest }) => (tree ? [{ ...rest, tree }] : []));
 }

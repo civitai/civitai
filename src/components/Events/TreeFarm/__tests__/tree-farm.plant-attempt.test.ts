@@ -49,6 +49,20 @@ describe('plant attempt key', () => {
     expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
   });
 
+  // A resume naming other colours than its first try could charge a second leg under one key.
+  it('resumes with the colour the first try was sent with, and clears that key', () => {
+    const store = memoryStore();
+    const first = loadPlantAttemptId(1, COLOURS, store);
+    savePlantAttemptId(1, COLOURS, first.attemptId, store, 'yellow');
+    expect(loadPlantAttemptId(1, COLOURS, store)).toEqual({
+      attemptId: first.attemptId,
+      resumed: true,
+      accountType: 'yellow',
+    });
+    clearPlantAttemptId(1, COLOURS, first.attemptId, store);
+    expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
+  });
+
   it("leaves another tab's newer key in place", () => {
     const store = memoryStore();
     const old = send(store).attemptId;
