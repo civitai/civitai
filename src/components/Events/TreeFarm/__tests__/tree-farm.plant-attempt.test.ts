@@ -3,6 +3,7 @@ import {
   clearPlantAttemptId,
   loadPlantAttemptId,
   plantErrorSettled,
+  savePlantAttemptId,
 } from '../tree-farm.plant-attempt';
 
 const memoryStore = () => {
@@ -27,33 +28,46 @@ const throwingStore = {
 const COLOURS = ['blue', 'green', 'yellow'];
 
 describe('plant attempt key', () => {
-  it('survives a reload until cleared, so a retry reuses the charge key', () => {
+  /** Opens the dialog and sends the plant, as TreeFarmPlantDialog does. */
+  const send = (store: ReturnType<typeof memoryStore>, userId = 1, colours = COLOURS) => {
+    const attempt = loadPlantAttemptId(userId, colours, store);
+    savePlantAttemptId(userId, colours, attempt.attemptId, store);
+    return attempt;
+  };
+
+  it('is not resumed after a dialog that was opened and closed without sending', () => {
     const store = memoryStore();
-    const first = loadPlantAttemptId(1, COLOURS, store);
-    expect(first.resumed).toBe(false);
+    loadPlantAttemptId(1, COLOURS, store);
+    expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
+  });
+
+  it('survives a reload once sent, until cleared, so a retry reuses the charge key', () => {
+    const store = memoryStore();
+    const first = send(store);
     expect(loadPlantAttemptId(1, COLOURS, store)).toEqual({ ...first, resumed: true });
     clearPlantAttemptId(1, COLOURS, first.attemptId, store);
-    expect(loadPlantAttemptId(1, COLOURS, store).attemptId).not.toBe(first.attemptId);
+    expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
   });
 
   it("leaves another tab's newer key in place", () => {
     const store = memoryStore();
-    const old = loadPlantAttemptId(1, COLOURS, store).attemptId;
+    const old = send(store).attemptId;
     clearPlantAttemptId(1, COLOURS, old, store);
-    const newer = loadPlantAttemptId(1, COLOURS, store).attemptId;
+    const newer = send(store).attemptId;
     clearPlantAttemptId(1, COLOURS, old, store);
     expect(loadPlantAttemptId(1, COLOURS, store).attemptId).toBe(newer);
   });
 
   it('is kept per user and colour set', () => {
     const store = memoryStore();
-    const first = loadPlantAttemptId(1, COLOURS, store).attemptId;
-    expect(loadPlantAttemptId(2, COLOURS, store).attemptId).not.toBe(first);
-    expect(loadPlantAttemptId(1, ['yellow'], store).attemptId).not.toBe(first);
+    send(store);
+    expect(loadPlantAttemptId(2, COLOURS, store).resumed).toBe(false);
+    expect(loadPlantAttemptId(1, ['yellow'], store).resumed).toBe(false);
   });
 
   it('still answers a key when storage throws', () => {
     expect(loadPlantAttemptId(1, COLOURS, throwingStore).attemptId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(() => savePlantAttemptId(1, COLOURS, 'x', throwingStore)).not.toThrow();
     expect(() => clearPlantAttemptId(1, COLOURS, 'x', throwingStore)).not.toThrow();
   });
 });

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -113,11 +114,25 @@ export async function plantPrivateTree({
       { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
       { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
     );
-  // A refusal can meet a charge an earlier request left under the key (its record failed, or its
-  // refund stopped partway). Refunds what is left, or answers the tree a concurrent request planted
-  // on it. A refund that fails is "may have gone through", so the client keeps the key.
+  // Refusals made where nothing can be held under the key: before charging (`chargeByPrefix` runs
+  // it only after finding nothing held, and looks again before throwing), a declined charge, or a
+  // claim `recordKeyedCharge` already refunded. They skip the settle, so a ledger outage does not
+  // turn an ordinary refusal into "may have gone through".
+  const nothingHeld = new WeakSet<object>();
+  const markNothingHeld = <E extends object>(error: E) => (nothingHeld.add(error), error);
+  // Any other refusal (event closed, not eligible, the charge refunded or part refunded meanwhile)
+  // can meet a charge an earlier request left under the key, and is permanent for that key: refunds
+  // what is left, or answers the tree a concurrent request planted on it. A refund that fails is
+  // "may have gone through", so the client keeps the key.
   const settleRefusal = async (refusal: unknown): Promise<PlantedTree> => {
-    if (!(refusal instanceof TRPCError && refusal.code === 'BAD_REQUEST')) throw refusal;
+    const isRefusal = refusal instanceof TRPCError && getHTTPStatusCodeFromError(refusal) < 500;
+    if (!isRefusal) throw refusal;
+    if (nothingHeld.has(refusal)) {
+      // A claim refused while a concurrent same-key request recorded the tree: answer that tree.
+      const planted = await findPlanted(dbWrite);
+      if (planted) return planted;
+      throw refusal;
+    }
     const outcome = await refundUnlessRecorded(prefix, context, {
       isRecorded: async (tx) => (await findPlanted(tx)) != null,
       isRefunded,
@@ -141,7 +156,10 @@ export async function plantPrivateTree({
         toAccountId: 0,
         type: TransactionType.Purchase,
       },
-      beforeCharging: () => assertCanPlant(userId),
+      beforeCharging: () =>
+        assertCanPlant(userId).catch((error) => {
+          throw markNothingHeld(error);
+        }),
       charge: () =>
         createMultiAccountBuzzTransaction({
           amount: PRIVATE_TREE_PRICE,
@@ -153,7 +171,9 @@ export async function plantPrivateTree({
           type: TransactionType.Purchase,
         }),
       declined: () =>
-        new TRPCError({ code: 'BAD_REQUEST', message: 'Unable to charge for the tree' }),
+        markNothingHeld(
+          new TRPCError({ code: 'BAD_REQUEST', message: 'Unable to charge for the tree' })
+        ),
     });
 
     const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
@@ -162,6 +182,7 @@ export async function plantPrivateTree({
       isRefunded,
       record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
       refund,
+      recordFailed: (error) => (error instanceof Object ? markNothingHeld(error) : error),
       // A refused claim is routine (the reserve ran out between the check and the claim), and a
       // retry is refused before it reaches the charge, so the refund gets its retries here.
       refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
@@ -178,7 +199,7 @@ export async function plantPrivateTree({
           type: 'warning',
           message: 'charge with no tree',
           userId,
-          externalTransactionIdPrefix: prefix,
+          payload: { externalTransactionIdPrefix: prefix },
         });
       throw answer;
     }

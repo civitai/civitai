@@ -478,6 +478,15 @@ describe('planting (checks 2 and 3)', () => {
       expect(owed()).toEqual([]);
       expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
     });
+
+    it('refunds a held charge when the event has closed (an UNAUTHORIZED refusal)', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      holdCharge('k');
+      testerFlag.reset({ public: false });
+
+      await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
+      expect(owed()).toEqual([]);
+    });
   });
 });
 

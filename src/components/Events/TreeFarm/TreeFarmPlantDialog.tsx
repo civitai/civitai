@@ -14,6 +14,7 @@ import {
   clearPlantAttemptId,
   loadPlantAttemptId,
   plantErrorSettled,
+  savePlantAttemptId,
 } from './tree-farm.plant-attempt';
 import { privateTreePath } from './tree-farm.utils';
 
@@ -34,7 +35,10 @@ export default function TreeFarmPlantDialog() {
       showErrorNotification({ title: 'Could not plant a tree', error });
     },
   });
-  const submit = () => plant.mutate({ attemptId: attempt.attemptId });
+  const submit = () => {
+    savePlantAttemptId(currentUser.id, PLANT_COLOURS, attempt.attemptId);
+    plant.mutate({ attemptId: attempt.attemptId });
+  };
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
 

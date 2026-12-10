@@ -16,22 +16,32 @@ function localStore(): KeyStore | null {
   }
 }
 
-/** The stored key for this user and colour set (`resumed`), or a new one, stored. */
+/**
+ * The stored key for this user and colour set, or a new one. A stored key is a plant that was sent
+ * and did not settle (`resumed`): a key is stored only when its plant is sent (`savePlantAttemptId`).
+ */
 export function loadPlantAttemptId(
   userId: number,
   colours: readonly string[],
   store: KeyStore | null = localStore()
 ): { attemptId: string; resumed: boolean } {
-  const key = storageKey(userId, colours);
   try {
-    const stored = store?.getItem(key);
+    const stored = store?.getItem(storageKey(userId, colours));
     if (stored) return { attemptId: stored, resumed: true };
   } catch {}
-  const attemptId = crypto.randomUUID();
+  return { attemptId: crypto.randomUUID(), resumed: false };
+}
+
+/** Called as the plant is sent, so a reload or another tab continues from its charge. */
+export function savePlantAttemptId(
+  userId: number,
+  colours: readonly string[],
+  attemptId: string,
+  store: KeyStore | null = localStore()
+) {
   try {
-    store?.setItem(key, attemptId);
+    store?.setItem(storageKey(userId, colours), attemptId);
   } catch {}
-  return { attemptId, resumed: false };
 }
 
 /** Drops the stored key only while it is still `attemptId`: another tab's newer key is left alone. */
@@ -49,7 +59,7 @@ export function clearPlantAttemptId(
 
 /**
  * Whether a failed plant settled with no charge standing. Only a BAD_REQUEST does: the server
- * refunds anything held under the key before it answers one (`plantPrivateTree`). Anything else (a
+ * answers one only with nothing held under the key (`plantPrivateTree`). Anything else (a
  * 5xx "may have gone through", a timeout, a rate limit, a dropped connection) keeps the key, so the
  * retry finds the charge instead of making a second one.
  */
