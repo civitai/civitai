@@ -10,7 +10,7 @@ import { dbWrite } from '~/server/db/client';
 import { dataProcessor } from '~/server/db/db-helpers';
 import { pgDbRead } from '~/server/db/pgDb';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
-import { recordedKeyOwners } from '~/server/services/image-url-ownership';
+import { recordedKeyOwners, serverCopySql } from '~/server/services/image-url-ownership';
 import {
   linkModelDescriptionInTx,
   MODEL_DESCRIPTION_CONNECTION,
@@ -23,6 +23,7 @@ import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { createLogger } from '~/utils/logging';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { EntityType, ImageIngestionStatus, JobQueueType } from '~/shared/utils/prisma/enums';
 import { booleanString } from '~/utils/zod-helpers';
 
 /*
@@ -30,7 +31,8 @@ import { booleanString } from '~/utils/zod-helpers';
  * `ModelSfw`) to their models, as a save does, over an id range. A uuid with no row gets one only
  * when its issue record or upload request log names the model's owner or, failing any issuer, when
  * the snapshot map sent in the body gives it to the owner. Rows are created Pending and left to the
- * ingest cron (no direct ingest). `dryRun` (default) counts and writes nothing; `rollback` removes the
+ * ingest cron (no direct ingest); a linked row already Pending is queued for it if no job holds it.
+ * `dryRun` (default) counts and writes nothing; `rollback` removes the
  * range's connections and restores the levels the backfill raised.
  */
 
@@ -93,6 +95,11 @@ export type BackfillStats = {
   /** References to a uuid with no row, no issuer and no map entry: not linked. */
   unmapped: number;
   offSiteImages: number;
+  /**
+   * Linked rows still Pending that no ImageScan job holds; the apply queues them (the ingest cron
+   * reads only the JobQueue, so they would stay Pending).
+   */
+  pendingQueued: number;
   /** Batches skipped because the issue records could not be read or the batch threw; re-run them. */
   failedRanges: string[];
   errors: number;
@@ -111,6 +118,7 @@ const newStats = (): BackfillStats => ({
   mapOtherOwner: 0,
   unmapped: 0,
   offSiteImages: 0,
+  pendingQueued: 0,
   failedRanges: [],
   errors: 0,
 });
@@ -144,7 +152,7 @@ export async function backfillModels(
   // primary: the rows this run's earlier batches created decide which urls still need one.
   const rows = await dbWrite.image.findMany({
     where: { url: { in: urls } },
-    select: { url: true, userId: true },
+    select: { id: true, url: true, userId: true, ingestion: true },
   });
   const rowOwners = new Map<string, Set<number>>();
   for (const row of rows) {
@@ -196,6 +204,27 @@ export async function backfillModels(
       ({ model, url }) =>
         rowOwners.get(url)?.has(model.userId) || toCreate.has(`${model.userId}:${url}`)
     ).length;
+    const linkedKeys = new Set(refs.map(({ model, url }) => `${model.userId}:${url}`));
+    const pendingIds = rows
+      .filter(
+        (row) =>
+          row.ingestion === ImageIngestionStatus.Pending &&
+          linkedKeys.has(`${row.userId}:${row.url}`)
+      )
+      .map((row) => row.id);
+    if (pendingIds.length) {
+      const [{ count }] = await dbWrite.$queryRaw<{ count: number }[]>`
+        SELECT count(*)::int AS count FROM "Image" i
+        WHERE i.id IN (${Prisma.join(pendingIds)})
+          AND NOT ${serverCopySql('i')}
+          AND NOT EXISTS (
+            SELECT 1 FROM "JobQueue" q
+            WHERE q.type = ${JobQueueType.ImageScan}::"JobQueueType"
+              AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
+          )
+      `;
+      stats.pendingQueued += count;
+    }
     return true;
   }
 
@@ -225,6 +254,7 @@ export async function backfillModels(
           ).map((c) => `${c.entityId}:${c.entityType}:${c.imageId}`)
         );
       const before = await connected();
+      const pendingIds = new Set<number>();
       for (const model of models) {
         for (const field of FIELDS) {
           const text = model[field];
@@ -239,8 +269,21 @@ export async function backfillModels(
           stats.rowsCreated += linked.created.length;
           for (const row of linked.created)
             stats[issuers.has(row.url) ? 'issuerRows' : 'mapRows']++;
+          for (const row of linked.pendingExisting) pendingIds.add(row.id);
         }
       }
+      // A created row is queued by the Image insert trigger; a linked one that was already Pending
+      // may be in no queue. One already queued, or queued by an earlier run, conflicts.
+      if (pendingIds.size)
+        stats.pendingQueued += (
+          await tx.$queryRaw<{ entityId: number }[]>`
+            INSERT INTO "JobQueue" (type, "entityType", "entityId")
+            SELECT ${JobQueueType.ImageScan}::"JobQueueType", ${EntityType.Image}::"EntityType", id
+            FROM unnest(${[...pendingIds]}::int[]) AS id
+            ON CONFLICT DO NOTHING
+            RETURNING "entityId"
+          `
+        ).length;
       // Each connection this run made is recorded on its model, so a rollback removes only those.
       const made = new Map<number, [number, string][]>();
       for (const key of await connected()) {

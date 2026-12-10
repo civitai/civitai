@@ -76,6 +76,11 @@ beforeAll(async () => {
     );
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, "nsfwLevel" int, status text);
     CREATE TABLE "Post" (id int PRIMARY KEY, "modelVersionId" int, "userId" int, "publishedAt" timestamp);
+    CREATE TYPE "JobQueueType" AS ENUM ('ImageScan');
+    CREATE TYPE "EntityType" AS ENUM ('Image');
+    CREATE TABLE "JobQueue" (type "JobQueueType" NOT NULL, "entityType" "EntityType" NOT NULL,
+      "entityId" int NOT NULL, "createdAt" timestamp NOT NULL DEFAULT now(), data jsonb,
+      PRIMARY KEY ("entityType", "entityId", type));
   `);
   await h.pg.exec(imageUseTablesSql);
   await applyCsamReportListing((sql) => h.pg.exec(sql));
@@ -116,7 +121,7 @@ beforeEach(async () => {
     })) as never);
   loggingMock.logToAxiom.mockClear();
   await h.pg.exec(`
-    TRUNCATE "Image", "ImageConnection", "Model", "ModelVersion";
+    TRUNCATE "Image", "ImageConnection", "Model", "ModelVersion", "JobQueue";
     INSERT INTO "Model" (id, "userId", "nsfwLevel", description) VALUES
       (1, ${OWNER}, 1, '${DESCRIPTION}'), (2, ${OWNER}, 1, '<p>no media</p>');
   `);
@@ -135,6 +140,7 @@ const stats = () => ({
   mapOtherOwner: 0,
   unmapped: 0,
   offSiteImages: 0,
+  pendingQueued: 0,
   failedRanges: [] as string[],
   errors: 0,
 });
@@ -199,6 +205,32 @@ describe('model description backfill', () => {
       { on: () => undefined }
     );
     expect(await rows()).toEqual([]);
+  });
+
+  // Decided in the 2026-12-10 review: the backfill queues these itself rather than leave a one-off
+  // enqueue to be remembered, since the ingest cron reads only the JobQueue.
+  it('queues a linked row already Pending and in no queue, once; a dry run only counts it', async () => {
+    await h.pg.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "createdAt") VALUES
+        (101, '${ISSUED}', ${OWNER}, 'Pending', now() - interval '30 days'),
+        (102, '${MAPPED}', ${OWNER}, 'Scanned', now() - interval '30 days'),
+        (103, '${SHARED}', ${OWNER}, 'Pending', now() - interval '30 days');
+      INSERT INTO "JobQueue" (type, "entityType", "entityId") VALUES ('ImageScan', 'Image', 103);
+    `);
+    const queued = async () =>
+      (await sql<{ id: number }>(`SELECT "entityId" AS id FROM "JobQueue" ORDER BY 1`)).map(
+        (r) => r.id
+      );
+
+    expect(await run(true)).toMatchObject({ pendingQueued: 1 });
+    expect(await queued()).toEqual([103]);
+
+    expect(await run(false)).toMatchObject({ pendingQueued: 1, connectionsCreated: 3 });
+    // Control: the Scanned row is linked but not queued; the queued one is not queued twice.
+    expect(await queued()).toEqual([101, 103]);
+
+    expect(await run(false)).toMatchObject({ pendingQueued: 0 });
+    expect(await queued()).toEqual([101, 103]);
   });
 
   it('does not link a mapped uuid to another owner', async () => {
