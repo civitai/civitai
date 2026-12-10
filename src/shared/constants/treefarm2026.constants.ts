@@ -18,6 +18,8 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
+/** The line job alerts when fewer ready trees of the current band than this are left. */
+export const BUFFER_LOW_AT = 5;
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
 export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
 /** The most images one getTreeCards read looks up: the official account's images on a feed page. */

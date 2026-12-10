@@ -1,0 +1,297 @@
+import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
+import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
+import {
+  CHARGE_LOCKED_READ,
+  CHARGE_LOCKED_REFUND,
+  ROUTINE_REFUSAL_REFUND_ATTEMPTS,
+  recordKeyedCharge,
+} from '~/server/services/buzz-charge-lock';
+import { chargeByPrefix, prefixWasRefunded } from '~/server/services/buzz-keyed-charge';
+import {
+  createMultiAccountBuzzTransaction,
+  refundMultiAccountTransaction,
+} from '~/server/services/buzz.service';
+import { generateCleanCode } from '~/server/utils/clean-code';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { TransactionType } from '~/shared/constants/buzz.constants';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import {
+  BUFFER_LOW_AT,
+  TREE_CAPACITY,
+  TREE_FARM_2026_ENDS_AT,
+  TREE_FARM_2026_EVENT,
+} from '~/shared/constants/treefarm2026.constants';
+import { skyBandAt } from '~/shared/utils/north-pole-time';
+import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
+import { assertCanPlayTreeFarm } from './tree-farm.service';
+
+const EVENT = TREE_FARM_2026_EVENT;
+
+/** Justin, hq:tree_farm_build_kjz3: "Plant price should be 1k Buzz of any color". */
+export const PRIVATE_TREE_PRICE = 1000;
+/** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
+const PLANT_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
+/** The sponsor plus 19 invited, one ornament each fills the tree. */
+export const PRIVATE_TREE_MEMBER_CAP = TREE_CAPACITY;
+/** Tuning value: plants a day across all players, so private trees never starve the public line. */
+export const PRIVATE_PLANTS_PER_DAY = 50;
+/** Ready trees of the current band kept for the line: a plant is refused at or under this. */
+export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
+/** 16 characters of 32 letters: 80 bits, so a link can't be guessed. */
+const INVITE_CODE_LENGTH = 16;
+
+export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;
+
+export const plantChargePrefix = (userId: number, attemptId: string) =>
+  `treeFarmPlant:${userId}:${attemptId}`;
+
+type PlantedTree = { id: number; inviteCode: string };
+
+const readyInBandSql = (band: string) => Prisma.sql`
+  SELECT COUNT(*)::int AS n FROM "EventTree"
+  WHERE event = ${EVENT} AND status = 'ready' AND band = ${band}
+`;
+
+/** Every refusal a plant can meet before it charges. Re-checked inside the claim. */
+async function assertCanPlant(userId: number) {
+  const [state] = await dbWrite.$queryRaw<{ active: boolean; today: number; ready: number }[]>`
+    SELECT
+      EXISTS (SELECT 1 FROM "EventTree" WHERE "sponsorId" = ${userId}
+              AND status IN ('private_open', 'private_full')) AS active,
+      (SELECT COUNT(*)::int FROM "EventTree"
+       WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}) AS today,
+      (${readyInBandSql(skyBandAt())}) AS ready
+  `;
+  if (state?.active) throw throwBadRequestError('You already have a tree growing');
+  if ((state?.today ?? 0) >= PRIVATE_PLANTS_PER_DAY)
+    throw throwBadRequestError('The farm has planted all it can today. Try again tomorrow');
+  if ((state?.ready ?? 0) <= PRIVATE_PLANT_RESERVE)
+    throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');
+}
+
+/**
+ * Plants a private tree: charges PRIVATE_TREE_PRICE under the client's attempt key, then claims a
+ * ready tree of the current band for the player. A retry with the same key charges nothing and
+ * answers with the tree the first request planted; a claim that fails refunds the charge.
+ */
+export async function plantPrivateTree({
+  userId,
+  isModerator,
+  attemptId,
+}: {
+  userId: number;
+  isModerator?: boolean;
+  attemptId: string;
+}): Promise<PlantedTree> {
+  await assertCanPlayTreeFarm(userId, isModerator);
+  const prefix = plantChargePrefix(userId, attemptId);
+  const context = { userId, amount: PRIVATE_TREE_PRICE };
+
+  const findPlanted = async (db: Pick<typeof dbWrite, '$queryRaw'>) => {
+    const [tree] = await db.$queryRaw<PlantedTree[]>`
+      SELECT id, "inviteCode" FROM "EventTree" WHERE "plantKey" = ${prefix}
+    `;
+    return tree ?? null;
+  };
+  const earlier = await findPlanted(dbWrite);
+  if (earlier) return earlier;
+
+  await chargeByPrefix(prefix, context, {
+    reusable: true,
+    expected: {
+      amount: PRIVATE_TREE_PRICE,
+      fromAccountId: userId,
+      fromAccountTypes: PLANT_ACCOUNT_TYPES,
+      toAccountId: 0,
+      type: TransactionType.Purchase,
+    },
+    beforeCharging: () => assertCanPlant(userId),
+    charge: () =>
+      createMultiAccountBuzzTransaction({
+        amount: PRIVATE_TREE_PRICE,
+        fromAccountId: userId,
+        fromAccountTypes: PLANT_ACCOUNT_TYPES,
+        toAccountId: 0,
+        externalTransactionIdPrefix: prefix,
+        description: 'Tree Farm: planted a private tree',
+        type: TransactionType.Purchase,
+      }),
+    declined: () =>
+      new TRPCError({ code: 'BAD_REQUEST', message: 'Unable to charge for the tree' }),
+  });
+
+  const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
+  return recordKeyedCharge(prefix, context, {
+    findRecorded: findPlanted,
+    isRefunded: () => prefixWasRefunded(prefix, context, CHARGE_LOCKED_READ),
+    record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
+    refund: () =>
+      refundMultiAccountTransaction(
+        { externalTransactionIdPrefix: prefix, description: 'Tree Farm: no sapling to plant' },
+        CHARGE_LOCKED_REFUND
+      ),
+    // A refused claim is routine (the reserve ran out between the check and the claim), and a retry
+    // is refused before it reaches the charge, so the refund gets its retries here.
+    refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
+  });
+}
+
+/** On the charge key's transaction: takes a current-band ready tree for the sponsor. */
+async function claimTree(
+  tx: Prisma.TransactionClient,
+  { userId, prefix, inviteCode }: { userId: number; prefix: string; inviteCode: string }
+): Promise<PlantedTree> {
+  const band = skyBandAt();
+  const [ready] = await tx.$queryRaw<{ n: number }[]>(readyInBandSql(band));
+  if ((ready?.n ?? 0) <= PRIVATE_PLANT_RESERVE)
+    throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');
+
+  const [tree] = await tx.$queryRaw<PlantedTree[]>`
+    UPDATE "EventTree" SET kind = 'private', status = 'private_open', "sponsorId" = ${userId},
+      "inviteCode" = ${inviteCode}, "plantKey" = ${prefix}, "plantedAt" = now()
+    WHERE id = (
+      SELECT id FROM "EventTree"
+      WHERE event = ${EVENT} AND status = 'ready' AND band = ${band}
+      ORDER BY "readyAt", id
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id, "inviteCode"
+  `;
+  if (!tree)
+    throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');
+  await tx.$executeRaw`
+    INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${tree.id}, ${userId})
+  `;
+  return tree;
+}
+
+/**
+ * Joins a private tree by its invite code. Counted under the tree's row lock, so the cap holds
+ * against concurrent joins. Joining again is a no-op; a removed member can't come back.
+ */
+export async function joinPrivateTree({
+  userId,
+  isModerator,
+  code,
+}: {
+  userId: number;
+  isModerator?: boolean;
+  code: string;
+}) {
+  await assertCanPlayTreeFarm(userId, isModerator);
+  return dbWrite.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '3s'`);
+    const [tree] = await tx.$queryRaw<{ id: number; status: string }[]>`
+      SELECT id, status FROM "EventTree"
+      WHERE "inviteCode" = ${code} AND event = ${EVENT}
+      FOR UPDATE
+    `;
+    if (!tree) throw throwNotFoundError('That invite link is not valid');
+    if (!(PRIVATE_STATUSES as readonly string[]).includes(tree.status))
+      throw throwBadRequestError('This tree is no longer taking friends');
+
+    const [member] = await tx.$queryRaw<{ removedAt: Date | null }[]>`
+      SELECT "removedAt" FROM "EventTreeMember" WHERE "treeId" = ${tree.id} AND "userId" = ${userId}
+    `;
+    if (member?.removedAt) throw throwBadRequestError("You can't rejoin this tree");
+    if (member) return { treeId: tree.id };
+
+    const [count] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM "EventTreeMember"
+      WHERE "treeId" = ${tree.id} AND "removedAt" IS NULL
+    `;
+    if ((count?.n ?? 0) >= PRIVATE_TREE_MEMBER_CAP)
+      throw throwBadRequestError('This tree has all the friends it can take');
+    await tx.$executeRaw`
+      INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${tree.id}, ${userId})
+    `;
+    return { treeId: tree.id };
+  });
+}
+
+/**
+ * Refunds every plant whose tree failed, or that had not shipped when the event ended. Once each:
+ * the tree is stamped `refundedAt`, and a leg the ledger already shows refunded is not refunded
+ * again. One failure is logged and left for the next run, never thrown: the line job runs this
+ * first and must not stall on a down ledger.
+ */
+export async function refundPrivatePlants(now = new Date()) {
+  const ended = now >= TREE_FARM_2026_ENDS_AT;
+  const due = await dbWrite.$queryRaw<{ id: number; sponsorId: number; plantKey: string }[]>`
+    SELECT id, "sponsorId", "plantKey" FROM "EventTree"
+    WHERE event = ${EVENT} AND kind = 'private' AND "plantKey" IS NOT NULL
+      AND "refundedAt" IS NULL
+      AND (status = 'failed' OR (${ended} AND status IN ('private_open', 'private_full')))
+    ORDER BY id LIMIT 50
+  `;
+  let refunded = 0;
+  for (const tree of due) {
+    const context = { userId: tree.sponsorId, amount: PRIVATE_TREE_PRICE };
+    try {
+      if (!(await prefixWasRefunded(tree.plantKey, context)))
+        await refundMultiAccountTransaction({
+          externalTransactionIdPrefix: tree.plantKey,
+          description: ended
+            ? 'Tree Farm: your tree did not ship'
+            : 'Tree Farm: your tree was pulled',
+        });
+      await dbWrite.$executeRaw`
+        UPDATE "EventTree" SET "refundedAt" = now(),
+          status = 'failed',
+          "failReason" = COALESCE("failReason", 'event ended')
+        WHERE id = ${tree.id}
+      `;
+      refunded++;
+    } catch (error) {
+      logToAxiom({
+        name: 'treefarm.private-refund',
+        type: 'error',
+        message: (error as Error).message,
+        payload: { treeId: tree.id },
+      });
+    }
+  }
+  return { refunded };
+}
+
+/** The invite page's read: the tree, how full it is, its members, and whether the viewer is one. */
+export async function getPrivateTree({ code, viewerId }: { code: string; viewerId: number }) {
+  const [tree] = await dbWrite.$queryRaw<
+    {
+      id: number;
+      status: string;
+      imageId: number | null;
+      sponsorId: number;
+      fullAt: Date | null;
+      ornaments: number;
+    }[]
+  >`
+    SELECT t.id, t.status, t."imageId", t."sponsorId", t."fullAt",
+      (SELECT COUNT(*)::int FROM "Placement" p
+       WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
+    FROM "EventTree" t
+    WHERE t."inviteCode" = ${code} AND t.event = ${EVENT} AND t.kind = 'private'
+  `;
+  if (!tree) throw throwNotFoundError('That invite link is not valid');
+  const members = await dbWrite.$queryRaw<{ userId: number }[]>`
+    SELECT "userId" FROM "EventTreeMember"
+    WHERE "treeId" = ${tree.id} AND "removedAt" IS NULL
+    ORDER BY "joinedAt"
+  `;
+  const memberIds = members.map((m) => m.userId);
+  return {
+    treeId: tree.id,
+    status: tree.status,
+    imageId: tree.imageId,
+    sponsorId: tree.sponsorId,
+    ornaments: tree.ornaments,
+    capacity: TREE_CAPACITY,
+    memberIds,
+    memberCap: PRIVATE_TREE_MEMBER_CAP,
+    isMember: memberIds.includes(viewerId),
+    isSponsor: tree.sponsorId === viewerId,
+  };
+}

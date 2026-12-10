@@ -7,6 +7,12 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import {
+  getPrivateTree,
+  joinPrivateTree,
+  plantPrivateTree,
+} from '~/server/events/tree-farm/private-tree.service';
+import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
 import { CacheTTL } from '~/server/common/constants';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
@@ -94,6 +100,41 @@ export const treeFarmRouter = router({
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
       return getTreeCards(input.imageIds);
+    }),
+  // Plants a private tree (charges PRIVATE_TREE_PRICE). `attemptId` is the client's key for this
+  // plant, sent again on a retry so it is charged once.
+  plantPrivate: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ attemptId: z.string().uuid() }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
+      return plantPrivateTree({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        attemptId: input.attemptId,
+      });
+    }),
+  joinPrivate: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ code: z.string().min(1).max(32) }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
+      return joinPrivateTree({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        code: input.code,
+      });
+    }),
+  // The invite page: the tree, its sponsor and members, and whether the viewer is one.
+  getPrivate: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(z.object({ code: z.string().min(1).max(32) }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      return getPrivateTree({ code: input.code, viewerId: ctx.user.id });
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure

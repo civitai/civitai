@@ -16,6 +16,7 @@ import { setPlacementSpace } from '~/server/services/placement-space.service';
 import { addPostImage, afterPostPublish, createPost } from '~/server/services/post.service';
 import type { SessionUser } from '~/types/session';
 import {
+  BUFFER_LOW_AT,
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_STARTS_AT,
@@ -29,6 +30,8 @@ import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { getOrnamentScale } from './ornament-scale';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import { countShippedTree } from './trees-per-hour';
+import { refundPrivatePlants } from './private-tree.service';
+import { moveOwnerStatements } from '~/server/services/content-owner';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
   bandsNearest,
@@ -51,7 +54,6 @@ const FRESH_TREES_NAME = 'Fresh Trees';
 export const TREE_BUFFER_TARGET = 15;
 const MAX_SUBMIT_PER_RUN = 5;
 export const MAX_TREES_PER_DAY = 500;
-export const BUFFER_LOW_AT = 5;
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
 const ALERT_EVERY_S = 15 * 60;
@@ -171,7 +173,8 @@ async function submitTrees(now: Date) {
 async function failTree(id: number, reason: string) {
   await dbWrite.$executeRaw`
     UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
-    WHERE id = ${id} AND status IN ('generating', 'ready', 'line', 'full')
+    WHERE id = ${id}
+      AND status IN ('generating', 'ready', 'line', 'full', 'private_open', 'private_full')
   `;
   const [recent] = await dbWrite.$queryRaw<{ n: number }[]>`
     SELECT COUNT(*)::int AS n FROM "EventTree"
@@ -348,18 +351,31 @@ async function shipTree(
 ) {
   const shipped = await dbWrite.$transaction(async (tx) => {
     const [tree] = await tx.$queryRaw<
-      { id: number; status: string; imageId: number | null; fullAt: Date | null }[]
+      {
+        id: number;
+        status: string;
+        imageId: number | null;
+        postId: number | null;
+        fullAt: Date | null;
+        sponsorId: number | null;
+      }[]
     >`
-      SELECT id, status, "imageId", "fullAt" FROM "EventTree" WHERE id = ${treeId}
+      SELECT id, status, "imageId", "postId", "fullAt", "sponsorId" FROM "EventTree"
+      WHERE id = ${treeId}
       FOR UPDATE SKIP LOCKED
     `;
     if (!tree?.imageId) return null;
-    if (tree.status !== 'full' && !(endOfEvent && tree.status === 'line')) return null;
+    const isPrivate = tree.status === 'private_full';
+    if (tree.status !== 'full' && !isPrivate && !(endOfEvent && tree.status === 'line'))
+      return null;
     if (!endOfEvent && (!tree.fullAt || tree.fullAt.getTime() + loadInMs > Date.now())) return null;
 
     const ornaments = await countOrnaments(tx, tree.imageId);
     if (!endOfEvent && ornaments < TREE_CAPACITY) {
-      await tx.$executeRaw`UPDATE "EventTree" SET status = 'line', "fullAt" = NULL WHERE id = ${tree.id}`;
+      await tx.$executeRaw`
+        UPDATE "EventTree" SET status = ${isPrivate ? 'private_open' : 'line'}, "fullAt" = NULL
+        WHERE id = ${tree.id}
+      `;
       return null;
     }
     if (ornaments < 1) return null;
@@ -367,6 +383,15 @@ async function shipTree(
     await tx.$executeRaw`
       UPDATE "EventTree" SET status = 'shipped', slot = NULL, "shippedAt" = now() WHERE id = ${tree.id}
     `;
+    // A private tree is its sponsor's from the ship on: the post and image move with the status.
+    if (isPrivate && tree.sponsorId && tree.postId)
+      await Promise.all(
+        moveOwnerStatements(tx, {
+          postIds: [tree.postId],
+          imageIds: [tree.imageId],
+          userId: tree.sponsorId,
+        })
+      );
     return tree;
   });
   if (!shipped?.imageId) return false;
@@ -403,13 +428,14 @@ async function publishTree(treeId: number) {
   // Resolved before the transaction: it may read Redis and create the collection on another
   // connection, which must not happen while this one holds the lock.
   const collectionId = await freshTreesCollectionId();
-  const postId = await dbWrite
+  const published = await dbWrite
     .$transaction(
       async (tx) => {
         await lockTreePublish(tx, treeId);
-        const [tree] = await tx.$queryRaw<{ postId: number; imageId: number }[]>`
-        SELECT "postId", "imageId" FROM "EventTree"
-        WHERE id = ${treeId} AND status = 'shipped' AND "shipDoneAt" IS NULL
+        const [tree] = await tx.$queryRaw<{ postId: number; imageId: number; userId: number }[]>`
+        SELECT t."postId", t."imageId", p."userId" FROM "EventTree" t
+        JOIN "Post" p ON p.id = t."postId"
+        WHERE t.id = ${treeId} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
       `;
         if (!tree) return null;
         // Re-checked here, not only at ship: a repair minutes later must not publish an image a
@@ -431,7 +457,7 @@ async function publishTree(treeId: number) {
         await tx.$executeRaw`
         UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
       `;
-        return tree.postId;
+        return { postId: tree.postId, userId: tree.userId };
       },
       { timeout: 30_000 }
     )
@@ -440,9 +466,10 @@ async function publishTree(treeId: number) {
       await redis.del(keys.freshTrees as never).catch(() => null);
       throw error;
     });
-  if (!postId) return false;
-  // Safe to repeat: the search queue and the count refreshes it runs are idempotent.
-  await afterPostPublish({ postId, userId: OFFICIAL });
+  if (!published) return false;
+  // Safe to repeat: the search queue and the count refreshes it runs are idempotent. As the post's
+  // owner: OFFICIAL, or the sponsor of a private tree.
+  await afterPostPublish(published);
   await dbWrite.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
   return true;
 }
@@ -466,10 +493,14 @@ async function repairShipped() {
     );
 }
 
-/** A line tree whose image no longer passes (a report, a rescan) leaves the line. */
+/**
+ * A line or private tree whose image no longer passes (a report, a rescan) fails: off the line, and
+ * a private one is refunded by refundPrivatePlants.
+ */
 async function unstageBadTrees() {
   const live = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
-    SELECT id, "imageId" FROM "EventTree" WHERE event = ${EVENT} AND status IN ('line', 'full')
+    SELECT id, "imageId" FROM "EventTree"
+    WHERE event = ${EVENT} AND status IN ('line', 'full', 'private_open', 'private_full')
   `;
   for (const tree of live)
     if (!(await treeImagePasses(tree.imageId))) await failTree(tree.id, 'gate on the line');
@@ -526,7 +557,7 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
       `
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
-        WHERE event = ${EVENT} AND status = 'full'
+        WHERE event = ${EVENT} AND status IN ('full', 'private_full')
           AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(String(loadInMs / 1000))})
       `;
   let shipped = 0;
@@ -546,7 +577,16 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
 
 /** The `tree-farm-line` job's body. */
 export async function runTreeFarmLine(now = new Date()) {
-  if (!(await lineOn())) return { skipped: 'switch off' };
+  // Before the switch check, so refunds still run with the line off; never throws.
+  const { refunded } = await refundPrivatePlants(now).catch((error) => {
+    logToAxiom({
+      name: 'treefarm.private-refund',
+      type: 'error',
+      message: (error as Error).message,
+    });
+    return { refunded: 0 };
+  });
+  if (!(await lineOn())) return { skipped: 'switch off', refunded };
 
   if (now >= TREE_FARM_2026_ENDS_AT) {
     const result = await shipDueTrees({ endOfEvent: true });
