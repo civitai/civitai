@@ -48,7 +48,7 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * The session lookup gets the REAL response and runs first: it may roll the session cookie, which
  * a viewer of a shell page has no other request to do.
  *
- * Gated by the `shell-models` flag (dark): 404 for anyone it is off for, decided after the session
+ * Gated by the `shell-models` flag: 404 for anyone it is off for, decided after the session
  * lookup alone (the flag is per user) — no bootstrap seed and no page data is read for them. It
  * keeps the route's `civ-shell-models` cookie in step with that flag
  * (`~/server/shell/shell-response`). Region blocking is the proxy's (`/api/page-data` is in its

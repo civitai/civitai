@@ -164,8 +164,7 @@ export async function shellRefusal(
   const names = Object.keys(siteCookieJar(cookies, req.headers.host) ?? {});
   if (!names.some(isSessionCookieName)) return 'no-session-cookie';
   if (cookies[route.cookie] !== '1') return 'no-route-cookie';
-  // On a canonical path whose route keys the edge cache on the colour scheme, the canonical URL
-  // must name the one this request renders, or one cache entry would serve another scheme.
+  // See `colorSchemeParam` (`~/server/shell/shell-canonical`).
   if (urls.length > 1 && hasCanonicalShellPath(route.name)) {
     const param = SHELL_CANONICAL_ROUTES[route.name].colorSchemeParam;
     const scheme = shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]);
