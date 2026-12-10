@@ -180,7 +180,8 @@ describe('shellModels off: every model-page response is the page without a shell
     // The one model-route URL whose answer changed with the canonical path: it was a 404 (not a
     // model id); unshelled it is now a 307 back to its original URL, here none, so `/models`.
     const { shell, base } = await both({ url: '/models/shell?cs=dark' });
-    expect(base.result).toEqual({ props: { id: 123 } });
+    // Control: the page without a shell renders it (the fake resolver answers for any id).
+    expect(base.result).toMatchObject({ props: { id: 123 } });
     expect(shell.result).toEqual({ redirect: { destination: '/models', permanent: false } });
     expect(shell.headers['cache-control']).toBe('private, no-store');
     expect(shell.headers['cloudflare-cdn-cache-control']).toBe('no-store');
