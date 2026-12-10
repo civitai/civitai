@@ -4,7 +4,9 @@ import path from 'node:path';
 
 /**
  * civitai#3845 **TIER 1** — the five UNAUTHENTICATED REST routes that served a
- * caught error's text to anonymous callers.
+ * caught error's text to anonymous callers. Four are driven here: the fifth,
+ * `GET /api/v1/images`, no longer has a Node implementation (it forwards to the Go
+ * feed service; src/tests/api/v1/images/forwarder.test.ts).
  *
  * `rest-error-envelope-ledger.test.ts` enumerated these as known-unfixed and said
  * why they were not swept up with the other eleven: **each answered a 4xx for
@@ -56,7 +58,6 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 
 const {
   mockGetServerAuthSession,
-  mockRunImageSearch,
   mockGetGenerationData,
   mockGetResourceData,
   mockGetFileForModelVersion,
@@ -68,7 +69,6 @@ const {
   mockTracker,
 } = vi.hoisted(() => ({
   mockGetServerAuthSession: vi.fn(),
-  mockRunImageSearch: vi.fn(),
   mockGetGenerationData: vi.fn(),
   mockGetResourceData: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
@@ -82,9 +82,6 @@ const {
 
 vi.mock('~/server/auth/get-server-auth-session', () => ({
   getServerAuthSession: mockGetServerAuthSession,
-}));
-vi.mock('~/server/services/image-search.service', () => ({
-  runImageSearch: mockRunImageSearch,
 }));
 vi.mock('~/server/services/generation/generation.service', () => ({
   getGenerationData: mockGetGenerationData,
@@ -128,7 +125,6 @@ import { TRPCError } from '@trpc/server';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { Session } from '~/types/session';
 
-import imagesHandler from '~/pages/api/v1/images/index';
 import generationDataHandler from '~/pages/api/generation/data';
 import generationResourcesHandler from '~/pages/api/generation/resources';
 import downloadModelRoute from '~/pages/api/download/models/[modelVersionId]';
@@ -293,25 +289,6 @@ const unreachable = (() => {
 }) as () => never;
 
 const ROUTES = [
-  {
-    name: 'GET /api/v1/images',
-    oldShape: '{ error: trpcError.message, code: trpcError.code } on a PublicEndpoint',
-    run: (throwing: () => never) => {
-      mockGetServerAuthSession.mockResolvedValue(null);
-      mockRunImageSearch.mockImplementation(throwing);
-      const { req, res } = createMocks({ query: {} });
-      return { promise: imagesHandler(req, res), res };
-    },
-    // 🔴 The zod `safeParse` 400 already lived OUTSIDE the catch on this route, so
-    // this is re-assertion, not change. `?limit=` is a `numericString`.
-    invalidStatus: 400,
-    runInvalid: () => {
-      mockGetServerAuthSession.mockResolvedValue(null);
-      mockRunImageSearch.mockImplementation(unreachable);
-      const { req, res } = createMocks({ query: { limit: 'not-a-number' } });
-      return { promise: imagesHandler(req, res), res };
-    },
-  },
   {
     name: 'GET /api/generation/data',
     oldShape: 'catch-all → 400 { message: e.message } on a PublicEndpoint',
@@ -702,17 +679,6 @@ describe("civitai#3845 TIER 1 — no unauthenticated route serves a caught error
 
     expect(mockModelFileFindUnique, 'a valid int4 id must reach the DB').toHaveBeenCalled();
     expect(res._status(), 'and a missing row is a 404, not a 400').toBe(404);
-  });
-
-  it('INVARIANT: v1/images keeps its transient-search 503 ahead of the delegation', async () => {
-    mockGetServerAuthSession.mockResolvedValue(null);
-    mockRunImageSearch.mockImplementation((() => {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Meili is shedding' });
-    }) as () => never);
-    const { req, res } = createMocks({ query: {} });
-    await imagesHandler(req, res);
-
-    expect(res._status(), 'a 503 must not be genericized into a 500').toBe(503);
   });
 });
 

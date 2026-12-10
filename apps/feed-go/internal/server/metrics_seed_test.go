@@ -232,15 +232,15 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
 	// same family, seedServeParity): the 2 replayed tRPC feed endpoints (infinite, model-getall: not
 	// as-posts, whose Node implementation is deleted, so it is not replayed) x 6 results; the replayed
-	// model list x 6 (no match_cached), not v1-models-id (its Node implementation is deleted, so it is
-	// not replayed); the replayed images route x 6 (no match_cached); remix-gallery-visibility x 4
+	// model list x 6 (no match_cached), not v1-models-id or the images route (their Node
+	// implementations are deleted, so they are not replayed); remix-gallery-visibility x 4
 	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
 	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
 	// its serve-parity results. A curried vector collects the whole family.
 	// v1-model-versions is replayed too, x 5 (match, match_empty, fields, membership, bad_request: one
 	// object, so no order; no cached answer).
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+2*6+6+6+4+5 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 12 + 6 + 6 + 4 + 5", n)
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+2*6+6+4+5 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 12 + 6 + 4 + 5", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {

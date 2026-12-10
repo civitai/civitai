@@ -69,15 +69,19 @@ func TestPprofOnInternalMuxOnlyWhenToggleOn(t *testing.T) {
 	}
 }
 
-// The v1-images shadow is routed on the internal listener: a GET is refused by the handler itself
-// (405), not by the mux (404).
+// The v1-images shadow is not routed (the Node app's implementation is deleted; the mux's 404 on
+// any method): v1images_node_deleted_test.go. An unknown shadow path stays a 404 too.
 func TestV1ImagesShadowRouteOnInternalMux(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
-	if code := statusOf(internal, "/internal/shadow/api/v1/images"); code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET /internal/shadow/api/v1/images: %d, want 405", code)
+	if code := statusOf(internal, "/internal/shadow/api/v1/images"); code != http.StatusNotFound {
+		t.Fatalf("GET /internal/shadow/api/v1/images: %d, want 404", code)
 	}
 	if code := statusOf(internal, "/internal/shadow/api/v1/nope"); code != http.StatusNotFound {
 		t.Fatalf("unknown shadow path: %d, want 404", code)
+	}
+	// Control: the model list's shadow, on the same mux, reaches its handler (a GET is its 405).
+	if code := statusOf(internal, "/internal/shadow/api/v1/models"); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /internal/shadow/api/v1/models: %d, want 405", code)
 	}
 }
 

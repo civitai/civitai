@@ -47,9 +47,8 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, and the public model list and the images route (REST: Node's plain-JSON body
-// and the REST header list are compared, as their shadow samples are). The images route is replayed
-// only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
+// comparison describes, and the public model list (REST: Node's plain-JSON body and the REST header
+// list are compared, as its shadow samples are).
 //
 // Not image.getImagesAsPostsInfinite (EndpointAsPosts) or `GET /api/v1/models/[id]`
 // (EndpointV1ModelsID): the Node app's implementation of each is deleted, so a replay would only reach
@@ -62,17 +61,20 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
 // refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
 //
+// Not the images route (EndpointV1Images) either, for the same reason (DESIGN.md §20.5); its upstream
+// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES) is therefore never used.
+//
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as as-posts, `[id]` and site
-// search were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would read as
-// node_not_found.
+// If its Node implementation is ever deleted, take it out of this list as as-posts, `[id]`, site
+// search and the images route were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too,
+// which would read as node_not_found.
 //
 // `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) is replayed from the day its port ships
 // (DESIGN.md §37): its Node implementation stays, and the replay is how its serving ladder is judged
 // on parity. Its 404 is an answer, compared like a 200 (as `[id]`'s was).
-var ParityEndpoints = []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images, EndpointRemixVisibility}
+var ParityEndpoints = []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelVersions, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (

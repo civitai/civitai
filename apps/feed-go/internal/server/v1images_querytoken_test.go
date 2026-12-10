@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -134,59 +133,4 @@ func TestServeV1ImagesQueryTokenClasses(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Serve-parity: an answered `?token=` key is replayed once to the route's own Node app with the
-// request's own URL, its `?token=` included and no Authorization line added, so Node reads the same
-// value; a Node body that differs is counted as a mismatch, not as a match or a skip.
-func TestServeParityV1ImagesReplaysAQueryToken(t *testing.T) {
-	const target = "/api/v1/images?userId=42&token=k-media-read"
-	run := func(t *testing.T, nodeBody string) *prometheus.Registry {
-		t.Helper()
-		reg := prometheus.NewRegistry()
-		s, up, _ := serveV1ImagesServer(t, reg, true)
-		s.computeV1Fn = nil
-		resolver, _ := bearerResolver(t)
-		s.Resolver, s.V1, s.ServeV1ImagesBearer, s.ServeV1ImagesQueryToken = resolver, keyedV1Deps(&recordingFeed{}), true, true
-		node := restAnswer(http.StatusOK, nodeBody, "max-age=0, private, no-cache", `"x"`)
-		s.Parity = &ServeParity{Rate: 1, Upstream: nodeAnswering(servedPayload), V1Upstream: restAnswer(http.StatusOK, nodeBody, "", ""),
-			V1ImagesUpstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
-		w := httptest.NewRecorder()
-		s.ServeV1ImagesHTTP(w, v1Request(target, nil))
-		s.shadows.Wait()
-		if w.Code != http.StatusOK || up.count() != 0 {
-			t.Fatalf("code %d proxied %d, want a served 200", w.Code, up.count())
-		}
-		if node.callCount() != 1 || node.urls[0] != target || len(node.headers[0].Values("Authorization")) != 0 {
-			t.Fatalf("replays %d (urls %v), want 1 to %q with no Authorization line", node.callCount(), node.urls, target)
-		}
-		if v := v1ParityOutcome(t, reg, EndpointV1Images, ParitySkippedCredential); v != 0 {
-			t.Fatalf("serve_parity{v1-images,skipped_credential} = %v, want 0", v)
-		}
-		if v := v1ParityOutcome(t, reg, EndpointV1Images, ParityCompared); v != 1 {
-			t.Fatalf("serve_parity{v1-images,compared} = %v, want 1", v)
-		}
-		return reg
-	}
-	t.Run("the same body: a match", func(t *testing.T) {
-		reg := run(t, `{"items":[],"metadata":{}}`)
-		if v := compareCount(t, reg, EndpointV1Images, "match_empty", SourceServeParity); v != 1 {
-			t.Fatalf("compare{match_empty,serve-parity} = %v, want 1", v)
-		}
-	})
-	t.Run("a different body: a mismatch", func(t *testing.T) {
-		reg := run(t, `{"items":[{"id":901}],"metadata":{}}`)
-		for _, r := range []string{"match", "match_empty"} {
-			if v := compareCount(t, reg, EndpointV1Images, r, SourceServeParity); v != 0 {
-				t.Fatalf("compare{%s,serve-parity} = %v, want 0", r, v)
-			}
-		}
-		diff := 0.0
-		for _, r := range []string{"fields", "order", "membership"} {
-			diff += compareCount(t, reg, EndpointV1Images, r, SourceServeParity)
-		}
-		if diff != 1 {
-			t.Fatalf("compare{fields|order|membership,serve-parity} = %v, want 1", diff)
-		}
-	})
 }

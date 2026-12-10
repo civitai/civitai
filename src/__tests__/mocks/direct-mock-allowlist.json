@@ -669,8 +669,6 @@
     "src/tests/api/v1/creators-map.test.ts",
     "src/tests/api/v1/creators.test.ts",
     "src/tests/api/v1/developer/block-manifests.test.ts",
-    "src/tests/api/v1/images/index-refactor.test.ts",
-    "src/tests/api/v1/images/index.test.ts",
     "src/tests/api/v1/model-files/tensor-metadata-cache-headers.test.ts",
     "src/tests/api/v1/model-versions/by-hash-index-base-url.test.ts",
     "src/tests/api/v1/model-versions/id-file-download-url.test.ts",

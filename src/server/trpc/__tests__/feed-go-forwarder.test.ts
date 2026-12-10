@@ -547,6 +547,19 @@ describe('serveRest', () => {
       expect(call().headers).toEqual({ host: 'civitai.example', 'x-feed-go-no-handback': '1' });
     });
 
+    // v1-images reads `?token=` itself (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN) and keeps it in
+    // `metadata.nextPage`, as Node did: converting it would drop it from the next page's URL.
+    it('passes v1-images ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
+      const { call } = await forwarded(
+        '/api/v1/images?limit=2&token=abc123',
+        {},
+        'v1-images',
+        FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES
+      );
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/images?limit=2&token=abc123');
+      expect(call().headers).toEqual({ host: 'civitai.example', 'x-feed-go-no-handback': '1' });
+    });
+
     it("reads no token past a `#`, as the app's URL parse ends the query there", async () => {
       const { call } = await forwarded('/api/v1/models?a=1#&token=k');
       expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?a=1#&token=k');

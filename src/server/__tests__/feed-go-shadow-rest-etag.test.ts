@@ -37,7 +37,6 @@ const etagAtFinally: boolean[] = [];
 
 const shadow = createFeedGoShadow({
   config: {
-    v1ImagesUrl: undefined,
     infiniteUrl: undefined,
     modelGetAllUrl: undefined,
     modelAssociatedUrl: undefined,

@@ -1493,12 +1493,12 @@ user, Node answers only the fallbacks, and the body parity of what Go serves goe
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
 `model-getall`, `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity
-it has), `v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
-`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same
+it has), `v1-models` and `v1-model-versions` (§37: no Node shadow either), it replays the same
 request to the Node app and compares Node's body with what Go served. Not `as-posts` (§20.1),
-`site-search` (§20.3) or `v1-models-id` (§20.7) any more: the Node app's implementation of each is
-deleted, so a replay would reach the app's forwarder back to this service and compare this service
-with itself (§18.6 "Serve-side parity" is the record of how site search was replayed).
+`site-search` (§20.3), `v1-images` (§20.5) or `v1-models-id` (§20.7) any more: the Node app's
+implementation of each is deleted, so a replay would reach the app's forwarder back to this service
+and compare this service with itself (§18.6 "Serve-side parity" is the record of how site search was
+replayed; `FEED_GO_SERVE_PARITY_V1_IMAGES` still builds an upstream no replay uses).
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -1520,9 +1520,9 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value. The exceptions (`parityReplaysCredential`) are the images route's key answers (§13.8.1),
-  the list's answered keys (§16.12), and `[id]`'s answers to a `?token=` with no `Authorization` line
-  (§16.10), each replayed with its credential to the Node app a hand-back reaches. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exception (`parityReplaysCredential`) is the list's answered keys (§16.12),
+  replayed with its credential to the Node app a hand-back reaches; its images-route (§13.8.1) and
+  `[id]` (§16.10) classes stay in the code, unreached, as those routes are not replayed. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
@@ -1565,8 +1565,7 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   `feed_go_shadow_response_total`, each with a `source` label, `shadow` for a Node sample and
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
-  `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  `fields`, `membership`, `bad_request`, `order`; `match_empty` where an answer can be trivial).
   The REST routes' replays (the model routes) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
@@ -2220,6 +2219,9 @@ image's own (the feed path publishes `sortAt`), and an empty page is an answer (
 | `NEXT_PUBLIC_IMAGE_LOCATION` | the edge URL prefix                                                                                                                                | the same variable                                                   |
 
 ### 13.4 The Node sampler (flag `feed-go-shadow-v1-images`, default OFF)
+
+**Historical:** the Node implementation of this route is deleted (§20.5), and the sampler with it. What
+follows describes it as it ran.
 
 `src/server/trpc/feed-go-shadow.ts` (`beginV1Images` / `captureV1Images`), wired in the route's
 handler. Its own Flipt flag, so the REST route is enabled separately from the gallery procedure; it
@@ -6516,8 +6518,8 @@ itself can only turn its own request's hand-back into this 503: it reads nothing
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
 **The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; its callers are `image.getImagesAsPostsInfinite`
-through `callFeedGoForwardTrpc`, §20.1, and site search and `GET /api/v1/models/[id]` through
-`serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
+through `callFeedGoForwardTrpc`, §20.1, and site search, `GET /api/v1/models/[id]` and `GET /api/v1/images`
+through `serveFeedGoForwardRest`, §20.3, §20.7 and §20.5). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -6627,6 +6629,43 @@ and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 o
   moderation) and the other writers named in 18.3. A row absent here is still `list-miss`, a 503 once
   hand-back is off.
 - **No eval-harness cases**: site search was never an eval-corpus endpoint (`evalcorpus.Endpoints`).
+### 20.5 Deleted: `GET /api/v1/images` (`v1-images`)
+
+The Node app's implementation of the public images API is deleted (`handleImagesRequest`). The route
+keeps its wrapper (`PublicEndpoint`, GET only: its metrics, CORS and preflight, the default cache
+headers) and answers through the app's REST forwarder (`src/pages/api/v1/images/index.ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. With it went:
+
+- the app's shadow sample of it (`feed-go-shadow-v1-images`), its Go-first probe POST and its shape
+  counter (`civitai_app_feed_go_v1_shape_total`) (`feed-go-shadow.ts`), and this service's shadow
+  endpoint for it (`/internal/shadow/api/v1/images` is no longer mounted; `ShadowV1Handler` stays, the
+  golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2, §13.8.1: `ParityEndpoints`). `FEED_GO_SERVE_PARITY_V1_IMAGES` still
+  builds its upstream, which no replay uses any more.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/api/v1/images`, read-only, never
+calls Node; nothing posts to it any more), and its golden fixtures, now a frozen record of Node's answers
+(the app's run of the Node handler over `testdata/golden/v1-images-meta`, in
+`src/tests/api/v1/images/index.test.ts`, went with the handler). The eval harness never replayed this
+route (`evalcorpus.Endpoints` does not list it), so it has no cases to mark `node-deleted`. The route
+takes exactly `/api/v1/images` (no subtree), so the app keeps no page under its prefix (`nodeKeptPath`).
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-images`): this route decides a query token
+itself (§13.8.1, `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`), and keeps it in `metadata.nextPage` as Node did;
+converting it would drop it from `nextPage`.
+
+The deploy lists `v1-images` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_IMAGES_FALLBACK_URL` set). The
+cache keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`runImageSearch`, shared with `/api/v1/blocks/images`, `/api/v1/blocks/gated-images` and
+`/api/v1/posts/[id]`; the image feed hydration of `getAllImages`), or are written by this service itself
+(`gallery-settings`, `metrics`, `tag-ids` in `FEED_GO_CACHE_WRITEBACK`). The ones whose writer the deletion
+changes are pinned in `src/server/__tests__/v1-images-node-deleted.ledger.test.ts`. Every fallback of §13.2
+and §13.8 is a 503 with hand-back off, and so are the `withMeta` window's and the generation-data
+flag's (`v1-images-meta-rate-limited`, `v1-images-meta-rate-ip`, `v1-images-meta-rate-unconfigured`,
+`generation-data-viewer`, `generation-data-flag`; §8 `generation-data-requires-login`): where Node
+answered a `withMeta=true` caller over the `images-meta` window with its 429, the forwarder now gets
+this service's 503.
 
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 
