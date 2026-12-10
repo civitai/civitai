@@ -435,7 +435,10 @@ describe('health', () => {
     // POSITIVE CONTROL: the real self-test worker answers.
     const real = createSelfTestRunner('remix');
     try {
-      expect(await real.run()).toEqual({ ok: true, checks: { finish: true, interrupt: true } });
+      expect(await real.run()).toEqual({
+        ok: true,
+        checks: { finish: true, 'image-answer': true, interrupt: true },
+      });
     } finally {
       await real.close();
     }

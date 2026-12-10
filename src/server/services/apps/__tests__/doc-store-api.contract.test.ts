@@ -198,7 +198,7 @@ import {
   DOC_STORE_READ_RATE_LIMIT_MAX,
   reserveSharedWrite,
 } from '~/server/utils/shared-storage-rate-limit';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { allBrowsingLevelsFlag, isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS, DocStoreError } from '~/server/services/apps/doc-store.types';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
@@ -433,7 +433,7 @@ async function mint(opts: {
   maxBrowsingLevel?: number;
   /** The viewer's own browsing level claim; absent unless a test sets it. */
   viewerBrowsingLevel?: number;
-  /** The host the token was minted on; green unless a test needs another. */
+  /** The host the token was minted on; red above the SFW ceiling (only a red host mints one), else green. */
   domain?: 'green' | 'red';
 }): Promise<string> {
   const { token } = await BlockTokenService.sign({
@@ -448,7 +448,7 @@ async function mint(opts: {
     ...(opts.viewerBrowsingLevel !== undefined
       ? { viewerBrowsingLevel: opts.viewerBrowsingLevel }
       : {}),
-    domain: opts.domain ?? 'green',
+    domain: opts.domain ?? (isAboveSfwLevel(opts.maxBrowsingLevel ?? 1) ? 'red' : 'green'),
     ...(opts.dev ? { dev: true } : {}),
     ...(opts.reviewRunForReal ? { reviewRunForReal: true } : {}),
   });

@@ -111,6 +111,8 @@ func PublicEndpoint(path string) string {
 		return EndpointV1ModelsID
 	case path == V1ImagesPath:
 		return EndpointV1Images
+	case strings.HasPrefix(path, V1ModelVersionsPath+"/"):
+		return EndpointV1ModelVersions
 	}
 	switch strings.TrimPrefix(path, "/api/trpc/") {
 	case Procedure:

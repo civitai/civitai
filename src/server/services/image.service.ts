@@ -484,6 +484,7 @@ import {
   ImageIngestionUrlBlockedError,
   isAllowedImageScanUrl,
 } from '~/server/utils/image-scan-url';
+import { limitCreateTimeProbes, probeImageDimensions } from '~/server/services/image-dimensions';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { getGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
 import {
@@ -6552,6 +6553,17 @@ export async function createImage({
   if (image.type === MediaType.video && (!image.width || !image.height)) {
     void fillVideoDimensions({ id: result.id, url: image.url }).catch(() => null);
   }
+  if (image.type === MediaType.image && (!image.width || !image.height)) {
+    void limitCreateTimeProbes(() => fillImageDimensions({ id: result.id, url: image.url })).catch(
+      (e) =>
+        logToAxiom({
+          type: 'error',
+          name: 'image-dimensions-fill',
+          message: (e as Error).message,
+          imageId: result.id,
+        })
+    );
+  }
 
   if (!skipIngestion) {
     await upsertImageFlag({ imageId: result.id, prompt: image.meta?.prompt });
@@ -6584,26 +6596,72 @@ export async function createImage({
 export async function fillVideoDimensions({ id, url }: { id: number; url: string }) {
   const dimensions = await probeVideoDimensions(url);
   if (!dimensions) return null;
+  const written = await writeMissingDimensions({ id, ...dimensions });
+  return written ? dimensions : null;
+}
 
-  const { width, height, duration } = dimensions;
+/**
+ * Reads a stored image and writes its width/height onto a row missing them, plus blurhash and
+ * MIME type where the row has none (existing ones are kept). Returns what was read, or null when
+ * the url is not an upload key, the image could not be read, or the row already had dimensions.
+ * `reindex: false` leaves the cache bust and search update to a batching caller.
+ */
+export async function fillImageDimensions({
+  id,
+  url,
+  reindex = true,
+}: {
+  id: number;
+  url: string;
+  reindex?: boolean;
+}) {
+  const dimensions = await probeImageDimensions(url);
+  if (!dimensions) return null;
+  const written = await writeMissingDimensions({ id, ...dimensions, reindex });
+  return written ? dimensions : null;
+}
+
+/**
+ * The one write for a row still missing width/height. A null `hash`, `mimeType` or `duration`
+ * leaves the row's value as it is, and a recorded duration is never replaced.
+ */
+async function writeMissingDimensions({
+  id,
+  width,
+  height,
+  hash = null,
+  mimeType = null,
+  duration = null,
+  reindex = true,
+}: {
+  id: number;
+  width: number;
+  height: number;
+  hash?: string | null;
+  mimeType?: string | null;
+  duration?: number | null;
+  reindex?: boolean;
+}) {
   const written = await dbWrite.$executeRaw`
     UPDATE "Image"
     SET
       width = ${width},
       height = ${height},
+      hash = COALESCE(hash, ${hash}),
+      "mimeType" = COALESCE("mimeType", ${mimeType}),
       metadata = COALESCE(metadata, '{}'::jsonb)
         || jsonb_build_object('width', ${width}::int, 'height', ${height}::int)
         || CASE
-             WHEN metadata ? 'duration' OR ${duration ?? null}::float8 IS NULL THEN '{}'::jsonb
-             ELSE jsonb_build_object('duration', ${duration ?? null}::float8)
+             WHEN metadata ? 'duration' OR ${duration}::float8 IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object('duration', ${duration}::float8)
            END
     WHERE id = ${id} AND (width IS NULL OR height IS NULL)
   `;
-  if (!written) return null;
-
-  await imageMetadataCache.bust(id);
-  await queueImageSearchIndexUpdate({ ids: [id], action: SearchIndexUpdateQueueAction.Update });
-  return dimensions;
+  if (written && reindex) {
+    await imageMetadataCache.bust(id);
+    await queueImageSearchIndexUpdate({ ids: [id], action: SearchIndexUpdateQueueAction.Update });
+  }
+  return written > 0;
 }
 
 const uncheckedUrls = (images: { url: string }[], checked: string[] = []) =>

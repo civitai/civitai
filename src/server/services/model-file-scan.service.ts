@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { UNVERIFIED_CLAM_STATUSES as UNVERIFIED_CLAM_STATUS_LIST } from '@civitai/db-queries/model-file-scan';
 import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
@@ -53,6 +54,7 @@ import {
   clamFilesScanned,
   clamReadWholeBlob,
   clamScannedEveryEntry,
+  clamSignatures,
   extractedEntryBytes,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
@@ -297,11 +299,13 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
   const ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
-  // An unverified virus scan does not make a file with no verdict yet count as scanned, so it stays
-  // out of coverage.
+  // scannedAt counts the file as scanned for generation, so neither an unverified first scan nor a
+  // write that leaves the virus verdict Pending stamps it.
   const unverifiedFirstScan =
     outcome.virusUnverified && file.virusScanResult === ScanResultCode.Pending;
-  if (ranScan && !unverifiedFirstScan) data.scannedAt = new Date();
+  const resultingVirusVerdict = outcome.virusScan?.result ?? file.virusScanResult;
+  if (ranScan && !unverifiedFirstScan && resultingVirusVerdict !== ScanResultCode.Pending)
+    data.scannedAt = new Date();
 
   if (outcome.virusScan) {
     data.virusScanResult = outcome.virusScan.result;
@@ -634,8 +638,12 @@ export async function applyScanOnlyOutcome(outcome: ScanOutcome): Promise<void> 
   if (!pickle && !virusDanger)
     return void log('warning', { kept: file.pickleScanResult, result: verdict?.result ?? null });
 
-  // A Pending result leaves rawScanResult as stored, so the file stays selected.
-  const data: Prisma.ModelFileUpdateManyMutationInput = { scannedAt: new Date() };
+  // A file whose virus verdict is still Pending is not marked scanned: scannedAt would count it as
+  // scanned for generation.
+  const virusPending = file.virusScanResult === ScanResultCode.Pending && !virusDanger;
+  const data: Prisma.ModelFileUpdateManyMutationInput = virusPending
+    ? {}
+    : { scannedAt: new Date() };
   if (pickle) {
     data.pickleScanResult = pickle.result;
     data.pickleScanMessage = pickle.message;
@@ -917,14 +925,10 @@ export function normalizeScanHashes(
 }
 
 /** Clam statuses for a file the scanner could not fully read: never clean, and not malware. */
-const UNVERIFIED_CLAM_STATUSES = new Set(['encrypted', 'limitsexceeded']);
+const UNVERIFIED_CLAM_STATUSES = new Set(UNVERIFIED_CLAM_STATUS_LIST);
 
-const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
 const isUnverifiedSignature = (sig: string) =>
   sig.startsWith('Heuristics.Encrypted.') || sig.startsWith('Heuristics.Limits.Exceeded');
-
-const clamSignatures = (text: string | null | undefined) =>
-  [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
 
 type ClamScanOutput = NonNullable<ModelClamScanStep['output']>;
 
@@ -940,11 +944,8 @@ function clamSignatureResult(text: string | null | undefined): ScanResultCode | 
 }
 
 /**
- * The virus verdict for a scan that neither cleared the file nor found malware (status Encrypted or
- * LimitsExceeded, or FOUND lines that are all encrypted or limit alerts), or null for any other
- * scan. A dataset becomes Pending; any other file keeps the verdict it has ('keep'), and one with
- * none yet is not marked scanned. Infected, any other signature, or a legacy exit 1 is never
- * unverified.
+ * The virus verdict for a scan that neither cleared the file nor found malware, or null for any
+ * other scan: Pending for a dataset, 'keep' (the verdict it has) for any other file.
  */
 export function unverifiedVirusVerdict(
   output: ClamScanOutput,
@@ -968,7 +969,7 @@ function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (output.infected === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
   if (status) {
-    if (status === 'clean') return ScanResultCode.Success;
+    if (status === 'clean') return clamSignatureResult(output.output) ?? ScanResultCode.Success;
     if (status.includes('infect') || status.includes('danger')) return ScanResultCode.Danger;
     if (UNVERIFIED_CLAM_STATUSES.has(status))
       return clamSignatureResult(output.output) === ScanResultCode.Danger

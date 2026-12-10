@@ -1493,7 +1493,8 @@ user, Node answers only the fallbacks, and the body parity of what Go serves goe
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
 `model-getall`, `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity
-it has), `v1-models` and `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same
+it has), `v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
+`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same
 request to the Node app and compares Node's body with what Go served. Not `as-posts` (§20.1),
 `site-search` (§20.3) or `v1-models-id` (§20.7) any more: the Node app's implementation of each is
 deleted, so a replay would reach the app's forwarder back to this service and compare this service
@@ -1581,6 +1582,13 @@ fallbacks): a replay-only excess on busy first pages is the skew; one on later p
 that does not change with time is a difference to explain. Node's per-entity caches are warm for a
 replay (Go wrote back, or Node fills them as it answers), so the replay cannot see the cold-cache
 gap §7 describes either; that is the Go-first probe's (§7.1).
+
+**Per-endpoint rates** (`FEED_GO_SERVE_PARITY_ENDPOINT_RATES`, default empty): `<endpoint>=<rate>`
+pairs that override `FEED_GO_SERVE_PARITY_SAMPLE_RATE` for the endpoints they name (0 turns one off). A
+malformed pair, or an endpoint not in `ParityEndpoints`, fails startup. One global rate sized for the
+lowest-volume route replays the busiest ones far past the parity gate's needs: at 0.02, the model list
+(about 15 served/s) was replayed about 0.3/s, about 1,000 compares/h against a gate that needs 100, each
+a ~200 ms Node compute.
 
 **Sizing the rate.** A replay costs Node one compute of the request, so the rate is a share of the
 served volume Node answers again: 0.5% of a route's served requests is 0.5% extra Node load on that
@@ -8583,3 +8591,104 @@ Known divergences, each accepted:
   refresh;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
+
+The public single-version route (`src/pages/api/v1/model-versions/[id].ts`, a `MixedAuthEndpoint`
+with scope `MODEL_VIEW_SCOPE`). Ported in `internal/v1models/modelversion.go` (`ServeModelVersion`) and
+served by `internal/server/v1modelversions.go`, mounted under `/api/v1/model-versions/` with
+`FEED_GO_V1_FALLBACK_URL` (the Node app that answers `/api/v1`, which every hand-back reaches). It has
+no Node shadow: its served answers are replayed to that Node app from day one (§7.2), so its serving
+ladder is judged on serve-side parity.
+
+### 37.1 What the Node path does
+
+1. **Wrapper.** `MixedAuthEndpoint`: `Vary` by the credential (`Authorization`, or `Authorization,
+   Cookie` when the request carries one), the CORS headers, a 405 for anything but GET, the public cache
+   (`public, s-maxage=300, stale-while-revalidate=150`) or, with a credential or the verified-crawler
+   header, the private one; the session (a banned one refused); an `etag` query may add `X-Expires`.
+2. **Statement.** `id` through `Number`; the version, its `RecommendedResource` VAE link, its AllTime
+   metrics, its files (with their hashes) and its model, by id, on the replica, held to Published (version
+   and model) unless the viewer moderates, and to the request's level (`apiBrowsingLevel`).
+3. **Visibility.** A version of a poi model, or a Private one, asks for the viewer: its owner and a
+   moderator see it, anyone else gets the same 404 as a missing version (`Model not found`).
+4. **Body** (`prepareModelVersionResponse`). The model under its served face (the response's: the stored
+   one at every level but a restricted region's; the files' (`downloadNameShowsSfwFace`): the .com face
+   off a red board); the linked VAE's primary `Model` files, typed `VAE`, appended to the files; the
+   primary file (default preferences; none: `Missing model file`, a 404); the showcase
+   (`getImagesForModelVersion` read live: 10 images at the level, with meta and tag ids, the tags, poi
+   and minor every region's level excludes left out in SQL), curated (`withCuratedShowcases`), filtered at
+   the level, held to a minor or SFW-only model's gallery level; paid access; the Training Data listing;
+   the creator's metric privacy (version meta, model meta, the owner's defaults; a valid Creator Program
+   membership); the AIR (`modelVersionToAir`: the generation file's type overrides the model type's
+   segment); `licensingFee` always null (the statement does not select it).
+5. **Cache-Control.** `private, no-store` over the wrapper's for a Private version, a restricted region, a
+   model with an `sfwName` or `nsfw`, a showcase that varies by region (`showcaseVariesByRegion`), or a
+   curated one.
+
+### 37.2 What is served, and what is handed back
+
+Served: a GET with no API credential (no `Authorization` line of any value, no non-empty `token`), no
+session cookie, no `etag` query, no conditional request Next's `fresh` would decide otherwise, from a
+region that is not restricted, for an id that is a positive decimal int4 with no sign, leading zero or
+exponent. For it the port runs the handler's statement word for word (text casts only: each json and
+jsonb column read as its text, parsed as `JSON.parse` parses it; one extra column, `faceRow`, the three
+model columns `servedModelFace` reads for the files' face), then the reads above, in parallel, and
+shapes the body as the handler does: the spread row in its column order, each file's own keys then
+`metadata` (`reduceToBasicFileMetadata`), `hashes`, `primary` (written out, `false` included) and the
+pinned `downloadUrl`; each image with its edge URL first and no `id`, `userId`, `name`,
+`modelVersionId` or `tags`. Node's two 404s are answered too (outcome `not_found`), with the wrapper's
+headers.
+
+Handed back, each under its own reason (the request-determined ones seeded at 0, `RequestFallbackReasons`):
+
+| Reason | Why |
+| --- | --- |
+| `v1-model-versions-off` | the switch is off |
+| `method`, `region-blocked`, `crawler-user-agent` | the API request policy, a method but GET |
+| `bearer-token`, `v1-model-versions-session-cookie` | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ |
+| `v1-model-versions-etag`, `v1-model-versions-conditional` | `X-Expires` from the database (an `etag` query, or a query the strict decoder refuses, which Node's lenient parser may still read an `etag` from); a conditional request `fresh` would read otherwise |
+| `v1-model-versions-path`, `v1-model-versions-id` | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise |
+| `v1-model-versions-region` | a restricted region: the .com face, the SFW showcase and the region's own 404 headers are not ported |
+| `v1-model-versions-restricted` | a poi model or a Private version or model (the viewer decides) |
+| `v1-model-versions-unreadable` | no model row, a file with null metadata (each the handler's 500), a json value the writer would not write as `JSON.stringify` does |
+| `v1-model-versions-privacy-row` | a version whose model or user row is gone (the handler's Prisma read throws) |
+| `v1-model-versions-air` | a base model `air.json` does not hold |
+| `v1-models-curated-showcase` and the showcase-state reasons | a curated showcase (§16.9) |
+| `v1-models-membership-miss`, `v1-models-training-data-drift`, `gallery-settings-miss`, `tag-ids-miss` | the shared v1 reads' own misses, as on the model routes (each switch below decides) |
+
+The shared v1 settings apply here as on `[id]`: `FEED_GO_COMPUTE_MISSES` with
+`FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS`, `_FILENAME`, `_GALLERY_SETTINGS_MISS` and `_MEMBERSHIP_MISS`
+(`Deps.misses`), `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (only with the route in
+`FEED_GO_HANDBACK_OFF`), and the Training Data rule set the Node app publishes. A paid-access miss is
+read on the replica (Node's fetch would also write it); a computed tag-id, showcase-state or membership
+miss is written back only as `FEED_GO_CACHE_WRITEBACK` says.
+
+The AIR's tables (`internal/v1models/air.json`) are generated by `scripts/feed-go-air.ts` from
+`getAirEcosystem` and `stringifyAIR`; `scripts/__tests__/feed-go-air.schema-drift.test.ts` fails when
+the committed file differs, so a new base model regenerates it.
+
+### 37.3 Parity
+
+No Node shadow, so the evidence is the serve-side replay (§7.2): `v1-model-versions` is in
+`ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
+by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
+`membership`), the REST header list included, under `source="serve-parity"`. Node's 404 to a not-found
+answer is compared like a 200 (`match_empty`). Its rate is its own:
+`FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
+its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
+the request, about 15 ms on this route.
+
+### 37.4 Known divergences
+
+- **Reads in parallel.** The showcase, the VAE's files, the privacy row and the paid-access entry are
+  read together after the statement; Node reads them in sequence. On a `Missing model file` 404 this
+  port has read entries Node would not have; nothing is answered from them.
+- **One statement, two model reads.** The files' face columns (`faceRow`) ride the statement; Node reads
+  them again with `getServedModelNames`. A model edit between the two reads is the window.
+- **Not written back.** A paid-access miss is read, not cached (Node's fetch writes it).
+- **Deletion prerequisite.** The app keeps other pages under `/api/v1/model-versions/` (`by-hash`,
+  `mini`, `gifts`, `early-access`, `bust-cache`, `[id]/…`); the route hands each back
+  (`v1-model-versions-path`). Before this route's Node implementation is deleted (§20), those paths need a
+  `nodeKeptPath` rule (a prefix, not today's exact paths) or the deployment must route only
+  `^/api/v1/model-versions/[0-9]+$` here, or `FEED_GO_HANDBACK_OFF` would answer them 503.

@@ -138,6 +138,7 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
 import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
+import { songTitle } from '~/server/services/audio-scan/song-title';
 import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
 import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
 import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
@@ -447,6 +448,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
   const isSong = isSongDetail(image, features);
+  const downloadTitle = isSong ? songTitle(image.metadata) : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen
@@ -716,7 +718,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                                 </TextSlideMenu>
                               </>
                             ) : (
-                              <DownloadImage src={image.url} type={image.type} name={image.name}>
+                              <DownloadImage
+                                src={image.url}
+                                type={image.type}
+                                name={image.name}
+                                title={downloadTitle}
+                              >
                                 {({ onClick: download, isLoading: downloading, progress }) => (
                                   <>
                                     {/* `url` is null when the media is withheld from this viewer. */}

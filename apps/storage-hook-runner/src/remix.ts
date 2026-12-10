@@ -40,7 +40,11 @@ export type RemixArgs = {
   logs: RemixLogEntry[][];
   /** Answer each ask the log has no entry for with its first answer, until a workflow. */
   autoAnswer?: 'first';
+  /** What each `image` answer in the logs stands for: a handle, never the image's url. */
+  references?: RemixReference[];
 };
+
+export type RemixReference = { imageId: number; url: string; width: number; height: number };
 
 export type RemixEffect =
   | { type: 'workflow'; request: unknown }
@@ -68,6 +72,8 @@ globalThis.defineRemixApp = (app) => app;
   const isArray = Array.isArray;
   const isFinite = Number.isFinite;
   const quote = JSON.stringify;
+  const parse = JSON.parse;
+  const hasOwn = Object.prototype.hasOwnProperty;
   const defineProperty = Object.defineProperty;
   const freeze = Object.freeze;
   const apply = Reflect.apply;
@@ -134,10 +140,37 @@ globalThis.defineRemixApp = (app) => app;
     typeof v === 'string'
       ? v.length <= ${MAX_REMIX_ANSWER_CHARS}
       : typeof v === 'number' && v >= 0 && v <= 9007199254740991 && v % 1 === 0;
-  const firstAnswer = (spec) =>
-    spec.kind === 'choice' ? spec.options[0].value : spec.kind === 'pick' ? 0 : 'remix';
+  // An own property only: a missing one would be read from a prototype the app can change.
+  const own = (o, k) =>
+    o !== null && typeof o === 'object' && apply(hasOwn, o, [k]) ? o[k] : undefined;
+  // An image ask's first answer is the stand-in for the source (the host's REMIX_IMAGE_STAND_IN).
+  const firstAnswer = (spec) => {
+    const kind = own(spec, 'kind');
+    return kind === 'choice'
+      ? spec.options[0].value
+      : kind === 'pick' || kind === 'image'
+        ? 0
+        : 'remix';
+  };
   return (app, input) => {
     const log = input.log;
+    const references = input.references;
+    // The host's remixImageAnswer: '' is a skip, 0 the source, else a loaded reference's handle.
+    // undefined: not loaded, so the run stops there and the host loads it.
+    const imageAnswer = (answer) => {
+      if (answer === '') return null;
+      if (answer === 0)
+        return freeze({
+          url: input.source.url,
+          width: input.source.width,
+          height: input.source.height,
+        });
+      for (let i = 0; i < references.length; i++) {
+        const r = references[i];
+        if (r.imageId === answer) return freeze({ url: r.url, width: r.width, height: r.height });
+      }
+      return undefined;
+    };
     const auto = input.autoAnswer === 'first';
     const effects = [];
     let next = 0;
@@ -159,6 +192,22 @@ globalThis.defineRemixApp = (app) => app;
       }
       // The one past the limit is returned too, so the host refuses it by its own limit.
       if (effects.length >= ${MAX_REMIX_EFFECTS}) stop(effect);
+      // An ask is kept as a copy taken now, so the spec the host checks is the one answered here:
+      // a getter on the app's own object could read differently when the result is written.
+      if (effect.type === 'ask') {
+        let spec;
+        answering = true;
+        try {
+          spec = parse(toJson(effect.spec));
+        } catch {
+          stop(effect);
+        } finally {
+          answering = false;
+        }
+        // A getter read for the copy took a step: this ask is where the run stops.
+        if (stopped) stop(effect);
+        effect = { type: 'ask', spec };
+      }
       // Past the log's own entries, never a hole an Array.prototype getter could fill.
       const entry = next < log.length ? log[next] : undefined;
       next++;
@@ -180,11 +229,21 @@ globalThis.defineRemixApp = (app) => app;
           stop(effect);
         }
         put(effects, { type: 'ask', spec: effect.spec, answer });
-        return answer;
+        return own(effect.spec, 'kind') === 'image' ? imageAnswer(answer) : answer;
       }
       if (entry.type !== effect.type) stop(effect);
+      if (entry.type === 'workflow') {
+        put(effects, effect);
+        return entry.result;
+      }
+      if (own(effect.spec, 'kind') !== 'image') {
+        put(effects, effect);
+        return entry.answer;
+      }
+      const image = imageAnswer(entry.answer);
+      if (image === undefined) stop(effect);
       put(effects, effect);
-      return entry.type === 'workflow' ? entry.result : entry.answer;
+      return image;
     };
     // Anything but a stop thrown while a step is recorded (the app can run the stack out under the
     // loop's own calls) leaves the effects unsure: the run ends as the app's invalid result.
@@ -251,7 +310,12 @@ export async function evaluateRemix(
   const results: RemixReplayResult[] = [];
   for (const log of args.logs) {
     // Always an own property: an absent one would be read through a prototype the app can change.
-    const input = JSON.stringify({ source: args.image, log, autoAnswer: args.autoAnswer ?? null });
+    const input = JSON.stringify({
+      source: args.image,
+      log,
+      autoAnswer: args.autoAnswer ?? null,
+      references: args.references ?? [],
+    });
     // A failed dispose throws SandboxDisposeError: a runner fault, which fails the whole call.
     const { result, poisoned } = evaluateOn(qjs, REMIX_REPLAY_TIMEOUT_MS, (scope) =>
       replay(scope, args.source, input)

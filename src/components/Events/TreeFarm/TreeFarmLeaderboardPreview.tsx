@@ -13,7 +13,8 @@ import { getLoginLink } from '~/utils/login-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmBoardTabs, TreeFarmCelebrationBoard } from './TreeFarmCelebrationBoard';
-import { CheerList, useSetCheerOptIn } from './TreeFarmCheerBoard';
+import type { CheerSort } from './TreeFarmCheerBoard';
+import { CheerList, CheerSortTabs, useSetCheerOptIn } from './TreeFarmCheerBoard';
 import type { TreeFarmBoard } from './tree-farm.types';
 import { TREE_FARM_CELEBRATION_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
@@ -26,34 +27,21 @@ const BOARDS_COPY =
  * the card is only an invitation, with no names or ranks.
  */
 export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) {
-  const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
-    enabled: signedIn,
-  });
-  const optedIn = !!status?.optedIn;
+  const [sort, setSort] = useState<CheerSort>('owned');
 
   return (
     <section className="flex flex-col gap-4" aria-label="Celebration board">
-      <EventSectionHeading icon={IconConfetti} color="yellow" title="Celebration board">
-        {optedIn && (
-          <Button
-            component={NextLink}
-            href={`/events/${TREE_FARM_EVENT}/leaderboard`}
-            variant="subtle"
-            size="compact-sm"
-          >
-            View all
-          </Button>
-        )}
-      </EventSectionHeading>
+      <EventSectionHeading icon={IconConfetti} color="yellow" title="Celebration board" />
       <CelebrationOptInGate signedIn={signedIn}>
         <div className={CARD}>
           <CelebrationHero className="-mx-4 -mt-4">
+            <CheerSortTabs sort={sort} onChange={setSort} />
             <ShowcaseHatButton event={TREE_FARM_EVENT} />
           </CelebrationHero>
-          <CheerList preview />
+          <CheerList sort={sort} preview />
           <Button
             component={NextLink}
-            href={`/events/${TREE_FARM_EVENT}/cheer-board`}
+            href={`/events/${TREE_FARM_EVENT}/celebration-board`}
             variant="light"
             size="compact-sm"
             className="self-center"
@@ -88,6 +76,7 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
     enabled: !!currentUser,
   });
+  const [sort, setSort] = useState<CheerSort>('owned');
   const title = (
     <div className="flex flex-col gap-1">
       <h1 className="m-0 text-3xl font-extrabold">Celebration board</h1>
@@ -99,11 +88,11 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
       {header}
       {!status?.optedIn && title}
       <CelebrationOptInGate signedIn={!!currentUser}>
-        <CelebrationHero className="rounded-2xl">
-          {title}
+        <CelebrationHero className="rounded-2xl" title={title}>
+          <CheerSortTabs sort={sort} onChange={setSort} />
           <ShowcaseHatButton event={TREE_FARM_EVENT} />
         </CelebrationHero>
-        <CheerList />
+        <CheerList sort={sort} />
       </CelebrationOptInGate>
     </div>
   );
@@ -149,19 +138,26 @@ function BoardSwitch({ on }: { on: boolean }) {
   );
 }
 
-/** The celebration art, with `children` along its bottom edge; the last one sits bottom-right. */
+/** The celebration art, with `title` and then `children` along its bottom edge; the last child sits bottom-right. */
 function CelebrationHero({
   badge,
+  title,
   className,
   children,
 }: {
   badge?: string;
+  title?: ReactNode;
   className?: string;
   children?: ReactNode;
 }) {
-  const bar = children && (
-    <div className="flex flex-wrap items-end justify-between gap-3 [&>:last-child]:ml-auto">
-      {children}
+  const bar = (title || children) && (
+    <div className="flex flex-col gap-3">
+      {title}
+      {children && (
+        <div className="flex flex-wrap items-end justify-between gap-3 [&>:last-child]:ml-auto">
+          {children}
+        </div>
+      )}
     </div>
   );
   if (!TREE_FARM_CELEBRATION_ART) return bar || null;
