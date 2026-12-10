@@ -6,6 +6,7 @@ import {
 import {
   createCustomer,
   createSubscribeSession,
+  previewSubscriptionChange,
   createManageSubscriptionSession,
   createDonateSession,
   getBuzzPackages,
@@ -75,6 +76,17 @@ export const createSubscriptionSessionHandler = async ({
   });
 
   return result;
+};
+
+export const previewSubscriptionChangeHandler = async ({
+  input: { priceId },
+  ctx,
+}: {
+  input: Schema.PreviewSubscriptionChangeInput;
+  ctx: ProtectedContext;
+}) => {
+  const { id, customerId } = ctx.user;
+  return await previewSubscriptionChange({ priceId, customerId, userId: id });
 };
 
 export const createManageSubscriptionSessionHandler = async ({

@@ -1,6 +1,7 @@
 import {
   createCustomerHandler,
   createSubscriptionSessionHandler,
+  previewSubscriptionChangeHandler,
   createManageSubscriptionSessionHandler,
   createDonateSessionHandler,
   getBuzzPackagesHandler,
@@ -28,6 +29,11 @@ export const stripeRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.createSubscribeSessionSchema)
     .mutation(createSubscriptionSessionHandler),
+  previewSubscriptionChange: protectedProcedure
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.Full })
+    .input(Schema.previewSubscriptionChangeSchema)
+    .query(previewSubscriptionChangeHandler),
   createManageSubscriptionSession: protectedProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })

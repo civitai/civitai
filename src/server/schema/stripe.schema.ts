@@ -22,6 +22,9 @@ export const createSubscribeSessionSchema = z.object({
   blockAttribution: blockAttributionSchema.optional(),
 });
 
+export type PreviewSubscriptionChangeInput = z.infer<typeof previewSubscriptionChangeSchema>;
+export const previewSubscriptionChangeSchema = z.object({ priceId: z.string() });
+
 export type CreateDonateSessionInput = z.infer<typeof createDonateSessionSchema>;
 export const createDonateSessionSchema = z.object({ returnUrl: z.string() });
 

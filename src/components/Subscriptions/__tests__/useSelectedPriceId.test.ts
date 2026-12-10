@@ -25,8 +25,7 @@ import { useSelectedPriceId } from '~/components/Subscriptions/useSelectedPriceI
  * Seed the selection into a `useState` initializer and it is computed exactly once, in the
  * only render where the pin is unknowable, and never revisited — the card shows the USD
  * amount for the whole page life while `subscriptions.update` charges the AUD sibling
- * immediately (`billing_cycle_anchor: 'now'`), and `MembershipUpgradeModal` displays no
- * amount in between. The first test below is red against that wiring and green against the
+ * immediately (`billing_cycle_anchor: 'now'`). The first test below is red against that wiring and green against the
  * derived one.
  */
 

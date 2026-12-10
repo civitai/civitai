@@ -43,6 +43,7 @@ import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { useReferralsContext } from '~/components/Referrals/ReferralsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { getClientStripe } from '~/utils/get-client-stripe';
+import { getStripeCurrencyDisplay } from '~/utils/string-helpers';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 
@@ -527,6 +528,21 @@ export const MembershipUpgradeModal = ({
       },
     });
 
+  // Upgrades charge the saved card the moment they're confirmed, so the exact amount Stripe will
+  // invoice is shown before the button can be pressed.
+  const { data: preview, isLoading: previewLoading } =
+    trpc.stripe.previewSubscriptionChange.useQuery(
+      { priceId },
+      { retry: false, refetchOnWindowFocus: false }
+    );
+  // No list-price fallback: the server may bill a sibling price in the member's pinned currency.
+  const chargeLabel = !preview
+    ? null
+    : preview.chargedNow
+    ? getStripeCurrencyDisplay(preview.amountDue, preview.currency)
+    : getStripeCurrencyDisplay(0, price.currency ?? 'usd');
+  const chargedNow = preview?.chargedNow ?? true;
+
   const submit = () => {
     const trimmed = refCodeInput.trim();
     upgrade({ priceId, refCode: trimmed.length > 0 ? trimmed : undefined });
@@ -588,15 +604,38 @@ export const MembershipUpgradeModal = ({
           </Collapse>
         </Stack>
 
+        <Paper className="rounded-md p-4" withBorder>
+          <Group justify="space-between" wrap="nowrap">
+            <Text fw={600}>Charged today</Text>
+            {previewLoading ? (
+              <Loader size="xs" />
+            ) : (
+              <Text fw={700} size="lg" data-testid="upgrade-charge-amount">
+                {chargeLabel ?? '—'}
+              </Text>
+            )}
+          </Group>
+          {!previewLoading && (
+            <Text size="xs" c="dimmed">
+              {!preview
+                ? "We couldn't load your exact total. Your saved payment method is charged for the new plan as soon as you upgrade."
+                : preview.chargedNow && preview.needsPaymentMethod
+                ? "You don't have a saved card yet. You'll be asked to add one, and nothing is charged until you upgrade with it."
+                : preview.chargedNow
+                ? 'Charged to your saved payment method as soon as you upgrade. Your billing cycle restarts today.'
+                : 'Nothing is charged today. The new price is billed at your next renewal.'}
+            </Text>
+          )}
+        </Paper>
+
         <Alert color="orange">
           <Stack>
             <Text>
-              Please note there will be up to{' '}
+              {chargedNow ? 'Payment is taken as soon as you upgrade. ' : ''}It can take up to{' '}
               <Text component="span" fw="bold">
                 an hour
               </Text>{' '}
-              delay from when you upgrade to when you receive your Buzz &amp; get charged. All other
-              membership perks will be immediate.
+              for your Buzz to arrive. All other membership perks will be immediate.
             </Text>
             {price.interval === 'year' && (
               <Text>
@@ -612,8 +651,16 @@ export const MembershipUpgradeModal = ({
         </Alert>
 
         <Group grow>
-          <Button color="blue" onClick={submit} radius="xl" loading={upgrading}>
-            Upgrade now
+          <Button
+            color="blue"
+            onClick={submit}
+            radius="xl"
+            loading={upgrading}
+            disabled={previewLoading}
+          >
+            {preview?.chargedNow && !preview.needsPaymentMethod
+              ? `Pay ${chargeLabel} and upgrade`
+              : 'Upgrade now'}
           </Button>
           <Button color="gray" onClick={handleClose} radius="xl" disabled={upgrading}>
             Don&rsquo;t change plan

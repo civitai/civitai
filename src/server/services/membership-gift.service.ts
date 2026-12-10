@@ -693,6 +693,21 @@ async function getOrCreateMonthCoupon({
   });
 }
 
+const armedGiftWhere = (userId: number) => ({
+  holderId: userId,
+  status: MembershipGiftStatus.Active,
+  armedCouponId: { not: null },
+});
+
+/** Whether a plan change would release an armed gift month (see `releaseArmedGiftMonth`). */
+export async function hasArmedGiftMonth({ userId }: { userId: number }) {
+  const gift = await dbWrite.membershipGift.findFirst({
+    where: armedGiftWhere(userId),
+    select: { id: true },
+  });
+  return !!gift;
+}
+
 /**
  * Detach the armed month from the holder's gift ahead of a plan change, without counting it as
  * used. It was priced for the plan they are leaving, and a plan change can raise an invoice
@@ -704,11 +719,7 @@ async function getOrCreateMonthCoupon({
  */
 export async function releaseArmedGiftMonth({ userId }: { userId: number }) {
   const gift = await dbWrite.membershipGift.findFirst({
-    where: {
-      holderId: userId,
-      status: MembershipGiftStatus.Active,
-      armedCouponId: { not: null },
-    },
+    where: armedGiftWhere(userId),
     select: { id: true, armedCouponId: true },
   });
   if (!gift?.armedCouponId) return null;

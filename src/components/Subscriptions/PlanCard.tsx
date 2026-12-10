@@ -86,9 +86,8 @@ export function PlanCard({ product, subscription }: PlanCardProps) {
     // Stripe pins a customer to one billing currency on their first invoice, and it cannot
     // change. We cannot read that pin client-side, but an existing subscription's price is
     // proof of it: Stripe accepted that price, so its currency is the pinned one. Preselect
-    // the sibling in that currency so the amount shown is the amount charged — the server
-    // substitutes it either way, and the plan-change path charges with no confirmation
-    // screen in between.
+    // the sibling in that currency so the amount on the card is the amount charged — the server
+    // substitutes it either way, and the upgrade modal's Stripe preview is priced from it.
     //
     // `subscription` arrives LATE on /pricing — the plans are prefetched server-side, the
     // subscription is a plain client query — so this hook derives the selection on every
