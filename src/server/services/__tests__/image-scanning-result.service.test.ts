@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decideMinor } from '~/server/utils/tag-rules';
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
@@ -566,6 +567,27 @@ describe('parseImageScanningSteps', () => {
       expect(
         verdictOf({ status: 'skipped', ran: false, skipReason: 'too_small', detections: [] })
       ).toEqual([expect.objectContaining({ state: 'unknown', skipReason: 'too_small' })]);
+    });
+
+    // Decision (Mod Lead, scan-age-verdict pre-flip): the OOD limit holds for every age band. An
+    // unjudged detection only withholds a clean read, so the tag rule still decides; exempting the
+    // minor bands would read this frame clean and fail open.
+    it('reads an unflagged out-of-domain minor-band detection as unknown, so a minor tag still marks it', () => {
+      const ageFrames = verdictOf(
+        ran({ detections: [{ ...detection('13-17', false), isOod: true }] })
+      );
+      expect(ageFrames).toEqual([expect.objectContaining({ state: 'unknown', minor: false })]);
+      expect(
+        decideMinor({
+          on: true,
+          ageFrames,
+          explicitTagHit: false,
+          tagRule: { minor: true, review: false },
+          checkedLevel: 1,
+          isVideo: false,
+          standingClearRuling: false,
+        })
+      ).toMatchObject({ minor: true, record: { tagFallback: true } });
     });
 
     it('keeps one verdict per video frame', () => {
