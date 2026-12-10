@@ -37,14 +37,22 @@ describe('model face on notifications', () => {
   it.each([
     ['new-model-version', { modelVersionId: 92, versionName: 'Red v2' }],
     ['model-hash-fix', { versionId: 91, versionName: 'Red v1' }],
-    ['model-version-unpublished', { modelVersionId: 91, modelVersionName: 'Red v1', reason: 'other' }],
+    [
+      'model-version-unpublished',
+      { modelVersionId: 91, modelVersionName: 'Red v1', reason: 'other' },
+    ],
   ])(
     'civitai.com keeps the own names of a mature model not listed there in %s',
     async (type, details) => {
       const n = notification(type, { modelId: 9, modelName: 'Red title', ...details });
       await populateNotificationDetails([n], COM);
 
+      // The lookup ran for this model, and its answer was to keep the stored names.
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ id: { in: [9] } }) })
+      );
       expect(n.details).toMatchObject({ modelName: 'Red title', ...details });
+      expect(getNotificationMessage(n)?.message).toContain('Red');
     }
   );
 

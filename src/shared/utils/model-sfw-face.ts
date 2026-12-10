@@ -241,9 +241,10 @@ export type ModelFaceAudience =
 /**
  * Which title and description a host serves a model with. A model shows its own title and
  * description, except where its creator set a .com pair and that pair still lists it on .com: a
- * viewer with no mature levels, on either host, gets that pair. A link preview is drawn as for
- * a signed-out viewer on .com and keeps the model's own text on .red. The owner's or a
- * moderator's editor read keeps the stored pair on either host.
+ * viewer with no mature levels, on either host, gets that pair. A link preview has no viewer and
+ * is drawn as one who gets the pair: a model that is not mature shows it on either host, a mature
+ * model only on .com and only when .com lists it, and a mature model on .red keeps its own text.
+ * The owner's or a moderator's editor read keeps the stored pair on either host.
  */
 export function servedModelFace(
   model: {
@@ -261,7 +262,8 @@ export function servedModelFace(
   const viewer = audience.kind === 'viewer';
   if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
   const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
-  if (site === 'red') return viewer && showSfwFace && model.sfwName != null && !removed ? 'face' : 'own';
+  if (site === 'red')
+    return viewer && showSfwFace && model.sfwName != null && !removed ? 'face' : 'own';
   return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'own';
 }
 
