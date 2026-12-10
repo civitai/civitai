@@ -58,8 +58,11 @@ describe('/api/mod/cases/decide and /reopen', () => {
     expect(deps.act).not.toHaveBeenCalled();
   });
 
-  it('answers SERVICE_UNAVAILABLE when the credential is not configured', async () => {
-    setToken(undefined);
+  it.each([
+    ['unset', undefined],
+    ['whitespace only', ' \n'],
+  ])('answers SERVICE_UNAVAILABLE when the credential is %s', async (_case, value) => {
+    setToken(value);
     await expect(actOnCaseAs(MOD, DECIDE, deps)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });

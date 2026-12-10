@@ -6,19 +6,19 @@ import { loadPageAccessGrants } from '../page-access';
  *  reads them from `UserRole`). A token-authenticated request has no session and loads no page grants,
  *  so both are read here; the roles from the primary, so a role just revoked no longer counts.
  *
- *  An id that is not a moderator now, or is banned, is refused here even though the main app checked
+ *  An id that is not a moderator now, or is banned or deleted, is refused here even though the main app checked
  *  it too: an action must not rest on one app's check alone. */
 export async function moderatorById(userId: number) {
   applyGrants(await loadPageAccessGrants());
   const [user, rows] = await Promise.all([
     dbWrite
       .selectFrom('User')
-      .select(['isModerator', 'bannedAt'])
+      .select(['isModerator', 'bannedAt', 'deletedAt'])
       .where('id', '=', userId)
       .executeTakeFirst(),
     dbWrite.selectFrom('UserRole').select('role').where('userId', '=', userId).execute(),
   ]);
-  if (user?.isModerator !== true || user.bannedAt)
+  if (user?.isModerator !== true || user.bannedAt || user.deletedAt)
     throw Object.assign(new Error('This account is not an active moderator.'), {
       status: 403,
       public: true,

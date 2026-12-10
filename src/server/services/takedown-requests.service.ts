@@ -89,7 +89,7 @@ const caseActDeps: CaseActDeps = {
 
 /** The /cases page's decide or reopen, as `actor`. The moderator app re-checks their `cases.act` grant. */
 export async function actOnCaseAs(actor: Actor, act: CaseAct, deps: CaseActDeps = caseActDeps) {
-  if (!env.MOD_CASE_ACT_TOKEN)
+  if (!env.MOD_CASE_ACT_TOKEN?.trim())
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Case actions are not configured.',
