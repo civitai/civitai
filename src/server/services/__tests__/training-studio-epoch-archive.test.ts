@@ -115,7 +115,7 @@ describe('createStudioEpochArchive', () => {
 describe('a withheld run', () => {
   it('refuses a taken-down, deleted or weights-locked run its checkpoints', async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
     expect(archive).not.toHaveBeenCalled();
   });

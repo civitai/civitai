@@ -5,8 +5,8 @@ import type { StudioEpochArchiveInput } from '~/server/schema/training-studio-ep
 import { createBlobArchive } from '~/server/services/orchestrator/blobArchive';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import { TRPCError } from '@trpc/server';
 import {
-  throwAuthorizationError,
   throwBadRequestError,
   throwNotFoundError,
   throwServiceUnavailableError,
@@ -106,7 +106,8 @@ export async function createStudioEpochArchive(
   if (!workflow) throw throwNotFoundError('Training not found');
   assertArchivableParts(workflow, parts);
   if (await deps.isWithheld(userId, workflowId, isModerator))
-    throw throwAuthorizationError("This training's files aren't available.");
+    // FORBIDDEN (403): the Studio reads a 403 as withheld; UNAUTHORIZED would answer 401.
+    throw new TRPCError({ code: 'FORBIDDEN', message: "This training's files aren't available." });
 
   const archives: Array<BlobArchiveOutput & { archiveName: string }> = [];
   for (const { entries, archiveName } of parts)
