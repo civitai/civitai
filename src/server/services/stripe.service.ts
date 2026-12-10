@@ -62,7 +62,8 @@ export const MODERATION_CANCEL_MARK = 'civitai_moderation_cancel';
 // cancel cuts it to the current period so a reinstate can put it back.
 const MODERATION_PREV_CANCEL_AT = 'civitai_moderation_prev_cancel_at';
 
-// Every Stripe call on the plan-change and preview paths. The SDK default is 80 s.
+// The plan-change and preview paths' Stripe reads and setup writes; the SDK default is 80 s. Not
+// the charging subscriptions.update, which must not give up on a change Stripe may still apply.
 const PLAN_CHANGE_STRIPE_OPTIONS: Stripe.RequestOptions = { timeout: 10_000 };
 
 export const createCustomer = async ({ id, email }: Schema.CreateCustomerInput) => {

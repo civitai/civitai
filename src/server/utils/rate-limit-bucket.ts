@@ -90,12 +90,13 @@ export const FAIL_CLOSED_RATE_LIMIT_SCOPES: readonly string[] = [
   'merch',
   // Each watermark check is a workflow the site's system account pays Buzz for.
   'isThisAi',
+  // createSubscriptionSession takes payment for memberships, so the whole router fails closed,
+  // including the read-only previewSubscriptionChange it rate-limits.
+  'stripe',
 ];
 
 /** Routers whose rate-limited procedures use the per-process fallback count. See above. */
 export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
-  // previewSubscriptionChange only reads Stripe; failing it closed would block every plan change.
-  'stripe',
   'appCollaborators',
   'appFeedback',
   // getWakeSeed / deleteMine: a user's own sleeping apps; nothing charges or pays Buzz.
