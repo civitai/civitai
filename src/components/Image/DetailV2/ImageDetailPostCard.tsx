@@ -85,7 +85,12 @@ export function ImageDetailPostCard({
               state={{ imageId: image.id }}
               onClick={() => sendSidebarEvent('post', 'click', { targetId: image.id })}
             >
-              <AspectRatioImageCard aspectRatio="square" image={image} hideLevelBadge />
+              <AspectRatioImageCard
+                aspectRatio="square"
+                image={image}
+                hideLevelBadge
+                explain={false}
+              />
             </RoutedDialogLink>
           ))}
           {more > 0 && (

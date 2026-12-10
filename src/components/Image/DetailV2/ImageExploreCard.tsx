@@ -116,6 +116,7 @@ function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
                         aspectRatio="square"
                         image={collection.image}
                         hideLevelBadge
+                        explain={false}
                       />
                     )}
                   </div>

@@ -179,6 +179,8 @@ describe('the post card on any image', () => {
     render({ viewerLevel: ALL_LEVELS, blur: true });
     await expect.element(card()).toBeVisible();
     await expect.poll(() => tiles()[0]?.querySelector('[class*="blurred"]')).toBeTruthy();
+    // A thumbnail keeps the blur but not the guard's rating text, which would cover the tile.
+    expect(tiles()[0]?.textContent ?? '').not.toMatch(/rated/i);
   });
 
   test('a full page reads "N+ images"', async () => {
