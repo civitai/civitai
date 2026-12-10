@@ -188,6 +188,7 @@ import { findOfficialFileByHash } from '~/server/services/model-file.service';
 import { addLinkedComponent } from '~/server/services/model-version.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { constants } from '~/server/common/constants';
+import { hasFailedScan } from '~/server/utils/failed-scan';
 
 // Every hash writer runs through normalizeScanHashes, which DERIVES rows (SHA256_12 from SHA256,
 // a truncated AutoV3) on top of what the orchestrator sent. So these assertions name the exact
@@ -1571,6 +1572,19 @@ describe('model-file-scan.service', () => {
         expect(written().scannedAt).toBeInstanceOf(Date);
       });
 
+      it('stores an Error that still downloads, and unpublishes nothing, for a Clean status with only a limit alert', async () => {
+        await scanned({
+          status: 'clean',
+          exitCode: 0,
+          output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n',
+        });
+
+        expect(written().virusScanResult).toBe(ScanResultCode.Error);
+        expect(hasFailedScan(written())).toBe(false);
+        expect(mockUnpublishModelById).not.toHaveBeenCalled();
+        expect(mockUnpublishModelVersionById).not.toHaveBeenCalled();
+      });
+
       it.each([
         ['infected', { status: 'limitsExceeded', infected: true, exitCode: 1 }],
         [
@@ -1970,6 +1984,25 @@ describe('model-file-scan.service', () => {
           '/m/a.zip: Heuristics.Encrypted.Zip FOUND\n/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n';
         scanned({ status: 'encrypted', output, scannedFileCount: 1 });
         expect((await verdict()).result).toBe(ScanResultCode.Danger);
+      });
+
+      it.each([
+        [
+          'Danger',
+          'a real signature',
+          '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND',
+          ScanResultCode.Danger,
+        ],
+        [
+          'Error',
+          'only a limit alert',
+          '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND',
+          ScanResultCode.Error,
+        ],
+      ])('stores %s when a Clean status names %s', async (_, __, line, expected) => {
+        const output = `${line}\n${WHOLE_ZIP}`;
+        scanned({ status: 'clean', output, scannedFileCount: 3 });
+        expect(await verdict()).toEqual({ result: expected, message: output });
       });
 
       it('keeps a Danger verdict over a later unverified one', async () => {

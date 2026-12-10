@@ -20,11 +20,11 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import type { ModelTensorSummary } from '~/utils/model-tensor-metadata';
 import {
   CHECKPOINT_WEIGHT_FILE_TYPES,
-  inferTensorMetadataFormat,
   isTransientTensorReadError,
   STANDALONE_WEIGHT_FILE_TYPES,
   storesTensorSummary,
   SUMMARISED_MODEL_TYPES,
+  summaryFormat,
 } from '~/utils/model-tensor-metadata';
 import { createJob } from './job';
 
@@ -58,7 +58,6 @@ export const tensorSummaryFillCounter = registerCounterWithLabels({
 
 type QueuedFile = TensorSummaryFile & {
   type: string;
-  modelType: string;
   tensorSummary: unknown;
 };
 export type TensorSummaryReader = (file: QueuedFile) => Promise<ModelTensorSummary>;
@@ -180,7 +179,8 @@ export async function fillTensorSummaries(
     storesTensorSummary({
       modelType: file.modelType,
       fileType: file.type,
-      format: inferTensorMetadataFormat({
+      format: summaryFormat({
+        modelType: file.modelType,
         name: file.name,
         metadata: file.metadata as BasicFileMetadata | null,
       }),

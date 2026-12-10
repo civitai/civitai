@@ -292,6 +292,11 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // The signed-in `/models/[id]` static shell (dark prototype): opens
+  // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
+  // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
+  // fails CLOSED — no static cohort, so nobody gets it until a Flipt rollout turns `shell-models` on.
+  shellModels: { availability: [], fliptKey: 'shell-models' },
   // Kill switch for every static shell render (`~/server/shell/shell-mode`): while off, no request
   // gets a shell whatever its cookie says. Read with no user (entity `anonymous`), so it is one
   // switch for everyone, never a per-user rollout. `[]`: dark, and fails CLOSED when the key is

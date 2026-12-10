@@ -10,6 +10,7 @@ import {
   namedDownloadUrl,
   queueLines,
   runFileStem,
+  settingsFileName,
   sampleZipEntries,
   workflowToDetail,
   workflowToRow,
@@ -182,6 +183,14 @@ describe('runFileStem', () => {
   it('drops the base when the run name already carries it, or the base is unknown', () => {
     expect(runFileStem('Ink Style Flux Dev', 'Flux · Dev')).toBe('ink-style-flux-dev');
     expect(runFileStem('My Char', UNKNOWN_BASE)).toBe('my-char');
+  });
+});
+
+describe('settingsFileName', () => {
+  it("names the settings file with the run's file stem, like its weights and samples", () => {
+    expect(settingsFileName('My Char!', 'Flux · Dev')).toBe(
+      'my-char-flux-dev-training-settings.json'
+    );
   });
 });
 

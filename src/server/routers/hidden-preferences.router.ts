@@ -1,5 +1,4 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
-import { CacheTTL } from '~/server/common/constants';
 import { noEdgeCache, rateLimit } from '~/server/middleware.trpc';
 import type { ToggleHiddenSchemaOutput } from '~/server/schema/user-preferences.schema';
 import {
@@ -18,16 +17,9 @@ import {
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const blockUserErrorMessage = "You're blocking users too quickly. Please try again later.";
-
-// Only block attempts count; unblocks and the other hidden kinds are unmetered.
 const blockUserRateLimit = rateLimit<ToggleHiddenSchemaOutput>(
-  [
-    { limit: 10, period: CacheTTL.xs, errorMessage: blockUserErrorMessage },
-    { limit: 50, period: CacheTTL.day, errorMessage: blockUserErrorMessage },
-  ],
-  (input) => input.kind === 'blockedUser' && input.hidden !== false,
-  { sharedKey: 'block-user' }
+  usageLimits('account.user-blocks-minute', 'account.user-blocks-daily'),
+  (input) => input.kind === 'blockedUser' && input.hidden !== false
 );
 
 export const hiddenPreferencesRouter = router({

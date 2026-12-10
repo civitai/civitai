@@ -84,5 +84,4 @@ export const commentSectionSchema = z.object({
 export type CommentMuteInput = z.infer<typeof commentMuteSchema>;
 export const commentMuteSchema = z.object({ commentId: z.number().int().positive() });
 
-/** Shared by both mutes. */
 export const muteRateLimits = usageLimits('comments.mutes-hourly', 'comments.mutes-daily');

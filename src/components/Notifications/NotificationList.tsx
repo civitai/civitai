@@ -12,6 +12,8 @@ import {
   useNotificationThumbnails,
 } from '~/components/Notifications/notification-thumbnails';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { withArticleVisibility } from '~/server/notifications/article.notifications';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
 import type { NotificationGetAll } from '~/types/router';
 import { QS } from '~/utils/qs';
@@ -61,6 +63,7 @@ export function NotificationList({
 }: Props) {
   const router = useRouter();
   const thumbnails = useNotificationThumbnails(items);
+  const browsingLevel = useViewerBrowsingLevelDebounced();
 
   const fullItems = useMemo(() => {
     return items
@@ -70,7 +73,7 @@ export function NotificationList({
           notificationDetails.type !== 'announcement'
             ? getNotificationMessage({
                 type: item.type,
-                details: notificationDetails,
+                details: withArticleVisibility(item, browsingLevel),
               })
             : notificationDetails;
         if (!details) return null;
@@ -81,7 +84,7 @@ export function NotificationList({
         return { ...item, fullDetails: details };
       })
       .filter(isDefined);
-  }, [items, searchText]);
+  }, [items, searchText, browsingLevel]);
 
   if (!fullItems.length) {
     return (
