@@ -52,7 +52,6 @@ export type ThemeReviewEntry = {
   crucibleNsfwLevel: number;
   imageId: number;
   url: string;
-  username: string | null;
   startingImageMode: string | null;
 };
 
@@ -61,12 +60,11 @@ export const getThemeReviewEntries = (crucibleIds: number[]) =>
   dbRead.$queryRaw<ThemeReviewEntry[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c."userId" AS "ownerId",
       c.name AS "crucibleName",
-      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username,
+      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url,
       c."startingImageMode"
     FROM "Crucible" c
     JOIN "CrucibleEntry" ce ON ce."crucibleId" = c.id
     JOIN "Image" i ON i.id = ce."imageId"
-    JOIN "User" u ON u.id = ce."userId"
     WHERE c.id = ANY(${crucibleIds}::int[])
       AND c.status = ${CrucibleStatus.Active}::"CrucibleStatus"
       AND c."endAt" > now()
@@ -149,7 +147,6 @@ async function review(
     generateReview({
       theme: config.theme,
       themeElements: config.themeElements,
-      creator: entry.username ?? 'unknown',
       imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
       config: judging,
       nsfw: !getIsSafeBrowsingLevel(entry.crucibleNsfwLevel),

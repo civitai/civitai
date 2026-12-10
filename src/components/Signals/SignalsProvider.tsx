@@ -15,6 +15,10 @@ import { useMetricSignalsStore } from '~/store/metric-signals.store';
 import { useSignalTopicsStore } from '~/store/signal-topics.store';
 import { trpc } from '~/utils/trpc';
 import { backoffDelay } from '~/utils/backoff';
+import {
+  createRunWhenVisible,
+  refreshAfterReconnect,
+} from '~/components/Signals/reconnect-refresh';
 
 type TopicString = `${SignalTopic}${'' | `:${number | string}`}`;
 
@@ -118,6 +122,9 @@ export const useSignalTopic = (topic: TopicString | undefined, notify?: boolean)
 //      that gate (it has no polling fallback — a lost `BuzzUpdate` would stick
 //      forever) and is always invalidated on reconnect, but still rides the
 //      jittered debounce so it stays cheap.
+//   3. Hold the balance and site-status refetch in a hidden tab until it is
+//      visible again: the worker is shared, so each reconnect reaches every
+//      open tab, and a background tab refetched for nobody.
 //
 // Jitter window for the reconnect-driven invalidate. A uniform random delay in
 // [MIN, MAX] per client turns a synchronized fleet spike into refetches spread
@@ -167,6 +174,12 @@ export function SignalProvider({ children }: { children: React.ReactNode }) {
     );
   }
   const debounce = useDebouncer(reconnectInvalidateDelayRef.current);
+  // Reconnect refreshes that only a visible tab needs (see the reconnect handler below).
+  const runWhenVisibleRef = useRef<ReturnType<typeof createRunWhenVisible>>();
+  if (!runWhenVisibleRef.current && typeof document !== 'undefined') {
+    runWhenVisibleRef.current = createRunWhenVisible(document);
+  }
+  useEffect(() => () => runWhenVisibleRef.current?.dispose(), []);
 
   const [status, setStatus] = useState<SignalStatus | null>(null);
   // Refcount of active `useSignalTopic` subscribers per topic. Only the
@@ -207,29 +220,16 @@ export function SignalProvider({ children }: { children: React.ReactNode }) {
         const disconnectedMs = disconnectedAt !== null ? Date.now() - disconnectedAt : Infinity;
         const longDisconnect = disconnectedMs >= RECONNECT_INVALIDATE_MIN_DISCONNECT_MS;
 
-        // Buzz balance has NO polling fallback (staleTime: Infinity,
-        // refetchOnWindowFocus: false — see useBuzz.ts); its only live source is
-        // the `BuzzUpdate` signal applied via `setData`. A push lost during even
-        // a sub-10s blip would leave the balance silently wrong forever, so we
-        // ALWAYS invalidate buzz on a genuine reconnect regardless of disconnect
-        // duration. This stays cheap: the query is cached (PR #2434) and the
-        // invalidate still rides the widened+jittered debounce below, so the
-        // fleet spike stays flattened.
-        //
-        // `orchestrator.queryGeneratedImages` self-heals via a 60s poll (see
-        // useGenerationSignalUpdate.ts), so it keeps the 10s disconnect-duration
-        // gate — skip the heavier refetch for short blips. Fail-safe: an
-        // unknown/null disconnect duration (Infinity) still invalidates.
-        //
-        // The footer status dot has no poll for signed-in tabs either, and a dropped
-        // connection is most likely during the outage it reports, so it is always refreshed.
-        debounce(() => {
-          queryUtils.buzz.getBuzzAccount.invalidate();
-          queryUtils.system.getSiteStatus.invalidate();
-          if (longDisconnect) {
-            queryUtils.orchestrator.queryGeneratedImages.invalidate();
-          }
-        });
+        // Balance + site status after every reconnect (held in a hidden tab until it is
+        // visible); the generation queue only after a long one. See `refreshAfterReconnect`.
+        // Fail-safe: an unknown/null disconnect duration (Infinity) counts as long.
+        debounce(() =>
+          refreshAfterReconnect(queryUtils, {
+            longDisconnect,
+            runWhenVisible: (fn) =>
+              runWhenVisibleRef.current ? runWhenVisibleRef.current.run(fn) : fn(),
+          })
+        );
 
         disconnectedAtRef.current = null;
       }

@@ -153,7 +153,7 @@ const pinVersion = (id, baseModel, pricing) => ({
   clipSkip: 2,
   generationCoverage: { covered: true, coveredNext: true },
   turbo: false,
-  accelerator: null,
+  samplingMode: null,
   pricing,
   metrics: { downloadCount: 1234, thumbsUpCount: 56, thumbsDownCount: 0, generationCount: null },
   hashes: ['abc123'],

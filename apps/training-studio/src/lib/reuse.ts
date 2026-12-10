@@ -29,6 +29,26 @@ export function directDatasetUrl(air: string): string | null {
     : null;
 }
 
+async function fetchDirect(url: string): Promise<Blob> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(String(res.status));
+  return res.blob();
+}
+
+/** One of the run's dataset blobs: a dev stand-in fetches directly, a blob-backed one through the
+ *  seam, which only serves the named run's own blobs. */
+export async function fetchRunBlob(air: string, workflowId: string): Promise<Blob> {
+  const direct = directDatasetUrl(air);
+  return direct ? fetchDirect(direct) : (await backend().datasetBlob(air, workflowId)).blob;
+}
+
+/** One of the run's samples: a dev stand-in fetches directly, anything else through `sampleBlob`, never
+ *  `datasetBlob`. */
+export async function fetchSampleBlob(air: string, workflowId: string): Promise<Blob> {
+  const direct = directDatasetUrl(air);
+  return direct ? fetchDirect(direct) : backend().sampleBlob(air, workflowId);
+}
+
 /** A blob-backed item's bytes as a local object URL for its preview ('' when they can't be read),
  *  with the blob's scan rating when the orchestrator sent one. */
 export function blobPreview(
