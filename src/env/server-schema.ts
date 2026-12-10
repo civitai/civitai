@@ -144,7 +144,12 @@ export const serverSchema = z
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
     // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
     // counts run off the request path, and a larger value would only hold signed-in calls longer.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(1000)
+      .default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -566,6 +571,9 @@ export const serverSchema = z
     // The moderator app's credential for reading one case for a named moderator
     // (`/api/mod/cases/case`). Unset, that endpoint answers 503.
     MOD_CASE_DETAIL_TOKEN: z.string().optional(),
+    // The moderator app's credential for deciding or reopening a case for a named moderator
+    // (`/api/mod/cases/decide`, `/reopen`). Unset, those endpoints answer 503.
+    MOD_CASE_ACT_TOKEN: z.string().optional(),
     // Civitai Games (Game Frame) → /api/internal/game-frame/*. Both unset (or '') means the endpoint
     // answers 503 and Game Frame keeps reports in its outbox. '' is accepted for the same ConfigMap
     // reason as MODERATOR_APP_INTERNAL_URL above.

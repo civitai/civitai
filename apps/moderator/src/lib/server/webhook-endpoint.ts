@@ -83,6 +83,7 @@ export const ACCEPTED_CREDENTIALS = [
   'KNIGHTS_TAG_REVIEW_TOKEN',
   'MOD_CASES_READ_TOKEN',
   'MOD_CASE_DETAIL_TOKEN',
+  'MOD_CASE_ACT_TOKEN',
   'XGUARD_INBOUND_TOKEN',
 ] as const;
 
@@ -115,6 +116,7 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, Scope> = {
   KNIGHTS_TAG_REVIEW_TOKEN: { methods: ['POST'], paths: ['/api/mod/image-tag-moderate'] },
   MOD_CASES_READ_TOKEN: { methods: ['GET'], paths: ['/api/cases/feed'] },
   MOD_CASE_DETAIL_TOKEN: { methods: ['POST'], paths: ['/api/cases/detail'] },
+  MOD_CASE_ACT_TOKEN: { methods: ['POST'], paths: ['/api/cases/act'] },
   XGUARD_INBOUND_TOKEN: { paths: ['/api/scan-labels/quota'], prefixes: ['/api/xguard/'] },
 };
 
@@ -165,6 +167,7 @@ function acceptedTokens(request: RequestLine): AcceptedToken[] {
     KNIGHTS_TAG_REVIEW_TOKEN: env.KNIGHTS_TAG_REVIEW_TOKEN,
     MOD_CASES_READ_TOKEN: env.MOD_CASES_READ_TOKEN,
     MOD_CASE_DETAIL_TOKEN: env.MOD_CASE_DETAIL_TOKEN,
+    MOD_CASE_ACT_TOKEN: env.MOD_CASE_ACT_TOKEN,
     XGUARD_INBOUND_TOKEN: env.XGUARD_INBOUND_TOKEN,
   };
   const valueOf = (credential: AcceptedCredential) => (values[credential] ?? '').trim();

@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { caseIntakeInput, createModeratorClient, ModeratorClientError } from '@civitai/moderation';
 import type {
+  CaseActInput,
   CaseDetailInput,
   CaseIntakeInput,
   CasePartyActionInput,
@@ -57,6 +58,49 @@ export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps =
     });
   const detail = await deps.read({ ref, userId: actor.id }).catch(asRefusal);
   return caseDetailShape.parse(detail);
+}
+
+// Deciding or reopening a case for a moderator, on its own credential: reading a case must not let a
+// holder change one.
+const caseActClient = createModeratorClient({
+  endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
+  token: env.MOD_CASE_ACT_TOKEN,
+  onFailure: (failure) =>
+    logToAxiom({ type: 'error', name: 'case-act-failed', ...failure }, 'moderator-app'),
+});
+
+type CaseAct = CaseActInput extends infer T
+  ? T extends unknown
+    ? Omit<T, 'userId'>
+    : never
+  : never;
+
+const caseActResult = z.looseObject({ ref: z.string(), action: z.enum(['decide', 'reopen']) });
+
+export type CaseActDeps = {
+  hasPageAccess: (actor: Actor) => Promise<boolean>;
+  act: (input: CaseActInput) => Promise<unknown>;
+};
+
+const caseActDeps: CaseActDeps = {
+  hasPageAccess: (actor) => hasModeratorPageAccess(actor, '/cases'),
+  act: (input) => caseActClient.caseAct(input),
+};
+
+/** The /cases page's decide or reopen, as `actor`. The moderator app re-checks their `cases.act` grant. */
+export async function actOnCaseAs(actor: Actor, act: CaseAct, deps: CaseActDeps = caseActDeps) {
+  if (!env.MOD_CASE_ACT_TOKEN)
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Case actions are not configured.',
+    });
+  if (!(await deps.hasPageAccess(actor)))
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Deciding cases needs access to the moderator app’s /cases page.',
+    });
+  const result = await deps.act({ ...act, userId: actor.id }).catch(asRefusal);
+  return caseActResult.parse(result);
 }
 
 const caseTickResult = z.object({
