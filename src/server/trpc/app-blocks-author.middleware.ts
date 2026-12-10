@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import {
   API_KEY_MANAGEMENT_PERSONAL_KEY_REFUSED,
   APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+  CONNECTED_APP_MANAGEMENT_PERSONAL_KEY_REFUSED,
   appBlocksAuthorAccount,
 } from '~/server/auth/full-user-credential';
 import { isAppBlocksAuthorEnabled } from '~/server/services/app-blocks-flag';
@@ -22,7 +23,8 @@ const refusePersonalApiKeys = (personalKeyRefusal: string) =>
 /**
  * For the App Blocks author actions that sit outside `appDeveloperProcedure` and
  * `enforceAppBlocksAuthorFlag` (both already run this check): requesting App Blocks access,
- * editing a manifest (which files a version) and minting app repo push credentials.
+ * editing a manifest (which files a version), minting app repo push credentials and submitting a
+ * user-written remix app for review.
  */
 export const requireAppBlocksAuthorCredential = refusePersonalApiKeys(
   APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
@@ -35,6 +37,16 @@ export const requireAppBlocksAuthorCredential = refusePersonalApiKeys(
  */
 export const refusePersonalApiKeysForKeyManagement = refusePersonalApiKeys(
   API_KEY_MANAGEMENT_PERSONAL_KEY_REFUSED
+);
+
+/**
+ * For connected-app management (`oauthConsent.setBuzzLimit`, `revokeApp`): a personal API key may
+ * not change a connected app's spend limit or revoke it. Those procedures also keep
+ * `requireFullUserCredential`, which refuses every OAuth token, so together they leave a browser
+ * session only.
+ */
+export const refusePersonalApiKeysForConnectedApps = refusePersonalApiKeys(
+  CONNECTED_APP_MANAGEMENT_PERSONAL_KEY_REFUSED
 );
 
 /**

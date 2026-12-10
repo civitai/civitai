@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { Prisma } from '@prisma/client';
 import { protectedProcedure, router } from '~/server/trpc';
+import { refusePersonalApiKeysForConnectedApps } from '~/server/trpc/app-blocks-author.middleware';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
@@ -50,8 +51,11 @@ export const oauthConsentRouter = router({
   // Set or clear the buzz spend limit for a connected app. The limit lives on
   // the consent so it persists across access-token rotations — refresh-issued
   // tokens for the same consent inherit it automatically.
+  // A browser session only: `requireFullUserCredential` refuses every OAuth token and
+  // `refusePersonalApiKeysForConnectedApps` every personal API key, Full included.
   setBuzzLimit: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, requireFullUserCredential: true })
+    .use(refusePersonalApiKeysForConnectedApps)
     .input(
       z.object({
         clientId: z.string(),
@@ -106,6 +110,7 @@ export const oauthConsentRouter = router({
   // Revoke access for a connected app (delete all tokens + consent)
   revokeApp: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, requireFullUserCredential: true })
+    .use(refusePersonalApiKeysForConnectedApps)
     .input(z.object({ clientId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const consent = await dbWrite.oauthConsent.findUnique({

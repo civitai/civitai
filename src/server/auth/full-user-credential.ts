@@ -51,6 +51,10 @@ export const APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED =
 export const API_KEY_MANAGEMENT_PERSONAL_KEY_REFUSED =
   "Personal API keys can't create, change or delete API keys. Sign in on the website to manage your keys.";
 
+/** The refusal for a personal API key changing a connected app's spend limit or revoking it. */
+export const CONNECTED_APP_MANAGEMENT_PERSONAL_KEY_REFUSED =
+  "Personal API keys can't change or revoke connected apps. Sign in on the website to manage them.";
+
 /** The refusal for any other bearer credential (another app's token, a system key). */
 export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';

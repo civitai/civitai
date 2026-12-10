@@ -478,7 +478,7 @@ Some Civitai actions are **only available to session-authenticated users**, rega
 - Creator-program bank/extract/withdraw (`creator-program.*`)
 - Direct user-to-club buzz transfers (`buzz.depositClubFunds`)
 
-API-key management (`apiKey.add`, `apiKey.setBuzzLimit`, `apiKey.delete`) accepts a browser session only: personal API keys (at any scope, Full Access included), OAuth access tokens (at any scope) and System keys get `403 FORBIDDEN`. Connected-app management (`oauthConsent.setBuzzLimit`, `oauthConsent.revokeApp`) accepts a browser session or a full-scope personal API key; OAuth access tokens (at any scope), System keys and reduced-scope keys get `403 FORBIDDEN`.
+API-key management (`apiKey.add`, `apiKey.setBuzzLimit`, `apiKey.delete`) accepts a browser session only: personal API keys (at any scope, Full Access included), OAuth access tokens (at any scope) and System keys get `403 FORBIDDEN`. Connected-app management (`oauthConsent.setBuzzLimit`, `oauthConsent.revokeApp`) is the same: a browser session only.
 
 Moderator procedures, pages gated to moderators and the moderator REST endpoints called with a user credential follow the same rule: a browser session or a full-scope personal API key, whatever scope the procedure declares. The App Blocks CLI route `/api/v1/blocks/dev-token` is the exception: it accepts an OAuth token carrying the opt-in `AppBlocksSubmit` scope.
 
