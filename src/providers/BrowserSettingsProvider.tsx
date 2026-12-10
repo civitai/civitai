@@ -55,6 +55,9 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         void queryUtils.blockImagePicker.getPosted.reset();
         void queryUtils.creatorService.getForShop.reset();
         void queryUtils.model3d.getRelatedPosts.reset();
+        // Names the models it mentions at the session's level (`modelFaceReader`), which its
+        // input doesn't carry. Invalidated, so the open list keeps its items while it refetches.
+        void queryUtils.notification.getAllByUser.invalidate();
       }
 
       // Patch every confirmed field into the getSettings React Query cache so
