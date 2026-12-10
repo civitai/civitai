@@ -120,8 +120,9 @@ describe('a scoped token', () => {
     await call(lookupRoute, '/api/scoped/count', { header: LOOKUP });
     await call(lookupRoute, '/api/scoped/count', { bearer: LOOKUP });
     await call(lookupRoute, '/api/scoped/count?x=1', { header: CURRENT });
+    await call(deskRoute, '/api/scoped/count', { header: DESK });
     expect(await matches('scoped:user-lookup', 'POST /api/scoped/count')).toBe(before + 2);
-    expect(await matches('scoped:support-desk', 'POST /api/scoped/count')).toBe(0);
+    expect(await matches('scoped:support-desk', 'POST /api/scoped/count')).toBe(1);
   });
 
   it('is refused like a wrong token by a webhook route that does not accept its scope', async () => {
@@ -154,6 +155,14 @@ describe('a scoped token', () => {
     expect(ok).not.toHaveBeenCalled();
   });
 
+  it('must be presented exactly: no padding, prefix or extension', async () => {
+    for (const near of [` ${LOOKUP}`, `${LOOKUP} `, LOOKUP.slice(0, -1), `${LOOKUP}x`]) {
+      expect(await call(lookupRoute, '/api/scoped/exact', { header: near })).toEqual(UNAUTHORIZED);
+      expect(await call(lookupRoute, '/api/scoped/exact', { bearer: near })).toEqual(UNAUTHORIZED);
+    }
+    expect(ok).not.toHaveBeenCalled();
+  });
+
   it('is not read from Bearer while x-webhook-token is present', async () => {
     expect(
       await call(lookupRoute, '/api/scoped/header', { header: 'wrong', bearer: LOOKUP })
@@ -178,11 +187,13 @@ describe('a scoped token', () => {
   it('is ignored while it equals a broader or sibling token', async () => {
     // PROBE_TOKEN and JOB_TOKEN open nothing on a webhook route, so here an ignored scoped value
     // shows as a 401 where an accepted one would be a 200. Compared trimmed.
-    for (const other of [PROBE, ` ${PROBE}\n`, JOB]) {
+    // The padded value is sent as itself by Bearer, so only the trimmed comparison refuses it.
+    for (const other of [PROBE, `  ${PROBE}`, JOB]) {
       setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: other });
       expect(await call(lookupRoute, '/api/scoped/equal', { header: other.trim() })).toEqual(
         UNAUTHORIZED
       );
+      expect(await call(lookupRoute, '/api/scoped/equal', { bearer: other })).toEqual(UNAUTHORIZED);
     }
     // Two scopes with one value: neither is accepted, on either scope's route.
     setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: DESK });
