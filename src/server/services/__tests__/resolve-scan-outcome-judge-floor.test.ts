@@ -331,6 +331,26 @@ describe('resolveScanOutcome with a collection judge rating', () => {
     it('leaves the review and the minor flag alone without the minor signal (control)', async () => {
       expect(await afterFloor('tag', false)).toEqual({ needsReview: 'tag', minor: false });
     });
+
+    // Only a moderator clears "minor": the floor write ORs its signal in, never assigns it.
+    it('leaves a stored minor flag set when the floor raises without the minor signal', async () => {
+      scanTagLevel = PG13;
+      const image = await arrange({
+        nsfwLevel: PG13,
+        metadata: judgeRated(R),
+        scanJobs: { hasMinor: false },
+      });
+      await db.exec(`UPDATE "Image" SET minor = true`);
+
+      const { row } = await scan(image);
+
+      expect(row).toMatchObject({ nsfwLevel: R });
+      const { rows } = await db.query<{ minor: boolean }>(
+        `SELECT minor FROM "Image" WHERE id = $1`,
+        [ID]
+      );
+      expect(rows[0].minor).toBe(true);
+    });
   });
 
   it('does not send a held image back for a rescan when the floor write fails', async () => {

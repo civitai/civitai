@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
+  describePublishConfirm,
   describePublishSelection,
   rememberOutputKinds,
   type PublishOutputKinds,
@@ -2514,6 +2515,38 @@ describe('describePublishSelection: what the confirm says is published', () => {
     );
     expect(describePublishSelection([{ workflowId: 'new', imageIndexes: [0] }], known)).toBe(
       '1 result'
+    );
+  });
+});
+
+describe('describePublishConfirm: the pronoun agrees with the count', () => {
+  it.each([
+    [
+      [{ workflowId: 'a', imageIndexes: [0] }],
+      'Publish 1 result to “Live Characters”’s shared grid? It is scanned, then becomes visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a', imageIndexes: [0, 1] }],
+      'Publish 2 results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [
+        { workflowId: 'a', imageIndexes: [0] },
+        { workflowId: 'b', imageIndexes: [0] },
+      ],
+      'Publish 2 results from 2 generations to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a' }],
+      'Publish these results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+  ])('%j', (items, message) => {
+    expect(describePublishConfirm(items, undefined, 'Live Characters')).toBe(message);
+  });
+
+  it('names "this app" when the app has no name', () => {
+    expect(describePublishConfirm([{ workflowId: 'a', imageIndexes: [0] }], undefined, null)).toBe(
+      'Publish 1 result to this app’s shared grid? It is scanned, then becomes visible to other viewers of this app.'
     );
   });
 });

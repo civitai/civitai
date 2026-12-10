@@ -432,8 +432,8 @@ export type MinorAuditDecision = {
 };
 
 /**
- * The tag part of a scan's minor decision. Off, `tagRule` decides; `record` is what on would
- * decide, kept so the audit can count it.
+ * A scan's minor decision: whether to mark the image minor and send it to review. Off, `tagRule`
+ * decides; `record` is what on would decide, kept so the audit can count it.
  */
 export function decideMinor({
   on,

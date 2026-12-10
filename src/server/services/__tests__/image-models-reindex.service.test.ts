@@ -103,7 +103,6 @@ describe('queueDocumentsForImageMinorChanges', () => {
     expect(modelsSearchIndex.queueUpdate).not.toHaveBeenCalled();
   });
 
-  // A rollout alert reads this counter.
   it('counts a fan-out that queues an image, and only that', async () => {
     const before = await scanMinorCounts();
     arm({ models: [600], minorFlagged: [] });
