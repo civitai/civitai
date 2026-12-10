@@ -101,16 +101,24 @@ describe('getSongCard', () => {
   });
 
   it('names a held cover by id, flagged or held for its owner, even one the player would show', async () => {
-    expect(await getSongCard(10)).toMatchObject({ cover: null, heldCoverId: 110 });
-    expect(await getSongCard(11)).toMatchObject({
+    expect(await getSongCard(10, { csamReview: true })).toMatchObject({ cover: null, heldCoverId: 110 });
+    expect(await getSongCard(11, { csamReview: true })).toMatchObject({
       cover: { id: 111, url: 'cover-111' },
       heldCoverId: 111,
     });
     for (const [song] of COVERS)
-      expect({ song, heldCoverId: (await getSongCard(song))?.heldCoverId }).toEqual({
+      expect({ song, heldCoverId: (await getSongCard(song, { csamReview: true }))?.heldCoverId }).toEqual({
         song,
         heldCoverId: null,
       });
+  });
+
+  it('says nothing of a held cover to a moderator without the CSAM grant', async () => {
+    expect(await getSongCard(10)).toMatchObject({ cover: null, heldCoverId: null });
+    expect(await getSongCard(11)).toMatchObject({
+      cover: { id: 111, url: 'cover-111' },
+      heldCoverId: null,
+    });
   });
 
   // One rule in two forms: the main app's getSongCoversForPlayer filters fetched rows with the TS

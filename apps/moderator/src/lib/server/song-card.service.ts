@@ -21,8 +21,13 @@ function lyricLines(value: unknown): SongLyricLine[] {
  * owner's own image outside any post, scanned, with no block marker, not held for review and not
  * flagged as showing a minor. Any other cover is the placeholder, so a blocked or pending one never
  * reaches a queue card. Moderators see every browsing level, so that check has no part here.
+ * `heldCoverId` is named only for `csamReview` (the CSAM page's grant): to anyone else it would say
+ * the cover or its owner is in the CSAM hold.
  */
-export async function getSongCard(imageId: number): Promise<SongCard | null> {
+export async function getSongCard(
+  imageId: number,
+  { csamReview = false }: { csamReview?: boolean } = {}
+): Promise<SongCard | null> {
   const row = await dbRead
     .selectFrom('Image as s')
     .leftJoin('Track as t', 't.imageId', 's.id')
@@ -55,7 +60,7 @@ export async function getSongCard(imageId: number): Promise<SongCard | null> {
     title: row.title || null,
     durationSec: storedSongDurationSec(row.duration),
     cover,
-    heldCoverId: row.coverHeld ? row.coverId : null,
+    heldCoverId: csamReview && row.coverHeld ? row.coverId : null,
     lines: lyricLines(row.lines),
   };
 }

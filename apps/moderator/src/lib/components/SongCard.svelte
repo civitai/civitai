@@ -408,7 +408,7 @@
 <!-- Client-only, so a failed load cannot fire before the error handler is attached. -->
 {#if browser}
   {#key `${item.id}:${mode}`}
-    <!-- From storage, nothing loads until play: every response from that route is an audit row. -->
+    <!-- Held, or from storage, nothing loads until play: every response from those routes is an audit row. -->
     <audio
       {src}
       preload={mode === 'cdn' && !held ? 'metadata' : 'none'}
