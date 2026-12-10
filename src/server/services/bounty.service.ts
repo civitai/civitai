@@ -59,7 +59,7 @@ import {
   updateEntityImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { decreaseDate, startOfDay } from '~/utils/date-helpers';
+import { decreaseDate } from '~/utils/date-helpers';
 import type { NsfwLevel } from '../common/enums';
 import { BountySort, BountyStatus } from '../common/enums';
 import { staleRatingRaise } from '~/server/services/bounty-rated-level';
@@ -324,9 +324,8 @@ export const createBounty = async ({
     throw new Error('When using Green Buzz, you are not allowed to create NSFW content');
   }
 
-  // The columns are @db.Date: store the UTC day the caller picked.
-  const startsAt = startOfDay(incomingStartsAt, { utc: true });
-  const expiresAt = startOfDay(incomingExpiresAt, { utc: true });
+  const startsAt = new Date(incomingStartsAt);
+  const expiresAt = new Date(incomingExpiresAt);
 
   // Green buzz can never be spent on NSFW, so the flag is locked for the bounty's lifetime.
   const lockedProperties = uniq([
@@ -655,8 +654,8 @@ export const updateBountyById = async ({
   blurbUses?: BlurbUse[];
 }) => {
   // Convert dates to UTC for storing
-  const startsAt = startOfDay(incomingStartsAt, { utc: true });
-  const expiresAt = startOfDay(incomingExpiresAt, { utc: true });
+  const startsAt = new Date(incomingStartsAt);
+  const expiresAt = new Date(incomingExpiresAt);
 
   let imagesToIngest: IngestImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
@@ -854,8 +853,7 @@ async function parseBountyInput<T extends z.ZodType>(schema: T, input: unknown) 
 }
 
 function assertBountyWindow({ startsAt, expiresAt }: { startsAt: Date; expiresAt: Date }) {
-  if (expiresAt <= startsAt)
-    throw throwBadRequestError('Expiration date must come after the start date');
+  if (expiresAt <= startsAt) throw throwBadRequestError('Expiration must come after the start');
 }
 
 export const upsertBounty = async ({
