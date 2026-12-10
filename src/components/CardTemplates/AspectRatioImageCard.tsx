@@ -86,6 +86,8 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
    * centered "This image is rated X" overlay rendered by ImageGuard2.
    */
   alwaysVisibleBadge?: boolean;
+  /** Thumbnail use: no corner level/flag badge, which would cover a small tile. Blurring still applies. */
+  hideLevelBadge?: boolean;
   /** Accessible fallback alt text when the image itself has no name (e.g. the card's title). */
   alt?: string;
   /**
@@ -122,6 +124,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
   isRemix,
   explain,
   alwaysVisibleBadge,
+  hideLevelBadge,
   alt,
   impression,
   mediaWidth = IMAGE_CARD_WIDTH,
@@ -287,10 +290,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
                   )}
                   {overlay && (typeof overlay === 'function' ? overlay({ safe }) : overlay)}
                   <div className={cardStyles.header}>
-                    <ImageGuard2.BlurToggle
-                      className={cardStyles.chip}
-                      alwaysVisible={alwaysVisibleBadge}
-                    />
+                    {!hideLevelBadge && (
+                      <ImageGuard2.BlurToggle
+                        className={cardStyles.chip}
+                        alwaysVisible={alwaysVisibleBadge}
+                      />
+                    )}
                     {inPlace && routedDialog && <OpenInViewerLink routedDialog={routedDialog} />}
                     {typeof header === 'function' ? header({ safe }) : header}
                   </div>

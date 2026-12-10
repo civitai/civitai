@@ -112,7 +112,11 @@ function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
                 >
                   <div className="size-12 shrink-0 overflow-hidden rounded-md bg-gray-1 dark:bg-dark-5">
                     {collection.image && (
-                      <AspectRatioImageCard aspectRatio="square" image={collection.image} />
+                      <AspectRatioImageCard
+                        aspectRatio="square"
+                        image={collection.image}
+                        hideLevelBadge
+                      />
                     )}
                   </div>
                   <div className="min-w-0">
@@ -134,11 +138,11 @@ function ExploreCard({ imageId, isSong, anchor }: ExploreCardProps) {
           value: 'remixes',
           label: 'Remixes',
           hidden: !remixVisibility,
+          actions: remixVisibility && (
+            <RemixGalleryManageActions imageId={imageId} visibility={remixVisibility} />
+          ),
           content: remixVisibility && (
             <div className="flex flex-col gap-3 pt-3">
-              <div className="flex justify-end empty:hidden">
-                <RemixGalleryManageActions imageId={imageId} visibility={remixVisibility} />
-              </div>
               <RemixGalleryBody
                 imageId={imageId}
                 visibility={remixVisibility}

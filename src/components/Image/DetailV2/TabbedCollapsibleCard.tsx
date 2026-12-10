@@ -12,6 +12,8 @@ export type CardTab = {
   keepMounted?: boolean;
   /** `false`: never remembered and never a fallback, so it opens only on a click. */
   remember?: boolean;
+  /** Shown at the end of the tab row while this tab is open (e.g. a manage button). */
+  actions?: ReactNode;
   content: ReactNode;
 };
 
@@ -90,24 +92,27 @@ export function TabbedCollapsibleCard({
         }}
         classNames={{ list: 'flex-nowrap overflow-x-auto overflow-y-hidden' }}
       >
-        <Tabs.List>
-          {shown.map((tab) => (
-            <Tabs.Tab
-              key={tab.value}
-              value={tab.value}
-              className="shrink-0"
-              rightSection={
-                tab.count ? (
-                  <Badge size="xs" variant="light" radius="xl">
-                    {tab.count}
-                  </Badge>
-                ) : undefined
-              }
-            >
-              {tab.label}
-            </Tabs.Tab>
-          ))}
-        </Tabs.List>
+        <div className="flex items-center gap-2">
+          <Tabs.List className="min-w-0 flex-1">
+            {shown.map((tab) => (
+              <Tabs.Tab
+                key={tab.value}
+                value={tab.value}
+                className="shrink-0"
+                rightSection={
+                  tab.count ? (
+                    <Badge size="xs" variant="light" radius="xl">
+                      {tab.count}
+                    </Badge>
+                  ) : undefined
+                }
+              >
+                {tab.label}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+          {shown.find((tab) => tab.value === active)?.actions}
+        </div>
         {shown.map((tab) => (
           <Tabs.Panel
             key={tab.value}
