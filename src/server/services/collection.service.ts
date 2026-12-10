@@ -294,14 +294,12 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // requires_inmemory_processing`) treats any `cursor` combined with an orderBy on a nullable
   // field — or with an orderBy that is not unique — as needing in-memory pagination: it drops
   // LIMIT/OFFSET from the SQL, reads every row from the cursor to the end of the table, and
-  // applies `take` in the engine. A page-2 call returned ~46k rows to keep `limit`. The keyset
+  // applies `take` in the engine, so a page-2 call reads the whole tail of the table. The keyset
   // below keeps the same inclusive semantics in SQL (the cursor row first, then everything after
   // it in `createdAt DESC NULLS FIRST, id DESC` order), so LIMIT stays in the query.
   //
   // MostContributors still uses Prisma's cursor, so it is still paginated in memory: a relation
-  // `_count` cannot be keyset in a Prisma `where`. `/api/v1/collections` rejects a cursor with
-  // that sort, but collection.getInfinite and the App Blocks `popular` (all-time) path still send
-  // one, so this branch is live and not covered by the LIMIT fix.
+  // `_count` cannot be keyset in a Prisma `where`.
   let keyset: Prisma.CollectionWhereInput | undefined;
   let useKeyset = false;
   if (cursor && sort !== CollectionSort.MostContributors) {
