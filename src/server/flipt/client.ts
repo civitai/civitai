@@ -164,12 +164,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // so such an environment must set a non-zero value before flipping. Failures surface as pg
   // errors, not Prisma P2024/P1008.
   KYSELY_HOT_READS_12 = 'kysely-hot-reads-12',
-  // Six raw `$queryRaw` reads run unchanged through `queryPrismaSql` (the same statement and
-  // parameters, executed over the pg pools instead of the Prisma query engine), behind
-  // `~/server/services/hot-reads-13.reads`: the image page's resources (`getImageResources`), the
-  // image-resources cache fill, the contest-entries lookup, `getImagesForModelVersion`,
-  // `hasEntityAccess`' two reads, and `getImage`. Boolean, evaluated with no entity id; a missing
-  // key reads as off.
+  // Hot raw `$queryRaw` reads run unchanged through `queryPrismaSql` (the same statement and
+  // parameters, executed over the pg pools instead of the Prisma query engine); the switch, and
+  // what differs between the executors, are in `~/server/services/hot-reads-13.reads`. Boolean,
+  // evaluated with no entity id; a missing key reads as off.
   //
   // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
   // client does not log an unknown-key error on every evaluation.
@@ -198,6 +196,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call.
   MODEL_GETBYID_SKIP_OWNER_POSTS = 'model-getbyid-skip-owner-posts',
+  // On: model descriptions are served as stored. Off: images not linked to the model and cleared
+  // by a scan, and off-site images, are removed for readers (`servedModelDescriptions`; feed-go
+  // `v1models` reads the same key). Fails closed: an unknown key or an unreachable Flipt reads off.
+  // Create it ON before the code deploys; turn it off only once the description backfill is read back.
+  MODEL_DESCRIPTION_MEDIA_RAW = 'model-description-media-raw',
   // ON caches "this entity wears no frame" in the per-entity frame caches (`cosmeticEntityCaches`
   // in ~/server/redis/caches) for an hour, instead of re-querying the primary for every frameless
   // id on every page. OFF reads them uncached, as before, and ignores any marker
@@ -206,20 +209,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call, on every feed page.
   FRAME_CACHE_NEGATIVE = 'frame-cache-negative',
-  // ON caches "this user has none" for the profile-overview counters most users have none of
-  // (bounty, bounty entry, 3D model and comic counts, and has-received-reviews; ~/server/redis/caches)
-  // for an hour, instead of re-querying for every zero on every profile view. OFF reads them
-  // uncached, as before, and ignores any marker written while it was on. Boolean, evaluated with no
-  // entity id, once per counter-cache fetch.
+  // ON caches "user has none" for the profile counters (bounty, bounty entry, 3D model, comic,
+  // has-received-reviews) for an hour. OFF ignores any marker written while on.
   //
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call, on every profile view.
   USER_CONTENT_COUNT_CACHE_NEGATIVE = 'user-content-count-cache-negative',
-  // ON caches a signed-in user's targeted-announcement membership (including "member of none") in
-  // Redis, keyed by the live targeted announcements' ids and `updatedAt`, so a target change reads
-  // fresh with no bust (`getCurrentAnnouncements` in ~/server/services/announcement.service). OFF
-  // queries membership on every request while a targeted announcement is live, as before.
-  // Boolean, evaluated with no entity id, only on a request that would run the membership query.
+  // ON caches a signed-in user's targeted-announcement membership ("member of none" included),
+  // versioned by the live targeted announcements, so a target change reads fresh. OFF queries it
+  // on every request while a targeted announcement is live.
   //
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call while a targeted announcement is live.

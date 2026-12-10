@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toApiModelFile } from '~/server/common/model-helpers';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
@@ -233,14 +232,14 @@ describe('runModelSearch (GET /api/v1/models) — a Public training dataset', ()
 });
 
 describe('runModelSearch (GET /api/v1/models) — files named under the stored face', () => {
-  // The response serves the neutral name (no trigger words); a .red download names the file by the
-  // stored version's first trigger word, as an embedding's file is named.
+  // A .red download names the file by the stored version's first trigger word, as an embedding's
+  // file is named.
   beforeEach(() => {
     mockGetModelsWithVersions.mockResolvedValue({
       items: [
         {
           ...shapedItem(),
-          name: NEUTRAL_MODEL_NAME,
+          name: 'Stored Model',
           type: 'TextualInversion',
           modelVersions: [{ ...shapedItem().modelVersions[0], name: 'V1', trainedWords: [] }],
         },
@@ -269,9 +268,9 @@ describe('runModelSearch (GET /api/v1/models) — files named under the stored f
               name: 'Stored Model',
               type: 'TextualInversion',
               nsfw: true,
-              nsfwLevel: 28,
-              sfwName: null,
-              sfwCoverImageId: null,
+              nsfwLevel: 29,
+              sfwName: 'Com title',
+              sfwCoverImageId: 5,
               meta: null,
             },
           ]) as never);
@@ -328,7 +327,7 @@ describe('runModelSearch (GET /api/v1/models) — files named under the stored f
       }
     );
     const file = (result.items[0] as any).modelVersions[0].files.find((f: any) => f.id === 11);
-    expect(file.name).toBe('Embedding_pruned_fp16.safetensors');
+    expect(file.name).toBe('file-11.safetensors');
     expect(file.overrideName).toBeNull();
   });
 });

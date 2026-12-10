@@ -393,7 +393,7 @@ async function refreshOwnersReviewFlag(modelIds: number[]) {
   try {
     await refreshHasReceivedReviewsForModels(modelIds);
   } catch {
-    // ignored, see above
+    // best-effort
   }
 }
 

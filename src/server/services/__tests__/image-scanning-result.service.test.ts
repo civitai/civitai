@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decideMinor } from '~/server/utils/tag-rules';
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
@@ -42,6 +43,7 @@ vi.mock('~/server/services/scan-label-flag.service', () => ({
 }));
 
 import {
+  AGE_OOD_PROBABILITY_LIMIT,
   IMAGE_SCANNING_LOG,
   isImageScanningWorkflow,
   parseImageScanningSteps,
@@ -496,6 +498,43 @@ describe('parseImageScanningSteps', () => {
         false,
         false,
       ],
+      ...(
+        [
+          ['an out-of-domain detection', { isOod: true }],
+          [
+            'an ood probability over the limit',
+            { oodProbability: AGE_OOD_PROBABILITY_LIMIT + 0.01 },
+          ],
+          ['a detection warning', { warning: 'fixture_warning' }],
+        ] as const
+      ).map(([name, fields]) => [
+        `${name}, otherwise clear`,
+        ran({
+          detections: [detection('21-24', false), { ...detection('25-29', false), ...fields }],
+        }),
+        noHuman,
+        'unknown',
+        false,
+        false,
+      ]),
+      [
+        'an ood probability at the limit',
+        ran({
+          detections: [{ ...detection('21-24', false), oodProbability: AGE_OOD_PROBABILITY_LIMIT }],
+        }),
+        undefined,
+        'ran',
+        false,
+        false,
+      ],
+      [
+        'a minor flag on an out-of-domain detection',
+        ran({ minorDetected: true, detections: [{ ...detection('13-17', true), isOod: true }] }),
+        undefined,
+        'ran',
+        true,
+        false,
+      ],
       ['no detections, no human seen', ran(), noHuman, 'ran', false, false],
       ['no detections, a human seen', ran(), human, 'unknown', false, false],
       ['no detections, no recognizer', ran(), undefined, 'unknown', false, false],
@@ -527,6 +566,25 @@ describe('parseImageScanningSteps', () => {
       expect(
         verdictOf({ status: 'skipped', ran: false, skipReason: 'too_small', detections: [] })
       ).toEqual([expect.objectContaining({ state: 'unknown', skipReason: 'too_small' })]);
+    });
+
+    // Decision (Mod Lead, scan-age-verdict pre-flip): change only with Mod Lead sign-off.
+    it('reads an unflagged out-of-domain minor-band detection as unknown, so a minor tag still marks it', () => {
+      const ageFrames = verdictOf(
+        ran({ detections: [{ ...detection('13-17', false), isOod: true }] })
+      );
+      expect(ageFrames).toEqual([expect.objectContaining({ state: 'unknown', minor: false })]);
+      expect(
+        decideMinor({
+          on: true,
+          ageFrames,
+          explicitTagHit: false,
+          tagRule: { minor: true, review: false },
+          checkedLevel: 1,
+          isVideo: false,
+          standingClearRuling: false,
+        })
+      ).toMatchObject({ minor: true, record: { tagFallback: true } });
     });
 
     it('keeps one verdict per video frame', () => {

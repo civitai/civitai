@@ -23,7 +23,12 @@ let db: PGlite;
 async function seed({
   sfwCoverOnVersion,
   meta = {},
-}: { sfwCoverOnVersion?: number; meta?: Record<string, unknown> } = {}) {
+  description = null,
+}: {
+  sfwCoverOnVersion?: number;
+  meta?: Record<string, unknown>;
+  description?: string | null;
+} = {}) {
   db = new PGlite();
   await db.exec(`
     CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int, nsfw boolean, "nsfwLevel" int,
@@ -34,6 +39,7 @@ async function seed({
     CREATE TABLE "Image" (id int PRIMARY KEY, "postId" int, "nsfwLevel" int, index int,
       "needsReview" text, "acceptableMinor" boolean DEFAULT false,
       "tosViolation" boolean DEFAULT false, ingestion text DEFAULT 'Scanned');
+    CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
   `);
   // A mature model whose versions still hold the PG level of their images.
   await db.query(`INSERT INTO "Model" VALUES ($1, $2, true, 61, NULL, NULL)`, [SOURCE, OWNER]);
@@ -60,6 +66,7 @@ async function seed({
     nsfwLevel: 61,
     meta,
     gallerySettings: null,
+    description,
     ...face,
     modelVersions: VERSIONS.map((id) => ({
       id,
@@ -177,6 +184,26 @@ describe('migrateResourceToCollection nsfw levels', () => {
       sfwDescription: null,
       sfwCoverImageId: null,
     });
+  });
+
+  it("connects the copied description's images to each new model", async () => {
+    const key = '66666666-6666-4666-8666-666666666666';
+    await seed({
+      description: `<p><img src="https://image.civitai.com/x/${key}/original=true" /></p>`,
+    });
+    vi.mocked(dbMock.dbWrite.image.findMany).mockResolvedValue([
+      { id: 900, url: key, ingestion: 'Scanned', userId: OWNER },
+    ] as never);
+
+    await migrateResourceToCollection({ id: SOURCE, collectionName: 'c' } as never);
+
+    const connected = vi
+      .mocked(dbMock.dbWrite.imageConnection.upsert)
+      .mock.calls.map(([args]) => (args as { create: object }).create);
+    expect(connected).toEqual([
+      { imageId: 900, entityType: 'Model', entityId: 101 },
+      { imageId: 900, entityType: 'Model', entityId: 102 },
+    ]);
   });
 
   it('keeps the face on the source when the cover stays with it', async () => {

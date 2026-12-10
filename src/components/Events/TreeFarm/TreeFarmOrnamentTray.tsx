@@ -134,7 +134,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
                 +{hidden}
               </UnstyledButton>
             </Popover.Target>
-            <Popover.Dropdown>
+            {/* A set width: the default max-content collapses to a strip while the tiles' art loads.
+                The card clips the dropdown (not portalled), so it is capped to the card. */}
+            <Popover.Dropdown style={{ width: 'min(18.5rem, calc(100% - 1rem))' }}>
               {/* Capped to the free space: a long collection otherwise opens off the top of the screen. */}
               <ScrollArea.Autosize
                 mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}

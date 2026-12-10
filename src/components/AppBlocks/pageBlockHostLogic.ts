@@ -705,6 +705,23 @@ export function describePublishSelection(
   return `${results} from ${items.length} generations`;
 }
 
+/** The publish confirm's body, its pronoun agreeing with how many outputs are named. */
+export function describePublishConfirm(
+  items: PublishGenerationOutputsItem[],
+  kinds: PublishOutputKinds | undefined,
+  appName: string | null | undefined
+): string {
+  const single = items.length === 1 && items[0].imageIndexes?.length === 1;
+  const scanned = single
+    ? 'It is scanned, then becomes visible'
+    : 'They are scanned, then become visible';
+  const grid = appName ? `“${appName}”` : 'this app';
+  return `Publish ${describePublishSelection(
+    items,
+    kinds
+  )} to ${grid}’s shared grid? ${scanned} to other viewers of this app.`;
+}
+
 // ── PERSIST_GENERATION_SOURCE ────────────────────────────────────────────────
 // The block asks the host to keep ONE output of one of its OWN finished workflows
 // as a PRIVATE, scanned generation source (`blocks.persistGenerationSource`). No

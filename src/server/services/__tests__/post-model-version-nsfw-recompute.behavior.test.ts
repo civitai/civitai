@@ -125,6 +125,9 @@ beforeAll(async () => {
       "needsReview" text, "acceptableMinor" boolean NOT NULL DEFAULT false,
       "tosViolation" boolean NOT NULL DEFAULT false, ingestion text NOT NULL DEFAULT 'Scanned'
     );
+    CREATE TABLE "ImageConnection" (
+      "imageId" int NOT NULL, "entityId" int NOT NULL, "entityType" text NOT NULL
+    );
     CREATE TABLE "JobQueue" (
       "entityId" int NOT NULL, "entityType" "EntityType" NOT NULL, type "JobQueueType" NOT NULL,
       "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("entityId", "entityType", type)

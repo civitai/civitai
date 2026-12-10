@@ -7113,26 +7113,34 @@ export const blocksRouter = router({
         }
       }
 
-      const { persistBlockWorkflowOutputImage } = await import(
-        '~/server/services/blocks/block-image-upload.service'
-      );
+      const [{ persistBlockWorkflowOutputImage }, { publishWorkflowOutputOnce }] =
+        await Promise.all([
+          import('~/server/services/blocks/block-image-upload.service'),
+          import('~/server/services/blocks/block-publish-output.service'),
+        ]);
       // Best-effort per output: one bad blob never blanks the whole grid. Only throw when
       // EVERY selected output failed. A few at a time, so a 20-output batch is not 20
       // whole-body fetches in a row nor 20 at once.
       const limit = pLimit(PUBLISH_FETCH_CONCURRENCY);
       const outcomes = await Promise.all(
-        selections.map((selected) =>
+        selections.map((selected, i) =>
           Promise.all(
             selected.map(({ image: out, mediaType, index }) =>
               limit(async () => {
                 try {
-                  const { imageId } = await persistBlockWorkflowOutputImage({
-                    imageUrl: out.url,
-                    width: out.width,
-                    height: out.height,
-                    mediaType,
+                  const { imageId } = await publishWorkflowOutputOnce({
                     userId,
-                    appId: claims.appId,
+                    workflowId: requests[i].workflowId,
+                    outputIndex: index,
+                    mint: () =>
+                      persistBlockWorkflowOutputImage({
+                        imageUrl: out.url,
+                        width: out.width,
+                        height: out.height,
+                        mediaType,
+                        userId,
+                        appId: claims.appId,
+                      }),
                   });
                   return { index, imageId, error: undefined };
                 } catch (error) {

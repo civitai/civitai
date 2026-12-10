@@ -38,11 +38,7 @@ export type EntityAccessDataType = {
   availability: Availability;
 };
 
-/**
- * The owner and availability of each of `entityIds`, for every entity type but ModelVersion (read
- * through its cache), on the replica. `kysely-hot-reads-13` decides the executor; an id past int4
- * names no entity, so it is left out on that path, as Prisma matched no row for it.
- */
+/** The id, owner and availability of each of `entityIds` of `entityType`. */
 export function entityAvailabilityStatement(
   entityType: Exclude<SupportedAvailabilityResources, 'ModelVersion'>,
   entityIds: number[]
@@ -105,6 +101,10 @@ export function entityAvailabilityStatement(
     : Prisma.sql`SELECT NULL::int as "entityId", NULL::int as "userId", NULL::"Availability" as "availability" WHERE false`;
 }
 
+/**
+ * An id past int4 names no entity, and on the kysely path Postgres would reject it as out of range,
+ * so that path leaves it out: Prisma, binding it as int8, matched no row for it either.
+ */
 async function readEntityAvailability(
   entityType: Exclude<SupportedAvailabilityResources, 'ModelVersion'>,
   askedIds: number[]
@@ -120,11 +120,7 @@ async function readEntityAvailability(
   );
 }
 
-/**
- * `userId`'s EntityAccess rows to `entityIds`, on the primary (so an unlock shows at once).
- * `kysely-hot-reads-13` decides the executor; an id past int4 names no entity, so it is left out
- * on that path, as Prisma matched no row for it.
- */
+/** `userId`'s EntityAccess rows to `entityIds` of `entityType`, with whether each grants access. */
 export function userEntityAccessStatement({
   entityType,
   entityIds,
@@ -159,6 +155,11 @@ export function userEntityAccessStatement({
   `;
 }
 
+/**
+ * Read on the primary, so an unlock shows at once. An id past int4 names no entity, and on the
+ * kysely path Postgres would reject it as out of range, so that path leaves it out: Prisma, binding
+ * it as int8, matched no row for it either.
+ */
 async function readUserEntityAccess(
   args: Parameters<typeof userEntityAccessStatement>[0]
 ): Promise<EntityAccessRaw[]> {

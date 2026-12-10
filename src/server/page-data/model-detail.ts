@@ -21,7 +21,7 @@ import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
 import type { Session } from '~/types/session';
 import { buildPassthroughQuery } from '~/utils/query-string-helpers';
-import { modelSlugRedirect } from '~/utils/string-helpers';
+import { slugit } from '~/utils/string-helpers';
 
 const NOT_FOUND = Symbol('model-not-found');
 /** The model page's pattern (`ctx.pathname` in `_document`), the route label of its SSR metrics. */
@@ -47,7 +47,7 @@ export type ModelDetailResolverArgs = {
  * The server data for `/models/[id]/[[...slug]]`: its 404, access and slug-redirect decisions, what
  * it prefetches into `trpcState`, and the ad gating. The page's `getServerSideProps` and the static
  * shell's page-data endpoint both call this, so they cannot decide or prefetch differently for the
- * same viewer. Moved here unchanged from the page; only `pageData` is new.
+ * same viewer.
  *
  * Every prefetch is viewer-dependent (`model.getById` checks ownership, moderation and access), so
  * the result is never shareable between viewers.
@@ -184,14 +184,23 @@ export async function resolveModelDetailPageData({
 
     // Redirect to canonical slug URL if slug is missing or incorrect
     if (model) {
-      const redirect = modelSlugRedirect({
-        modelId: id,
-        modelName: model.name,
-        servedFace: model.servedFace,
-        currentSlug: params.slug?.join('/'),
-        queryString: buildPassthroughQuery(ctx.query),
-      });
-      if (redirect) return { redirect };
+      const correctSlug = slugit(model.name);
+      const currentSlug = params.slug?.join('/');
+      if (correctSlug && currentSlug !== correctSlug) {
+        const queryString = buildPassthroughQuery(ctx.query);
+        // 308 only for bare-id → slug canonical mapping with no query string.
+        // Some browsers cache 308 by path alone and drop the query on
+        // subsequent hits, which strands deep-link params (highlight=,
+        // commentParentType=, etc.). 307 anywhere a query is involved or the
+        // slug differs — request-specific, should not be cached.
+        const permanent = !currentSlug && !queryString;
+        return {
+          redirect: {
+            destination: `/models/${id}/${correctSlug}${queryString}`,
+            permanent,
+          },
+        };
+      }
     }
 
     // Every 404, access and redirect decision above is made in both arms of the trial. `skip`

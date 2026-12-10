@@ -27,11 +27,11 @@ import (
 // generated corpus of every msgpack code in record-like shapes, byte-level mutations of the goldens,
 // and the fuzzer's inputs (FuzzUnpackMatchesOracle).
 
-// oraclePacked is one golden cache value: its Redis key, its cache (the key without its id) and its
-// bytes.
+// oraclePacked is one golden cache value: its Redis key, its cache (the key without its id), its
+// bytes and the fixture file it came from.
 type oraclePacked struct {
-	key, cache string
-	b          []byte
+	key, cache, file string
+	b                []byte
 }
 
 // allGoldenPacked is every packed value of every golden fixture (all endpoints), sorted by fixture
@@ -62,7 +62,7 @@ func allGoldenPacked(tb testing.TB) []oraclePacked {
 					if err != nil {
 						tb.Fatalf("%s %s: %v", f, key, err)
 					}
-					out = append(out, oraclePacked{key: key, cache: cacheOfKey(key), b: b})
+					out = append(out, oraclePacked{key: key, cache: cacheOfKey(key), file: f, b: b})
 				}
 				keys := make([]string, 0, len(t))
 				for k := range t {

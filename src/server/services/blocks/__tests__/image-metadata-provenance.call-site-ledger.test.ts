@@ -78,7 +78,7 @@ const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> =
     decision: 'in-function-strip',
     sites: 1,
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     decision: 'no-metadata',
     sites: 1,
   },

@@ -271,10 +271,10 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
   // The route passes showSfwFace for a restricted region or a civitai.com host; this is the name
   // that flag serves.
   it.each([
-    [true, 'Checkpoint.safetensors'],
+    [true, 'red_title_v1.safetensors'],
     [false, 'red_title_v1.safetensors'],
   ])(
-    'with showSfwFace %s, serves a mature model with no .com face as %s',
+    'with showSfwFace %s, serves a mature model with no .com face as its stored name %s',
     async (showSfwFace, name) => {
       versionRead.mockResolvedValue(
         publishedModelVersion({
