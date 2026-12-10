@@ -1,0 +1,87 @@
+import { TRPCError } from '@trpc/server';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { logToAxiom } from '~/server/logging/client';
+import {
+  claimIdempotencyKey,
+  IdempotencyUnavailableError,
+  type IdempotencyClaim,
+} from '~/server/services/idempotency-key.service';
+import { throwServiceUnavailableError } from '~/server/utils/errorHandling';
+
+type Deps = {
+  claim: (key: string) => Promise<IdempotencyClaim>;
+  isUsable: (imageId: number) => Promise<boolean>;
+};
+
+const defaults: Deps = {
+  claim: (key) => claimIdempotencyKey('block-publish-output', key),
+  isUsable: isPublishedImageUsable,
+};
+
+/**
+ * Publishes one workflow output at most once per viewer: a repeat publish of the same
+ * (workflowId, outputIndex) returns the image the first one minted, as long as that image still
+ * exists and is not Blocked. Otherwise `mint` runs and its image becomes the one repeats get.
+ *
+ * While another publish of the same output is in flight this refuses with a retryable CONFLICT
+ * rather than mint a second image.
+ */
+export async function publishWorkflowOutputOnce(
+  opts: {
+    userId: number;
+    workflowId: string;
+    outputIndex: number;
+    mint: () => Promise<{ imageId: number }>;
+  },
+  deps: Partial<Deps> = {}
+): Promise<{ imageId: number }> {
+  const { claim: claimKey, isUsable } = { ...defaults, ...deps };
+  const { userId, workflowId, outputIndex, mint } = opts;
+
+  const claim = await claimKey(`${userId}:${workflowId}:${outputIndex}`).catch((error) => {
+    // The key store is on but unusable: mint nothing rather than mint unguarded.
+    if (error instanceof IdempotencyUnavailableError)
+      throw throwServiceUnavailableError('Publishing is unavailable right now. Try again.', error);
+    throw error;
+  });
+
+  if (claim.status === 'done') {
+    const imageId = Number(claim.result);
+    if (Number.isInteger(imageId) && (await isUsable(imageId))) return { imageId };
+  } else if (claim.status !== 'claimed') {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: `output ${outputIndex} is already being published. Try again.`,
+    });
+  }
+
+  let minted: { imageId: number };
+  try {
+    minted = await mint();
+  } catch (error) {
+    await claim.release().catch(() => undefined);
+    throw error;
+  }
+  await claim.store(String(minted.imageId)).catch((error: Error) =>
+    // The image exists either way; a repeat after the pending key lapses mints again.
+    logToAxiom({
+      name: 'block-publish-output',
+      type: 'error',
+      message: `the published imageId could not be stored: ${error.message}`,
+      imageId: minted.imageId,
+    })
+  );
+  return minted;
+}
+
+/** The image a repeat would reuse still exists and has not been Blocked by its scan. */
+async function isPublishedImageUsable(imageId: number) {
+  // primary: a repeat often follows the first publish by seconds, and a replica that has not seen
+  // the new row yet would mint the second image this guards against.
+  const row = await kyselyWrite
+    .selectFrom('Image')
+    .select('ingestion')
+    .where('id', '=', imageId)
+    .executeTakeFirst();
+  return !!row && row.ingestion !== 'Blocked';
+}

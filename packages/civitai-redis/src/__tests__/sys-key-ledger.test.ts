@@ -16,6 +16,7 @@ const SYS_KEY_LEDGER = [
   'app:cases:sends-paused',
   'app:page-access',
   'app:review-batch',
+  'block-publish-output:idempotency',
   'buzz-withdrawal-request:status',
   'clavata-policies',
   'client',
@@ -255,7 +256,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 189 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(189);
+  it('holds 190 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(190);
   });
 });
