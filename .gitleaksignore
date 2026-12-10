@@ -17,3 +17,6 @@
 8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions.go:vault-service-token:65
 8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions.go:vault-service-token:66
 8605b42e66b1fd86f36799752a694fc5d27c85d4:apps/feed-go/internal/server/v1modelversions_test.go:vault-service-token:38
+
+# A hand-written UUID fixture used as a fake client upload key in a generation-input test (civitai#12242).
+57f4d286e54172fe80790bf48e789f9c140d9ac0:src/server/services/orchestrator/__tests__/orchestration-new.generation-input-gate.test.ts:generic-api-key:159
