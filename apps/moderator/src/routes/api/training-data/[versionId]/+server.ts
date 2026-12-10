@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import type { RequestHandler } from './$types';
 import { requireIdParam } from '$lib/server/api-guard';
 import { callModEndpoint } from '$lib/server/user-actions.service';
-import { recordModActivity } from '$lib/server/mod-activity';
+import { mayDownloadTrainingData } from '$lib/server/training-captions.service';
 import { dbRead } from '$lib/server/db';
 
 /**
@@ -31,6 +31,9 @@ export const GET: RequestHandler = async ({ params, locals, fetch }) => {
     ['/audit/training-data', '/audit/training-models'],
     'versionId'
   );
+  // The audit row is written here, before anything is resolved or fetched.
+  if (!(await mayDownloadTrainingData(versionId, locals.user)))
+    error(403, 'You do not have access to this training data.');
 
   const resolved = await callModEndpoint(
     'training-data/resolve',
@@ -54,14 +57,6 @@ export const GET: RequestHandler = async ({ params, locals, fetch }) => {
     console.error('[training-data] storage fetch failed', upstream.status);
     error(502, `Training data download failed (${upstream.status}).`);
   }
-
-  // The zip is evidence; who pulled it is worth having, and this is the only record on our side.
-  void recordModActivity({
-    userId: locals.user.id,
-    entityType: 'modelVersion',
-    entityId: versionId,
-    activity: 'trainingData:download',
-  });
 
   // Read once and reuse: forwarded only when the upstream sent it, since a wrong or absent
   // content-length on a streamed body is worse than none.

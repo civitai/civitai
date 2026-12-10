@@ -1,5 +1,9 @@
 import * as z from 'zod';
+import { isTrainingDataRestricted } from '@civitai/db-queries/training-data-restricted';
 import { dbRead } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { getFeatureFlags } from '~/server/services/feature-flags.service';
+import { trackModActivity } from '~/server/services/moderator.service';
 import { logToAxiom } from '~/server/logging/client';
 import { pickBestTrainingFile } from '~/server/schema/model-file.schema';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
@@ -25,7 +29,7 @@ export default defineModeratorEndpoint('trainingData.resolve', {
       .positive()
       .describe('The version whose training data to resolve.'),
   }),
-  async handler(input, { actor }) {
+  async handler(input, { actor, req }) {
     const files = await dbRead.modelFile.findMany({
       where: { modelVersionId: input.modelVersionId, type: 'Training Data', dataPurged: false },
       select: {
@@ -58,6 +62,29 @@ export default defineModeratorEndpoint('trainingData.resolve', {
       throw throwNotFoundError(
         'This version was trained in the Training Studio and its dataset has not been archived yet. Open it on the training data review page.'
       );
+
+    // Primary: a mark the replica has not seen yet still counts. Fails closed.
+    const restricted = await isTrainingDataRestricted(kyselyWrite, input.modelVersionId, (e) =>
+      logToAxiom({
+        name: 'training-data-resolve-check',
+        type: 'error',
+        modelVersionId: input.modelVersionId,
+        error: (e as Error)?.message,
+      })
+    );
+    if (restricted) {
+      if (!getFeatureFlags({ user: actor, req }).csamReports)
+        throw throwAuthorizationError('You do not have access to this training data.');
+      // Recorded before the URL exists: the endpoint's own audit row is written after the handler.
+      const audited = await trackModActivity(actor.id, {
+        entityType: 'modelVersion',
+        activity: 'trainingData:resolveRestricted',
+        entityId: input.modelVersionId,
+      })
+        .then(() => true)
+        .catch(() => false);
+      if (!audited) throw throwAuthorizationError('Training data access could not be recorded.');
+    }
 
     try {
       const { url } = await resolveDownloadUrl(file.id, file.url, file.name, {
