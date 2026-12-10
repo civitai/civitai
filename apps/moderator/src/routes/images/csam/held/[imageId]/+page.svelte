@@ -1,6 +1,7 @@
 <script lang="ts">
   import HeldMedia from '$lib/components/image-queue/HeldMedia.svelte';
-  import { isPlayedMedia, shown } from '$lib/held-media-shown';
+  import { isPlayedMedia } from '@civitai/shared/held-media';
+  import { shown } from '$lib/held-media-shown';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();

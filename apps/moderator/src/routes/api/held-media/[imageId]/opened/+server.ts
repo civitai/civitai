@@ -1,11 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { sql } from '@civitai/db/kysely';
 import type { RequestHandler } from './$types';
-import { SERVED_ACTIVITY, shownActivity } from '@civitai/shared/held-media';
+import { isPlayedMedia, SERVED_ACTIVITY, shownActivity } from '@civitai/shared/held-media';
 import { requireIdParam } from '$lib/server/api-guard';
 import { dbWrite } from '$lib/server/db';
 import { getHeldMedia, HELD_MEDIA_PAGE } from '$lib/server/held-media';
-import { isPlayedMedia } from '$lib/held-media-shown';
 
 // Sent by the full view once the image is on screen. The row is the session moderator's, stamped by
 // the database; the page names only the image.
