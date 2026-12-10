@@ -51,17 +51,23 @@ export function trainingRunCheckpointBlobIds(workflow: WorkflowLike): Set<string
   return ids;
 }
 
-/** Throws unless every entry of every part is a checkpoint `workflow` produced. */
+/** Throws unless every entry of every part is a checkpoint `workflow` produced, each at most once:
+ *  one request builds no more than the run's own checkpoints on the site credential. */
 export function assertArchivableParts(
   workflow: WorkflowLike,
   parts: StudioEpochArchiveInput['parts']
 ) {
   const allowed = trainingRunCheckpointBlobIds(workflow);
   if (allowed.size === 0) throw throwBadRequestError('Only a training run can be archived here.');
+  const seen = new Set<string>();
   for (const part of parts)
-    for (const entry of part.entries)
+    for (const entry of part.entries) {
       if (!allowed.has(entry.blobId))
         throw throwBadRequestError('Only checkpoints this training run produced can be archived.');
+      if (seen.has(entry.blobId))
+        throw throwBadRequestError('Each checkpoint can be archived once.');
+      seen.add(entry.blobId);
+    }
 }
 
 type Deps = {

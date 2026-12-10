@@ -90,6 +90,17 @@ describe('createStudioEpochArchive', () => {
     expect(notTrainingStep.archive).not.toHaveBeenCalled();
   });
 
+  it('refuses a checkpoint repeated within or across parts', async () => {
+    for (const parts of [
+      [part('ckpt-1.safetensors', 'ckpt-1.safetensors')],
+      [part('ckpt-1.safetensors'), part('ckpt-1.safetensors')],
+    ]) {
+      const { archive, run } = setup(trainingRun);
+      await expect(run(parts)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(archive).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses any blob the run did not produce as a checkpoint', async () => {
     const run = { ...trainingRun };
     run.steps = [
