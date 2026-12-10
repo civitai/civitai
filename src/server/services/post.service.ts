@@ -1552,6 +1552,7 @@ export const updatePost = async ({
       : undefined;
 
   let publishedAtWritten = false;
+  let clearedUnpublishStamps: PostUnpublishStamps = {};
   const post = await dbWrite.$transaction(async (tx) => {
     const [target] =
       publishedAt !== undefined && !user.isModerator
@@ -1607,7 +1608,7 @@ export const updatePost = async ({
             THEN ("metadata"->>'prevPublishedAt')::timestamptz
             ELSE ${publishedAt}
           END,
-          "metadata" = "metadata" - 'unpublishedAt' - 'unpublishedBy' - 'prevPublishedAt' - 'unpublishedReason'
+          "metadata" = "metadata" - ${[...POST_UNPUBLISH_STAMPS]}::text[]
         WHERE id = ${id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
         AND (${!!user.isModerator} OR NOT ${onDownedVersionSql(
@@ -1634,6 +1635,8 @@ export const updatePost = async ({
         if (!writtenRows[0].publishedAt) throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
         updated.publishedAt = writtenRows[0].publishedAt;
         publishedAtWritten = true;
+        // `updated` was read before the strip, so it still carries what the publish cleared.
+        clearedUnpublishStamps = pickUnpublishStamps(updated.metadata);
       }
     }
     return updated;
@@ -1658,8 +1661,59 @@ export const updatePost = async ({
     publishedAtWritten && storylinePublish && storylineStep
       ? await storylinePublish.finishStorylinePublish(storylineStep)
       : undefined;
-  return storylineOutcome ? { ...post, storyline: storylineOutcome } : post;
+  // Only a publish that cleared a takedown carries them, for `revertRefusedPublish`.
+  const result = Object.keys(clearedUnpublishStamps).length
+    ? { ...post, clearedUnpublishStamps }
+    : post;
+  return storylineOutcome ? { ...result, storyline: storylineOutcome } : result;
 };
+
+/** The metadata keys a takedown writes and a successful publish clears. */
+const POST_UNPUBLISH_STAMPS = [
+  'unpublishedAt',
+  'unpublishedBy',
+  'prevPublishedAt',
+  'unpublishedReason',
+] as const;
+export type PostUnpublishStamps = Partial<
+  Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
+>;
+
+function pickUnpublishStamps(metadata: Prisma.JsonValue): PostUnpublishStamps {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  const stamps: PostUnpublishStamps = {};
+  for (const key of POST_UNPUBLISH_STAMPS) if (key in metadata) stamps[key] = metadata[key];
+  return stamps;
+}
+
+/**
+ * Takes back a publish that its collection refused after the write: the post gets its earlier
+ * `publishedAt` and the unpublish stamps the publish cleared (`updatePost`'s
+ * `clearedUnpublishStamps`), so a moderator's takedown still reads as one.
+ */
+export async function revertRefusedPublish({
+  id,
+  publishedAt,
+  stamps,
+}: {
+  id: number;
+  publishedAt: Date | null;
+  stamps: PostUnpublishStamps;
+}) {
+  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
+    UPDATE "Post"
+    SET
+      "publishedAt" = ${publishedAt},
+      "metadata" = ${
+        Object.keys(stamps).length
+          ? Prisma.sql`COALESCE("metadata", '{}'::jsonb) || ${JSON.stringify(stamps)}::jsonb`
+          : Prisma.sql`"metadata"`
+      }
+    WHERE id = ${id}
+    RETURNING id, "userId"
+  `;
+  await afterPostsUnpublish(rows.map(({ id: postId, userId }) => ({ postId, userId })));
+}
 
 /**
  * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
