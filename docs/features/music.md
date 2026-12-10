@@ -247,6 +247,15 @@ the flag on, so no playlist row exists before every reader can decode the value.
 - **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model
   (the resource, else the ecosystem's name) and the seed. Lyrics show in the player; the generator's
   `duration` is a cap rather than the song's length, so neither is listed.
+- **Genre and tags from the audio** (`tagSong`, `applySongMusicTags`): when a song is posted, the
+  orchestrator's `musicTagging` step scores it against the Discogs taxonomy (15 genres, 519 styles),
+  and the raw scores are stored on `Track.musicTags`. Its styles map to `SONG_GENRES`
+  (`toSiteGenre`); the first `SONG_GENRE_SUGGESTIONS` distinct genres are the suggestions, and the
+  first fills in the genre when the song has none. The top styles (score 0.2 or more, else the top
+  one) are attached as the song's first tags while it has room. The owner may move the genre only to
+  another suggestion (a moderator, to any genre); a song never tagged keeps the full list. The editor
+  asks `post.getSongGenreOptions` and polls it while the tagger runs; a failed tagging is not retried
+  for a while, as with peaks.
 - **Editor card**: the genre select sits in the cover column above "Allow remixes". The song's tags
   sit in the row images use for theirs: its rating badge (not clickable: scans and disputes set a
   song's level), "+ Tag" with the song-tag suggestions, and chips removed with their ×; at most

@@ -6990,6 +6990,11 @@ export type Track = {
    * audioPeaks step. Empty until a viewer's request has measured them.
    */
   peaks: Generated<number[]>;
+  /**
+   * The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+   * genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+   */
+  musicTags: unknown | null;
 };
 export type TrackLyrics = {
   imageId: number;

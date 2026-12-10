@@ -9012,6 +9012,9 @@ model Track {
   /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
   /// audioPeaks step. Empty until a viewer's request has measured them.
   peaks        Int[]   @default([]) @db.SmallInt
+  /// The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+  /// genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+  musicTags    Json?
 }
 
 model ScanLabelVote {
