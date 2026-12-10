@@ -13,12 +13,12 @@ export const BUZZ_PER_USD_CENT = 10;
  * number of cents.
  *
  * 🔴 THIS HELPER IS NOT THE ONLY DEFENCE, AND THE SCHEMAS ARE NOT INTERCHANGEABLE
- * WITH IT. The four provider ROUTE-INPUT schemas that accept a `unitAmount` now
+ * WITH IT. The provider ROUTE-INPUT schemas that accept a `unitAmount` now
  * carry `.int()` — stripe's `paymentIntentCreationSchema`, coinbase's and
- * emerchantpay's `createBuzzChargeSchema`, paddle's `transactionCreateSchema` — so
+ * emerchantpay's `createBuzzChargeSchema` — so
  * a fraction handed to one of THOSE routes is refused at our own trust boundary
- * rather than on Stripe alone. Per SCHEMA, not per file: paddle's and stripe's
- * nested METADATA schemas each carry a second, still-unbounded `unitAmount`.
+ * rather than on Stripe alone. Per SCHEMA, not per file: stripe's
+ * nested METADATA schema carries a second, still-unbounded `unitAmount`.
  * That was NOT true until it was measured: with this helper bypassed, a fractional
  * amount reached `coinbase.service.ts` and left as a sub-cent `local_price.amount`
  * of "10.004".

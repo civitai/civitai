@@ -27,8 +27,6 @@ import {
 } from '@tabler/icons-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Fragment } from 'react';
-import PaddleTransactionModal from '~/components/Paddle/PaddleTransacionModal';
-import { useMutatePaddle } from '~/components/Paddle/util';
 import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
@@ -141,8 +139,6 @@ const BuzzPurchasePaymentButton = ({
     [buzzAmount, purchaseSuccessMessage]
   );
 
-  const { processCompleteBuzzTransaction } = useMutatePaddle();
-
   const { completeStripeBuzzPurchaseMutation } = useQueryBuzzPackages({
     onPurchaseSuccess: () => {
       onPurchaseSuccess?.();
@@ -232,48 +228,13 @@ const BuzzPurchasePaymentButton = ({
     }
   };
 
-  const handlePaddleSubmit = async () => {
-    if (!onValidate()) {
-      return;
-    }
-
-    if (!currentUser) {
-      return;
-    }
-
-    dialogStore.trigger({
-      component: PaddleTransactionModal,
-      props: {
-        unitAmount,
-        currency: 'USD',
-        message: (
-          <Stack>
-            <Text>
-              You are about to purchase{' '}
-              <CurrencyBadge currency={Currency.BUZZ} unitAmount={buzzAmount} />
-            </Text>
-            <Text>Please fill in your data and complete your purchase.</Text>
-          </Stack>
-        ),
-        successMessage,
-        onSuccess: async (transactionId) => {
-          await processCompleteBuzzTransaction({ id: transactionId });
-          onPurchaseSuccess?.();
-        },
-      },
-    });
-  };
-
   // Force Stripe for green buzz, otherwise use default provider
   const shouldUseStripe = buzzType === 'green' || paymentProvider === 'Stripe';
-  const shouldUsePaddle = buzzType !== 'green' && paymentProvider === 'Paddle';
 
   return (
     <Button
       disabled={disabled || features.disablePayments}
-      onClick={
-        shouldUsePaddle ? handlePaddleSubmit : shouldUseStripe ? handleStripeSubmit : undefined
-      }
+      onClick={shouldUseStripe ? handleStripeSubmit : undefined}
       size="md"
       radius="md"
       variant="light"
@@ -633,7 +594,7 @@ export const BuzzPurchaseImproved = ({
                                     // cents, which Stripe answers with `Invalid integer`.
                                     // `buzzAmountToUnitAmount` owns the rule (and why it
                                     // ceils); it is the only derivation that reaches every
-                                    // provider. All four provider schemas now carry `.int()`
+                                    // provider. The provider route schemas now carry `.int()`
                                     // as well, so this is no longer the sole defence.
                                     // The USD field beside this one needs no such guard:
                                     // NumberInputWrapper already applies

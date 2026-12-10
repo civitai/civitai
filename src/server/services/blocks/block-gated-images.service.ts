@@ -16,6 +16,7 @@ import {
 import { isImageNotRestricted } from '~/server/common/image-visibility';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { heldUrlSql } from '@civitai/shared/held-url';
+import { isWithinAppRating } from '~/server/services/blocks/app-published-rating-ceiling';
 import {
   BLOCK_GENERATION_SOURCE_APP_ID_META_KEY,
   BLOCK_PUBLISHED_APP_ID_META_KEY,
@@ -162,6 +163,8 @@ export async function getBlockGatedImagesByIds(input: {
   appId: string;
   /** The requesting viewer: sources their blocked-users / blocked-tags sets, and the owner exceptions. */
   userId: number;
+  /** `appPublishedRatingCeiling` of the calling app: no viewer but the author sees a published row above it. */
+  appRatingCeiling: number;
 }): Promise<{ images: BlockGatedImage[] }> {
   // Dedupe (preserving first-seen request order) + cap to bound load. Non-finite
   // / non-positive ids are dropped defensively before the query.
@@ -289,6 +292,16 @@ export async function getBlockGatedImagesByIds(input: {
         // whole change exists to stop.
         ...gatedMedia(row),
       });
+      continue;
+    }
+    // The app's content rating bounds what its published outputs show to others; the author
+    // still sees their own.
+    if (
+      !uploadOnly &&
+      row.userId !== input.userId &&
+      !isWithinAppRating(row.nsfwLevel, input.appRatingCeiling)
+    ) {
+      images.push({ imageId: id, status: 'hidden' });
       continue;
     }
     images.push({

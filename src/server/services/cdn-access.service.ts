@@ -1968,8 +1968,8 @@ export function hardDeleteStep({
 
 /**
  * Purges a retracted url's edge copies: its image host urls and the deleted blobs, which the edge
- * caches past their own headers. Best effort: the retraction is sent once, and a failed purge leaves
- * the copies to the edge TTL. The rows are gone, so the image host urls are keyed by id only.
+ * caches past their own headers. The retraction is sent once; a failed purge is queued and resent by
+ * `retryRetractedEdgePurges`. The rows are gone, so the image host urls are keyed by id only.
  */
 async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
   const hostUrls = uniq(
