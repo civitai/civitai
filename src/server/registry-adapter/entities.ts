@@ -132,7 +132,10 @@ export function enforcedManifestOfBlock(
  * else the block's if known, else whichever is set (null if neither), which `audienceAdmits`
  * fails closed on. A shared document has none of its own (`doc-streams.ts`).
  */
-export const appContentRating = (app: Pick<DocStreamApp, 'listing' | 'block'>): string | null => {
+export const appContentRating = (app: {
+  listing: { contentRating: string | null };
+  block: { contentRating: string | null } | null;
+}): string | null => {
   const listing = app.listing.contentRating;
   const block = app.block?.contentRating ?? null;
   if (isKnownRating(listing)) return listing;
