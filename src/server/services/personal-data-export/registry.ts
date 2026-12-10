@@ -150,6 +150,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   EventTurfSticker: { subject: ['userId'] },
   EventTurfFlagSticker: { subject: ['userId'] },
   EventTurfStock: { subject: ['userId'] },
+  EventTreeMember: { subject: ['userId'] },
   CreatorScoreGrant: { subject: ['userId'] },
   UserCreatorMilestone: { subject: ['userId'] },
   UserCosmeticShopItemResale: { subject: ['userId'] },
