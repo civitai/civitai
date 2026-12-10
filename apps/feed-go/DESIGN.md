@@ -715,10 +715,12 @@ recorded here (`internal/auth/clientsignal.go`), on the same store with the same
   normalized (canonical IPv6 text, an IPv4-mapped address as its dotted quad); never the transport
   peer. A request without one records nothing. Stricter than the app on bytes Go and JavaScript could
   read differently (`auth.EdgeClientIP`), so it never keys an address the app would not.
-- **What is written**, per address and fixed hour (`floor(epoch ms / 3600000)`), on the cache cluster
+- **What is written**, per address and fixed window (`floor(epoch ms / (length × 1000))`), on the cache cluster
   under `CACHE_KEY_NAMESPACE`: with `API_KEY_CLIENT_ACCOUNTS_THRESHOLD`, `MULTI HSETNX
-  caches:api-key-client-accounts:<window>:<address> <userId> <apiKeyId>; EXPIRE … 3600; HLEN …`, and
-  the request that added the threshold-th account reports; with `API_KEY_REJECTED_CLIENT_THRESHOLD`,
+  caches:api-key-client-accounts:<window>:<address> <userId> <apiKeyId>; EXPIRE … <length>; HLEN …`,
+  where this signal's window is `API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS` long (whole minutes, 60 to
+  3600; one hour unset) for both the window id and the EXPIRE, and the request that added the
+  threshold-th account reports; with `API_KEY_REJECTED_CLIENT_THRESHOLD`,
   `GET caches:privileged-route-rejections:<window>:<address>` and, at or over the threshold, `SET
   caches:api-key-rejected-client-reported:<window>:<address>:<apiKeyId> 1 NX EX 3600`, and the request
   that claims it reports. A report is counted on `feed_go_api_key_client_signal_reports_total{signal}`
@@ -743,7 +745,8 @@ recorded here (`internal/auth/clientsignal.go`), on the same store with the same
   on `feed_go_api_key_client_signal_total{result}` (recorded, error, busy, no_session), seeded only with
   the switch on.
 
-Load reads the two thresholds (the app's own variables, parsed as its server schema parses them) only
+Load reads the two thresholds and the multi-account window (the app's own variables, parsed as its
+server schema parses them) only
 with the switch on, and refuses the switch without `FEED_GO_BEARER_AUTH`; with neither threshold set,
 or in eval mode or with a frozen clock, nothing is wired.
 

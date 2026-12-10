@@ -1230,6 +1230,9 @@ func Load() (*Config, error) {
 		if c.APIKeyRejectedClientThreshold, err = signalThreshold("API_KEY_REJECTED_CLIENT_THRESHOLD"); err != nil {
 			return nil, err
 		}
+		if c.APIKeyClientAccountsWindow, err = signalWindow("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS"); err != nil {
+			return nil, err
+		}
 	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
@@ -1681,6 +1684,21 @@ func signalThreshold(k string) (int, error) {
 		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
 	}
 	return n, nil
+}
+
+// signalWindow is the app's API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS schema (src/env/server-schema.ts)
+// for k: unset or empty is 0 (the one-hour window); otherwise a whole number of minutes from 60 to
+// 3600 seconds (surrounding spaces allowed, as Number() reads them), or an error naming k.
+func signalWindow(k string) (time.Duration, error) {
+	raw := os.Getenv(k)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 60 || n > 3600 || n%60 != 0 {
+		return 0, fmt.Errorf("%s must be a whole number of minutes from 60 to 3600 seconds, got %q", k, raw)
+	}
+	return time.Duration(n) * time.Second, nil
 }
 
 func intEnv(k string, def int) int {

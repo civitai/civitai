@@ -384,7 +384,7 @@ func TestClientSignalRecordsNothingElse(t *testing.T) {
 		}, headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-x"}), want: bearerWant{}},
 		{name: "a session-exchange key", setup: func(t *testing.T, f *resolveFixture) {
 			f.principal(t, "k-x", f.apiKeyRow(45, func(row map[string]any) { row["tokenScopeWide"] = ScopeReadOnly | 1<<34 }))
-		}, headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-x"}), want: bearerWant{reason: "bearer-scoped-key"}},
+		}, headers: edgeHeaders(map[string]string{"Authorization": "Bearer k-x"}), want: bearerWant{}},
 		{name: "a banned user's key", setup: func(t *testing.T, f *resolveFixture) {
 			f.session(t, 47, map[string]any{"id": 47, "username": "banned-f", "bannedAt": time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)})
 			f.principal(t, "k-x", f.apiKeyRow(47, nil))

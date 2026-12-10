@@ -12,8 +12,9 @@ package auth
 // client address and fixed one-hour window, on the cache cluster:
 //
 //   - recordApiKeyClientAccount (api-key-client-accounts.ts), with API_KEY_CLIENT_ACCOUNTS_THRESHOLD:
-//     MULTI HSETNX `caches:api-key-client-accounts:<window>:<address>` <userId> <apiKeyId>, EXPIRE 3600,
-//     HLEN; the request whose HSETNX added the threshold-th account reports (counter and log);
+//     MULTI HSETNX `caches:api-key-client-accounts:<window>:<address>` <userId> <apiKeyId>, EXPIRE
+//     <window length>, HLEN, where the window is API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS long (one hour
+//     unset); the request whose HSETNX added the threshold-th account reports (counter and log);
 //   - checkApiKeyFromRejectedClient (privileged-route-rejections.ts), with
 //     API_KEY_REJECTED_CLIENT_THRESHOLD: GET `caches:privileged-route-rejections:<window>:<address>`;
 //     at or over the threshold, SET `caches:api-key-rejected-client-reported:<window>:<address>:<apiKeyId>`
@@ -75,10 +76,6 @@ const MaxClientSignalsInFlight = 8
 
 // maxTextualAddressLength is client-ip.ts's MAX_TEXTUAL_ADDRESS_LENGTH.
 const maxTextualAddressLength = 45
-
-// scopeSessionExchangeOnly is SESSION_EXCHANGE_ONLY_SCOPES (TokenScope.ModerationImageRating):
-// getSessionFromBearerToken answers a key holding it with no session.
-const scopeSessionExchangeOnly int64 = 1 << 34
 
 // The results of a request's signals (feed_go_api_key_client_signal_total's `result`): recorded (each
 // enabled signal's Redis calls answered), error (one failed or passed its deadline: nothing more done
@@ -203,18 +200,30 @@ func EdgeClientIP(h http.Header) string {
 // ClientWindowOf is clientWindow's window: the fixed hour now falls in, counted from the epoch
 // (`Math.floor(Date.now() / 3600000)`).
 func ClientWindowOf(now time.Time) int64 {
+	return ClientWindowFor(now, ClientWindow)
+}
+
+// ClientWindowFor is clientWindow's window for a window of the given length (its `windowSeconds`):
+// `Math.floor(now / (windowSeconds * 1000))`. A length under a millisecond is the hour.
+func ClientWindowFor(now time.Time, length time.Duration) int64 {
+	size := length.Milliseconds()
+	if size <= 0 {
+		size = ClientWindow.Milliseconds()
+	}
 	ms := now.UnixMilli()
-	w := ms / ClientWindow.Milliseconds()
-	if ms < 0 && ms%ClientWindow.Milliseconds() != 0 {
+	w := ms / size
+	if ms < 0 && ms%size != 0 {
 		w-- // Math.floor, not truncation
 	}
 	return w
 }
 
-// ClientWindowFor is clientWindow's window for a window of the given length. SCAFFOLD: the length is
-// not read yet.
-func ClientWindowFor(now time.Time, length time.Duration) int64 {
-	return ClientWindowOf(now)
+// accountsWindow is the multi-account signal's window length: AccountsWindow, else the hour.
+func (s *ClientSignals) accountsWindow() time.Duration {
+	if s.AccountsWindow > 0 {
+		return s.AccountsWindow
+	}
+	return ClientWindow
 }
 
 // ClientWindowKey is clientWindowKey: `<prefix>:<window>:<address>[:<suffix>…]`, without the store's
@@ -251,7 +260,7 @@ func (r *Resolver) withSignalClient(ctx context.Context, req *http.Request) cont
 // OAuth client's key or an `Access` token).
 func (k *cachedAPIKey) personal() bool {
 	return k != nil && !k.uncacheable && k.typ == apiKeyTypeUser && k.id > 0 &&
-		k.scope&(scopeMintOnly|scopeSessionExchangeOnly) == 0
+		k.scope&scopeMintOnly == 0
 }
 
 // keyStandsForSession reports whether getBearerTokenUser is known to return a user for the key: keyUser
@@ -282,7 +291,8 @@ func (r *Resolver) noteKey(ctx context.Context, apiKey *cachedAPIKey, read bool,
 	if read && !keyStandsForSession(u, err) {
 		return
 	}
-	window := ClientWindowOf(s.now())
+	now := s.now()
+	windows := signalWindows{accounts: ClientWindowFor(now, s.accountsWindow()), rejected: ClientWindowOf(now)}
 	if s.inFlight.Add(1) > MaxClientSignalsInFlight {
 		s.inFlight.Add(-1)
 		s.observe(ClientSignalBusy)
@@ -303,17 +313,21 @@ func (r *Resolver) noteKey(ctx context.Context, apiKey *cachedAPIKey, read bool,
 				return
 			}
 		}
-		s.record(bg, ip, window, key.userID, key.id)
+		s.record(bg, ip, windows, key.userID, key.id)
 	}()
 }
 
+// signalWindows are the request's window ids: the multi-account signal's (its own length,
+// API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS) and the rejected-client signal's (always the hour).
+type signalWindows struct{ accounts, rejected int64 }
+
 // record runs the enabled signals for one personal key's request, in the app's order.
-func (s *ClientSignals) record(ctx context.Context, ip string, window int64, userID, apiKeyID int) {
+func (s *ClientSignals) record(ctx context.Context, ip string, windows signalWindows, userID, apiKeyID int) {
 	var failed bool
-	if s.AccountsThreshold > 0 && s.recordAccount(ctx, ip, window, userID, apiKeyID) != nil {
+	if s.AccountsThreshold > 0 && s.recordAccount(ctx, ip, windows.accounts, userID, apiKeyID) != nil {
 		failed = true
 	}
-	if s.RejectedThreshold > 0 && s.checkRejected(ctx, ip, window, userID, apiKeyID) != nil {
+	if s.RejectedThreshold > 0 && s.checkRejected(ctx, ip, windows.rejected, userID, apiKeyID) != nil {
 		failed = true
 	}
 	if failed {
@@ -334,7 +348,7 @@ func (s *ClientSignals) recordAccount(ctx context.Context, ip string, window int
 	var accounts *redis.IntCmd
 	if _, err := s.Redis.TxPipelined(cctx, func(p redis.Pipeliner) error {
 		added = p.HSetNX(cctx, key, strconv.Itoa(userID), strconv.Itoa(apiKeyID))
-		p.Expire(cctx, key, ClientWindow)
+		p.Expire(cctx, key, s.accountsWindow())
 		accounts = p.HLen(cctx, key)
 		return nil
 	}); err != nil {
@@ -362,7 +376,7 @@ func (s *ClientSignals) recordAccount(ctx context.Context, ip string, window int
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].UserID < list[j].UserID })
 	s.log(ctx, "api-key-multi-account-client", slog.String("clientIp", ip), slog.Int("threshold", s.AccountsThreshold),
-		slog.Int("windowSeconds", int(ClientWindow.Seconds())), slog.Any("accounts", list))
+		slog.Int("windowSeconds", int(s.accountsWindow().Seconds())), slog.Any("accounts", list))
 	return nil
 }
 

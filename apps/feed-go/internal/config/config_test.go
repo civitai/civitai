@@ -2288,10 +2288,13 @@ func TestLoadRecordAPIKeyClientSignal(t *testing.T) {
 	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
 		t.Fatalf("window unset: %v, %v; want 0", c.APIKeyClientAccountsWindow, err)
 	}
-	for v, want := range map[string]time.Duration{"60": time.Minute, "600": 10 * time.Minute, " 3600 ": time.Hour} {
-		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", v)
-		if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != want {
-			t.Fatalf("window %q: %v, %v; want %v", v, c.APIKeyClientAccountsWindow, err, want)
+	for _, w := range []struct {
+		v    string
+		want time.Duration
+	}{{"60", time.Minute}, {"600", 10 * time.Minute}, {" 3600 ", time.Hour}} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", w.v)
+		if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != w.want {
+			t.Fatalf("window %q: %v, %v; want %v", w.v, c.APIKeyClientAccountsWindow, err, w.want)
 		}
 	}
 	for _, bad := range []string{"0", "59", "90", "3660", "-60", "ten", " "} {

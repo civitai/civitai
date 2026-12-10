@@ -605,7 +605,8 @@ func wireClientSignals(cfg *config.Config, r *auth.Resolver, cache redis.Univers
 	r.ClientSignals = &auth.ClientSignals{
 		Redis: cache, Prefix: prefix,
 		AccountsThreshold: cfg.APIKeyClientAccountsThreshold, RejectedThreshold: cfg.APIKeyRejectedClientThreshold,
-		Observe: metrics.ObserveAPIKeyClientSignal, Report: metrics.ReportAPIKeyClientSignal, Log: log,
+		AccountsWindow: cfg.APIKeyClientAccountsWindow,
+		Observe:        metrics.ObserveAPIKeyClientSignal, Report: metrics.ReportAPIKeyClientSignal, Log: log,
 	}
 	metrics.SeedAPIKeyClientSignal()
 	return true
@@ -943,7 +944,8 @@ func run(log *slog.Logger) error {
 	log.Info("api key client signals", "FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", cfg.RecordAPIKeyClientSignal,
 		"active", wireClientSignals(cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log),
 		"API_KEY_CLIENT_ACCOUNTS_THRESHOLD", cfg.APIKeyClientAccountsThreshold,
-		"API_KEY_REJECTED_CLIENT_THRESHOLD", cfg.APIKeyRejectedClientThreshold, "eval_mode", cfg.Eval.Mode)
+		"API_KEY_REJECTED_CLIENT_THRESHOLD", cfg.APIKeyRejectedClientThreshold,
+		"API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", int(cfg.APIKeyClientAccountsWindow.Seconds()), "eval_mode", cfg.Eval.Mode)
 	if resolver.ClientSignals != nil {
 		// Deferred: the signals in flight finish (each call is bounded) before the cache client closes.
 		defer resolver.ClientSignals.Wait()
