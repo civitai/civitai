@@ -53,10 +53,18 @@ const OWNER = 15401;
 const VIEWER = 15402;
 const PAST_INT4 = 3_000_000_000;
 
+/** A `Prisma.Sql`, told by shape: the unit setup's `@prisma/client` exports no `Sql` class. */
+const isSql = (value: unknown): value is Prisma.Sql =>
+  !!value &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Array.isArray((value as Prisma.Sql).strings) &&
+  Array.isArray((value as Prisma.Sql).values);
+
 /** The SQL text and values of a `$queryRaw` call, in either form. */
 function sentStatement(call: unknown[]): Prisma.Sql {
   const [first, ...rest] = call;
-  if (first instanceof Prisma.Sql) return first;
+  if (isSql(first)) return first;
   return Prisma.sql(first as TemplateStringsArray, ...rest);
 }
 
@@ -158,7 +166,7 @@ describe('the readers', () => {
     ['the primary', 'dbWrite', () => kyselyWrite],
   ])('readImageResourceRows (imageResourcesCache) on %s', async (_, client, pool) => {
     await readImageResourceRows(dbMock[client] as never, [IMAGE, PAST_INT4]);
-    expect(dbMock[client].$queryRaw.mock.calls[0][0]).toBeInstanceOf(Prisma.Sql);
+    expect(isSql(dbMock[client].$queryRaw.mock.calls[0][0])).toBe(true);
     expect(sentStatement(dbMock[client].$queryRaw.mock.calls[0]).values).toEqual([
       IMAGE,
       PAST_INT4,
@@ -178,7 +186,7 @@ describe('the readers', () => {
       db: dbMock.dbWrite as never,
     });
     const off = dbMock.dbWrite.$queryRaw.mock.calls[0][0] as unknown as Prisma.Sql;
-    expect(off).toBeInstanceOf(Prisma.Sql);
+    expect(isSql(off)).toBe(true);
     expect(off.text).toContain('unnest(ARRAY[$1,$2]) AS full_mv(id)');
     expect(off.values.slice(0, 2)).toEqual([VERSION, PAST_INT4]);
 
@@ -227,7 +235,7 @@ describe('the readers', () => {
       entityIds: [POST, PAST_INT4],
       userId: VIEWER,
     });
-    expect(dbMock.dbRead.$queryRaw.mock.calls[0][0]).toBeInstanceOf(Prisma.Sql);
+    expect(isSql(dbMock.dbRead.$queryRaw.mock.calls[0][0])).toBe(true);
     expect(sentStatement(dbMock.dbRead.$queryRaw.mock.calls[0]).values).toEqual([POST, PAST_INT4]);
     expect(sentStatement(dbMock.dbWrite.$queryRaw.mock.calls[0]).values).toEqual([
       POST,
