@@ -1365,6 +1365,7 @@ export const userComicCountPublicCache = createUserContentCountCache<UserComicCo
  */
 export async function refreshUserComicCountsForProjects(projectIds: number[]) {
   if (!projectIds.length) return;
+  // primary: read right after the publish write; a lagging replica can miss a just-created project and skip the refresh.
   const owners = await dbWrite.comicProject.findMany({
     where: { id: { in: projectIds } },
     select: { userId: true },
@@ -1408,6 +1409,7 @@ export async function refreshHasReceivedReviews(reviews: { modelOwnerId: number 
 export async function refreshHasReceivedReviewsForModels(modelIds: number[]) {
   const ids = [...new Set(modelIds)];
   if (!ids.length) return;
+  // primary: read right after the review write; a lagging replica can miss a just-created model and skip the refresh.
   const models = await dbWrite.model.findMany({
     where: { id: { in: ids } },
     select: { userId: true },

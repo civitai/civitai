@@ -18,15 +18,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isFlipt: isFliptMock,
 }));
-vi.mock('~/server/common/constants', () => ({ CacheTTL: { day: 86400 } }));
-vi.mock('~/server/utils/pagination-helpers', () => ({
-  DEFAULT_PAGE_SIZE: 20,
-  getPagination: vi.fn(),
-  getPagingData: vi.fn(),
-}));
-vi.mock('~/shared/utils/prisma/enums', () => ({
-  DomainColor: { all: 'all', green: 'green', red: 'red' },
-}));
 
 async function loadService() {
   vi.resetModules();
