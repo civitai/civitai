@@ -460,12 +460,15 @@ describe('the model call — metering and prompt framing', () => {
     await call(false);
     const listingData = userText();
     await call(true);
-    const system = sent().messages[0].content as string;
-    expect(system).not.toBe(BASE_PROMPT);
-    expect(system).toMatch(/official account/);
-    expect(system).not.toMatch(/\(Civitai itself included\)/);
+    const system = (sent().messages[0].content as string).split('\n');
+    const base = BASE_PROMPT.split('\n');
+    // Exactly one sentence is added to today's instructions; nothing is removed.
+    expect(system.filter((l) => !base.includes(l))).toHaveLength(1);
+    expect(base.every((l) => system.includes(l))).toBe(true);
+    const added = system.find((l) => !base.includes(l))!;
+    expect(added).toMatch(/official account/);
     // (b) other brands stay in scope for an official app.
-    expect(system).toMatch(/other than Civitai/);
+    expect(added).toMatch(/any other brand, company, person or app still is/);
     expect(userText()).toBe(listingData);
   });
 });
