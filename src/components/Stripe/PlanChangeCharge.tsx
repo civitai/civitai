@@ -23,11 +23,15 @@ export type PlanChangeConfirmation = { amountDue: number; currency: string; disp
  * server sends. `confirmation` is what to send with the change, null until there is a change to
  * confirm: no pay button is shown without it.
  */
-export function usePlanChangePreview(priceId: string) {
-  // Always fresh: the amount shown is the amount the member confirms.
+export function usePlanChangePreview(
+  priceId: string,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
+  // Always fresh when opened: the amount shown is the amount the member confirms. Not refetched on
+  // refocus, which would spend the preview's rate limit while the modal sits open.
   const query = trpc.stripe.previewSubscriptionChange.useQuery(
     { priceId },
-    { staleTime: 0, gcTime: 0, retry: false }
+    { staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false, enabled }
   );
   const data = query.data;
   const confirmation: PlanChangeConfirmation | null =

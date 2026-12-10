@@ -63,9 +63,15 @@ export const DowngradeFeedbackModal = ({
   const dialog = useDialogContext();
   const handleClose = dialog.onClose;
   const [downgradeReason, setDowngradeReason] = useState('Others');
-  const { vault, isLoading } = useQueryVault();
+  const { vault, isLoading: vaultLoading } = useQueryVault();
   const { trackAction } = useTrackEvent();
-  const { query: preview, confirmation } = usePlanChangePreview(priceId);
+  const { subscriptionPaymentProvider, subscriptionLoading } = useActiveSubscription();
+  // The preview is Stripe's: any other provider downgrades without one.
+  const previewsCharge = subscriptionPaymentProvider === PaymentProvider.Stripe;
+  const { query: preview, confirmation } = usePlanChangePreview(priceId, {
+    enabled: previewsCharge,
+  });
+  const isLoading = vaultLoading || subscriptionLoading;
 
   const storageExceededAfterChange =
     upcomingVaultSizeKb && vault && upcomingVaultSizeKb < vault.usedStorageKb;
@@ -110,14 +116,14 @@ export const DowngradeFeedbackModal = ({
               </Text>
             </Stack>
           </AlertWithIcon>
-          <PlanChangeCharge query={preview} />
+          {previewsCharge && <PlanChangeCharge query={preview} />}
           <Group grow>
-            {(preview.isLoading || confirmation) && (
+            {(!previewsCharge || preview.isLoading || confirmation) && (
               <SubscribeButton
                 priceId={priceId}
                 onSuccess={handleClose}
                 confirmed={confirmation ?? undefined}
-                disabled={!confirmation}
+                disabled={previewsCharge && !confirmation}
               >
                 {({ onClick, ...props }) => (
                   <Button
@@ -148,7 +154,7 @@ export const DowngradeFeedbackModal = ({
                     radius="xl"
                     {...props}
                   >
-                    Confirm downgrade
+                    {previewsCharge ? 'Confirm downgrade' : 'Downgrade'}
                   </Button>
                 )}
               </SubscribeButton>

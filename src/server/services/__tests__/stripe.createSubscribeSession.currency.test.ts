@@ -668,10 +668,9 @@ describe('createSubscribeSession — membership checkout takes cards only', () =
 });
 
 /**
- * An in-place membership plan change charges the saved card at once (HQ report: "it immediately
- * charged me"). It goes ahead only with the amount due the member confirmed, and only while that
- * still equals Stripe's preview of the same update (plan-change confirm, PR1 of the upgrade-charge
- * preview work). Its own fixtures; Stripe and Redis are faked at the boundary.
+ * An in-place membership plan change charges the saved card at once. It goes ahead only with the
+ * amount due the member confirmed, and only while that still equals Stripe's preview of the same
+ * update. Its own fixtures; Stripe and Redis are faked at the boundary.
  */
 describe('plan change confirmation', () => {
   const SUBSCRIPTION_ID = 'subscription_fixture';
