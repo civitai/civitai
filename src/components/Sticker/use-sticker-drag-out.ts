@@ -37,7 +37,7 @@ export function useStickerDragOut(
   contentScaleOf?: (cosmeticId: number) => number | undefined
 ) {
   const start = oncePerSticker ? 'beginOnce' : 'begin';
-  const begin = (cosmeticId: number, at: { x: number; y: number }, purchase?: DraftPurchase) => {
+  const begin = (cosmeticId: number, at?: { x: number; y: number }, purchase?: DraftPurchase) => {
     const content = contentScaleOf?.(cosmeticId);
     useStickerPlacementDraftStore
       .getState()
