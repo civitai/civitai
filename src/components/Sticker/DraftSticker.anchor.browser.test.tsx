@@ -7,6 +7,7 @@ import type * as Trpc from '~/utils/trpc';
 import { renderWithProviders } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
+import { KNOB_OFFSET } from '~/components/Sticker/draft-gesture';
 
 /**
  * A sticker with an `anchor` (an ornament's hanger) is placed by that point, not its centre:
@@ -19,6 +20,7 @@ const W = 400;
 const H = 300;
 const AT = { x: 0.3, y: 0.4 };
 const ANCHOR = { x: 0, y: -0.4 };
+// Mutable so a case can hang the artwork off-centre sideways; reset before each.
 const art = { id: COSMETIC_ID, name: 'Bauble', slug: 'bauble', url: 'bauble.png', anchor: ANCHOR };
 
 vi.mock('~/components/Sticker/treatments/useStickerTreatment', () => ({
@@ -73,6 +75,7 @@ beforeEach(() => {
     '.anchor-sized img { display: block; width: 100% !important; height: auto !important; aspect-ratio: 2 / 3; }';
   document.head.appendChild(style);
   unstyle = () => style.remove();
+  art.anchor = ANCHOR;
   useStickerPlacementDraftStore.setState({
     drafts: [],
     selectedDraftId: null,
@@ -153,5 +156,39 @@ describe('a sticker with an anchor', () => {
     const after = body.getBoundingClientRect();
     expect(after.left).toBeCloseTo(before.left, 0);
     expect(after.top).toBeCloseTo(before.top, 0);
+  });
+
+  test('a flipped sticker stays pinned by its drawn hanger, which flipping moved to the other side', async () => {
+    art.anchor = { x: 0.3, y: -0.4 };
+    const { body, pin, draftId } = await renderDraft();
+
+    useStickerPlacementDraftStore.getState().move(draftId, { flip: true });
+    await expect
+      .poll(() => getComputedStyle(body).getPropertyValue('--sticker-anchor-x').trim())
+      .toBe('-30%');
+
+    const rect = body.getBoundingClientRect();
+    expect(rect.left + rect.width / 2 - 0.3 * rect.width).toBeCloseTo(pin.x, 0);
+    expect(rect.top + rect.height / 2 - 0.4 * rect.height).toBeCloseTo(pin.y, 0);
+  });
+
+  test('grabbing the rotate knob of a sideways-anchored sticker does not turn it', async () => {
+    art.anchor = { x: 0.4, y: 0 };
+    const { body, draftId } = await renderDraft();
+    const knob = body.querySelector<HTMLElement>('[data-testid="draft-rotate-knob"]');
+    expect(knob).not.toBeNull();
+
+    // Where the knob is drawn: KNOB_OFFSET of the height above the top-centre, left of the pivot.
+    const rect = body.getBoundingClientRect();
+    const grab = { x: rect.left + rect.width / 2, y: rect.top - KNOB_OFFSET * rect.height };
+    pointer('pointerdown', grab, knob!);
+    pointer('pointermove', { x: grab.x + 1, y: grab.y }, window);
+    pointer('pointermove', { x: grab.x + 2, y: grab.y }, window);
+    pointer('pointerup', { x: grab.x + 2, y: grab.y }, window);
+
+    const rotation = useStickerPlacementDraftStore
+      .getState()
+      .drafts.find((d) => d.id === draftId)!.rotation;
+    expect(Math.abs(rotation)).toBeLessThan(3);
   });
 });

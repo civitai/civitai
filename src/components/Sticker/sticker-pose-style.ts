@@ -13,14 +13,27 @@ const ANCHOR_Y = 'var(--sticker-anchor-y, 0%)';
 export const stickerAnchorTranslate = `translate(calc(-50% - ${ANCHOR_X}), calc(-50% - ${ANCHOR_Y}))`;
 export const stickerAnchorOrigin = `calc(50% + ${ANCHOR_X}) calc(50% + ${ANCHOR_Y})`;
 
+/**
+ * The anchor as drawn. `flip` mirrors the artwork alone (`stickerArtworkStyle`), not the posed box
+ * the anchor is measured on, so a flipped sticker's hanger is on the other side.
+ */
+export const stickerPin = (anchor: StickerAnchor | undefined, flip = false): StickerAnchor => ({
+  x: (anchor?.x ?? 0) * (flip ? -1 : 1),
+  y: anchor?.y ?? 0,
+});
+
 /** Set on the posed element (or an ancestor) to pin the sticker by its anchor. */
-export const stickerAnchorVars = (anchor?: StickerAnchor): CSSProperties =>
-  anchor
-    ? ({
-        '--sticker-anchor-x': `${anchor.x * 100}%`,
-        '--sticker-anchor-y': `${anchor.y * 100}%`,
-      } as CSSProperties)
-    : {};
+export const stickerAnchorVars = (
+  anchor: StickerAnchor | undefined,
+  flip = false
+): CSSProperties => {
+  if (!anchor) return {};
+  const pin = stickerPin(anchor, flip);
+  return {
+    '--sticker-anchor-x': `${pin.x * 100}%`,
+    '--sticker-anchor-y': `${pin.y * 100}%`,
+  } as CSSProperties;
+};
 
 /** Where a placed sticker sits in its media box. Shared so a moving sticker is drawn exactly as a still one. */
 export const stickerPoseStyle = ({ x, y, scale, rotation }: Pose) => ({

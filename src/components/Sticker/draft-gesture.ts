@@ -31,7 +31,12 @@
  */
 export type Gesture = { draftId: string; pointerId: number } & (
   | { mode: 'move'; offsetX: number; offsetY: number }
-  | { mode: 'rotate'; knobBelow?: boolean }
+  | {
+      mode: 'rotate';
+      knobBelow?: boolean;
+      /** `knobGrab`: subtracted from the pointer's angle so grabbing the knob does not turn it. */
+      grab?: number;
+    }
   | {
       mode: 'resize';
       anchorX: number;
@@ -73,6 +78,27 @@ export const KNOB_OFFSET = 0.22;
 export function knobRotation(dx: number, dy: number, knobBelow = false) {
   // A knob hanging below points the other way: the sticker turns to put its top opposite the pointer.
   const degrees = (Math.atan2(dy, dx) * 180) / Math.PI + (knobBelow ? -90 : 90);
+  return wrapRotation(degrees);
+}
+
+/**
+ * The angle `knobRotation` reads with the pointer on the knob of an unrotated sticker. Zero for a
+ * centred anchor; an off-centre anchor puts the knob beside the pivot rather than straight above
+ * it, and without subtracting this the sticker turns by that angle the moment the knob is grabbed.
+ * `pin` is the drawn anchor (`stickerPin`); `box` the unrotated artwork.
+ */
+export function knobGrab(
+  pin: { x: number; y: number },
+  box: { offsetWidth: number; offsetHeight: number },
+  knobBelow = false
+) {
+  const h = box.offsetHeight;
+  const dy = knobBelow ? (0.5 - pin.y + KNOB_OFFSET) * h : -(0.5 + pin.y + KNOB_OFFSET) * h;
+  return knobRotation(-pin.x * box.offsetWidth, dy, knobBelow);
+}
+
+/** Any angle in degrees as the same turn in -180..180, the range the store clamps to. */
+export function wrapRotation(degrees: number) {
   return ((((degrees + 180) % 360) + 360) % 360) - 180;
 }
 

@@ -23,11 +23,12 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { STICKER_EDITOR_ATTR } from '~/components/EmblaCarousel/watchTouchDrag';
 import type { Gesture, StartGesture } from '~/components/Sticker/draft-gesture';
-import { KNOB_OFFSET, knobBelowFor, rotate } from '~/components/Sticker/draft-gesture';
+import { KNOB_OFFSET, knobBelowFor, knobGrab, rotate } from '~/components/Sticker/draft-gesture';
 import {
   stickerAnchorOrigin,
   stickerAnchorTranslate,
   stickerAnchorVars,
+  stickerPin,
 } from '~/components/Sticker/sticker-pose-style';
 import { placeButtonPosition } from '~/components/Sticker/place-button-position';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
@@ -621,7 +622,7 @@ export function DraftSticker({
         // ratio rather than the ratio of the box its rotated form occupies.
         const aspect = element.offsetWidth / element.offsetHeight;
         // draft.x/y is the artwork's anchor, so the corner is measured from there, not the centre.
-        const pin = art?.anchor ?? { x: 0, y: 0 };
+        const pin = stickerPin(art?.anchor, draft.flip);
         const anchor = rotate(
           (-corner.sx / 2 - pin.x) * width,
           ((-corner.sy / 2 - pin.y) * width) / aspect,
@@ -645,6 +646,7 @@ export function DraftSticker({
           pointerId: event.pointerId,
           mode: 'rotate',
           knobBelow,
+          grab: knobGrab(stickerPin(art?.anchor, draft.flip), element, knobBelow),
         });
       }
     };
@@ -889,7 +891,7 @@ export function DraftSticker({
         top: `${draft.y * 100}%`,
         width: `${draft.scale * 100}%`,
         transform: stickerAnchorTranslate,
-        ...stickerAnchorVars(art?.anchor),
+        ...stickerAnchorVars(art?.anchor, draft.flip),
         // Above the owner's pending controls (see placement-layers.ts).
         // Selection still decides between two drafts — close together they have
         // overlapping buy buttons, and the one just touched should be the one

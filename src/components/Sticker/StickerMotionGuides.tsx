@@ -50,7 +50,7 @@ export function StickerMotionGuides({
               width: `${key.s * 100}%`,
               transform: `${stickerAnchorTranslate} rotate(${key.r}deg)`,
               transformOrigin: stickerAnchorOrigin,
-              ...stickerAnchorVars(art.anchor),
+              ...stickerAnchorVars(art.anchor, draft.flip),
             }}
           >
             <EdgeImage

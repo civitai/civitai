@@ -632,7 +632,7 @@ export function StickerPlacementOverlay({
               )}
               style={{
                 ...stickerPoseStyle(placement.data),
-                ...stickerAnchorVars(art.anchor),
+                ...stickerAnchorVars(art.anchor, placement.data.flip),
                 zIndex: layer,
                 ...delayStyle,
               }}
