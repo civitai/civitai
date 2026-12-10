@@ -47,6 +47,10 @@ export const APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS: ReadonlySet<string> = new Set([
 export const APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED =
   "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
 
+/** The refusal for a personal API key (any scope, Full included) creating, changing or deleting keys. */
+export const API_KEY_MANAGEMENT_PERSONAL_KEY_REFUSED =
+  "Personal API keys can't create, change or delete API keys. Sign in on the website to manage your keys.";
+
 /** The refusal for any other bearer credential (another app's token, a system key). */
 export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
   'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
@@ -59,17 +63,18 @@ export const APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED =
  * Allowed: a browser session (no bearer credential), or an OAuth access token issued to a client
  * in `APP_BLOCKS_AUTHOR_OAUTH_CLIENT_IDS` that carries `AppBlocksSubmit`. Everything else is
  * refused: a personal API key of any scope (Full included), a system key, and any other client's
- * token.
+ * token. API key management applies the same rule (`personalKeyRefusal` words its refusal).
  */
 export function appBlocksAuthorCredentialRefusal(
-  ctx: BearerCredential & { apiKeyId?: number | null }
+  ctx: BearerCredential & { apiKeyId?: number | null },
+  personalKeyRefusal: string = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
 ): string | null {
   // Unlike req.context, createContext defaults tokenScope to Full for sessions, so it is not a
   // bearer marker.
   const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
   if (!presentedBearer || isAppBlocksAuthorOauthToken(ctx)) return null;
   return ctx.apiKeyType === ApiKeyType.User && ctx.subject?.type !== 'oauth'
-    ? APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED
+    ? personalKeyRefusal
     : APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED;
 }
 

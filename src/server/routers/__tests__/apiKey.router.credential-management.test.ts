@@ -54,9 +54,16 @@ const key = (apiKeyType: string | undefined, tokenScope = TokenScope.Full, id = 
   tokenScope,
 });
 
-const allowed: [string, Record<string, unknown>][] = [
-  ['a browser session', {}],
+// Managing keys needs a browser session.
+const allowed: [string, Record<string, unknown>][] = [['a browser session', {}]];
+
+// A personal API key may not create, change or delete keys, Full scope included.
+const refusedPersonalKeys: [string, Record<string, unknown>][] = [
   ['a full-scope personal API key', key('User')],
+  [
+    'a full-scope personal API key also holding AppBlocksSubmit',
+    key('User', TokenScope.Full | TokenScope.AppBlocksSubmit),
+  ],
 ];
 
 const refused: [string, Record<string, unknown>][] = [
@@ -114,6 +121,33 @@ describe.each(procedures)('apiKey.$name credential requirements', (procedure) =>
         message: 'This action requires a signed-in session or a full-access personal API key.',
       })
     );
+    expect(procedure.handler).not.toHaveBeenCalled();
+  });
+
+  it.each(refusedPersonalKeys)(
+    'refuses %s, pointing at the website',
+    async (_label, credential) => {
+      await expect(procedure.call(createCaller(ctx(credential)))).rejects.toThrow(
+        expect.objectContaining({
+          code: 'FORBIDDEN',
+          message:
+            "Personal API keys can't create, change or delete API keys. Sign in on the website to manage your keys.",
+        })
+      );
+      expect(procedure.handler).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses the `civitai login` token', async () => {
+    const cliToken = {
+      apiKeyId: 4,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'civitai-cli' },
+      tokenScope: TokenScope.Full | TokenScope.AppBlocksSubmit,
+    };
+    await expect(procedure.call(createCaller(ctx(cliToken)))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     expect(procedure.handler).not.toHaveBeenCalled();
   });
 });

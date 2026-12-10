@@ -60,6 +60,19 @@ describe('appBlocksAuthorCredentialRefusal', () => {
     }
   );
 
+  it('words a personal-key refusal as its caller asks, and only a personal key’s', () => {
+    const asked = 'key management refusal';
+    expect(appBlocksAuthorCredentialRefusal(fullPersonalKey, asked)).toBe(asked);
+    expect(appBlocksAuthorCredentialRefusal(cliToken, asked)).toBeNull();
+    expect(appBlocksAuthorCredentialRefusal({}, asked)).toBeNull();
+    expect(
+      appBlocksAuthorCredentialRefusal(
+        { ...cliToken, subject: { type: 'oauth', id: 'some-app' } },
+        asked
+      )
+    ).toBe(APP_BLOCKS_AUTHOR_CREDENTIAL_REFUSED);
+  });
+
   it('words the personal-key refusal for the user', () => {
     expect(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED).toBe(
       "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again."

@@ -68,9 +68,10 @@ export function assertSessionOrFullUserKey(
  * refused.
  */
 export function assertMayAuthorAppBlocks(
-  ctx: BearerCredential & { apiKeyId?: number | null }
+  ctx: BearerCredential & { apiKeyId?: number | null },
+  personalKeyRefusal?: string
 ): void {
-  const refusal = appBlocksAuthorCredentialRefusal(ctx);
+  const refusal = appBlocksAuthorCredentialRefusal(ctx, personalKeyRefusal);
   if (refusal !== null) throw new TRPCError({ code: 'FORBIDDEN', message: refusal });
 }
 
