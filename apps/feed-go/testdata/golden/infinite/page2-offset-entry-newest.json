@@ -12,13 +12,15 @@
   "request": {
     "input": "{\"json\":{\"sort\":\"Newest\",\"browsingLevel\":1,\"limit\":2,\"cursor\":\"100|1718000012345\"}}",
     "headers": {
-      "host": "green.example.test"
+      "host": "blue.example.test"
     },
-    "session": null
+    "session": {
+      "userId": 1003
+    }
   },
   "feed": [
     {
-      "query": "levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2&offset=100&before=1717999980000",
+      "query": "levels=1&excludedTags=9901&excludePoi=1&viewerId=1003&sort=newest&limit=2&offset=100&before=1717999980000",
       "status": 200,
       "body": {
         "items": [
@@ -140,6 +142,17 @@
         }
       },
       "packed": "3gADpnVzZXJJZM0D6qhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "session:data2:1003": {
+      "value": {
+        "id": 1003,
+        "username": "viewer_three",
+        "isModerator": false,
+        "bannedAt": null,
+        "tier": null,
+        "showNsfw": true
+      },
+      "packed": "3gAGomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLAqHNob3dOc2Z3ww=="
     },
     "metrics:Image:8006": {
       "hash": {
@@ -720,7 +733,12 @@
               "viewCountAllTime": 0,
               "statsUnknown": false
             },
-            "reactions": [],
+            "reactions": [
+              {
+                "userId": 1003,
+                "reaction": "Laugh"
+              }
+            ],
             "tags": null,
             "tagIds": [
               501,
@@ -851,7 +869,7 @@
         "v": 1
       }
     },
-    "cacheable": true,
+    "cacheable": false,
     "writes": {}
   }
 }
