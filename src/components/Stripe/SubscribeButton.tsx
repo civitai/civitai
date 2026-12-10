@@ -43,9 +43,8 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled, confirm
         }
       },
       async onError(error, variables) {
-        // An in-place plan change from a button that never showed the amount is refused with a
-        // CONFLICT: show the amount and let the member confirm it, instead of a dead end. Not for
-        // the lock's CONFLICT: another change is running, and confirming would only hit it again.
+        // Not for the lock's CONFLICT: another change is running, and confirming would only hit it
+        // again.
         if (
           error.data?.code === 'CONFLICT' &&
           error.message !== PLAN_CHANGE_IN_PROGRESS_MESSAGE &&

@@ -21,6 +21,8 @@ const PRICE_ID = 'price_bronze_month';
 
 /** Procedure paths the modal asked the server for. */
 let asked: string[];
+/** createSubscriptionSession inputs the modal sent. */
+let sent: { priceId: string; confirmedAmountDue?: number }[];
 
 function subscriptionOn(provider: PaymentProvider) {
   return {
@@ -35,8 +37,12 @@ function subscriptionOn(provider: PaymentProvider) {
 }
 
 function renderModal(provider: PaymentProvider) {
-  const answer = (path: string) => {
+  const answer = (path: string, input: unknown) => {
     asked.push(path);
+    if (path === 'stripe.createSubscriptionSession') {
+      sent.push(input as { priceId: string; confirmedAmountDue?: number });
+      return { sessionId: null, url: null };
+    }
     if (path === 'subscriptions.getUserSubscription') return subscriptionOn(provider);
     if (path === 'vault.get') return { usedStorageKb: 0, storageKb: 1_000_000 };
     // What the server answers a Paddle member: there is no Stripe subscription to preview.
@@ -73,6 +79,7 @@ function renderModal(provider: PaymentProvider) {
 
 beforeEach(() => {
   asked = [];
+  sent = [];
   // requireLogin (LoginPopover) swallows the click unless the page says it is signed in.
   window.isAuthed = true;
 });
@@ -92,7 +99,10 @@ describe('DowngradeFeedbackModal by payment provider', () => {
   test('a Stripe member is shown the preview and confirms the downgrade', async () => {
     renderModal(PaymentProvider.Stripe);
 
-    await expect.element(page.getByRole('button', { name: 'Confirm downgrade' })).toBeEnabled();
+    await userEvent.click(page.getByRole('button', { name: 'Confirm downgrade' }));
+
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ priceId: PRICE_ID, confirmedAmountDue: 0 });
     expect(asked).toContain('stripe.previewSubscriptionChange');
   });
 });

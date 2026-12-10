@@ -43,7 +43,7 @@ export function getStripeCurrencyDisplay(unitAmount: number, currency: string) {
   );
 }
 
-// Stripe minor units follow the currency's ISO decimal places for every currency we sell in.
+// Assumes Stripe minor units follow the currency's ISO decimal places.
 function formatUnmappedStripeCurrency(unitAmount: number, currency: string) {
   try {
     const digits =
