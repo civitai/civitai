@@ -1,11 +1,13 @@
 import { uniqBy } from 'lodash-es';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import {
   stickerPricePerUseFromCosmeticData,
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { parseStickerAnchor } from '~/shared/utils/sticker-anchor';
+import type { StickerAnchor } from '~/shared/utils/sticker-anchor';
 import { STICKER_OFFER_LIMIT } from '~/server/schema/cosmetic.schema';
 import { chunkIds } from '~/utils/array-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -46,6 +48,8 @@ export type ResolvedSticker = {
   slug: string;
   url: string;
   animated?: boolean;
+  /** The point it hangs from; absent = its centre. */
+  anchor?: StickerAnchor;
   /** What one more use costs. Absent = this sticker doesn't sell top-ups. */
   pricePerUse?: number;
   /**
@@ -82,6 +86,7 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
       url: stickerData?.url,
       animated: stickerData?.animated,
       ornament: isOrnamentData(stickerData),
+      anchor: parseStickerAnchor(stickerData),
       pricePerUse: stickerData?.pricePerUse,
       createdById,
       flags,
@@ -154,6 +159,28 @@ export const draftedCosmeticIds = (drafts: { cosmeticId: number }[]) =>
   drafts.map((draft) => draft.cosmeticId);
 
 /**
+ * The artwork for `ids`, from what the current queries returned plus anything an
+ * earlier key already resolved (recorded into `seen`). A list that grows by one
+ * is a new key with no data until it lands, and every sticker drawn off this map
+ * returns null without its artwork: the whole tree blanked and replayed its
+ * reveal each time someone hung an ornament. Artwork is immutable, so the old
+ * answer is a correct one.
+ */
+export function keepResolvedStickers(
+  seen: Map<number, ResolvedSticker>,
+  results: (ResolvedSticker[] | undefined)[],
+  ids: number[]
+) {
+  for (const result of results) for (const item of result ?? []) seen.set(item.id, item);
+  const map = new Map<number, ResolvedSticker>();
+  for (const id of ids) {
+    const item = seen.get(id);
+    if (item) map.set(id, item);
+  }
+  return map;
+}
+
+/**
  * One request per 100 distinct ids for a whole surface, rather than one per
  * rendered sticker — tRPC request batching sits behind a feature flag that is off
  * by default, so per-component queries would be per-component HTTP requests.
@@ -177,12 +204,17 @@ export function useStickerCosmetics(ids: number[]) {
     )
   );
 
-  const sticker = useMemo(() => {
-    const map = new Map<number, ResolvedSticker>();
-    for (const query of queries) for (const item of query.data ?? []) map.set(item.id, item);
-    return map;
+  const seen = useRef(new Map<number, ResolvedSticker>());
+  const sticker = useMemo(
+    () =>
+      keepResolvedStickers(
+        seen.current,
+        queries.map((q) => q.data),
+        ids
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queries.map((q) => q.dataUpdatedAt).join(',')]);
+    [queries.map((q) => q.dataUpdatedAt).join(','), ids.join(',')]
+  );
 
   return { sticker, isLoading: queries.some((q) => q.isLoading) };
 }

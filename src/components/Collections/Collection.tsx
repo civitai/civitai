@@ -19,6 +19,7 @@ import { HoverCard, Menu, Popover, Tooltip } from '~/components/MantineOverlays'
 import {
   IconAlertCircle,
   IconCirclePlus,
+  IconListCheck,
   IconCloudOff,
   IconDotsVertical,
   IconInbox,
@@ -66,6 +67,12 @@ import { usePendingInviteFor } from '~/components/Collections/CollectionCollabor
 import { CollectionCollaboratorsSummary } from '~/components/Collections/CollectionCollaboratorsSummary';
 import { CollectionCategorySelect } from '~/components/Collections/components/CollectionCategorySelect';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
+import { CollectionSelectMode } from '~/components/Collections/components/CollectionSelectMode';
+import {
+  canSelectCollectionItems,
+  ownItemsKindFor,
+} from '~/components/Collections/collection-bulk-access';
+import { canRemoveAnyCollectionItem } from '~/shared/utils/collection-item-removal';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -93,6 +100,7 @@ import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingContro
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
 import { ToolMultiSelect } from '~/components/Tool/ToolMultiSelect';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
+import { collectionFeedSpansLandscape } from '~/components/Collections/collection-feed.utils';
 import { FlagRaceHeader } from '~/components/HatTurf/FlagRace/FlagCountdown';
 import { FlagEnterButton } from '~/components/HatTurf/FlagRace/FlagEnterButton';
 import {
@@ -157,6 +165,7 @@ const ModelCollection = ({
         onSale: undefined,
         view: undefined,
         supportsGeneration: undefined,
+        downloadable: undefined,
         followed: undefined,
         hidden: undefined,
         fromPlatform: undefined,
@@ -182,16 +191,19 @@ const ModelCollection = ({
         // Same rule the image collection uses, and the same one the server enforces — a Manager
         // could not remove anything here while being able to on an image collection.
         const canRemove =
-          permissions?.manage ||
+          canRemoveAnyCollectionItem(permissions, currentUser?.isModerator) ||
           currentUser?.id === collection.user.id ||
-          currentUser?.id === data.user.id ||
-          currentUser?.isModerator;
+          currentUser?.id === data.user.id;
 
         if (canRemove) {
           items.push({
             key: 'remove-from-collection',
             component: (
-              <RemoveFromCollectionMenuItem collectionId={collection.id} itemId={data.id} />
+              <RemoveFromCollectionMenuItem
+                collectionId={collection.id}
+                itemId={data.id}
+                type={CollectionType.Model}
+              />
             ),
           });
         }
@@ -316,15 +328,18 @@ const ImageCollection = ({
         // Mirrors `removeCollectionItem`: a manage holder, the collection owner, a moderator, the
         // image's author, or whoever put it in the collection.
         const canRemove =
-          permissions?.manage ||
+          canRemoveAnyCollectionItem(permissions, currentUser?.isModerator) ||
           currentUser?.id === collection.user.id ||
-          currentUser?.isModerator ||
           isViewer(currentUser, image.userId ?? image.user?.id) ||
           isViewer(currentUser, image.collectionItemAddedById);
         return (
           <>
             {canRemove && (
-              <RemoveFromCollectionMenuItem collectionId={collection.id} itemId={image.id} />
+              <RemoveFromCollectionMenuItem
+                collectionId={collection.id}
+                itemId={image.id}
+                type={CollectionType.Image}
+              />
             )}
           </>
         );
@@ -404,8 +419,15 @@ const ImageCollection = ({
                 filters={filters}
                 disableStoreFilters
                 collectionId={collection.id}
+                landscapeSpan={collectionFeedSpansLandscape(collection)}
                 songListName={collection.name}
                 hideHatTurf={collectionHidesHatTurf(collection)}
+                emptyMessage={
+                  collection.type === CollectionType.Music &&
+                  collection.mode === CollectionMode.Bookmark
+                    ? 'Songs you like will appear here. Tap the heart on a song to add it.'
+                    : undefined
+                }
               />
             </FlagRowProviders>
           </ReactionSettingsProvider>
@@ -567,15 +589,15 @@ export function Collection({
   const { collection, permissions, collaborators, pendingReviewCount, isLoading } =
     useCollection(collectionId);
   const { data: entryCountDetails } = useCollectionEntryCount(collectionId, {
-    enabled:
-      !!currentUser?.id &&
-      collection?.mode === CollectionMode.Contest &&
-      !!collection?.metadata?.maxItemsPerUser,
+    enabled: !!currentUser?.id && !!collection?.metadata?.maxItemsPerUser,
   });
 
   const { blockedUsers } = useHiddenPreferencesData();
   const isBlocked = blockedUsers.find((u) => u.id === collection?.user.id);
   const pendingInvite = usePendingInviteFor(collectionId);
+  // Keyed by collection: Collection stays mounted across collections, and select mode must not.
+  const [selectingId, setSelectingId] = useState<number | null>(null);
+  const selecting = selectingId === collectionId;
 
   if (!isLoading && (!collection || isBlocked)) {
     // An invitee to a private collection has no permission on it until they accept, and the
@@ -616,11 +638,10 @@ export function Collection({
   }
 
   const collectionType = collection?.type;
-  // TODO.collections: This is tied to images for now but
-  // we will need to add a check for other resources later
   const metadata = collection?.metadata ?? {};
+  const ownItemsKind = ownItemsKindFor(collectionType, metadata);
   const canAddContent =
-    collectionType === CollectionType.Image &&
+    (collectionType === CollectionType.Image || !!ownItemsKind) &&
     (permissions?.write || permissions?.writeReview) &&
     (!metadata.submissionStartDate || new Date(metadata.submissionStartDate) < new Date()) &&
     (!metadata.submissionEndDate || new Date(metadata.submissionEndDate) > new Date());
@@ -694,6 +715,12 @@ export function Collection({
     ) : null;
 
   if (!collection) return null;
+
+  const canSelectItems = canSelectCollectionItems({
+    type: collectionType,
+    permissions,
+    isModerator: currentUser?.isModerator,
+  });
 
   const bypassRating =
     permissions?.manage ||
@@ -924,7 +951,12 @@ export function Collection({
                                   variant="subtle"
                                   radius="xl"
                                   onClick={() => {
-                                    if (!!metadata.existingEntriesDisabled) {
+                                    if (ownItemsKind) {
+                                      openDialog(
+                                        () => import('~/components/Collections/AddOwnItemsModal'),
+                                        { collectionId: collection.id, kind: ownItemsKind }
+                                      );
+                                    } else if (!!metadata.existingEntriesDisabled) {
                                       router.push(`/posts/create?collectionId=${collection.id}`);
                                     } else {
                                       openDialog(
@@ -954,6 +986,22 @@ export function Collection({
                           >
                             Review {abbreviateNumber(pendingReviewCount)}
                           </Button>
+                        )}
+                        {canSelectItems && (
+                          <Tooltip
+                            label={selecting ? 'Done selecting' : 'Select items to remove'}
+                            position="bottom"
+                            withArrow
+                          >
+                            <LegacyActionIcon
+                              variant={selecting ? 'filled' : 'subtle'}
+                              aria-pressed={selecting}
+                              aria-label="Select items"
+                              onClick={() => setSelectingId(selecting ? null : collectionId)}
+                            >
+                              <IconListCheck size={16} />
+                            </LegacyActionIcon>
+                          </Tooltip>
                         )}
                         <CollectionContextMenu
                           collectionId={collection.id}
@@ -1076,23 +1124,33 @@ export function Collection({
                         </Text>
                       </AlertWithIcon>
                     )}
-                    {collection && collectionType === CollectionType.Model && (
-                      <ModelCollection collection={collection} permissions={permissions} />
-                    )}
-                    {/* A playlist's songs are images: the same feed, which plays them as a list. */}
-                    {collection &&
-                      (collectionType === CollectionType.Image ||
-                        collectionType === CollectionType.Music) && (
-                        <ImageCollection collection={collection} permissions={permissions} />
-                      )}
-                    {collection && collectionType === CollectionType.Post && (
-                      <PostCollection collection={collection} />
-                    )}
-                    {collection && collectionType === CollectionType.Article && (
-                      <ArticleCollection collection={collection} />
-                    )}
-                    {collection && collectionType === CollectionType.Model3D && (
-                      <Model3DsInfinite filters={{ collectionId: collection.id }} />
+                    {selecting && canSelectItems && collectionType ? (
+                      <CollectionSelectMode
+                        key={collection.id}
+                        collection={{ id: collection.id, type: collectionType }}
+                        onDone={() => setSelectingId(null)}
+                      />
+                    ) : (
+                      <>
+                        {collection && collectionType === CollectionType.Model && (
+                          <ModelCollection collection={collection} permissions={permissions} />
+                        )}
+                        {/* A playlist's songs are images: the same feed, which plays them as a list. */}
+                        {collection &&
+                          (collectionType === CollectionType.Image ||
+                            collectionType === CollectionType.Music) && (
+                            <ImageCollection collection={collection} permissions={permissions} />
+                          )}
+                        {collection && collectionType === CollectionType.Post && (
+                          <PostCollection collection={collection} />
+                        )}
+                        {collection && collectionType === CollectionType.Article && (
+                          <ArticleCollection collection={collection} />
+                        )}
+                        {collection && collectionType === CollectionType.Model3D && (
+                          <Model3DsInfinite filters={{ collectionId: collection.id }} />
+                        )}
+                      </>
                     )}
                   </>
                 )}

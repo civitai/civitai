@@ -308,6 +308,27 @@ describe('getMysteryPackViewsForSeller', () => {
     ]);
   });
 
+  // "Show Mystery Boxes" off: the packs they hold stay, nothing is offered for sale.
+  it('for a viewer who hid boxes, shows only the packs they hold', async () => {
+    const seller = { id: 77, username: 'testcreator' };
+    dbMock.dbRead.itemDefinition.findMany.mockResolvedValue([
+      { ...BOX, id: 1, status: 'published', seller },
+      { ...BOX, id: 2, status: 'published', seller },
+    ]);
+    world.listings = [listing(1), listing(2)];
+    mocks.held.mockResolvedValue([{ id: BigInt(99), itemDefinitionId: 2 }]);
+    const views = await getMysteryPackViewsForSeller({
+      sellerId: 77,
+      userId: 5,
+      enabled: true,
+      listingsShown: false,
+      countryCode: 'US',
+    });
+    expect(views).toEqual([
+      expect.objectContaining({ boxDefinitionId: 2, listing: null, heldBoxItemIds: ['99'] }),
+    ]);
+  });
+
   it('returns nothing, and reads nothing, without the creator pack flag or in a hidden region', async () => {
     const read = (enabled: boolean) =>
       getMysteryPackViewsForSeller({ sellerId: 77, userId: 5, enabled, countryCode: 'US' });

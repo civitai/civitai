@@ -1,3 +1,4 @@
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { rateLimit } from '~/server/middleware.trpc';
 import {
   createAppFeedbackSchema,
@@ -25,11 +26,14 @@ import {
   guardedProcedureAllowUnverifiedEmail,
   moderatorProcedure,
   protectedProcedure,
+  rejectImpersonation,
   router,
   verifiedProcedure,
 } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
+
+const FEEDBACK_REFUSED = "App feedback can't be changed while impersonating";
 
 /**
  * `AppBlocksSubmit`, the bit the CLI's other app-management calls require (see
@@ -54,6 +58,7 @@ export const appFeedbackRouter = router({
     .query(({ ctx, input }) => getAppFeedbackEligibility(ctx.user, input.target)),
 
   create: guardedProcedureAllowUnverifiedEmail
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .use(rateLimit(usageLimits('apps.feedback')))
     .input(createAppFeedbackSchema)
     .mutation(({ ctx, input }) => createAppFeedback({ user: ctx.user, input })),
@@ -69,11 +74,13 @@ export const appFeedbackRouter = router({
     .query(({ ctx, input }) => hasAnyAppFeedbackForListing({ userId: ctx.user.id, input })),
 
   setOwnerStatus: protectedProcedure
+    .use(rejectImpersonation(FEEDBACK_REFUSED))
     .meta(ownerInboxTokenScope)
     .input(setAppFeedbackOwnerStatusSchema)
     .mutation(({ ctx, input }) => setAppFeedbackOwnerStatus({ userId: ctx.user.id, input })),
 
   flagAbusive: protectedProcedure
+    .use(rejectImpersonation(FEEDBACK_REFUSED))
     .meta(ownerInboxTokenScope)
     .input(flagAppFeedbackSchema)
     .mutation(({ ctx, input }) => flagAppFeedbackAbusive({ userId: ctx.user.id, input })),

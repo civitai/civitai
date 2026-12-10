@@ -13,7 +13,8 @@ import {
   pickCoverImageId,
   resolveModelFace,
   showsSfwFace,
-  withSfwModelNames,
+  withServedModelNames,
+  servedModelFace,
 } from '~/shared/utils/model-sfw-face';
 
 const model = {
@@ -65,26 +66,113 @@ describe('resolveModelFace', () => {
   });
 });
 
-describe('withSfwModelNames', () => {
+describe('withServedModelNames', () => {
   const rows = [
-    { modelId: 1, modelName: 'Red title', versionName: 'v1' },
-    { modelId: 2, modelName: 'No face', versionName: 'v2' },
+    { modelId: 1, modelName: 'Red title', versionId: 11, versionName: 'Red v1' },
+    { modelId: 2, modelName: 'No face', versionId: 21, versionName: 'v2' },
   ];
+  const served = { models: new Map([[1, 'Com title']]) };
 
-  it('renames only the models that have a face', () => {
-    expect(withSfwModelNames(rows, new Map([[1, 'Com title']]))).toEqual([
-      { modelId: 1, modelName: 'Com title', versionName: 'v1' },
-      { modelId: 2, modelName: 'No face', versionName: 'v2' },
+  it('renames the served models and keeps every version name', () => {
+    expect(withServedModelNames(rows, served)).toEqual([
+      { modelId: 1, modelName: 'Com title', versionId: 11, versionName: 'Red v1' },
+      rows[1],
     ]);
   });
 
-  it('leaves the rows untouched for a viewer who gets the .red face', () => {
-    expect(withSfwModelNames(rows, new Map())).toEqual(rows);
+  it('leaves the rows untouched for a viewer who gets every stored name', () => {
+    expect(withServedModelNames(rows, { models: new Map() })).toEqual(rows);
   });
 
   it('does not write into rows shared with a cache', () => {
-    withSfwModelNames(rows, new Map([[1, 'Com title']]));
+    withServedModelNames(rows, served);
     expect(rows[0].modelName).toBe('Red title');
+  });
+});
+
+// A model shows its own title unless its creator's .com pair applies (civitai/civitai#12147 retired
+// the stand-in title, so there is no third face).
+describe('servedModelFace', () => {
+  const plain = {
+    nsfw: false,
+    nsfwLevel: 1,
+    sfwName: 'Com title',
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const mature = { nsfw: true, nsfwLevel: 28, sfwName: null, sfwCoverImageId: null, meta: null };
+  const listed = { ...mature, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 };
+  const removed = { ...listed, meta: { comFaceRemoved: true } };
+  const viewer = (showSfwFace: boolean) => ({ kind: 'viewer', showSfwFace } as const);
+
+  it.each([
+    ['a .com viewer of a mature model with no face', mature, 'com', viewer(true), 'own'],
+    ['a .red viewer with no mature levels, no face', mature, 'red', viewer(true), 'own'],
+    ['a .red viewer with no mature levels, face removed', removed, 'red', viewer(true), 'own'],
+    ['a .com viewer, face removed', removed, 'com', viewer(true), 'own'],
+    [
+      'a .com link preview of a mature model with no face',
+      mature,
+      'com',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'control: a .com viewer of a mature model listed on .com',
+      listed,
+      'com',
+      viewer(true),
+      'face',
+    ],
+    ['control: a .red viewer with no mature levels, listed', listed, 'red', viewer(true), 'face'],
+    ['a .red viewer browsing mature content', listed, 'red', viewer(false), 'own'],
+    ['a .com viewer of a non-mature model with a .com title', plain, 'com', viewer(true), 'face'],
+    [
+      'a .red viewer with no mature levels, non-mature with a .com title',
+      plain,
+      'red',
+      viewer(true),
+      'face',
+    ],
+    [
+      'a non-mature model with no .com title',
+      { ...plain, sfwName: null },
+      'com',
+      viewer(true),
+      'own',
+    ],
+    [
+      'a .red link preview of a mature model listed on .com',
+      listed,
+      'red',
+      { kind: 'linkPreview' },
+      'own',
+    ],
+    [
+      'a .com link preview of a mature model listed on .com',
+      listed,
+      'com',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+    [
+      'a .red link preview of a non-mature model with a .com title',
+      plain,
+      'red',
+      { kind: 'linkPreview' },
+      'face',
+    ],
+  ] as const)(
+    'serves %s: the stored pair unless the .com face lists it',
+    (_label, model, site, audience, expected) => {
+      expect(servedModelFace(model, site, audience)).toBe(expected);
+    }
+  );
+
+  it('the editor read keeps the stored pair', () => {
+    expect(
+      servedModelFace(listed, 'com', { kind: 'viewer', showSfwFace: true, editorRead: true })
+    ).toBe('own');
   });
 });
 

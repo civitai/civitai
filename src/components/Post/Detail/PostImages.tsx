@@ -3,7 +3,7 @@ import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { Badge, Button, Center, Group, Loader, Paper } from '@mantine/core';
 import { IconBrush, IconInfoCircle } from '@tabler/icons-react';
 import { Fragment, useMemo, useRef, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdPostBanner } from '~/components/Ads/AdPlacements';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -299,6 +299,16 @@ export function PostImages({
                                     vimeoVideoId={vimeoVideoId}
                                   />
                                 )}
+                                {safe && showsControlStrip && (
+                                  // Firefox's native controls take every click on the video and
+                                  // dispatch nothing to the page, so the link never opens. This
+                                  // layer catches clicks above the control strip, in Firefox only:
+                                  // in Chromium it would cover the controls' overflow menu.
+                                  <div
+                                    data-testid="post-video-link-layer"
+                                    className="absolute inset-x-0 bottom-12 top-0 hidden supports-[-moz-appearance:none]:block"
+                                  />
+                                )}
                               </RoutedDialogLink>
                             )}
                             {safe && features.stickerPlacement && (
@@ -337,7 +347,7 @@ export function PostImages({
                   </div>
                 </HatLayerHost>
               </Paper>
-              {i > 0 && (i - 1) % 3 === 0 && <AdUnitTop maxWidth={760} preserveLayout={false} />}
+              {i > 0 && (i - 1) % 3 === 0 && <AdPostBanner maxWidth={760} preserveLayout={false} />}
             </Fragment>
           );
         })}

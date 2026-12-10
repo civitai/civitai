@@ -332,9 +332,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
       cost: 8,
       createdAt: '2026-11-14T00:00:00.000Z',
       outputs: [
-        { url: 'https://cdn/q0.png', nsfwLevel: 'pg' },
+        { url: 'https://cdn/q0.png', nsfwLevel: 'pg', kind: 'image' },
         { restricted: true, reason: 'pool' },
-        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13' },
+        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13', kind: 'image' },
       ],
     });
   });
@@ -354,7 +354,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
     expect(projected.images).toStrictEqual([
       { url: 'https://cdn/q1.png', width: 512, height: 768, nsfwLevel: 4 },
     ]);
-    expect(projected.outputs).toStrictEqual([{ url: 'https://cdn/q1.png', nsfwLevel: 'r' }]);
+    expect(projected.outputs).toStrictEqual([
+      { url: 'https://cdn/q1.png', nsfwLevel: 'r', kind: 'image' },
+    ]);
   });
 
   it('images is index-aligned with the snapshot imageUrls under the same ceiling', () => {
@@ -1273,13 +1275,20 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     const moderated = snapshotFromWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
       now: LONG_AFTER,
     });
-    expect(moderated.outputs).toStrictEqual([{ blocked: true }, { blocked: true }, { blocked: true }]);
+    expect(moderated.outputs).toStrictEqual([
+      { blocked: true },
+      { blocked: true },
+      { blocked: true },
+    ]);
     expect(moderated).not.toHaveProperty('model3dOutputs');
     expect(JSON.stringify(moderated)).not.toContain('g1.glb');
-    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
+      now: LONG_AFTER,
+    });
     expect(listed.images).toStrictEqual([]);
     expect(
-      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER })
+        .outputs
     ).toStrictEqual([
       { restricted: true, reason: 'ceiling' },
       { restricted: true, reason: 'ceiling' },
@@ -1292,7 +1301,10 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
   });
 
   it('a BLOCKED preview render blocks every mesh, and a moderation block beats MatureContent', () => {
-    const withPreview = (thumbnail: Record<string, unknown>, previewImage: Record<string, unknown>) =>
+    const withPreview = (
+      thumbnail: Record<string, unknown>,
+      previewImage: Record<string, unknown>
+    ) =>
       wf([], {
         completedAt: COMPLETED,
         allowMatureContent: false,
@@ -1336,7 +1348,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ).toStrictEqual([{ blocked: true }, { restricted: true, reason: 'ceiling' }]);
   });
 
-  it("a pending GLB with nothing landed keeps a rating of its own", () => {
+  it('a pending GLB with nothing landed keeps a rating of its own', () => {
     const w = wf([], {
       completedAt: COMPLETED,
       allowMatureContent: false,
@@ -1409,7 +1421,13 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
       delivered[format] = 'url' in out;
       expect(
         isUnratedOutput(
-          { type: 'model3d', format, available: true, nsfwLevel: undefined, blockedReason: undefined },
+          {
+            type: 'model3d',
+            format,
+            available: true,
+            nsfwLevel: undefined,
+            blockedReason: undefined,
+          },
           false
         )
       ).toBe(!delivered[format]);
@@ -1424,5 +1442,197 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType({ format: '' })).toBe(null);
     expect(orchestratorBlobType({ available: true })).toBe(null);
     expect(orchestratorBlobType(null)).toBe(null);
+  });
+
+  it('orchestratorBlobType: a duration and a size with no type make a video', () => {
+    expect(orchestratorBlobType({ duration: 6, width: 704, available: true })).toBe('video');
+    expect(orchestratorBlobType({ duration: 6, height: 960, available: true })).toBe('video');
+    expect(orchestratorBlobType({ type: 'image', duration: 6, width: 704 })).toBe('image');
+    expect(orchestratorBlobType({ duration: null, width: 704 })).toBe(null);
+  });
+
+  it('orchestratorBlobType: a blob typed video is a video with no duration or size', () => {
+    expect(orchestratorBlobType({ type: 'video', duration: null, width: null })).toBe('video');
+  });
+
+  it('🔴 orchestratorBlobType: a typeless AudioBlob shape (duration, no size) is not a video', () => {
+    // Audio in an MP4 container passes the container-only video sniff, so typing it 'video' would
+    // publish it as a video row. Untyped, publish reads it as an image and refuses the bytes.
+    expect(
+      orchestratorBlobType({ id: 'a', available: true, url: 'https://cdn/a.mp4', duration: 6 })
+    ).toBe(null);
+  });
+});
+
+describe('output positions carry the media type publish routes on', () => {
+  it('a video output is a video position, an image output an image one', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([image('i0', 'pg')], {
+        steps: [
+          {
+            $type: 'textToImage',
+            name: 's1',
+            status: 'succeeded',
+            metadata: {},
+            output: { images: [image('i0', 'pg')] },
+          },
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              video: {
+                id: 'v1',
+                type: 'video',
+                available: true,
+                url: 'https://cdn/v1.mp4',
+                nsfwLevel: 'pg',
+              },
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => [p.image.url, p.mediaType])).toStrictEqual([
+      ['https://cdn/i0.png', 'image'],
+      ['https://cdn/v1.mp4', 'video'],
+    ]);
+  });
+  // A video blob that reaches the projection without its `type` (the orchestrator omits it on a
+  // blob declared as its subtype) is still a video position, on every step shape LC clips use.
+  it.each([
+    [
+      'videoGen primary video',
+      'videoGen',
+      {
+        video: {
+          id: 'v',
+          available: true,
+          url: 'https://cdn/v.mp4',
+          nsfwLevel: 'pg',
+          duration: 6,
+          width: 704,
+          height: 960,
+        },
+      },
+    ],
+    [
+      'videoGen additional videos',
+      'videoGen',
+      {
+        additionalVideos: [
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
+        ],
+      },
+    ],
+    [
+      'comfy blobs',
+      'comfy',
+      {
+        blobs: [
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
+        ],
+      },
+    ],
+  ])('%s: a typeless video blob with a duration is a video position', (_l, $type, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [{ $type, name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output }],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it.each([
+    [
+      'video',
+      { video: { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 } },
+    ],
+    [
+      'additionalVideos',
+      {
+        additionalVideos: [
+          { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 },
+        ],
+      },
+    ],
+  ])('🔴 a videoGen %s blob with no type and no duration is a video position', (_l, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          { $type: 'videoGen', name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it('a typeless blob with no duration outside a videoGen video slot stays untyped', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'comfy',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              blobs: [
+                { id: 'i', available: true, url: 'https://cdn/i.png', width: 768, height: 960 },
+              ],
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual([null]);
+  });
+
+  it('a videoGen blob typed video with a null duration is a video position', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              video: {
+                type: 'video',
+                id: 'v',
+                available: true,
+                url: 'https://cdn/v.mp4',
+                nsfwLevel: 'pg',
+                duration: null,
+              },
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
   });
 });

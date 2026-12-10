@@ -121,16 +121,27 @@ export function OwnerRatingControls({
         <Text size="sm" c="dimmed">
           Rating:
         </Text>
-        <Badge size="md" variant="filled" color="gray">
-          {ratingReviewLevelLabel(entityType, currentLevel)}
-        </Badge>
+        {state.kind === 'open' && scanReason ? (
+          <Tooltip label="Why this rating?" withArrow>
+            <Badge
+              component="button"
+              type="button"
+              size="md"
+              variant="filled"
+              color="gray"
+              style={{ cursor: 'pointer' }}
+              onClick={() => open()}
+            >
+              {ratingReviewLevelLabel(entityType, currentLevel)}
+            </Badge>
+          </Tooltip>
+        ) : (
+          <Badge size="md" variant="filled" color="gray">
+            {ratingReviewLevelLabel(entityType, currentLevel)}
+          </Badge>
+        )}
         {staleLevel != null ? null : button}
       </Group>
-      {scanReason && state.kind === 'open' && (
-        <Text size="xs" c="dimmed">
-          Our text scan said: {scanReason}
-        </Text>
-      )}
     </Stack>
   );
 }

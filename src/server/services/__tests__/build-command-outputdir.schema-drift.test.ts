@@ -8,6 +8,7 @@ import {
   BUILD_COMMAND_RE,
 } from '../block-manifest-validator.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { BUILD_CHECK_COMMAND_RE } from '@civitai/app-assistant/build-check';
 
 /**
  * Drift guard (App Blocks config-as-code: buildCommand + outputDir).
@@ -69,6 +70,14 @@ const APP_CTX = {
 
 describe('app-block v1 schema ⇄ block-manifest-validator drift guard (buildCommand + outputDir)', () => {
   // ---- Structural assertions --------------------------------------------
+  // The App Assistant's pre-submit build check skips (never refuses) a buildCommand outside this
+  // allowlist, so its copy must be the validator's: a stricter copy skips apps the platform
+  // builds, a looser one runs commands the platform would never run.
+  it('pins the App Assistant build check allowlist to the validator regex', () => {
+    expect(BUILD_CHECK_COMMAND_RE.source).toBe(BUILD_COMMAND_RE.source);
+    expect(BUILD_CHECK_COMMAND_RE.flags).toBe(BUILD_COMMAND_RE.flags);
+  });
+
   it('pins buildCommand.pattern + maxLength to the validator consts', () => {
     expect(schema.properties.buildCommand.pattern).toBe(BUILD_COMMAND_RE.source);
     expect(schema.properties.buildCommand.maxLength).toBe(BUILD_COMMAND_MAX_LENGTH);
@@ -89,10 +98,15 @@ describe('app-block v1 schema ⇄ block-manifest-validator drift guard (buildCom
   // ---- Behavioral parity: buildCommand ----------------------------------
   const schemaAcceptsBuildCommand = (value: string): boolean => {
     const { pattern, maxLength, minLength } = schema.properties.buildCommand;
-    return value.length >= minLength && value.length <= maxLength && new RegExp(pattern).test(value);
+    return (
+      value.length >= minLength && value.length <= maxLength && new RegExp(pattern).test(value)
+    );
   };
   const validatorAcceptsBuildCommand = (value: string): boolean => {
-    const result = BlockManifestValidator.validate({ ...VALID_MANIFEST, buildCommand: value }, APP_CTX);
+    const result = BlockManifestValidator.validate(
+      { ...VALID_MANIFEST, buildCommand: value },
+      APP_CTX
+    );
     return result.valid || !result.errors.some((e: string) => e.includes('buildCommand'));
   };
 
@@ -117,11 +131,14 @@ describe('app-block v1 schema ⇄ block-manifest-validator drift guard (buildCom
     ['x'.repeat(129), false], // over maxLength
   ];
 
-  it.each(BUILD_COMMAND_CASES)('buildCommand %j → schema/validator agree (accept=%s)', (value: string, expected: boolean) => {
-    expect(schemaAcceptsBuildCommand(value)).toBe(expected);
-    expect(validatorAcceptsBuildCommand(value)).toBe(expected);
-    expect(schemaAcceptsBuildCommand(value)).toBe(validatorAcceptsBuildCommand(value));
-  });
+  it.each(BUILD_COMMAND_CASES)(
+    'buildCommand %j → schema/validator agree (accept=%s)',
+    (value: string, expected: boolean) => {
+      expect(schemaAcceptsBuildCommand(value)).toBe(expected);
+      expect(validatorAcceptsBuildCommand(value)).toBe(expected);
+      expect(schemaAcceptsBuildCommand(value)).toBe(validatorAcceptsBuildCommand(value));
+    }
+  );
 
   // ---- Behavioral parity: outputDir -------------------------------------
   const schemaAcceptsOutputDir = (value: string): boolean => {
@@ -156,9 +173,12 @@ describe('app-block v1 schema ⇄ block-manifest-validator drift guard (buildCom
     ['c:foo', false], // Windows drive prefix
   ];
 
-  it.each(OUTPUT_DIR_CASES)('outputDir %j → schema/validator agree (accept=%s)', (value: string, expected: boolean) => {
-    expect(schemaAcceptsOutputDir(value)).toBe(expected);
-    expect(validatorAcceptsOutputDir(value)).toBe(expected);
-    expect(schemaAcceptsOutputDir(value)).toBe(validatorAcceptsOutputDir(value));
-  });
+  it.each(OUTPUT_DIR_CASES)(
+    'outputDir %j → schema/validator agree (accept=%s)',
+    (value: string, expected: boolean) => {
+      expect(schemaAcceptsOutputDir(value)).toBe(expected);
+      expect(validatorAcceptsOutputDir(value)).toBe(expected);
+      expect(schemaAcceptsOutputDir(value)).toBe(validatorAcceptsOutputDir(value));
+    }
+  );
 });

@@ -62,13 +62,24 @@
   and member status, and trusts the asked-about user only from a caller that may ask
   about them. While a process has never read the rules, mini marks every version gated
   for one minute and the check refuses non-moderators.
-- **Clearing the orchestrator on a change** — saving or deleting a rule clears the
-  orchestrator's cached mini answers for the versions the rule named before and after,
-  and for alias versions whose target it names by id or ecosystem
-  (`clearOrchestratorForGateChange`). A failed clear is shown to the moderator; saving
-  the rule again retries it. Clearing every version of a named ecosystem needs orchestrator
-  support and is not done yet, so an ecosystem rule reaches existing cached answers
-  only when the orchestrator next refreshes them; the moderator is told which ecosystems.
+- **Updating the orchestrator on a change** (`updateOrchestratorForGateChange`) — saving
+  or deleting a rule clears the orchestrator's cached mini answers for the versions the
+  rule named before and after, and for alias versions whose target it names by id or
+  ecosystem. It also replaces the orchestrator's gated base-model list
+  (`PUT /v1/manager/gated-base-models`) with every base model name whose ecosystem a
+  hidden or disabled rule names (`gatedBaseModelNames`). For a user's request, the
+  orchestrator sends every Civitai resource whose own base model is listed through the
+  permission check, even when its cached mini answer predates the rule, so an ecosystem
+  rule needs no per-version clear for the ecosystem's own versions. Listing a base model
+  sends all its resources, LoRAs included, through that check and turns off their
+  early-access free trials; the rule editor warns about this whenever a hidden or disabled
+  rule names an ecosystem. The list is
+  built only from a live read of the rules taken after the change; a last-known read may
+  predate it, so the push is skipped (`gate-rule-orchestrator-push`, `outcome: skipped`).
+  A failed clear (`gate-rule-orchestrator-clear`) or push is shown to the moderator, and
+  saving the rule again (or re-creating and re-deleting a deleted one) retries both; the
+  `push-gated-base-models` job re-sends the list every 10 minutes, which also repairs a
+  missed push.
 - **Pickers** — `BaseModelInput` / `WorkflowPicker` read one per-item state;
   `FormFooter` resolves the selected ecosystem's state (members-only reuses the
   existing upsell + CTA).

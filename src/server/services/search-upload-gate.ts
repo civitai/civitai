@@ -20,15 +20,37 @@ export type SearchUploadScan =
       minorDetected: boolean;
       childDetected: boolean;
       faceScan: SearchUploadFaceScan;
+      /** The age classifier skipped the image for no person and the human recognizer agreed; no age check ran. */
+      noHuman: boolean;
     };
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
-// The client package predates these fields.
-type ScanOutput = Partial<ImageScanningOutput> & {
-  blockedReason?: string | null;
-  csam?: boolean | null;
-};
+type ScanOutput = Partial<ImageScanningOutput>;
+
+export const NO_HUMAN_SKIP_REASON = 'no_human_detection';
+export const NO_HUMAN_LABEL = 'no_human';
+
+/**
+ * An age classifier that skipped the image passes only when it says it found no person and the
+ * human recognizer ran and agrees. Any other skip, reason or error fails closed.
+ */
+export function skippedForNoHuman(
+  age: NonNullable<ScanOutput['jointAgeClassification']>,
+  human: ScanOutput['humanRecognition']
+) {
+  return (
+    age.ran === false &&
+    age.status === 'skipped' &&
+    age.skipReason === NO_HUMAN_SKIP_REASON &&
+    !age.error &&
+    (age.detections ?? []).length === 0 &&
+    age.minorDetected !== true &&
+    age.childDetected !== true &&
+    human?.ran === true &&
+    human.label === NO_HUMAN_LABEL
+  );
+}
 
 /** Pending until the workflow ends; a succeeded workflow without a usable scan reads as failed. */
 export function readSearchUploadScan(workflow: {
@@ -45,7 +67,9 @@ export function readSearchUploadScan(workflow: {
   const output = step?.output;
   const nsfwLevel = output?.nsfwLevel ? orchestratorNsfwLevelMap[output.nsfwLevel] : undefined;
   const age = output?.jointAgeClassification;
-  if (!output || nsfwLevel === undefined || age?.ran !== true) return { state: 'failed' };
+  if (!output || nsfwLevel === undefined || !age) return { state: 'failed' };
+  const noHuman = skippedForNoHuman(age, output.humanRecognition);
+  if (age.ran !== true && !noHuman) return { state: 'failed' };
 
   return {
     state: 'done',
@@ -54,12 +78,14 @@ export function readSearchUploadScan(workflow: {
     blocked: !!output.blockedReason || output.csam === true,
     minorDetected: !!age.minorDetected,
     childDetected: !!age.childDetected,
+    // A no-human skip is read as a face scan that found no faces.
     faceScan: {
-      ran: age.ran === true,
+      ran: age.ran === true || noHuman,
       faces: (age.detections ?? []).map(({ animeProbability }) => ({
         animeProbability: Number.isFinite(animeProbability) ? animeProbability : null,
       })),
     },
+    noHuman,
   };
 }
 

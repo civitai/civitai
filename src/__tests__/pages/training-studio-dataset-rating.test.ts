@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RatingService from '~/server/services/training-studio-dataset-rating.service';
+import { STUDIO_DATASET_RATING_GLOBAL_LIMIT } from '~/server/services/training-studio-dataset-rating.service';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as RateLimitBucket from '~/server/utils/rate-limit-bucket';
@@ -21,7 +22,10 @@ vi.mock('~/server/services/training-studio-dataset-rating.service', async (impor
 });
 const limiter = vi.hoisted(() => ({
   claim: vi.fn(),
-  record: vi.fn(async () => undefined),
+  record: Object.assign(
+    vi.fn(async () => undefined),
+    { refund: vi.fn(async () => undefined) }
+  ),
   peek: vi.fn(),
 }));
 vi.mock('~/server/utils/rate-limit-bucket', () => ({
@@ -84,11 +88,16 @@ async function call(body: unknown) {
 }
 
 describe('POST /api/training-studio/dataset-rating', () => {
+  let clock = Date.UTC(2026, 0, 1);
   beforeEach(() => {
+    // Past the global-cap alert's per-process throttle, so each test's first refusal can alert.
+    clock += 60 * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: clock });
     service.rate.mockClear();
     gate.allow.mockReset().mockResolvedValue(true);
     flag.variant.mockReset().mockResolvedValue('s2');
     limiter.record.mockClear();
+    limiter.record.refund.mockClear();
     limiter.claim.mockReset().mockResolvedValue(limiter.record);
     globalCap.check.mockReset().mockResolvedValue({ allowed: true });
     loggingMock.logToAxiom.mockReset();
@@ -118,6 +127,7 @@ describe('POST /api/training-studio/dataset-rating', () => {
       rules: { usageLimitIds: ['dataset-rating.submit', 'dataset-rating.daily'] },
     });
     expect(limiter.record).toHaveBeenCalled();
+    expect(limiter.record.refund).not.toHaveBeenCalled();
   });
 
   it('over a limit: 429 with 0 submits', async () => {
@@ -129,17 +139,66 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(service.rate).not.toHaveBeenCalled();
   });
 
-  it('over the all-users daily cap: 429 with 0 submits, counted fail-closed', async () => {
+  it("over the all-users daily cap: 429 marked global with 0 submits, counted fail-closed, and off no user's own limits", async () => {
     globalCap.check.mockResolvedValue({ allowed: false, retryAfterSeconds: 3600 });
     const res = await call(body([item(1)]));
     expect(res.statusCode).toBe(429);
+    expect(res.body).toMatchObject({ global: true });
     expect(service.rate).not.toHaveBeenCalled();
-    expect(globalCap.check).toHaveBeenCalledWith(
-      'training-studio:dataset-rating:global',
-      50_000,
-      86_400,
-      { failOpen: false }
+    expect(limiter.record.refund).toHaveBeenCalledTimes(1);
+    const { key, max, windowSeconds } = STUDIO_DATASET_RATING_GLOBAL_LIMIT;
+    expect(globalCap.check).toHaveBeenCalledWith(key, max, windowSeconds, { failOpen: false });
+  });
+
+  it('the all-users daily cap running out logs one error per window, however many refusals follow', async () => {
+    const counts = new Map<string, number>();
+    globalCap.check.mockImplementation(async (key: string, max: number) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return key === 'training-studio:dataset-rating:global'
+        ? { allowed: false, retryAfterSeconds: 3600 }
+        : { allowed: counts.get(key)! <= max, retryAfterSeconds: 3600 };
+    });
+    expect((await call(body([item(1)]))).statusCode).toBe(429);
+    // Past the per-process throttle, so only the shared Redis dedupe can hold the second alert back.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect((await call(body([item(2)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
+      name: 'training-studio-dataset-rating-global-cap',
+      type: 'error',
+    });
+  });
+
+  it('with Redis down the cap refuses everyone, and that still logs the error', async () => {
+    globalCap.check.mockImplementation(
+      async (_key: string, _max: number, window: number, opts?: { failOpen?: boolean }) =>
+        opts?.failOpen === false ? { allowed: false, retryAfterSeconds: window } : { allowed: true }
     );
+    expect((await call(body([item(1)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
+      name: 'training-studio-dataset-rating-global-cap',
+    });
+  });
+
+  it('with Redis down, a burst of refusals logs the error once, not once per request', async () => {
+    globalCap.check.mockImplementation(
+      async (_key: string, _max: number, window: number, opts?: { failOpen?: boolean }) =>
+        opts?.failOpen === false ? { allowed: false, retryAfterSeconds: window } : { allowed: true }
+    );
+    for (const id of [1, 2, 3]) expect((await call(body([item(id)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+  });
+
+  it('the all-users refusal stands when its alert cannot be recorded', async () => {
+    globalCap.check.mockImplementation(async (key: string) => {
+      if (key.endsWith(':exhausted')) throw new Error('redis down');
+      return { allowed: false, retryAfterSeconds: 3600 };
+    });
+    const res = await call(body([item(1)]));
+    expect(res.statusCode).toBe(429);
+    expect(service.rate).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -1,4 +1,5 @@
 import { Stack } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -34,6 +35,6 @@ function PostsPage() {
 
 export default Page(PostsPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<PostFeedFilters ml="auto" />} />,
 });

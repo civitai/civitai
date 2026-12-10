@@ -136,7 +136,7 @@ export function SettingsCard() {
           </Tooltip>
         )}
 
-        {!!assistantToggleableFeatures && (
+        {assistantToggleableFeatures.length > 0 && (
           <>
             <Divider label="Assistant Preferences" />
             <Stack>
@@ -191,6 +191,7 @@ export function SettingsCard() {
 
         <Divider label="Features" />
         <FitPostImagesToggle />
+        {flags.mysteryBox && <ShowMysteryBoxesToggle />}
         <EarlyAdopterToggle />
         {normalizedToggleableFeatures.length > 0 && (
           <ToggleableFeatures data={normalizedToggleableFeatures} />
@@ -296,6 +297,30 @@ export function HideBlueBuzzToggle() {
       checked={hideBlueBuzzInHeader ?? false}
       disabled={isPending}
       onChange={(e) => mutate({ hideBlueBuzzInHeader: e.target.checked })}
+      styles={{ track: { flex: '0 0 1em' } }}
+    />
+  );
+}
+
+export function ShowMysteryBoxesToggle() {
+  const { hideMysteryBoxes } = useCurrentUserSettings();
+  const { mutate, isPending } = useMutateUserSettings();
+  const utils = trpc.useUtils();
+
+  return (
+    <Switch
+      name="hideMysteryBoxes"
+      label="Show Mystery Boxes"
+      description="Off hides Mystery Boxes in the shop and on event pages, and stops you buying them. Boxes you already have stay in your inventory."
+      checked={hideMysteryBoxes !== true}
+      disabled={isPending}
+      onChange={(e) =>
+        mutate(
+          { hideMysteryBoxes: !e.target.checked },
+          // Box reads already cached on this page would otherwise still show listings.
+          { onSuccess: () => utils.mysteryBox.invalidate() }
+        )
+      }
       styles={{ track: { flex: '0 0 1em' } }}
     />
   );

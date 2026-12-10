@@ -198,7 +198,7 @@ import {
   DOC_STORE_READ_RATE_LIMIT_MAX,
   reserveSharedWrite,
 } from '~/server/utils/shared-storage-rate-limit';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { allBrowsingLevelsFlag, isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS, DocStoreError } from '~/server/services/apps/doc-store.types';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
@@ -433,6 +433,8 @@ async function mint(opts: {
   maxBrowsingLevel?: number;
   /** The viewer's own browsing level claim; absent unless a test sets it. */
   viewerBrowsingLevel?: number;
+  /** The host the token was minted on; red above the SFW ceiling (only a red host mints one), else green. */
+  domain?: 'green' | 'red';
 }): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: opts.uid,
@@ -446,7 +448,7 @@ async function mint(opts: {
     ...(opts.viewerBrowsingLevel !== undefined
       ? { viewerBrowsingLevel: opts.viewerBrowsingLevel }
       : {}),
-    domain: 'green',
+    domain: opts.domain ?? (isAboveSfwLevel(opts.maxBrowsingLevel ?? 1) ? 'red' : 'green'),
     ...(opts.dev ? { dev: true } : {}),
     ...(opts.reviewRunForReal ? { reviewRunForReal: true } : {}),
   });
@@ -815,7 +817,7 @@ describe('the contract file', () => {
       hook_unavailable:
         'needs a hook source and a runner, which the request table cannot express yet; doc-store-api.hooks.test.ts',
       not_supported_here:
-        'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
+        'the signed internal route (doc-store-api.unchanged-writes.test.ts), and an index query on a collection with a readHook (doc-store-api.hooks.test.ts, "read hooks on the read path"), which the request table cannot express',
       stale_major:
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
       removed:
@@ -1957,6 +1959,23 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     });
   });
 
+  it('🔴 resolver review branch: a review token minted on red writes as origin red', async () => {
+    const pr = { id: 'pubreq_01JREVIEWORIGIN00000000000', status: 'pending', manifest: MANIFEST };
+    publishRequests.push(pr);
+    const token = await mint({
+      app: { id: pr.id, appId: 'appblk-review-origin', blockId: 'review-origin' },
+      uid: VIEWER_IDS.v1,
+      scopes: contract.defaultScopes,
+      dev: true,
+      reviewRunForReal: true,
+      domain: 'red',
+    });
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+    expect(access.tokenKind).toBe('review');
+    expect(access.ctx.writerOrigin).toBe('red');
+  });
+
   // Hand-signed review tokens, so each resolver gate below is reached on its own (the REAL
   // run-for-real mint is exercised above).
   it('resolver review branch (hand-signed): rev namespace, author capability, sign-in, pending request', async () => {
@@ -2091,6 +2110,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
       approval_unavailable: 503,
       insufficient_scope: 403,
       context_binding: 403,
+      delegate_refused: 403,
     };
     for (const [kind, status] of Object.entries(STATUS_SENT) as [BlockScopeRefusalKind, number][]) {
       const body = storageRefusalBody({ kind, status, error: `e-${kind}` }, {
@@ -3592,6 +3612,66 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     expect(own.tokenKind).toBe('hub');
     return resolveImportAccess(own, { from: S.blockId, collection, op: opts.op ?? 'read' });
   };
+
+  it.each([
+    ['red', 'red'],
+    ['green', 'com'],
+    [undefined, 'com'],
+  ] as const)(
+    '🔴 a signed token minted on domain %s writes as origin %s',
+    async (domain, origin) => {
+      const { C } = importApps();
+      const claims = {
+        ...hubClaims(C, VIEWER_IDS.v1),
+        jti: '0123456789abcdef0123456789abcdef',
+        ...(domain ? { domain } : {}),
+      };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('app');
+      expect(access.ctx.writerOrigin).toBe(origin);
+    }
+  );
+
+  it.each(['red', 'green', undefined] as const)(
+    '🔴 a hub token whatever its domain (%s) writes as origin red',
+    async (domain) => {
+      const { C } = importApps();
+      const claims = { ...hubClaims(C, VIEWER_IDS.v1), ...(domain ? { domain } : {}) };
+      const access = await resolveStorageAccess(claims, { consentUnavailable: false });
+      expect(access.tokenKind).toBe('hub');
+      expect(access.ctx.writerOrigin).toBe('red');
+    }
+  );
+
+  it('🔴 a hub token whose request named the green site imports as origin red', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    const own = await resolveStorageAccess(
+      { ...hubClaims(C, VIEWER_IDS.v1), domain: 'green' },
+      { consentUnavailable: false }
+    );
+    const access = await resolveImportAccess(own, {
+      from: S.blockId,
+      collection: 'notes',
+      op: 'author',
+    });
+    expect(access.ctx).toMatchObject({ appId: S.id, writerOrigin: 'red' });
+  });
+
+  it("🔴 a write through an import keeps the importing token's origin", async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    const own = await resolveStorageAccess(
+      { ...hubClaims(C, VIEWER_IDS.v1), domain: 'red' },
+      { consentUnavailable: false }
+    );
+    const access = await resolveImportAccess(own, {
+      from: S.blockId,
+      collection: 'notes',
+      op: 'author',
+    });
+    expect(access.ctx).toMatchObject({ appId: S.id, writerOrigin: 'red' });
+  });
 
   it("🔴 a hub token with the viewer's full grant imports, as the viewer, into the source app", async () => {
     const { S, C } = importApps();
@@ -5260,8 +5340,8 @@ describe('the app-data shadow read: handed each list after the response, never a
     };
   };
 
-  async function twoPrivateDocs() {
-    const { A } = freshApps();
+  async function twoPrivateDocs(manifest: unknown = MANIFEST) {
+    const { A } = freshApps('approved', manifest);
     const token = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
     for (const [key, n] of [
       ['k1', 'shadow-doc-3a1'],
@@ -5328,6 +5408,55 @@ describe('the app-data shadow read: handed each list after the response, never a
     expect(seen).toHaveLength(3);
   });
 
+  /** The contract manifest with a `readHook` declared on `collection`. */
+  const readHookedOn = (collection: string) => ({
+    ...MANIFEST,
+    storage: {
+      ...contract.storage,
+      collections: {
+        ...contract.storage.collections,
+        [collection]: {
+          ...(contract.storage.collections[collection] as Record<string, unknown>),
+          readHook: { file: 'hooks/prefs-view.js', sha256: '7d'.repeat(32) },
+        },
+      },
+    },
+  });
+
+  // A SERVED (200) list of a read-hooked collection never reaching the shadow needs a read runner,
+  // which this file has none of: that case is `doc-store-api.hooks.test.ts` ("the app-data
+  // shadow is skipped for a read-hooked list"). Here the hook cannot run, so the read fails closed.
+  it('a list of a read-hooked collection with no read runner fails closed, and the shadow is handed nothing', async () => {
+    const { token, claims } = await twoPrivateDocs(readHookedOn('prefs'));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(503);
+    expect((list.body as { code: string }).code).toBe('hook_unavailable');
+    expect(seen).toHaveLength(0);
+  });
+
+  it('control: a readHook on ANOTHER collection still hands this list to the shadow', async () => {
+    const other = Object.keys(contract.storage.collections).find((c) => c !== 'prefs') as string;
+    const { token, claims } = await twoPrivateDocs(readHookedOn(other));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ collection: 'prefs' });
+  });
+
   it('🔴 a shadow that throws, or never settles, leaves the list exactly as it is without one', async () => {
     const { token, claims } = await twoPrivateDocs();
     const list = (shadow: StorageApiDeps['shadow']) =>
@@ -5373,6 +5502,8 @@ const VK_MANIFEST = {
     collections: {
       votes: { visibility: 'shared', write: 'own', keyedBy: 'parent+viewer' },
       likes: { visibility: 'shared', write: 'own', keyedBy: 'viewer' },
+      clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+      takes: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
       records: { visibility: 'shared', write: 'own' },
       drafts: { visibility: 'private' },
       plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
@@ -5444,6 +5575,8 @@ describe('viewer-keyed documents', () => {
     h.vkOpen = new Map([
       ['votes', true],
       ['likes', true],
+      ['clips', true],
+      ['takes', true],
     ]);
     h.isFlipt.mockClear();
     const m = await import('~/server/services/apps/shared-data-moderation');
@@ -5572,6 +5705,130 @@ describe('viewer-keyed documents', () => {
       await vkRefused(vkGetMine(t1, 'votes'), 400, 'invalid_request', 'parent_required');
       await vkRefused(vkGetMine(t1, 'likes', VK_P1), 400, 'invalid_request', 'parent_not_allowed');
       await vkRefused(vkGetMine(t1, 'records'), 400, 'invalid_request', 'not_viewer_keyed');
+    });
+  });
+
+  describe('author: any number of documents under the viewer’s own namespace', () => {
+    const ns = (key: string) => key.slice(0, 26);
+
+    it('🔴 a viewer writes only under their own namespace; anyone reads by the full key', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'slot:1', { v: 'a' }))).body as VkDoc;
+      expect(ns(a.key)).toMatch(VK_DIGEST);
+      expect(a.key).toBe(`${ns(a.key)}:slot:1`);
+
+      // Viewer 2 naming the same key lands under viewer 2's namespace, never viewer 1's.
+      const b = (await vkOk(vkPutMine(t2, 'clips', 'slot:1', { v: 'b' }))).body as VkDoc;
+      expect(b.key).toBe(`${ns(b.key)}:slot:1`);
+      expect(ns(b.key)).not.toBe(ns(a.key));
+
+      // A write at viewer 1's full key is refused outright, create too: no squatting.
+      await vkRefused(
+        vkCall(t2, 'PUT', ['clips', `${ns(a.key)}:slot:2`], { body: { data: { v: 'squat' } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(
+        vkCall(t2, 'POST', ['clips'], { body: { data: { v: 'squat' } } }),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+      await vkRefused(
+        vkCall(t2, 'DELETE', ['clips', a.key]),
+        400,
+        'invalid_request',
+        'viewer_keyed'
+      );
+
+      // Viewer 2 (and anyone) reads viewer 1's document by its full key, and lists by namespace.
+      expect(((await vkOk(vkCall(t2, 'GET', ['clips', a.key]))).body as VkDoc).data).toEqual({
+        v: 'a',
+      });
+      const listed = (
+        await vkOk(vkCall(t2, 'GET', ['clips'], { query: { keyPrefix: `${ns(a.key)}:` } }))
+      ).body as { items: VkDoc[] };
+      expect(listed.items.map((d) => d.key)).toEqual([a.key]);
+
+      expect(await vkRows(A, 'clips')).toEqual(
+        [
+          { key: a.key, data: { v: 'a' }, version: 1, author_uid: VK_V1 },
+          { key: b.key, data: { v: 'b' }, version: 1, author_uid: VK_V2 },
+        ].sort((x, y) => (x.key < y.key ? -1 : 1))
+      );
+    });
+
+    it('one namespace per viewer across the app’s author collections; many keys each', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      const c1 = (await vkOk(vkPutMine(t1, 'clips', 'one', { v: 1 }))).body as VkDoc;
+      const c2 = (await vkOk(vkPutMine(t1, 'clips', 'two', { v: 2 }))).body as VkDoc;
+      const t = (await vkOk(vkPutMine(t1, 'takes', 'one', { v: 3 }))).body as VkDoc;
+      expect(new Set([ns(c1.key), ns(c2.key), ns(t.key)]).size).toBe(1);
+      expect(c1.key).not.toBe(c2.key);
+      expect(JSON.stringify([c1, c2, t])).not.toContain(String(VK_V1));
+    });
+
+    it('🔴 the namespace is exactly 26 characters written first, so ":" in a client key cannot forge one', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'x:y', { v: 'a' }))).body as VkDoc;
+      expect(a.key).toMatch(/^[a-z2-7]{26}:x:y$/);
+      expect(a.key.indexOf(':')).toBe(26);
+      const ns1 = a.key.slice(0, 26);
+
+      // Viewer 2 names viewer 1's namespace inside its own client key: it lands under viewer 2's.
+      const b = (await vkOk(vkPutMine(t2, 'clips', `${ns1}:x:y`, { v: 'b' }))).body as VkDoc;
+      expect(b.key.indexOf(':')).toBe(26);
+      expect(b.key.endsWith(`:${ns1}:x:y`)).toBe(true);
+      expect(b.key.startsWith(`${ns1}:`)).toBe(false);
+
+      const listed = (await vkOk(vkCall(t2, 'GET', ['clips'], { query: { keyPrefix: `${ns1}:` } })))
+        .body as { items: VkDoc[] };
+      expect(listed.items.map((d) => d.key)).toEqual([a.key]);
+    });
+
+    it('an author collection needs a key in the grammar', async () => {
+      const A = vkApp();
+      const t1 = await vkMint(A, VK_V1);
+      await vkRefused(
+        vkPutMine(t1, 'clips', undefined, { v: 1 }),
+        400,
+        'invalid_request',
+        'key_required'
+      );
+      await vkRefused(
+        vkPutMine(t1, 'clips', 'k'.repeat(102), { v: 1 }),
+        400,
+        'invalid_request',
+        'invalid_key'
+      );
+      await vkOk(vkPutMine(t1, 'clips', 'k'.repeat(101), { v: 1 }));
+      for (const bad of ['...', 'a b', 'a!b', 'é']) {
+        await vkRefused(
+          vkPutMine(t1, 'clips', bad, { v: 1 }),
+          400,
+          'invalid_request',
+          'invalid_key'
+        );
+      }
+      await vkRefused(vkGetMine(t1, 'clips'), 400, 'invalid_request', 'key_required');
+      await vkRefused(vkDeleteMine(t1, 'clips'), 400, 'invalid_request', 'key_required');
+    });
+
+    it('GET and DELETE @me/:key read and delete the viewer’s own document only', async () => {
+      const A = vkApp();
+      const [t1, t2] = [await vkMint(A, VK_V1), await vkMint(A, VK_V2)];
+      const a = (await vkOk(vkPutMine(t1, 'clips', 'k:1', { v: 'a' }))).body as VkDoc;
+      expect(((await vkOk(vkGetMine(t1, 'clips', 'k:1'))).body as VkDoc).key).toBe(a.key);
+      // Viewer 2's @me/k:1 is viewer 2's own (absent) document, never viewer 1's.
+      await vkRefused(vkGetMine(t2, 'clips', 'k:1'), 404, 'not_found');
+      expect((await vkOk(vkDeleteMine(t2, 'clips', 'k:1'))).body).toMatchObject({ deleted: false });
+      expect((await vkOk(vkDeleteMine(t1, 'clips', 'k:1'))).body).toMatchObject({ deleted: true });
+      await vkRefused(vkGetMine(t1, 'clips', 'k:1'), 404, 'not_found');
+      expect(await vkRows(A, 'clips')).toEqual([]);
     });
   });
 

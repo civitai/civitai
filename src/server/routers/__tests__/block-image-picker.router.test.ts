@@ -28,6 +28,7 @@ const caller = (viewer: Viewer | null, features: { canViewNsfw: boolean }) =>
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     features,
+    req: { headers: { host: 'example.test' } },
   } as never);
 
 const queriedWhere = () => dbMock.dbRead.image.findMany.mock.calls[0][0].where;

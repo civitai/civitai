@@ -5,6 +5,7 @@ import { useRouter } from 'next/router';
 import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
+import { rehypeTosSectionIds } from '~/components/Markdown/rehype-tos-section-ids';
 import { Meta } from '~/components/Meta/Meta';
 import { TypographyStylesWrapper } from '~/components/TypographyStylesWrapper/TypographyStylesWrapper';
 import {
@@ -94,7 +95,15 @@ export default function ContentPage({
           ) : null}
         </Stack>
         <TypographyStylesWrapper>
-          <CustomMarkdown rehypePlugins={[rehypeRaw, remarkGfm]}>{markdownContent}</CustomMarkdown>
+          <CustomMarkdown
+            rehypePlugins={
+              slugString === 'tos'
+                ? [rehypeRaw, remarkGfm, rehypeTosSectionIds]
+                : [rehypeRaw, remarkGfm]
+            }
+          >
+            {markdownContent}
+          </CustomMarkdown>
         </TypographyStylesWrapper>
       </Container>
     </>

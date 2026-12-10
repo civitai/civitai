@@ -33,6 +33,7 @@ export const ProfileSectionTypeDef = {
   OnSale: 'onSale',
   CreatorJourney: 'creatorJourney',
   Recent: 'recent',
+  Music: 'music',
 } as const;
 
 export type ProfileSectionType = (typeof ProfileSectionTypeDef)[keyof typeof ProfileSectionTypeDef];
@@ -145,6 +146,8 @@ export const showcaseItemSchema = z.object({
 
 export const profileAboutMaxLength = 5000;
 
+export const profileReactionsOpacityMin = 40;
+
 // No colour means the theme's own panel colour, at the opacity given.
 const profileThemeColorSchema = z
   .object({
@@ -156,8 +159,9 @@ const profileThemeColorSchema = z
   })
   .refine((theme) => theme.color != null || theme.opacity != null, 'Pick a colour or an opacity');
 /**
- * A member's card colours, per theme (light mode falls back to dark when it has none), and the
- * sidebar's own colour, which the cards' colour never touches.
+ * A member's card colours, per theme (light mode falls back to dark when it has none), the
+ * sidebar's own colour, which the cards' colour never touches, and the opacity of the image cards'
+ * reaction boxes in both themes.
  */
 export const profilePageThemeSchema = z.object({
   dark: profileThemeColorSchema.optional(),
@@ -167,8 +171,65 @@ export const profilePageThemeSchema = z.object({
       color: z.string().regex(/^#[0-9a-f]{6}$/i),
     })
     .optional(),
+  reactions: z
+    .object({
+      opacity: z.number().int().min(profileReactionsOpacityMin).max(100),
+    })
+    .optional(),
 });
 export type ProfilePageTheme = z.infer<typeof profilePageThemeSchema>;
+const profilePageThemeKeys = Object.keys(
+  profilePageThemeSchema.shape
+) as (keyof ProfilePageTheme)[];
+/** The theme to store, or null once nothing is left in it. */
+export function pageThemeOrNull(theme: ProfilePageTheme) {
+  return profilePageThemeKeys.some((key) => theme[key]) ? theme : null;
+}
+/** civitai.com's override holds colours only; the reaction boxes opacity is set for every site. */
+export function pageThemeColors(theme: ProfilePageTheme): Omit<ProfilePageTheme, 'reactions'> {
+  const { reactions: _reactions, ...colors } = theme;
+  return colors;
+}
+/** The theme a domain shows: civitai.com's own colours replace them all, keeping the reactions setting. */
+export function pageThemeForDomain(
+  pageTheme: ProfilePageTheme | null,
+  sfwPageTheme: ProfilePageTheme | null,
+  green: boolean
+): ProfilePageTheme | null {
+  if (!green || !sfwPageTheme) return pageTheme;
+  return {
+    ...pageThemeColors(sfwPageTheme),
+    ...(pageTheme?.reactions && { reactions: pageTheme.reactions }),
+  };
+}
+/** The theme a profile shows: members only, then the domain's. */
+export function visiblePageTheme({
+  isMember,
+  green,
+  pageTheme,
+  sfwPageTheme,
+}: {
+  isMember: boolean;
+  green: boolean;
+  pageTheme: ProfilePageTheme | null | undefined;
+  sfwPageTheme: ProfilePageTheme | null | undefined;
+}): ProfilePageTheme | null {
+  if (!isMember) return null;
+  return pageThemeForDomain(pageTheme ?? null, sfwPageTheme ?? null, green);
+}
+/** Whether `next` sets any theme key to something other than what `prev` stores for it. */
+export function pageThemeSetsChange(
+  next: ProfilePageTheme | null | undefined,
+  prev: ProfilePageTheme | null | undefined
+) {
+  return profilePageThemeKeys.some((key) => {
+    const nextValue: Record<string, unknown> | undefined = next?.[key];
+    const prevValue: Record<string, unknown> | undefined = prev?.[key];
+    if (!nextValue) return false;
+    const fields = new Set([...Object.keys(nextValue), ...Object.keys(prevValue ?? {})]);
+    return [...fields].some((field) => nextValue[field] !== prevValue?.[field]);
+  });
+}
 export type ProfileThemeMode = 'dark' | 'light';
 const profileAboutAllowedTags = [
   'p',
@@ -195,6 +256,7 @@ export const profileHideableTabs = [
   'posts',
   'images',
   'videos',
+  'music',
   '3d-models',
   'articles',
   'comics',

@@ -109,14 +109,59 @@ share `FeedSearchSummary` and `SearchSortLock`. Articles read `?query=` only on 
 index to the viewer's follows, and bookmarks, hidden and collection to their article ids (each up to
 1,000; a longer list applies at hydration only).
 
+## Similar-image hover preview
+
+On supported gallery cards, the separate `similar-images-hover-preview` flag adds a preview to
+the existing **More like this** button when the primary input supports hover. Hovering over the
+button can show up to six matches. Hovering elsewhere on the card does not start a search.
+Clicking or tapping the button still opens the full search.
+
+The preview uses the existing **More like this** ranking, visibility checks, and rate limits.
+It does not apply a minimum similarity score or display numeric scores.
+
+## More like this, steered by text
+
+On the images feed's "More like this" (`?similarTo=`), two inputs steer the matches: **More of**
+(`?steer=`) moves them toward a text, and **Less of** (`?steerNot=`) away from one. Moderators only
+for now: `moreLikeThisText` (dark; Flipt `more-like-this-text` is its only switch), on top of
+`moreLikeThis`. With the flag off, the texts are dropped and the search is plain More like this.
+
+- Each text is 1-200 characters. A search runs on Enter, never per keystroke. Clearing the anchor
+  (or typing a query) clears both texts.
+- The texts are searched as typed: no spelling correction, and no normalisation beyond trimming.
+- Each text goes through the same checks as a typed query: the profanity check on civitai.com, and the
+  word checks. A refused text refuses the whole search, a "Less of" text included, so steering away
+  from a refused subject returns no results. A text the checks narrow narrows the search's levels, as a
+  query would.
+- The search service composes one query vector from the anchor and the texts, and its query guard
+  judges each text and that vector. The anchor's level cap, visibility check and hydration are the same
+  as plain More like this.
+- Prefer (a tag) is not combined with steer texts: while either text is set, the Prefer chips show as
+  off.
+- Searches are audited like any other: path `steered` (or `refused_steer`), with the More of text in
+  `query` and the Less of text in `negativeQuery`.
+
+Code: `MoreLikeThisText.tsx` (the inputs), `semantic-image-search.service.ts` (the checks),
+`semantic-search-client.ts` (`POST /v1/steer`).
+
 ## Search by uploaded image
 
-`/search/by-image` (and a file dropped on the Images search bar) finds images like one the viewer
-uploads. Signed in only, session only (no API keys), behind `imageSearchUpload` (dark: Flipt
-`image-search-upload` is its only switch) on top of `moreLikeThis`. Nothing about an upload is
-put in the URL, so a search by upload cannot be shared.
+A moderator drops an image file on the header search bar, on any target, and the `/images` feed
+shows images like it, with the feed's filters applied. Moderators only, session only (no API
+keys); the bar takes a file only with `imageSearchUpload` (Flipt `image-search-upload`),
+`feedSearch` and `moreLikeThis` on. `/search/by-image` redirects to `/images`.
 
-1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` submits an
+The upload lives in an in-memory store (`search-upload.store.ts`), never in the URL, so a search by
+upload cannot be shared and does not survive a reload. One upload at a time: a drop while one is
+uploading or being checked is refused with a notice, as is a file of the wrong type, too large, or
+more than one. Only `/images` reads it; the other feeds built on `ImagesInfinite` ignore it, and
+while it is active the semantic search procedures get no input. A typed query, "more like this",
+removing its chip, or a different signed-in user clears it. Errors under the chip are told by tRPC
+code: busy (`TOO_MANY_REQUESTS`), expired (`NOT_FOUND`, `BAD_REQUEST`, `PRECONDITION_FAILED`),
+refused (a refused check or `FORBIDDEN`) and unavailable (anything else).
+
+1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` (source
+   `{ kind: 'none' }` from the bar) submits an
    orchestrator workflow with one `imageScanning` step on the blob and keeps the upload as a cache
    record for an hour: owner, blob id and workflow id, never the blob's URL. Nothing is written to
    the database; the orchestrator expires the blob, as it does for generator uploads.

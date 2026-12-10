@@ -73,7 +73,9 @@ export function StorefrontSections({
           {key === 'featured' ? (
             sections[key]
           ) : (
-            <div className="mx-auto w-full max-w-[1600px]">{sections[key]}</div>
+            <div className="mx-auto w-full max-w-[1600px]" data-profile-panel>
+              {sections[key]}
+            </div>
           )}
         </Fragment>
       ))}

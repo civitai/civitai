@@ -76,7 +76,7 @@ function ProfileOverview() {
   const { data: userOverview } = trpc.userProfile.overview.useQuery({ username });
 
   useMilestoneLanding(user);
-  const { profileShowcases, profileRedesign } = useFeatureFlags();
+  const { profileShowcases, profileRedesign, music } = useFeatureFlags();
   const showcaseSections = useMemo(
     () => (profileShowcases ? user?.profile?.showcaseSections ?? [] : []),
     [profileShowcases, user]
@@ -89,8 +89,13 @@ function ProfileOverview() {
         : getAllAvailableProfileSections(
             user.profile?.profileSectionsSettings as ProfileSectionSchema[],
             showcaseSections
-          ).filter((section) => section.enabled && (profileRedesign || section.key !== 'recent')),
-    [user, showcaseSections, profileRedesign]
+          ).filter(
+            (section) =>
+              section.enabled &&
+              (profileRedesign || section.key !== 'recent') &&
+              (music || section.key !== 'music')
+          ),
+    [user, showcaseSections, profileRedesign, music]
   );
 
   if (isLoading) {
@@ -110,6 +115,7 @@ function ProfileOverview() {
     userWithProfile: user,
     showcaseSections,
     withRecentSection: profileRedesign,
+    withMusicSection: !!music,
   });
 
   return (

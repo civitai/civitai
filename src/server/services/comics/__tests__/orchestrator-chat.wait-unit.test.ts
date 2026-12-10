@@ -38,9 +38,6 @@ import type * as WorkflowsMod from '~/server/services/orchestrator/workflows';
  * boundary value: with this at 300, `CHAT_COMPLETION_WAIT_SECONDS = 300`
  * passed every test in this file. Halving it makes that boundary fail while
  * still leaving generous room above any real completion.
- *
- * The repo's own debug endpoint independently bounds its wait with `.max(120)`
- * (`src/pages/api/testing/xguard-test.ts`), which sits under this.
  */
 const MAX_WAIT_SECONDS = 150;
 
@@ -336,6 +333,7 @@ describe('every statically-resolvable `wait:` in src/ is a seconds value', () =>
         'server/services/orchestrator/orchestrator.service.ts:PERCEPTUAL_HASH_WAIT_SECONDS',
         'server/services/product-badge.service.ts:30',
         'server/services/rating-v2.service.ts:WAIT_SECONDS',
+        'server/services/song-peaks.service.ts:WAIT_SECONDS',
         'server/services/text-scan/harness.ts:SUGGEST_ALIASES_WAIT_SECONDS',
         'server/services/training-studio-auto-label.service.ts:0',
         'server/services/training.service.ts:0',
@@ -355,7 +353,6 @@ describe('every statically-resolvable `wait:` in src/ is a seconds value', () =>
         'server/routers/blocks.router.ts:waitSeconds',
         'server/services/orchestrator/orchestrator.service.ts:wait',
         'server/services/training.service.ts:true',
-        'pages/api/testing/xguard-test.ts:input.wait',
         'pages/api/testing/chat-completion-scan.ts:input.wait',
         'server/services/text-scan/harness.ts:input.wait',
         // Its one caller, the .com face check, passes SFW_FACE_CHECK_WAIT_SECONDS (10s).

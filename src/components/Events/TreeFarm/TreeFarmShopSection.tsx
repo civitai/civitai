@@ -1,28 +1,23 @@
-import { Button } from '@mantine/core';
-import { IconShoppingBag } from '@tabler/icons-react';
-import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
-import { MysteryBoxCatalogCard } from '~/components/MysteryBox/MysteryBoxCatalogCard';
-import { useEventMysteryBoxCatalog } from '~/components/MysteryBox/useEventMysteryBoxes';
-import { NextLink } from '~/components/NextLink/NextLink';
-import { TREE_FARM_EVENT } from './tree-farm.types';
+import { memo } from 'react';
+import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
+import { TreeFarmOrnamentShelf } from './TreeFarmOrnamentShelf';
+import { TREE_FARM_EVENT, TREE_FARM_TIER_COLOR } from './tree-farm.types';
 
-export function TreeFarmShopSection() {
-  const boxes = useEventMysteryBoxCatalog(TREE_FARM_EVENT);
+// Memo on a prop-less component is deliberate: it stops page re-renders (line push, poll) here.
+export const TreeFarmShopSection = memo(function TreeFarmShopSection() {
   return (
-    <section className="flex flex-col gap-4" aria-label="Ornament shop">
-      <EventSectionHeading
-        icon={IconShoppingBag}
-        color="red"
-        title="Ornament shop"
-        subtitle="More ornaments to hang. Some only come from the Mystery Box."
-      >
-        <Button component={NextLink} href="/shop" variant="subtle" size="compact-sm">
-          Open the shop
-        </Button>
-      </EventSectionHeading>
-      {boxes.map((box) => (
-        <MysteryBoxCatalogCard key={box.boxDefinitionId} box={box} />
-      ))}
-    </section>
+    <EventShop
+      event={TREE_FARM_EVENT}
+      id="shop"
+      color="red"
+      boxColor="var(--mantine-color-red-6)"
+      subtitle={(boxListed) =>
+        boxListed
+          ? 'More ornaments to hang. Some only come from the Mystery Box.'
+          : 'More ornaments to hang.'
+      }
+    >
+      <TreeFarmOrnamentShelf event={TREE_FARM_EVENT} color={TREE_FARM_TIER_COLOR} />
+    </EventShop>
   );
-}
+});

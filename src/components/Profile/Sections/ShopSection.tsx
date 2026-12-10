@@ -24,6 +24,7 @@ import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { CreatorShopItem } from '~/components/CreatorShop/creator-shop.util';
 import type { CosmeticShopItemGetById } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Mounted only once the grid exists: useResizeObserver attaches on mount, so the grid
 // can't live in the parent, which renders before it is in view.
@@ -60,7 +61,7 @@ export const ShopRow = ({
             sectionItemCreatedAt={item.createdAt}
             alreadyOwned={item.cosmeticId != null && ownedCosmeticIds.has(item.cosmeticId)}
             wishlisted={wishlistedIds.has(item.id)}
-            creator={item.cosmetic?.creator ?? item.addedBy}
+            creator={shopItemCredit(item)}
           />
         </div>
       ))}

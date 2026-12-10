@@ -173,7 +173,7 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
     serverColumns: [],
   },
   // Server-built rows: nothing from a client image object is spread.
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     sites: 1,
     spreads: [],
     serverColumns: [],
@@ -254,7 +254,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   'src/pages/api/testing/model3d-seed.ts#handler': { calls: 1, spreads: [], serverColumns: [] },
   'src/server/services/blocks/block-image-upload.service.ts#persistBlockUploadImage': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(measured.etag)', 'blurhashMetadata(blur)'],
+    spreads: ['blurhashMetadata(blur)'],
     serverColumns: [],
     clientUrl: ['true'],
   },
@@ -284,6 +284,13 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     spreads: [],
     serverColumns: [],
   },
+  // A cover video's row: every value measured from the stored object or the video probe.
+  'src/server/services/blocks/listing-cover-video.service.ts#persistListingCoverVideo': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+    clientUrl: ['true'],
+  },
   'src/server/services/blocks/listing-meta.service.ts#ingestListingAssetFromDataUri': {
     calls: 1,
     spreads: [],
@@ -291,7 +298,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   },
   'src/server/services/blocks/offsite-listing.service.ts#persistListingAssetImage': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(measured.etag)'],
+    spreads: [],
     serverColumns: [],
     clientUrl: ['true'],
   },
@@ -336,7 +343,7 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
 > = {
   // The cover and the banner.
   'src/server/services/article.service.ts#upsertArticle': { calls: 2, decision: 'assertOwnership' },
-  'src/server/services/creator-announcement.service.ts#upsertCreatorAnnouncement': {
+  'src/server/services/creator-announcement.service.ts#upsertCreatorAnnouncementRow': {
     calls: 1,
     decision: 'assertOwnership',
   },
@@ -442,6 +449,8 @@ const CONNECT_EXISTING_LEDGER: Record<
  *  - `route-guard`: the id comes from the client and the procedure's middleware checks it
  *    (see `ROUTE_GUARDS`).
  *  - `server-derived`: an image the server just created, a row the server read, or a job input.
+ *  - `caller-checked`: the id is the function's parameter; `CALLER_CHECKED_CALLERS` lists every
+ *    caller, and each either derived it on the server or checks it (`UNSEEN_CLIENT_ID_SITES`).
  *  - `resolver`: what `resolveCoverImageId` returned (its callers are in
  *    `COVER_RESOLVER_CALLER_LEDGER`).
  *  - `moderator-route`: reached only from moderator procedures.
@@ -455,6 +464,7 @@ type FkDecision =
   | 'owner-checked'
   | 'route-guard'
   | 'server-derived'
+  | 'caller-checked'
   | 'resolver'
   | 'moderator-route'
   | 'collection-manager'
@@ -604,7 +614,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         'if (input.heroImageId !== null && input.heroImageId !== project.heroImageId) { await getOwnedImageOrThrow(input.heroImageId, ctx.user.id); }',
     },
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
@@ -619,6 +629,11 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   },
   // The song its scan callback is deciding.
   'src/server/services/audio-scan/track-lyrics.ts#saveTranscribedTrackLyrics': {
+    writes: ['imageId'],
+    decision: 'server-derived',
+  },
+  // The song getVisibleSongIds admitted; the row only gains the peaks the orchestrator measured.
+  'src/server/services/song-peaks.service.ts#settle': {
     writes: ['imageId'],
     decision: 'server-derived',
   },
@@ -729,10 +744,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         "if (image.userId !== userId) { return throwBadRequestError('You can only submit your own images'); }",
     },
   },
-  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
-    writes: ['imageId: null'],
-    decision: 'clears',
-  },
   'src/server/services/image.service.ts#createEntityImages': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
@@ -751,8 +762,19 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: id'],
     decision: 'subject',
   },
+  // Called only from the /api/mod/landing-spotlight create route; assertCover also requires the
+  // official account's public PG image on that model.
+  'src/server/services/landing-spotlight.service.ts#createSpotlight': {
+    writes: ['coverImageId: content.coverImageId'],
+    decision: 'moderator-route',
+  },
   'src/server/services/model3d.service.ts#upsertModel3DFromWorkflow': {
     writes: ['thumbnailImageId', 'sourceImageId'],
+    decision: 'caller-checked',
+  },
+  // The generator-output link for the image this call just created.
+  'src/server/services/post.service.ts#addPostImage': {
+    writes: ['imageId: partialResult.id'],
     decision: 'server-derived',
   },
   // Reached from addResourceToPostImage behind the route guard, and from scheduleBatch with the
@@ -847,6 +869,12 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
     writes: ['ChallengeWinner.imageId'],
     decision: 'server-derived',
   },
+  // bulkSaveItems' images, which it runs through assertCollectionItemsVisibleToViewer (the deal
+  // copy check included) before calling.
+  'src/server/services/collection.service.ts#insertAcceptedImageItemsNotWithheld': {
+    writes: ['CollectionItem.imageId'],
+    decision: 'caller-checked',
+  },
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
@@ -865,6 +893,11 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {
     writes: ['ServiceDealFile.imageId'],
+    decision: 'clears',
+  },
+  // The entrant withdraws their own entry: the image is detached, never set.
+  'src/server/services/crucible.service.ts#withdrawCrucibleEntry': {
+    writes: ['CrucibleEntry.imageId'],
     decision: 'clears',
   },
   'src/server/services/creator-service-deal-file.service.ts#releaseEntryCopies': {
@@ -1496,22 +1529,68 @@ describe('image foreign-key writes', () => {
       // Handed on to upsertModel3DFromWorkflow's sourceImageId, dropped when refused.
       'src/server/services/model3d.service.ts#ensureModel3DFromWorkflow':
         'usableHere(claimedSourceImageId!)',
+      'src/pages/api/testing/model3d-seed.ts#handler':
+        "try { await assertNotDealFileImages( [ ...('imageId' in body.thumbnail ? [body.thumbnail.imageId] : []), ...(body.sourceImageId ? [body.sourceImageId] : []) ], 'used here' ); } catch (e) { return handleEndpointError(res, e); }",
+    };
+
+    // Every caller of a `caller-checked` write, by what it passes: an id the server derived, or one
+    // it checks in its own body.
+    const CALLER_CHECKED_CALLERS: Record<string, Record<string, 'server-derived' | 'checked'>> = {
+      'src/server/services/model3d.service.ts#upsertModel3DFromWorkflow': {
+        'src/pages/api/testing/model3d-seed.ts#handler': 'checked',
+        'src/server/services/orchestrator/handlers/polyGen.handler.ts#handlePolyGenWorkflowResult':
+          'server-derived',
+      },
+    };
+
+    const unseenBody = (key: string) => {
+      const [file, name] = key.split('#');
+      const text = commentless.get(file)!;
+      const arrow = text.search(new RegExp(String.raw`\bconst\s+${name}\s*=\s*async\s*\(`));
+      const declared = text.search(new RegExp(String.raw`\bfunction\s+${name}\s*\(`));
+      expect(Math.max(arrow, declared), key).toBeGreaterThanOrEqual(0);
+      const open =
+        arrow >= 0
+          ? text.indexOf('=> {', arrow) + 3
+          : text.indexOf('{', text.indexOf(')', declared));
+      return normalized(balanced(text, open, '{', '}'));
     };
 
     it('is kept out where a client id reaches a write the detector cannot see', () => {
       const missing: string[] = [];
       for (const [key, check] of Object.entries(UNSEEN_CLIENT_ID_SITES)) {
-        const [file, name] = key.split('#');
-        const text = commentless.get(file)!;
-        const at = text.search(new RegExp(String.raw`\bconst\s+${name}\s*=\s*async\s*\(`));
-        expect(at, key).toBeGreaterThanOrEqual(0);
-        const body = balanced(text, text.indexOf('=> {', at) + 3, '{', '}');
-        if (!normalized(body).includes(normalized(check))) missing.push(`${key}: ${check}`);
+        if (!unseenBody(key).includes(normalized(check))) missing.push(`${key}: ${check}`);
       }
       expect(missing).toEqual([]);
       expect(normalized(bodyOf('src/server/services/model3d.service.ts', 'usableHere'))).toContain(
         normalized("assertNotDealFileImages([imageId], 'used here')")
       );
+    });
+
+    it('is kept out by every caller of a write that trusts its id', () => {
+      expect(
+        Object.entries(IMAGE_FK_WRITE_LEDGER)
+          .filter(([, v]) => v.decision === 'caller-checked')
+          .map(([k]) => k)
+      ).toEqual(Object.keys(CALLER_CHECKED_CALLERS));
+      for (const [key, callers] of Object.entries(CALLER_CHECKED_CALLERS)) {
+        const call = new RegExp(String.raw`\b${key.split('#')[1]}\s*\(`, 'g');
+        const found = files.flatMap((f) => {
+          const text = commentless.get(f)!;
+          return [...text.matchAll(call)].map(
+            (m) => `${f}#${enclosingFunction(text, m.index!).name}`
+          );
+        });
+        expect(found.sort(), key).toEqual(Object.keys(callers).sort());
+        for (const [caller, how] of Object.entries(callers)) {
+          if (how !== 'checked') continue;
+          expect(Object.keys(UNSEEN_CLIENT_ID_SITES), key).toContain(caller);
+          const body = unseenBody(caller);
+          const checkAt = body.indexOf(normalized(UNSEEN_CLIENT_ID_SITES[caller]));
+          expect(checkAt, caller).toBeGreaterThanOrEqual(0);
+          expect(checkAt, caller).toBeLessThan(body.search(call));
+        }
+      }
     });
 
     // Ingestion is no deal-file deleter: it removes blocked rows as a moderator would, copies included.

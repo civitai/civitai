@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
 import { DraftSticker } from '~/components/Sticker/DraftSticker';
 import { StickerMotionGuides } from '~/components/Sticker/StickerMotionGuides';
 import { useDraftGestures } from '~/components/Sticker/useDraftGestures';
@@ -36,7 +37,7 @@ import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.s
  * element, so it travels and rotates with the sticker rather than sitting in a
  * panel across the screen from the thing it is buying.
  */
-export function DraftStickerLayer() {
+export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: boolean }) {
   const drafts = useStickerPlacementDraftStore((state) => state.drafts);
   const selectedDraftId = useStickerPlacementDraftStore((state) => state.selectedDraftId);
   const targetImageId = useStickerPlacementDraftStore((state) => state.targetImageId);
@@ -55,6 +56,8 @@ export function DraftStickerLayer() {
   );
   const { sticker: shopArt } = useStickerCosmetics(unownedIds);
   const { space } = useImagePlacementSpace(targetImageId ?? undefined);
+  // Each ornament hangs once a day, so a tree offers no copy (button or alt-drag).
+  const onTree = useIsTreeFarmImage(targetImageId ?? undefined);
   // Resolved once for the layer rather than per draft: `useStickerTreatment`
   // reads the user's settings and the router, so a subscription per sticker is
   // N context consumers re-rendering on every routed dialog. `isPending` is
@@ -131,7 +134,7 @@ export function DraftStickerLayer() {
             ownerShare={space?.ownerShare}
             ownerUsername={space?.ownerUsername}
             onGesture={onGesture}
-            onDuplicate={onDuplicate}
+            onDuplicate={onTree ? undefined : onDuplicate}
             // The sticker-not-owned-yet gate belongs to the draft; the
             // is-there-a-use-left gate belongs to the set and is decided above.
             purchase={
@@ -146,6 +149,7 @@ export function DraftStickerLayer() {
             // Exactly one draft can take the free placement — it is once per
             // image — so the offer goes to that one rather than to all of them.
             freeOffer={entitlements.get(draft.id)?.free ? freeOffer : null}
+            compactChrome={compactChrome}
           />
         );
       })}

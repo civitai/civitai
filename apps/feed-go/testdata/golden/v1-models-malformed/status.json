@@ -1,0 +1,791 @@
+{
+  "description": "GET /api/v1/models queries judged by the app's modelsEndpointSchema over Next's req.query, and database-path cursors judged by getCursorClauses: 400 or accepted.",
+  "queries": [
+    {
+      "query": "browsingLevel=31",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=1&browsingLevel=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "collectionId=18945921",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"collectionId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "collectionTagId=3",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"collectionTagId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "allowNoCredit=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"allowNoCredit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "allowDerivatives=false",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"allowDerivatives\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "allowDifferentLicense=1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"allowDifferentLicense\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "pending=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"pending\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "disablePoi=false",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"disablePoi\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "disableMinor=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"disableMinor\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "isFeatured=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"isFeatured\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "poiOnly=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"poiOnly\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "minorOnly=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"minorOnly\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "excludedModelIds=1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedModelIds\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "excludedUserIds=1&excludedUserIds=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedUserIds\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedUserIds\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "excludedTagIds=5",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedTagIds\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "excludedImageIds=",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedImageIds\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=1&limit=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=1&page=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=1&rating=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "cursor=1&cursor=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"expected\\\": \\\"bigint\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected bigint, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"string\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"date\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected date, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"cursor\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "tag=assets&tag=tool",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"tag\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "tagname=a&tagname=b",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"tagname\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "user=a&user=b",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"user\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "username=a&username=b",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"username\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "sort=Newest&sort=Newest",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Hot\\\",\\n      \\\"Highest Rated\\\",\\n      \\\"Most Downloaded\\\",\\n      \\\"Most Liked\\\",\\n      \\\"Most Discussed\\\",\\n      \\\"Most Collected\\\",\\n      \\\"Most Images\\\",\\n      \\\"Newest\\\",\\n      \\\"Oldest\\\",\\n      \\\"Recently Added\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"sort\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Hot\\\\\\\"|\\\\\\\"Highest Rated\\\\\\\"|\\\\\\\"Most Downloaded\\\\\\\"|\\\\\\\"Most Liked\\\\\\\"|\\\\\\\"Most Discussed\\\\\\\"|\\\\\\\"Most Collected\\\\\\\"|\\\\\\\"Most Images\\\\\\\"|\\\\\\\"Newest\\\\\\\"|\\\\\\\"Oldest\\\\\\\"|\\\\\\\"Recently Added\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "period=Year&period=Month",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Day\\\",\\n      \\\"Week\\\",\\n      \\\"Month\\\",\\n      \\\"Year\\\",\\n      \\\"AllTime\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"period\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Day\\\\\\\"|\\\\\\\"Week\\\\\\\"|\\\\\\\"Month\\\\\\\"|\\\\\\\"Year\\\\\\\"|\\\\\\\"AllTime\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "periodMode=stats&periodMode=stats",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"stats\\\",\\n      \\\"published\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"periodMode\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"stats\\\\\\\"|\\\\\\\"published\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "checkpointType=Trained&checkpointType=Merge",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Trained\\\",\\n      \\\"Merge\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"checkpointType\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Trained\\\\\\\"|\\\\\\\"Merge\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "availability=Public&availability=Public",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Public\\\",\\n      \\\"Unsearchable\\\",\\n      \\\"Private\\\",\\n      \\\"EarlyAccess\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"availability\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Public\\\\\\\"|\\\\\\\"Unsearchable\\\\\\\"|\\\\\\\"Private\\\\\\\"|\\\\\\\"EarlyAccess\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "nsfw=true&nsfw=false",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received array\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"expected\\\": \\\"string\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"nsfw\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "hidePaid=true&hidePaid=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received array\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"expected\\\": \\\"string\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"hidePaid\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "onSale=1&onSale=0",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received array\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"expected\\\": \\\"string\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"onSale\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "favorites=true&favorites=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received array\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"expected\\\": \\\"string\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"favorites\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=200",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=101",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=99999999999",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=None",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=1%22",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=100%26types%3DLORA",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=-5",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 0,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=0\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=0",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=00",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=-1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=abc",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=Mature",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=all",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "checkpointType=BOGUS",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Trained\\\",\\n      \\\"Merge\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"checkpointType\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Trained\\\\\\\"|\\\\\\\"Merge\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "checkpointType=",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Trained\\\",\\n      \\\"Merge\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"checkpointType\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Trained\\\\\\\"|\\\\\\\"Merge\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "availability=Bogus",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Public\\\",\\n      \\\"Unsearchable\\\",\\n      \\\"Private\\\",\\n      \\\"EarlyAccess\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"availability\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Public\\\\\\\"|\\\\\\\"Unsearchable\\\\\\\"|\\\\\\\"Private\\\\\\\"|\\\\\\\"EarlyAccess\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "availability=",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Public\\\",\\n      \\\"Unsearchable\\\",\\n      \\\"Private\\\",\\n      \\\"EarlyAccess\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"availability\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Public\\\\\\\"|\\\\\\\"Unsearchable\\\\\\\"|\\\\\\\"Private\\\\\\\"|\\\\\\\"EarlyAccess\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "types=LoRA&types=Checkpoint",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            0\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "types=Checkpoint&types=LoRA",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            1\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "status=Published&status=Foo",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [\\n            1\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "types=Foo&types=LORA&types=Bar",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            0\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        },\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            2\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "status=Foo&status=Bar&status=Published",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [\\n            0\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        },\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [\\n            1\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "types=LORA&types=Foo&status=Foo&status=Draft",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            1\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Draft\\\",\\n            \\\"Training\\\",\\n            \\\"Published\\\",\\n            \\\"Scheduled\\\",\\n            \\\"Unpublished\\\",\\n            \\\"UnpublishedViolation\\\",\\n            \\\"GatherInterest\\\",\\n            \\\"Deleted\\\"\\n          ],\\n          \\\"path\\\": [\\n            0\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Draft\\\\\\\"|\\\\\\\"Training\\\\\\\"|\\\\\\\"Published\\\\\\\"|\\\\\\\"Scheduled\\\\\\\"|\\\\\\\"Unpublished\\\\\\\"|\\\\\\\"UnpublishedViolation\\\\\\\"|\\\\\\\"GatherInterest\\\\\\\"|\\\\\\\"Deleted\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "sort=Downloads",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Hot\\\",\\n      \\\"Highest Rated\\\",\\n      \\\"Most Downloaded\\\",\\n      \\\"Most Liked\\\",\\n      \\\"Most Discussed\\\",\\n      \\\"Most Collected\\\",\\n      \\\"Most Images\\\",\\n      \\\"Newest\\\",\\n      \\\"Oldest\\\",\\n      \\\"Recently Added\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"sort\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Hot\\\\\\\"|\\\\\\\"Highest Rated\\\\\\\"|\\\\\\\"Most Downloaded\\\\\\\"|\\\\\\\"Most Liked\\\\\\\"|\\\\\\\"Most Discussed\\\\\\\"|\\\\\\\"Most Collected\\\\\\\"|\\\\\\\"Most Images\\\\\\\"|\\\\\\\"Newest\\\\\\\"|\\\\\\\"Oldest\\\\\\\"|\\\\\\\"Recently Added\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "period=week",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Day\\\",\\n      \\\"Week\\\",\\n      \\\"Month\\\",\\n      \\\"Year\\\",\\n      \\\"AllTime\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"period\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Day\\\\\\\"|\\\\\\\"Week\\\\\\\"|\\\\\\\"Month\\\\\\\"|\\\\\\\"Year\\\\\\\"|\\\\\\\"AllTime\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "fileFormats=SafeTensor",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"fileFormats\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "fileFormats=Pt&fileFormats=Pt",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"SafeTensor\\\",\\n      \\\"PickleTensor\\\",\\n      \\\"GGUF\\\",\\n      \\\"Diffusers\\\",\\n      \\\"Core ML\\\",\\n      \\\"ONNX\\\",\\n      \\\"Other\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"fileFormats\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"SafeTensor\\\\\\\"|\\\\\\\"PickleTensor\\\\\\\"|\\\\\\\"GGUF\\\\\\\"|\\\\\\\"Diffusers\\\\\\\"|\\\\\\\"Core ML\\\\\\\"|\\\\\\\"ONNX\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"SafeTensor\\\",\\n      \\\"PickleTensor\\\",\\n      \\\"GGUF\\\",\\n      \\\"Diffusers\\\",\\n      \\\"Core ML\\\",\\n      \\\"ONNX\\\",\\n      \\\"Other\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"fileFormats\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"SafeTensor\\\\\\\"|\\\\\\\"PickleTensor\\\\\\\"|\\\\\\\"GGUF\\\\\\\"|\\\\\\\"Diffusers\\\\\\\"|\\\\\\\"Core ML\\\\\\\"|\\\\\\\"ONNX\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"collectionItemStatus\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED&collectionItemStatus=FOO",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"ACCEPTED\\\",\\n      \\\"REVIEW\\\",\\n      \\\"REJECTED\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"collectionItemStatus\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"ACCEPTED\\\\\\\"|\\\\\\\"REVIEW\\\\\\\"|\\\\\\\"REJECTED\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "modelVersionIds=abc",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"modelVersionIds\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "modelVersionIds=1,x",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"modelVersionIds\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "ids=1,b",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"ids\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "hidePaid=maybe",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"hidePaid\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "onSale=yes2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"onSale\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "needsReview=x",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"needsReview\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "fromPlatform=nope",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"fromPlatform\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "newCreators=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"newCreators\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=Infinity",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"Infinity\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received Infinity\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=Infinity",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"Infinity\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received Infinity\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=-Infinity",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"-Infinity\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received -Infinity\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "page=Infinity",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"Infinity\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received Infinity\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=1e3",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=0x10",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=%201%20",
+      "status": "accepted"
+    },
+    {
+      "query": "page=0x0",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "rating=0b2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"rating\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "nsfw=true&browsingLevel=1&limit=200&sortBy=Newest",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=200&browsingLevel=1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_big\\\",\\n    \\\"maximum\\\": 100,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Too big: expected number to be <=100\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "excludedTagIds=1&excludedTagIds=x&ids=a,2,b&page=0",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedTagIds\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedTagIds\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"origin\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"too_small\\\",\\n    \\\"minimum\\\": 1,\\n    \\\"inclusive\\\": true,\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Too small: expected number to be >=1\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"ids\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"ids\\\",\\n      2\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "types=LORA&types=Foo&browsingLevel=1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [\\n            1\\n          ],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "hidePaid=maybe&onSale=1&period=Foo",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Day\\\",\\n      \\\"Week\\\",\\n      \\\"Month\\\",\\n      \\\"Year\\\",\\n      \\\"AllTime\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"period\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Day\\\\\\\"|\\\\\\\"Week\\\\\\\"|\\\\\\\"Month\\\\\\\"|\\\\\\\"Year\\\\\\\"|\\\\\\\"AllTime\\\\\\\"\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"hidePaid\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "modelVersionIds=1&modelVersionIds=x&fileFormats=Pt&fileFormats=GGUF&fileFormats=Nope",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"modelVersionIds\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"SafeTensor\\\",\\n      \\\"PickleTensor\\\",\\n      \\\"GGUF\\\",\\n      \\\"Diffusers\\\",\\n      \\\"Core ML\\\",\\n      \\\"ONNX\\\",\\n      \\\"Other\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"fileFormats\\\",\\n      0\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"SafeTensor\\\\\\\"|\\\\\\\"PickleTensor\\\\\\\"|\\\\\\\"GGUF\\\\\\\"|\\\\\\\"Diffusers\\\\\\\"|\\\\\\\"Core ML\\\\\\\"|\\\\\\\"ONNX\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"SafeTensor\\\",\\n      \\\"PickleTensor\\\",\\n      \\\"GGUF\\\",\\n      \\\"Diffusers\\\",\\n      \\\"Core ML\\\",\\n      \\\"ONNX\\\",\\n      \\\"Other\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"fileFormats\\\",\\n      2\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"SafeTensor\\\\\\\"|\\\\\\\"PickleTensor\\\\\\\"|\\\\\\\"GGUF\\\\\\\"|\\\\\\\"Diffusers\\\\\\\"|\\\\\\\"Core ML\\\\\\\"|\\\\\\\"ONNX\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "allowCommercialUse=Sell&allowCommercialUse=Nope&collectionId=3",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"None\\\",\\n      \\\"Image\\\",\\n      \\\"RentCivit\\\",\\n      \\\"Rent\\\",\\n      \\\"Sell\\\",\\n      \\\"SellMerge\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"allowCommercialUse\\\",\\n      1\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"None\\\\\\\"|\\\\\\\"Image\\\\\\\"|\\\\\\\"RentCivit\\\\\\\"|\\\\\\\"Rent\\\\\\\"|\\\\\\\"Sell\\\\\\\"|\\\\\\\"SellMerge\\\\\\\"\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"collectionId\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "cursor=1&cursor=2&limit=1&limit=2&tag=a&tag=b",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"received\\\": \\\"NaN\\\",\\n    \\\"path\\\": [\\n      \\\"limit\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received NaN\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"expected\\\": \\\"bigint\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected bigint, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"string\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"date\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected date, received array\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"cursor\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"tag\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received array\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "hidePaid=%20true&browsingLevel=1",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"expected\\\": \\\"boolean\\\",\\n                \\\"code\\\": \\\"invalid_type\\\",\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"expected\\\": \\\"stringbool\\\",\\n                \\\"values\\\": [\\n                  \\\"true\\\",\\n                  \\\"1\\\",\\n                  \\\"yes\\\",\\n                  \\\"on\\\",\\n                  \\\"y\\\",\\n                  \\\"enabled\\\",\\n                  \\\"false\\\",\\n                  \\\"0\\\",\\n                  \\\"no\\\",\\n                  \\\"off\\\",\\n                  \\\"n\\\",\\n                  \\\"disabled\\\"\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"true\\\\\\\"|\\\\\\\"1\\\\\\\"|\\\\\\\"yes\\\\\\\"|\\\\\\\"on\\\\\\\"|\\\\\\\"y\\\\\\\"|\\\\\\\"enabled\\\\\\\"|\\\\\\\"false\\\\\\\"|\\\\\\\"0\\\\\\\"|\\\\\\\"no\\\\\\\"|\\\\\\\"off\\\\\\\"|\\\\\\\"n\\\\\\\"|\\\\\\\"disabled\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"number\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"hidePaid\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=1&types=LoRA",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"Checkpoint\\\",\\n            \\\"TextualInversion\\\",\\n            \\\"Hypernetwork\\\",\\n            \\\"AestheticGradient\\\",\\n            \\\"LORA\\\",\\n            \\\"LoCon\\\",\\n            \\\"DoRA\\\",\\n            \\\"Controlnet\\\",\\n            \\\"Upscaler\\\",\\n            \\\"MotionModule\\\",\\n            \\\"VAE\\\",\\n            \\\"TextEncoder\\\",\\n            \\\"UNet\\\",\\n            \\\"CLIPVision\\\",\\n            \\\"Poses\\\",\\n            \\\"Wildcards\\\",\\n            \\\"Workflows\\\",\\n            \\\"ComfyWorkflows\\\",\\n            \\\"Detection\\\",\\n            \\\"VisionLanguage\\\",\\n            \\\"CLIP\\\",\\n            \\\"LLM\\\",\\n            \\\"Other\\\"\\n          ],\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Checkpoint\\\\\\\"|\\\\\\\"TextualInversion\\\\\\\"|\\\\\\\"Hypernetwork\\\\\\\"|\\\\\\\"AestheticGradient\\\\\\\"|\\\\\\\"LORA\\\\\\\"|\\\\\\\"LoCon\\\\\\\"|\\\\\\\"DoRA\\\\\\\"|\\\\\\\"Controlnet\\\\\\\"|\\\\\\\"Upscaler\\\\\\\"|\\\\\\\"MotionModule\\\\\\\"|\\\\\\\"VAE\\\\\\\"|\\\\\\\"TextEncoder\\\\\\\"|\\\\\\\"UNet\\\\\\\"|\\\\\\\"CLIPVision\\\\\\\"|\\\\\\\"Poses\\\\\\\"|\\\\\\\"Wildcards\\\\\\\"|\\\\\\\"Workflows\\\\\\\"|\\\\\\\"ComfyWorkflows\\\\\\\"|\\\\\\\"Detection\\\\\\\"|\\\\\\\"VisionLanguage\\\\\\\"|\\\\\\\"CLIP\\\\\\\"|\\\\\\\"LLM\\\\\\\"|\\\\\\\"Other\\\\\\\"\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"expected\\\": \\\"array\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [],\\n          \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"types\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=31&limit=50&nsfw=true&sort=Newest",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=1&query=cat&page=2",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "browsingLevel=1&page=20&limit=100",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"browsingLevel\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
+      "query": "limit=",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=0",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=100",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=-0",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=1e2",
+      "status": "accepted"
+    },
+    {
+      "query": "page=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=5",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=-3",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "checkpointType=Trained",
+      "status": "accepted"
+    },
+    {
+      "query": "availability=Public",
+      "status": "accepted"
+    },
+    {
+      "query": "availability=EarlyAccess",
+      "status": "accepted"
+    },
+    {
+      "query": "fileFormats=GGUF&fileFormats=GGUF",
+      "status": "accepted"
+    },
+    {
+      "query": "fileFormats=SafeTensor&fileFormats=Core%20ML",
+      "status": "accepted"
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED&collectionItemStatus=REVIEW",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1,2",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1,,2",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1&modelVersionIds=2",
+      "status": "accepted"
+    },
+    {
+      "query": "hidePaid=TRUE",
+      "status": "accepted"
+    },
+    {
+      "query": "hidePaid=Enabled",
+      "status": "accepted"
+    },
+    {
+      "query": "onSale=0",
+      "status": "accepted"
+    },
+    {
+      "query": "user=konflikti",
+      "status": "accepted"
+    },
+    {
+      "query": "tag=character",
+      "status": "accepted"
+    },
+    {
+      "query": "username=x&tagname=y",
+      "status": "accepted"
+    },
+    {
+      "query": "baseModels=SDXL%201.0&baseModels=Pony",
+      "status": "accepted"
+    },
+    {
+      "query": "allowCommercialUse=",
+      "status": "accepted"
+    },
+    {
+      "query": "cursor=abc",
+      "status": "accepted"
+    },
+    {
+      "query": "query=cat&cursor=x",
+      "status": "accepted"
+    }
+  ],
+  "cursors": [
+    {
+      "sort": "Highest Rated",
+      "cursor": "21",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 3 value(s) for this sort, received 1\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "5|6",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 3 value(s) for this sort, received 2\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "x",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 2 value(s) for this sort, received 1\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "1682|144|2837704",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 2 value(s) for this sort, received 3\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "2026-11-30 20:54:41.633|3069935",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 3 value(s) for this sort, received 2\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "158%7C1979%7C154425",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 3 value(s) for this sort, received 1\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-01-01T00:00:00.000Z",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 2 value(s) for this sort, received 1\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "2026-13-45T00:00:00.000Z",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: expected 3 value(s) for this sort, received 1\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "abc|5",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"abc\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "|1482036",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|x|3",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"x\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "5|99999999999",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"99999999999\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "5|-7",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"-7\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|2|2147483648",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"2147483648\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-09-01 00:00:00.000|9999999999",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"9999999999\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "0-|abc",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"abc\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "%2B|2|3",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"%2B\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2025-09-24 16:17:30.496|1985809",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "196|2970|2989135",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": " 5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "+5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "5abc|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "-0|5",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|2|2147483647",
+      "status": "accepted"
+    },
+    {
+      "sort": "Oldest",
+      "cursor": "2026-01-01 00:00:00|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Hot",
+      "cursor": "12|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": " 5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "0-|5",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "5|x\"y|abc",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"x\\\"y\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "a\\b|1|2",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: unparseable numeric value \\\"a\\\\b\\\"\"}"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-01-01 00:00:00.000|-0",
+      "status": "accepted"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-01-01 00:00:00.000|-1",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"-1\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|00002147483648|3",
+      "status": 400,
+      "body": "{\"message\":\"Invalid cursor: numeric value out of range \\\"00002147483648\\\"\"}"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|2147483647abc|3",
+      "status": "accepted"
+    }
+  ]
+}

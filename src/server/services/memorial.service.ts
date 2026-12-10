@@ -133,6 +133,7 @@ export type MemorialEffects = {
     userId: number
   ) => Promise<{ expired: number; orchestratorConfirmed: boolean }>;
   bustUserCreator: (userId: number, opts: { usernames: string[] }) => Promise<unknown>;
+  revokeRunnerAuthorizations: (userId: number) => Promise<unknown>;
   /** Re-reads the event-points exclusion into live rosters and hats, as `setEventPointsExclusion` does. */
   syncEventStanding: (userId: number) => Promise<unknown>;
 };
@@ -197,6 +198,13 @@ export async function confirmMemorial(
     logMemorialError('memorial-expire-api-keys', input.userId, error);
     return null;
   });
+  const runnerAuthorizationsRevoked = await effects
+    .revokeRunnerAuthorizations(input.userId)
+    .then(() => true)
+    .catch((error) => {
+      logMemorialError('memorial-revoke-runner-authorizations', input.userId, error);
+      return false;
+    });
   if (keys && !keys.orchestratorConfirmed)
     logMemorialError(
       'memorial-orchestrator-token-revoke',
@@ -207,11 +215,12 @@ export async function confirmMemorial(
   return {
     sessionsRevoked,
     keysRevoked: keys !== null,
+    runnerAuthorizationsRevoked,
     orchestratorConfirmed: keys?.orchestratorConfirmed ?? false,
   };
 }
 
-/** Does not undo what confirming revoked: sessions, API keys, orchestrator tokens. */
+/** Does not undo what confirming revoked: sessions, API keys, orchestrator tokens, run authorizations. */
 export async function reverseMemorial(input: { userId: number }, effects: MemorialEffects) {
   const meta = asJsonbObjectSql('meta');
   const updated = await dbWrite.$queryRaw<{ id: number; username: string | null }[]>`

@@ -129,11 +129,13 @@ export type AppStorageWritePolicy = (typeof APP_STORAGE_WRITE_POLICIES)[number];
 /**
  * `keyedBy` on a shared `write: "own"` collection: the server derives each document's key from
  * the verified viewer (`viewer`: at most one document per viewer), or from a parent key the
- * client names plus the viewer (`parent+viewer`: at most one per viewer per parent). The key is
- * never taken from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
+ * client names plus the viewer (`parent+viewer`: at most one per viewer per parent), or from the
+ * viewer's app-wide namespace plus a key the client names (`author`: any number per viewer, at
+ * `<ns>:<key>`, so no viewer can write under another's namespace). The key is never taken whole
+ * from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
  * "Viewer-keyed documents"). Immutable once approved (`checkStorageMigrations`).
  */
-export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer'] as const;
+export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer', 'author'] as const;
 export type AppStorageKeyedBy = (typeof APP_STORAGE_KEYED_BY)[number];
 
 /** `ttlSeconds` bounds: one minute to 365 days. */
@@ -431,6 +433,111 @@ export type DeclaredStorageHook = {
 };
 
 /**
+ * Read-hook `timeoutMs` bounds and default (see {@link DeclaredStorageReadHook}): the write-hook
+ * values today, but a read hook's budget covers a whole page, so these may diverge.
+ */
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = APP_STORAGE_HOOK_TIMEOUT_MIN_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = APP_STORAGE_HOOK_TIMEOUT_MAX_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS;
+
+/**
+ * READ HOOKS (`readHook`) — a collection may name one author-written ES module whose default export
+ * `read(input)` shapes what a viewer is served when they read the collection. A SEPARATE key from
+ * the write `hook`, with the same shape `{ file, sha256, timeoutMs? }` and the same file rules
+ * (pattern, no `node_modules`, not inside `outputDir`, at most {@link APP_STORAGE_HOOK_MAX_BYTES}
+ * bytes, pinned by sha256 at submit, push and approve — `storage-hooks.ts`, `kind: 'read'`).
+ *
+ * `timeoutMs` is the budget for the WHOLE PAGE of one read, not one document: from
+ * {@link APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS} to {@link APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS},
+ * {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS} when omitted.
+ *
+ * Refused with `registry: "public"`: the public registry export reads with no viewer, so there is
+ * no one to run a read hook for. Allowed with `indexes` (a read whose `where`/`sort` uses an index
+ * is refused at read time with 400 `not_supported_here`, since the hook could hide documents an
+ * index would count), and on viewer-keyed (`keyedBy`) collections.
+ *
+ * Declaring one is behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which
+ * is ON; who may add or change one is the `app-blocks-storage-hooks` cohort's to decide
+ * (`storage-hooks.ts`).
+ */
+export type DeclaredStorageReadHook = DeclaredStorageHook;
+
+/** Which of a collection's two hook keys a declaration is: `hook` (write) or `readHook` (read). */
+export type StorageHookKind = 'write' | 'read';
+/** The manifest key of each hook kind. */
+export const STORAGE_HOOK_KEY_OF: Readonly<Record<StorageHookKind, 'hook' | 'readHook'>> =
+  Object.freeze({ write: 'hook', read: 'readHook' });
+
+/**
+ * THE READ-HOOKED RULE for every reader that serves an app's documents WITHOUT the site (the
+ * registry adapter's private, import, level and per-viewer feeds and its registry export; the
+ * app-data mint gate; the site's app-data shadow): whether `manifest` names a `readHook` key on
+ * `collection`, or on ANY collection when `collection` is omitted. Only the site's REST read runs a
+ * read hook, so a collection this answers true for must never be served by any of them.
+ *
+ * Read from the RAW manifest, by the key alone, never from {@link parseManifestStorage}: the parser
+ * drops a `readHook` it refuses (the `readHooks` switch off, beside `registry`, a bad file) and is
+ * all-or-nothing, so a parsed declaration can read as unhooked while the author declared a hook.
+ * Fails closed: any `readHook` value, valid or not, counts.
+ */
+export function manifestDeclaresReadHook(manifest: unknown, collection?: string): boolean {
+  return rawCollectionMatches(
+    manifest,
+    collection,
+    (decl) => decl[STORAGE_HOOK_KEY_OF.read] !== undefined
+  );
+}
+
+/** Whether `collection` (any collection when omitted) of a RAW manifest's storage satisfies `test`. */
+function rawCollectionMatches(
+  manifest: unknown,
+  collection: string | undefined,
+  test: (decl: Record<string, unknown>) => boolean
+): boolean {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
+  const collections = manifest.storage.collections;
+  if (!isPlainObject(collections)) return false;
+  const matches = (name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
+    const decl = collections[name];
+    return isPlainObject(decl) && test(decl);
+  };
+  return collection === undefined ? Object.keys(collections).some(matches) : matches(collection);
+}
+
+/**
+ * Whether a RAW manifest declares a `keyedBy: "author"` collection (read as
+ * {@link manifestDeclaresReadHook} reads hooks). The app-data service does not serve author keys
+ * yet, so such an app is never routed to it.
+ */
+export function manifestDeclaresAuthorKeyed(manifest: unknown, collection?: string): boolean {
+  return rawCollectionMatches(manifest, collection, (decl) => decl.keyedBy === 'author');
+}
+
+/**
+ * `storage.imports` of a RAW manifest, by key (as {@link manifestDeclaresReadHook} reads it, and
+ * for the same reason: never from the all-or-nothing parser): each entry's source blockId and the
+ * collections it names, `null` when the entry's collection list is not a list of strings (read as
+ * any collection, failing closed). An entry with no string `from` is skipped.
+ */
+export function manifestDeclaresImportedCollections(
+  manifest: unknown
+): { from: string; collections: string[] | null }[] {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return [];
+  const imports = manifest.storage.imports;
+  if (!Array.isArray(imports)) return [];
+  const out: { from: string; collections: string[] | null }[] = [];
+  for (const entry of imports) {
+    if (!isPlainObject(entry) || typeof entry.from !== 'string') continue;
+    const names = entry.collections;
+    const collections =
+      Array.isArray(names) && names.every((n): n is string => typeof n === 'string') ? names : null;
+    out.push({ from: entry.from, collections });
+  }
+  return out;
+}
+
+/**
  * The manifest's `outputDir` as a bundle-path prefix: `""` when it names the project root (every
  * file is inside it), `null` when the manifest has none (or one the validator refuses anyway).
  */
@@ -519,7 +626,8 @@ export type AppStorageFeature =
   | 'hooks'
   | 'registryExport'
   | 'viewerKeyedDocs'
-  | 'extensions';
+  | 'extensions'
+  | 'readHooks';
 
 /**
  * 🔴 THE ONE SWITCH for which declared storage features the platform accepts. Everything
@@ -560,6 +668,16 @@ export type AppStorageFeature =
  *                      (`storage-extends.ts`), default-off and failing closed: that cohort is the
  *                      rollout lever, and switching this back off is the rollback (submit refuses
  *                      every `extends` as not available, and info stops naming bases).
+ *   - `readHooks`      — `readHook` (a read hook shaping what a viewer is served; see
+ *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). ON: who may ADD or CHANGE
+ *                      one is gated per author by the same `app-blocks-storage-hooks` cohort as
+ *                      `hook` (`storage-hooks.ts`), default-off and failing closed: that cohort is
+ *                      the rollout lever. Switching this back off is the rollback for NEW
+ *                      declarations (submit refuses every `readHook` as not available,
+ *                      `not_available`, `kind: 'read'`). The switch gates DECLARING only:
+ *                      the site applies a `readHook` already stored in an approved manifest
+ *                      regardless of it (`doc-store-read-hook.ts`), failing closed (503
+ *                      `hook_unavailable`) when no read runner is configured.
  *
  * Flip one only in the same change that ships the runtime behind it: an accepted
  * declaration with nothing behind it reads as a working feature to the author and the
@@ -576,6 +694,7 @@ export const APP_STORAGE_ENABLED_FEATURES: Readonly<Record<AppStorageFeature, bo
     registryExport: false,
     viewerKeyedDocs: true,
     extensions: true,
+    readHooks: true,
   });
 
 /**
@@ -600,6 +719,13 @@ export type DeclaredStorageCollection = {
   marks: readonly string[];
   indexes: ReadonlyMap<string, AppStorageIndexType>;
   showAuthor: boolean;
+  /**
+   * A top-level document field the host sets on every write: `'red'` when the writer's token was
+   * minted on civitai.red or is a hub OAuth bearer, or when the client sent `'red'`; else `'com'`
+   * (a signed block token without a domain included). A client can move it to `'red'` but never
+   * off it.
+   */
+  stampOrigin?: string;
   ttlSeconds?: number;
   maxEntries?: number;
   dailyWritesPerAuthor?: number;
@@ -627,6 +753,8 @@ export type DeclaredStorageCollection = {
   migrations?: readonly StorageMigrationOp[];
   /** The permission hook that decides this collection's writes. Absent: none. */
   hook?: DeclaredStorageHook;
+  /** The read hook that shapes what a viewer is served from this collection. Absent: none. */
+  readHook?: DeclaredStorageReadHook;
   /**
    * How the server derives a document's key ({@link APP_STORAGE_KEYED_BY}). Absent: keys are the
    * client's or the server's ULID, as on any collection. Shared `write: "own"` only.
@@ -780,6 +908,41 @@ const MIGRATION_OP_KEYS: Record<AppStorageMigrationOpName, ReadonlySet<string>> 
   acknowledge: new Set(['op', 'path', 'keyword']),
 };
 const IMPORT_KEYS = new Set(['from', 'collections', 'access']);
+const STAMP_ORIGIN_FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** The value a `stampOrigin` field holds after a write (see `DeclaredStorageCollection`). */
+export function stampedOrigin(
+  writerOrigin: 'com' | 'red' | undefined,
+  sent: unknown
+): 'com' | 'red' {
+  return writerOrigin === 'red' || sent === 'red' ? 'red' : 'com';
+}
+
+/** `data` with its `stampOrigin` field set to `stampedOrigin`; `data` itself when there is none. */
+export function stampOriginField<T extends Record<string, unknown>>(
+  field: string | undefined,
+  writerOrigin: 'com' | 'red' | undefined,
+  data: T
+): T {
+  return field === undefined
+    ? data
+    : { ...data, [field]: stampedOrigin(writerOrigin, data[field]) };
+}
+
+/**
+ * `next`, a migration's rewrite of `before`, with the `stampOrigin` field as `before` held it,
+ * absent when it was absent. A migration has no writer, so it never sets, moves or clears a stamp.
+ */
+export function keepOriginStamp(
+  field: string | undefined,
+  before: Record<string, unknown>,
+  next: Record<string, unknown>
+): Record<string, unknown> {
+  if (field === undefined) return next;
+  const { [field]: _rewritten, ...rest } = next;
+  return Object.hasOwn(before, field) ? { ...rest, [field]: before[field] } : rest;
+}
+
 const COLLECTION_KEYS = new Set([
   'kind',
   'visibility',
@@ -788,6 +951,7 @@ const COLLECTION_KEYS = new Set([
   'marks',
   'indexes',
   'showAuthor',
+  'stampOrigin',
   'ttlSeconds',
   'maxEntries',
   'dailyWritesPerAuthor',
@@ -797,6 +961,7 @@ const COLLECTION_KEYS = new Set([
   'schema',
   'migrations',
   'hook',
+  'readHook',
   'keyedBy',
   'extends',
 ]);
@@ -1057,6 +1222,13 @@ function parseCollection(
     else showAuthor = raw.showAuthor;
   }
 
+  if (
+    raw.stampOrigin !== undefined &&
+    (typeof raw.stampOrigin !== 'string' || !STAMP_ORIGIN_FIELD_RE.test(raw.stampOrigin))
+  ) {
+    errors.push(`${at}.stampOrigin must be a field name (letters, digits, _; at most 64)`);
+  }
+
   if (raw.ttlSeconds !== undefined) {
     if (!isIntegerIn(raw.ttlSeconds, APP_STORAGE_TTL_MIN_SECONDS, APP_STORAGE_TTL_MAX_SECONDS)) {
       errors.push(
@@ -1182,6 +1354,20 @@ function parseCollection(
     }
   }
 
+  let readHook: DeclaredStorageReadHook | null = null;
+  if (raw.readHook !== undefined) {
+    readHook = parseHook(`${at}.readHook`, raw.readHook, outputDir, errors, 'read');
+    if (readHook && !features.readHooks) {
+      errors.push(notYet(`${at}.readHook`, 'read hooks', 'remove readHook'));
+      readHook = null;
+    } else if (readHook && raw.registry !== undefined) {
+      errors.push(
+        `${at}.readHook cannot be combined with registry — the registry export is read with no viewer, so a read hook could not run for it; remove readHook or registry`
+      );
+      readHook = null;
+    }
+  }
+
   // VIEWER-KEYED: only where one viewer is the author of every key they address (shared, `own`),
   // and only on a collection whose keys are not the server's own (`docs`).
   let keyedBy: AppStorageKeyedBy | undefined;
@@ -1204,6 +1390,12 @@ function parseCollection(
     } else if (raw.counters !== undefined || raw.marks !== undefined) {
       errors.push(
         `${at}.keyedBy cannot be combined with counters or marks — each viewer's document is itself their vote or entry`
+      );
+    } else if (raw.keyedBy === 'author' && !showAuthor) {
+      // The namespace in every key groups one author's documents, so it may only be served where
+      // the author is shown anyway.
+      errors.push(
+        `${at}.keyedBy "author" needs showAuthor: true — every key names its author's namespace`
       );
     } else if (!features.viewerKeyedDocs) {
       errors.push(notYet(`${at}.keyedBy`, 'viewer-keyed documents', 'remove keyedBy for now'));
@@ -1238,6 +1430,21 @@ function parseCollection(
     }
   }
 
+  // A migration keeps each document's stamp (`keepOriginStamp`), so an op on the stamp field
+  // would do nothing, or leave a copy of the stamp under a rename's new name.
+  if (typeof raw.stampOrigin === 'string' && migrations) {
+    const stampPath = `/${escapeJsonPointerSegment(raw.stampOrigin)}`;
+    for (const [index, op] of migrations.entries()) {
+      const paths =
+        op.op === 'acknowledge' ? [] : op.op === 'rename' ? [op.from, op.to] : [op.path];
+      if (paths.some((p) => jsonPointerCovers(p, stampPath) || jsonPointerCovers(stampPath, p))) {
+        errors.push(
+          `${at}.migrations[${index}] touches ${stampPath}, the stampOrigin field — the host sets it on every write and a migration keeps it as stored`
+        );
+      }
+    }
+  }
+
   if (errors.length > before) return null;
   const collection: DeclaredStorageCollection = {
     kind,
@@ -1248,6 +1455,7 @@ function parseCollection(
     showAuthor,
   };
   if (write !== undefined) collection.write = write;
+  if (raw.stampOrigin !== undefined) collection.stampOrigin = raw.stampOrigin as string;
   if (raw.ttlSeconds !== undefined) collection.ttlSeconds = raw.ttlSeconds as number;
   if (raw.maxEntries !== undefined) collection.maxEntries = raw.maxEntries as number;
   if (raw.dailyWritesPerAuthor !== undefined)
@@ -1258,6 +1466,7 @@ function parseCollection(
   if (schema) collection.schema = schema;
   if (migrations) collection.migrations = migrations;
   if (hook) collection.hook = hook;
+  if (readHook) collection.readHook = readHook;
   if (keyedBy) collection.keyedBy = keyedBy;
   if (ext) collection.extends = ext;
   return collection;
@@ -1303,7 +1512,8 @@ function parseHook(
   at: string,
   raw: unknown,
   outputDir: unknown,
-  errors: string[]
+  errors: string[],
+  kind: StorageHookKind = 'write'
 ): DeclaredStorageHook | null {
   if (!isPlainObject(raw)) {
     errors.push(`${at} must be an object { file, sha256, timeoutMs? }`);
@@ -1311,13 +1521,15 @@ function parseHook(
   }
   const before = errors.length;
   for (const key of Object.keys(raw)) {
-    if (key === 'decide') {
+    if (key === 'decide' && kind === 'write') {
       errors.push(
         `${at}.decide is not supported — a v1 permission hook is code only (its file's default export decides each write); remove decide`
       );
     } else if (!HOOK_KEYS.has(key)) {
       errors.push(
-        `${at}.${boundKey(key)} is not allowed (hook takes only file, sha256, timeoutMs)`
+        `${at}.${boundKey(key)} is not allowed (${
+          STORAGE_HOOK_KEY_OF[kind]
+        } takes only file, sha256, timeoutMs)`
       );
     }
   }
@@ -1346,19 +1558,30 @@ function parseHook(
       `${at}.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters`
     );
   }
-  if (
-    timeoutMs !== undefined &&
-    !isIntegerIn(timeoutMs, APP_STORAGE_HOOK_TIMEOUT_MIN_MS, APP_STORAGE_HOOK_TIMEOUT_MAX_MS)
-  ) {
+  const [minMs, maxMs, defaultMs, per] =
+    kind === 'read'
+      ? [
+          APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
+          APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
+          APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS,
+          ' for the whole page of one read',
+        ]
+      : [
+          APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
+          APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
+          APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS,
+          '',
+        ];
+  if (timeoutMs !== undefined && !isIntegerIn(timeoutMs, minMs, maxMs)) {
     errors.push(
-      `${at}.timeoutMs must be a whole number of milliseconds from ${APP_STORAGE_HOOK_TIMEOUT_MIN_MS} to ${APP_STORAGE_HOOK_TIMEOUT_MAX_MS} (omitted means ${APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS})`
+      `${at}.timeoutMs must be a whole number of milliseconds from ${minMs} to ${maxMs}${per} (omitted means ${defaultMs})`
     );
   }
   if (errors.length > before) return null;
   return {
     file: file as string,
     sha256: sha256 as string,
-    timeoutMs: (timeoutMs as number | undefined) ?? APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS,
+    timeoutMs: (timeoutMs as number | undefined) ?? defaultMs,
   };
 }
 
@@ -1947,21 +2170,23 @@ function parse(
     }
   }
   // CROSS-COLLECTION: one hook file may serve several collections, but it has one content, so it
-  // has one sha256. Two different pins of one file mean one of them can never verify.
-  const pinned = new Map<string, { sha256: string; collection: string }>();
+  // has one sha256. Two different pins of one file mean one of them can never verify. Read hooks
+  // pin files the same way (and into the same content-addressed store), so they count too.
+  const pinned = new Map<string, { sha256: string; at: string }>();
   for (const [name, collection] of collections) {
-    if (!collection.hook) continue;
-    const seen = pinned.get(collection.hook.file);
-    if (!seen)
-      pinned.set(collection.hook.file, { sha256: collection.hook.sha256, collection: name });
-    else if (seen.sha256 !== collection.hook.sha256) {
-      errors.push(
-        `storage.collections.${name}.hook pins ${quoteName(
-          collection.hook.file
-        )} with a different sha256 than storage.collections.${
-          seen.collection
-        }.hook — one file has one sha256`
-      );
+    for (const key of ['hook', 'readHook'] as const) {
+      const declared = collection[key];
+      if (!declared) continue;
+      const at = `storage.collections.${name}.${key}`;
+      const seen = pinned.get(declared.file);
+      if (!seen) pinned.set(declared.file, { sha256: declared.sha256, at });
+      else if (seen.sha256 !== declared.sha256) {
+        errors.push(
+          `${at} pins ${quoteName(declared.file)} with a different sha256 than ${
+            seen.at
+          } — one file has one sha256`
+        );
+      }
     }
   }
   // Counted over the collections that parsed: one over its own cap is already refused.

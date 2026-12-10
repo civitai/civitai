@@ -57,6 +57,17 @@ export function servedSchemas({ listings = false }: { listings?: boolean } = {})
 export const RUNTIME_URN = registryUrn({ kind: 'runtime', name: 'iframe', major: 1 });
 export const APP_SEARCH_URN = registryUrn({ kind: 'service', name: 'app-search', major: 1 });
 export const APP_DATA_URN = registryUrn({ kind: 'service', name: 'app-data', major: 1 });
+export const APP_CATALOG_URN = registryUrn({ kind: 'service', name: 'app-catalog', major: 1 });
+export const APP_STORAGE_URN = registryUrn({ kind: 'service', name: 'app-storage', major: 1 });
+export const APP_WORKFLOWS_URN = registryUrn({ kind: 'service', name: 'app-workflows', major: 1 });
+export const APP_SUBMIT_URN = registryUrn({ kind: 'service', name: 'app-submit', major: 1 });
+export const BLOCK_TOKEN_EXCHANGE_URN = registryUrn({
+  kind: 'service',
+  name: 'block-token-exchange',
+  major: 1,
+});
+/** The service registration API (`registrations.ts`): the entity of the endpoint itself. */
+export const REGISTRATION_URN = registryUrn({ kind: 'service', name: 'registration', major: 1 });
 
 /** One listed app, as the catalog read found it. */
 export type CatalogApp = {
@@ -142,8 +153,8 @@ export type EntitySets = Map<string, Entity[]> & { unavailable?: ReadonlySet<str
  * audience (`audience.ts` describes how). The schema stream ({@link JSON_SCHEMA_DIALECT}) is one:
  * beside the fixed entity schemas it holds every collection schema,
  * whose URN names its app and whose body is that app's declared schema. The one schema left out,
- * `service`, holds the runtime record and the app search and app data services, which belong to
- * no app.
+ * `service`, holds the runtime record and the platform's own services (app search, app data, the
+ * site's app APIs, the block token exchange), which belong to no app.
  */
 export const RATED_SCHEMAS: ReadonlySet<string> = new Set([
   APP_SCHEMA,
@@ -272,11 +283,56 @@ export function readableBy(sets: EntitySets, schema: string, audience: Audience)
   });
 }
 
+/**
+ * A `service@v1` entity of `urn` with `body`, built exactly as the platform's own service entities
+ * are: a registered service (`registrations.ts`) whose body equals an env-built one has the same
+ * `rev`, so replacing one with the other is no change on the stream.
+ */
+export const serviceEntity = (urn: string, body: unknown): Entity =>
+  entity(urn, SERVICE_SCHEMA, body);
+
 function entity(urn: string, schema: string, body: unknown): Entity {
   const schemas = [schema];
   return { urn, schemas, rev: sha256Hex(sortedKeyJson({ schemas, body })).slice(0, 16), body };
 }
 
+/*
+ * The machine-readable fields of a service body (`auth`, `api`, `health`), read from the route
+ * code each describes, not from its prose. None names an owning `app`: these are the platform's
+ * own services. A field is left out where the code does not settle it.
+ */
+
+/**
+ * The site's unauthenticated health route: `src/pages/api/readyz.ts`, 200 once the server is
+ * warm. (`/api/live`, `/api/ready` and `/api/health` need the probe token.)
+ */
+// The site's readiness route says whether a web server is warm; it is the runtime's health. The
+// /api/v1 services carry no health URL: that route is not served by the servers they run on.
+const siteHealth = (baseUrl: string) => ({ url: `${baseUrl}/api/readyz` });
+
+// The version segment of an endpoint path (…/data/v1 → v1), so api.version cannot disagree with
+// an endpoint set from the environment. No segment, no api field.
+function pathApi(endpoint: string): { api?: { version: string } } {
+  const version = new URL(endpoint).pathname.split('/').find((s) => /^v\d+$/.test(s));
+  return version ? { api: { version } } : {};
+}
+
+/** The hub's token endpoint path, under its issuer ({@link blockTokenExchangeEndpoint}). */
+const HUB_TOKEN_PATH = '/api/auth/oauth/token';
+
+/**
+ * The hub's unauthenticated health route (`apps/auth/src/routes/api/health/+server.ts`), beside
+ * its token endpoint under the issuer; none when `endpoint` is not the hub's token endpoint.
+ */
+function hubHealth(endpoint: string): { url: string } | undefined {
+  if (!endpoint.endsWith(HUB_TOKEN_PATH)) return undefined;
+  return { url: `${endpoint.slice(0, -HUB_TOKEN_PATH.length)}/api/health` };
+}
+
+/**
+ * The runtime record has no `auth` or `api`: its endpoint is the site's app pages, not an API a
+ * client calls with a token.
+ */
 export function runtimeEntity(baseUrl: string): Entity {
   return entity(RUNTIME_URN, SERVICE_SCHEMA, {
     name: 'Civitai app runtime',
@@ -290,6 +346,7 @@ export function runtimeEntity(baseUrl: string): Entity {
       launch: `${baseUrl}/apps/run/{slug}`,
       submit: `${baseUrl}/apps/submit`,
     },
+    health: siteHealth(baseUrl),
   });
 }
 
@@ -312,6 +369,9 @@ export function appSearchEntity(endpoint: string): Entity {
       category: 'Only apps of this category.',
       limit: 'How many results at most, 1 to 50. 20 unless given.',
     },
+    // `GET /search` reads no credential (apps/app-index-go/internal/api). No `api`: its path names
+    // no version. No `health`: its health routes are not part of its public API.
+    auth: { required: false },
   });
 }
 
@@ -327,7 +387,7 @@ export function appDataEntity(endpoint: string): Entity {
     name: 'App data',
     kind: 'data',
     description:
-      "Reads and writes a Civitai app's stored records: the signed-in viewer's own data, and the app's shared collections, in the storage collections its approved manifest declares. Authorization: Bearer, an App Block token or a Civitai OAuth access token of the app's own OAuth client; an OAuth token's reads also need its AppDataRead scope. There is no separate write scope: the app's storage scope covers writes as well as reads. The site checks every write against the app's approved manifest: declared collections only, and in a shared collection only as its write rule allows (by default each document only by its author, and authoring one needs the viewer's grant of the app's publish scope). Paths are under the endpoint: GET /apps/{slug}/collections/{collection}/records lists records, answering JSON { source, items: [{ key, rev, version, data }] } (a shared collection's list also nextCursor); GET .../records/{key} gets one, as { item }; POST .../records creates one; PUT .../records/{key} writes one; DELETE .../records/{key} deletes one; PUT and DELETE .../records/@me or .../records/@me/{parent} write or delete the viewer's own record of a viewer-keyed collection, and GET reads it in a shared one; GET /apps/{slug}/info answers the viewer's storage usage and limits. A POST or PUT body is a JSON object.",
+      "Reads and writes a Civitai app's stored records: the signed-in viewer's own data, and the app's shared collections, in the storage collections its approved manifest declares. A separate service in front of the site's document store (service/app-storage@1): it answers reads from the registry's document streams, falling back to the site's store, and forwards writes to the site. It is for app clients outside the site, an app's own OAuth client acting for its user, and for an App Block whose app the site has moved here, whose SDK is then told this service's URL instead of the site's store. Authorization: Bearer, an App Block token or a Civitai OAuth access token of the app's own OAuth client; an OAuth token's reads also need its AppDataRead scope. There is no separate write scope: the app's storage scope covers writes as well as reads. The site checks every write against the app's approved manifest: declared collections only, and in a shared collection only as its write rule allows (by default each document only by its author, and authoring one needs the viewer's grant of the app's publish scope). Paths are under the endpoint: GET /apps/{slug}/collections/{collection}/records lists records, answering JSON { source, items: [{ key, rev, version, data }] } (a shared collection's list also nextCursor); GET .../records/{key} gets one, as { item }; POST .../records creates one; PUT .../records/{key} writes one; DELETE .../records/{key} deletes one; PUT and DELETE .../records/@me or .../records/@me/{parent} write or delete the viewer's own record of a viewer-keyed collection, and GET reads it in a shared one; GET /apps/{slug}/info answers the viewer's storage usage and limits. A POST or PUT body is a JSON object.",
     endpoint,
     parameters: {
       slug: 'Path: the app whose collection is read or written.',
@@ -345,7 +405,243 @@ export function appDataEntity(endpoint: string): Entity {
       sort: "Shared collection's list only: key or -key. key unless given.",
       author: "Shared collection's list only: me, for the viewer's own records only.",
     },
+    // No `scopes`: none holds for every call and token kind (an OAuth token's reads need
+    // AppDataRead; its writes, and a block token's calls, the app's storage scope). No `health`:
+    // its health routes are not part of its public API.
+    auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+    ...pathApi(endpoint),
   });
+}
+
+// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names,
+// and every health URL, to a route file.
+
+/**
+ * The store catalog: `src/pages/api/v1/apps/index.ts` (list) and `[slug].ts` (detail), the public
+ * REST front of the `/apps` marketplace.
+ */
+export function appCatalogEntity(baseUrl: string): Entity {
+  return entity(APP_CATALOG_URN, SERVICE_SCHEMA, {
+    name: 'App catalog',
+    kind: 'catalog',
+    description:
+      "Lists and reads the Civitai apps published in the store, as the site's app store shows them. Authorization is optional: Bearer, a Civitai API key or OAuth access token, reads at the caller's own browsing level; without one (or with an invalid one) the caller reads the public catalog at PG only. An app whose content rating is outside the caller's browsing level is not listed, and a mature app only on civitai.red. GET / lists apps, answering JSON { items, metadata: { nextCursor, nextPage } }; GET /{slug} answers one app's detail (its card fields, gallery and the actions its manifest declares), or 404 when it is not published or the caller may not see it. Rate limited per caller; every error answers JSON { error, message, code }.",
+    reads: APP_SCHEMA,
+    endpoint: `${baseUrl}/api/v1/apps`,
+    parameters: {
+      slug: 'Path, GET /{slug} only: the app.',
+      kind: 'List only: all, onsite or offsite. all unless given.',
+      category: 'List only: only apps of this store category.',
+      sort: 'List only: top-rated, popular, newest or name. top-rated unless given.',
+      limit: 'List only: apps per page, 1 to 50. 20 unless given.',
+      cursor: "List only: the previous page's metadata.nextCursor.",
+    },
+    // `MixedAuthEndpoint`: a bearer API key or OAuth token, or the site's session cookie, and
+    // without one the caller reads anonymously. No scope is required to call it.
+    auth: {
+      required: false,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+    },
+    api: { version: 'v1' },
+  });
+}
+
+/**
+ * The site's App Blocks document store: `src/pages/api/v1/blocks/storage/[[...path]].ts`, whose
+ * paths and gates are `src/server/services/apps/doc-store-api.ts`. No `reads`, like
+ * {@link appDataEntity}: its documents are each of an app's own collection schemas.
+ */
+export function appStorageEntity(baseUrl: string): Entity {
+  return entity(APP_STORAGE_URN, SERVICE_SCHEMA, {
+    name: 'App storage',
+    kind: 'data',
+    description:
+      "Reads and writes a Civitai app's documents in the site's own document store on civitai.com: the signed-in viewer's own documents, and the app's shared collections, in the storage collections its approved manifest declares. This is the store an App Block running on civitai.com reads and writes directly with its block token; the app data service (service/app-data@1) is a separate service in front of the same store, for app clients outside the site and for the apps the site moves to it. Authorization: Bearer, an App Block token or a Civitai OAuth access token of the app's own OAuth client, carrying the app's apps:storage scope; writing a document into a shared collection that viewers author also needs the viewer's grant of apps:storage:publish. GET / answers the app's declared collections and its storage limits; GET /{collection} lists documents, answering JSON { items, nextCursor }; POST /{collection} creates one; POST /_get/{collection} reads up to 100 by key, body { keys }; GET, PUT and DELETE /{collection}/{key} read, write or delete one; GET, PUT and DELETE /{collection}/@me and /{collection}/@me/{parent} do the same for the viewer's own document of a viewer-keyed collection. A document answers as { key, data, version, createdAt, updatedAt, author }. A POST or PUT body is a JSON object. Errors answer JSON { code, message, error }; 503 storage_disabled while the store is off.",
+    endpoint: `${baseUrl}/api/v1/blocks/storage`,
+    parameters: {
+      collection: "Path: a storage collection declared in the app's manifest.",
+      key: 'Path: a document key, 1 to 128 of A-Z a-z 0-9 . _ : -',
+      parent:
+        "Path, @me/{parent} only: the parent key of a parent+viewer keyed collection, or the key after the viewer's namespace in an author keyed one.",
+      from: "Any collection route: the slug of another app whose collection this app's manifest imports; the call runs in that app, as the same viewer. This app unless given.",
+      keyPrefix: 'List only: only the documents whose key starts with this.',
+      sort: 'List only: key, createdAt, updatedAt or a declared index, prefixed - for descending. key unless given.',
+      limit: 'List only: documents per page, 1 to 100. 25 unless given.',
+      cursor: "List only: the previous page's nextCursor.",
+      author: "List only: me, for the viewer's own documents only.",
+      'where[field]': 'List only: only the documents whose declared index field equals this.',
+    },
+    // `withBlockScope` with `requiredScope: 'apps:storage'`: a block JWT, or a hub OAuth token of
+    // an app's own client; the store refuses a call with no block claims.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block', 'oauth'],
+      scopes: ['apps:storage'],
+    },
+    api: { version: 'v1' },
+  });
+}
+
+/**
+ * An app's generation workflows on the orchestrator: `src/pages/api/v1/blocks/workflows/*.ts`,
+ * the REST twins of the block bridge's workflow messages.
+ */
+export function appWorkflowsEntity(baseUrl: string): Entity {
+  return entity(APP_WORKFLOWS_URN, SERVICE_SCHEMA, {
+    name: 'App generation workflows',
+    kind: 'orchestration',
+    description:
+      "Runs and tracks a Civitai app's generations on the orchestrator, spending the signed-in viewer's Buzz within the per-generation budget the app's token carries and the viewer's daily and per-app caps. Authorization: Bearer, an App Block token (not an OAuth access token) carrying the app's ai:write:budgeted scope; a signed-out viewer is refused. Every route is a POST with a JSON body: POST /estimate, body { body }, prices a workflow without running it; POST /submit, body { body, idempotencyKey }, runs it (a retry with the same idempotencyKey is never charged twice); POST /poll, body { workflowId, waitSeconds }, reads one; POST /cancel, body { workflowId }, cancels one; each answers { snapshot }. POST /query, body { cursor, limit }, lists this app's own workflows of the viewer, answering { workflows, cursor }. A workflow is readable only by the viewer it was run for and only through the app that ran it. A budget refusal answers 200 with a failed snapshot quoting the price.",
+    endpoint: `${baseUrl}/api/v1/blocks/workflows`,
+    parameters: {
+      body: 'estimate and submit: the workflow to run, as the App Blocks SDK builds it.',
+      idempotencyKey: 'submit only, required: 1 to 64 of A-Z a-z 0-9 _ -',
+      workflowId: 'poll and cancel: the id a submit answered.',
+      waitSeconds:
+        'poll only: how long the read may wait for the workflow to change, at most 15. No wait unless given.',
+      cursor: "query only: the previous page's cursor.",
+      limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
+    },
+    // `withBlockScope` with `requiredScope: 'ai:write:budgeted'`; the procedures then verify the
+    // bearer as a block JWT (`authorizeBlockBridgeToken`), so an OAuth token is refused.
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['app-block'],
+      scopes: ['ai:write:budgeted'],
+    },
+    api: { version: 'v1' },
+  });
+}
+
+/**
+ * App submission for the `civitai` CLI: `src/pages/api/v1/blocks/submit-version.ts` and
+ * `submissions.ts`, bearer-authenticated twins of the site's own submit page.
+ */
+export function appSubmitEntity(baseUrl: string): Entity {
+  return entity(APP_SUBMIT_URN, SERVICE_SCHEMA, {
+    name: 'App submit',
+    kind: 'submit',
+    description:
+      "Submits a Civitai app version for review, and reads the review and deploy state of the caller's own submissions; what the civitai CLI's app submit uses. Authorization: Bearer, a Civitai API key of the author, or an OAuth access token carrying the AppBlocksSubmit scope; while the site enforces API key scopes, the key must be a Full Access key or carry AppBlocksSubmit. The author must be allowed to publish apps and not banned. POST /submit-version, body { bundleBase64, sourceCommit, sourceDirty }, submits the bundle, a base64 ZIP of at most 50 MiB whose manifest names the app and version, answering JSON { publishRequestId, slug, version, status, listing }. GET /submissions answers { submissions } of the caller's own, newest first; with id, { submission }. Both are rate limited.",
+    endpoint: `${baseUrl}/api/v1/blocks`,
+    parameters: {
+      bundleBase64: 'POST /submit-version, required: the app bundle, a base64 ZIP.',
+      sourceCommit:
+        'POST /submit-version: the 40-character git commit the bundle was built from. Unknown unless given.',
+      sourceDirty:
+        'POST /submit-version: true or false, whether that checkout had uncommitted changes. Unknown unless given.',
+      id: 'GET /submissions: one submission, by its publishRequestId.',
+      blockId: "GET /submissions: only this app's submissions, by its slug.",
+    },
+    // `getSessionFromBearerToken` then `checkAppBlocksCliCredential`: a personal API key, or an
+    // OAuth token only with AppBlocksSubmit (a Full Access key passes without it).
+    auth: {
+      required: true,
+      scheme: 'bearer',
+      tokens: ['api-key', 'oauth'],
+      scopes: ['AppBlocksSubmit'],
+    },
+    api: { version: 'v1' },
+  });
+}
+
+/**
+ * The hub's block token exchange: `POST {issuer}/api/auth/oauth/token` with the block token
+ * subject type, served by `apps/auth/src/routes/api/auth/oauth/token/+server.ts` and
+ * `apps/auth/src/lib/server/oauth/block-exchange.ts`. The token it mints is the one this
+ * adapter's private feed reads with (`auth.jwt.ts`).
+ */
+export function blockTokenExchangeEntity(endpoint: string): Entity {
+  const health = hubHealth(endpoint);
+  return entity(BLOCK_TOKEN_EXCHANGE_URN, SERVICE_SCHEMA, {
+    name: 'Block token exchange',
+    kind: 'token-exchange',
+    description:
+      "Exchanges an App Block token for a short-lived Civitai access token that reads the app's stored documents for its viewer, so a relay can read the registry's private document streams on the viewer's behalf. An RFC 8693 token exchange: POST /, form-encoded, with grant_type urn:ietf:params:oauth:grant-type:token-exchange, subject_token_type urn:civitai:token-type:block-token, the block token as subject_token and exactly one resource; authenticated as a confidential OAuth client (HTTP Basic or client_secret_post). Only Civitai's own allowlisted platform services may call it: the client must be allowlisted for the block exchange and registered as a relay of that resource; any other client is refused unauthorized_client. The block token must carry apps:storage, its app must be listed for the resource, and its block must be the app's one approved block. Answers JSON { access_token, issued_token_type, token_type, expires_in, scope }: an AppDataRead token for the viewer, expiring with the block token and within 15 minutes, never refreshable; a block token is exchanged once. Errors answer JSON { error, error_description }.",
+    endpoint,
+    parameters: {
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token_type: 'urn:civitai:token-type:block-token',
+      subject_token: 'The App Block token to exchange.',
+      resource: 'The registry resource the token is for; exactly one.',
+      scope: 'AppDataRead, the only scope minted. AppDataRead unless given.',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
+    },
+    // No `auth`: its caller authenticates as a confidential OAuth client, which no bearer token
+    // kind describes. No `api`: an OAuth token endpoint, its path names no version.
+    ...(health === undefined ? {} : { health }),
+  });
+}
+
+/**
+ * The service registration API (`registrations.ts`, `serve.ts`): `{endpoint}/services/{urn}`. The
+ * text describes what those routes do, so a change to them changes this body too.
+ */
+export function registrationEntity(endpoint: string): Entity {
+  return entity(REGISTRATION_URN, SERVICE_SCHEMA, {
+    name: 'Service registration',
+    kind: 'registration',
+    description:
+      "Where Civitai's own allowlisted platform services register their service@v1 entity on this registry, under a lease they renew. Bearer: a Civitai OAuth access token the service holds as itself, with the ServiceRegistrant role. Routes are under the endpoint: PUT, POST .../heartbeat and DELETE /services/{urn}.",
+    endpoint,
+    parameters: {
+      urn: 'Path: the URN of the service entity, urn:apps.civitai.com:service/{name}@{major}.',
+    },
+    auth: { required: true, scheme: 'bearer', tokens: ['oauth'] },
+    ...pathApi(endpoint),
+  });
+}
+
+/**
+ * `REGISTRY_ADAPTER_REGISTRATION_URL`, the registration API's public endpoint
+ * ({@link parseServiceUrl}): https only, so it stays unset until a public route to the API exists.
+ */
+export const parseRegistrationUrl = (raw: string | undefined): string | undefined =>
+  parseServiceUrl('REGISTRY_ADAPTER_REGISTRATION_URL', raw);
+
+/**
+ * The hub's token endpoint, to advertise the block token exchange at, from its issuer
+ * (`AUTH_JWT_ISSUER`, which the adapter already reads to verify hub tokens): the hub serves its
+ * token endpoint at `{issuer}/api/auth/oauth/token` (`apps/auth/src/lib/server/oauth/discovery.ts`).
+ * Undefined, so nothing is published, when the issuer is unset or is not an `https:` URL without
+ * credentials, query or fragment: the issuer is the verifier's setting first, so an issuer this
+ * cannot advertise never stops the adapter.
+ */
+export function blockTokenExchangeEndpoint(issuer: string | undefined): string | undefined {
+  if (issuer === undefined || issuer.trim() === '') return undefined;
+  const checked = checkServiceUrl(issuer.trim());
+  if (!checked.ok) return undefined;
+  const { url } = checked;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}${HUB_TOKEN_PATH}`;
+}
+
+/**
+ * The one rule for a published service endpoint ({@link parseServiceUrl} throws on a refusal,
+ * {@link blockTokenExchangeEndpoint} publishes nothing): an absolute `https:` URL with no
+ * credentials, query or fragment. A refusal's `reason` follows the variable's name in a message.
+ */
+export function checkServiceUrl(
+  raw: string
+): { ok: true; url: URL } | { ok: false; reason: string } {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, reason: `is not a URL: ${JSON.stringify(raw)}` };
+  }
+  if (url.protocol !== 'https:') {
+    return { ok: false, reason: `must be an https: URL, got ${url.protocol}` };
+  }
+  if (url.username !== '' || url.password !== '') {
+    return { ok: false, reason: 'must not carry credentials' };
+  }
+  if (url.search !== '' || url.hash !== '' || /[?#]/.test(url.href)) {
+    return { ok: false, reason: 'must not carry a query string or fragment' };
+  }
+  return { ok: true, url };
 }
 
 /**
@@ -358,22 +654,9 @@ export function appDataEntity(endpoint: string): Entity {
  */
 export function parseServiceUrl(variable: string, raw: string | undefined): string | undefined {
   if (raw === undefined || raw === '') return undefined;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`${variable} is not a URL: ${JSON.stringify(raw)}`);
-  }
-  if (url.protocol !== 'https:') {
-    throw new Error(`${variable} must be an https: URL, got ${url.protocol}`);
-  }
-  if (url.username !== '' || url.password !== '') {
-    throw new Error(`${variable} must not carry credentials`);
-  }
-  if (url.search !== '' || url.hash !== '' || /[?#]/.test(url.href)) {
-    throw new Error(`${variable} must not carry a query string or fragment`);
-  }
-  return url.href;
+  const checked = checkServiceUrl(raw);
+  if (!checked.ok) throw new Error(`${variable} ${checked.reason}`);
+  return checked.url.href;
 }
 
 /** `REGISTRY_ADAPTER_APP_SEARCH_URL`, the app search endpoint ({@link parseServiceUrl}). */
@@ -383,6 +666,25 @@ export const parseAppSearchUrl = (raw: string | undefined): string | undefined =
 /** `REGISTRY_ADAPTER_APP_DATA_URL`, the app data endpoint ({@link parseServiceUrl}). */
 export const parseAppDataUrl = (raw: string | undefined): string | undefined =>
   parseServiceUrl('REGISTRY_ADAPTER_APP_DATA_URL', raw);
+
+/**
+ * The service endpoint options of {@link buildEntities}, from the adapter's environment: the site
+ * origin (`NEXT_PUBLIC_BASE_URL`), the app search and app data endpoints (which throw when
+ * unusable) and the hub's block token exchange (from `AUTH_JWT_ISSUER`, never throwing).
+ */
+export function entityOptionsFromEnv(env: Readonly<Record<string, string | undefined>>): {
+  baseUrl: string;
+  appSearchUrl?: string;
+  appDataUrl?: string;
+  blockTokenExchangeUrl?: string;
+} {
+  return {
+    baseUrl: (env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, ''),
+    appSearchUrl: parseAppSearchUrl(env.REGISTRY_ADAPTER_APP_SEARCH_URL),
+    appDataUrl: parseAppDataUrl(env.REGISTRY_ADAPTER_APP_DATA_URL),
+    blockTokenExchangeUrl: blockTokenExchangeEndpoint(env.AUTH_JWT_ISSUER),
+  };
+}
 
 /**
  * The URN, or null when a segment is out of bounds (the store does not bound every name the
@@ -402,9 +704,11 @@ function urnOrSkip(ref: UrnRef, onSkip: (reason: string) => void): string | null
  * release's `collections`, are published only while it is exported ({@link exportedCollections},
  * the rule the document streams use). With `registryExport` off, no collection schema is.
  *
- * `appSearchUrl` is the public app search endpoint; the app search service entity is published
- * only when it is set ({@link appSearchEntity}). `appDataUrl` likewise, for the app data service
- * ({@link appDataEntity}).
+ * The runtime record and the site's own app APIs (catalog, storage, workflows, submit) are
+ * published always, at `baseUrl`. `appSearchUrl` is the public app search endpoint; the app search
+ * service entity is published only when it is set ({@link appSearchEntity}). `appDataUrl` likewise,
+ * for the app data service ({@link appDataEntity}), and `blockTokenExchangeUrl` for the hub's block
+ * token exchange ({@link blockTokenExchangeEntity}, {@link blockTokenExchangeEndpoint}).
  *
  * `listings` switches the listing stream on: the listing schema's document, and a listing entity
  * for each app entity whose catalog row carries its store fields ({@link listingBody}).
@@ -415,6 +719,9 @@ export function buildEntities(
     baseUrl: string;
     appSearchUrl?: string;
     appDataUrl?: string;
+    blockTokenExchangeUrl?: string;
+    /** The registration API's endpoint ({@link registrationEntity}); set only while it is on. */
+    registrationUrl?: string;
     onSkip?: (reason: string) => void;
     features?: Readonly<Record<AppStorageFeature, boolean>>;
     listings?: boolean;
@@ -435,8 +742,16 @@ export function buildEntities(
   for (const doc of ENTITY_SCHEMA_DOCUMENTS) addSchema(doc.$id as string, doc);
   if (listings) addSchema(STORE_LISTING_SCHEMA, STORE_LISTING_SCHEMA_DOCUMENT);
   add(SERVICE_SCHEMA, runtimeEntity(opts.baseUrl));
+  add(SERVICE_SCHEMA, appCatalogEntity(opts.baseUrl));
+  add(SERVICE_SCHEMA, appStorageEntity(opts.baseUrl));
+  add(SERVICE_SCHEMA, appWorkflowsEntity(opts.baseUrl));
+  add(SERVICE_SCHEMA, appSubmitEntity(opts.baseUrl));
   if (opts.appSearchUrl) add(SERVICE_SCHEMA, appSearchEntity(opts.appSearchUrl));
   if (opts.appDataUrl) add(SERVICE_SCHEMA, appDataEntity(opts.appDataUrl));
+  if (opts.blockTokenExchangeUrl) {
+    add(SERVICE_SCHEMA, blockTokenExchangeEntity(opts.blockTokenExchangeUrl));
+  }
+  if (opts.registrationUrl) add(SERVICE_SCHEMA, registrationEntity(opts.registrationUrl));
 
   for (const app of apps) {
     const { listing, block } = app;
@@ -641,19 +956,99 @@ export function listingBody(
 }
 
 /**
+ * The registered service entities of one read of the registration store (`registrations.ts`):
+ * the live ones, and a `key` that is equal for two reads exactly when their entities are.
+ */
+export type RegisteredServices = { entities: readonly Entity[]; key: string };
+
+/**
+ * `sets` with the registered service entities on the `service` stream: one whose URN an env-built
+ * entity has REPLACES it in place (a service moving from its env setting to registering itself, a
+ * byte-identical body being no change at all), and the rest follow. `isReserved` URNs (the
+ * platform's own) are never taken from the registrations, whatever the store holds. A new map;
+ * `sets` is never changed.
+ */
+export function withRegisteredServices(
+  sets: EntitySets,
+  registered: readonly Entity[],
+  isReserved: (urn: string) => boolean
+): EntitySets {
+  const byUrn = new Map<string, Entity>();
+  for (const e of registered) if (!isReserved(e.urn) && !byUrn.has(e.urn)) byUrn.set(e.urn, e);
+  const out: EntitySets = new Map(sets);
+  if (sets.unavailable) out.unavailable = sets.unavailable;
+  if (byUrn.size === 0) return out;
+  const merged = (sets.get(SERVICE_SCHEMA) ?? []).map((e) => {
+    const replacement = byUrn.get(e.urn);
+    if (!replacement) return e;
+    byUrn.delete(e.urn);
+    return replacement;
+  });
+  out.set(SERVICE_SCHEMA, [...merged, ...byUrn.values()]);
+  return out;
+}
+
+/** `sets` with the `service` stream unavailable: its registrations could not be read. */
+function serviceUnavailable(sets: EntitySets): EntitySets {
+  const out: EntitySets = new Map(sets);
+  out.unavailable = new Set([...(sets.unavailable ?? []), SERVICE_SCHEMA]);
+  return out;
+}
+
+/**
  * {@link buildEntities} once per catalog read: while `readApps` returns the same apps (a shared
  * read, `sharedRead` in `cursor.ts`), every call returns the same sets, so the polls of every
  * subscription share one build and one narrowing per audience (`createReadableMemo`). Only the
  * latest build is held.
+ *
+ * `sign`, when given, signs each build once (`createEntitySigner` in `signing.ts`, which never
+ * rejects); calls during the signing wait for it rather than sign again.
+ *
+ * `registered`, when given (registration on, `registrations.ts`), is read on every call too, and
+ * its live entities join the `service` stream ({@link withRegisteredServices}) before signing, so
+ * a registered entity is signed exactly as an env-built one. The build is shared while both the
+ * apps and the registrations' `key` are unchanged. A registration read that FAILS makes the
+ * `service` stream unavailable for that read (`EntitySets.unavailable`, so its subscriptions end
+ * `unavailable`), never empty: an empty set would send every registered service as a delete.
  */
 export function buildEntitiesPerRead(
   readApps: () => Promise<readonly CatalogApp[]>,
-  opts: Parameters<typeof buildEntities>[1]
+  opts: Parameters<typeof buildEntities>[1],
+  sign?: (sets: EntitySets) => Promise<EntitySets>,
+  registered?: {
+    read: () => Promise<RegisteredServices>;
+    isReserved: (urn: string) => boolean;
+    onError?: (err: unknown) => void;
+  }
 ): () => Promise<EntitySets> {
-  let last: { apps: readonly CatalogApp[]; sets: EntitySets } | null = null;
+  let last: {
+    apps: readonly CatalogApp[];
+    key: string | null;
+    sets: Promise<EntitySets>;
+  } | null = null;
   return async () => {
     const apps = await readApps();
-    if (last?.apps !== apps) last = { apps, sets: buildEntities(apps, opts) };
+    let services: RegisteredServices | null = null;
+    // null: no registration read (registration off), or a failed one (marked `unavailable`).
+    let key: string | null = null;
+    if (registered) {
+      try {
+        services = await registered.read();
+        key = `ok\n${services.key}`;
+      } catch (err) {
+        registered.onError?.(err);
+        key = 'failed';
+      }
+    }
+    if (last?.apps !== apps || last.key !== key) {
+      let built = buildEntities(apps, opts);
+      if (registered) {
+        built = services
+          ? withRegisteredServices(built, services.entities, registered.isReserved)
+          : serviceUnavailable(built);
+      }
+      last = { apps, key, sets: sign ? sign(built).catch(() => built) : Promise.resolve(built) };
+    }
     return last.sets;
   };
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -85,9 +84,8 @@ const SampleCredentialHeader = "x-feed-go-credential" //nolint:gosec // G101: a 
 
 // SyntheticV1ModelsRequest rebuilds the REST request a v1-models sample describes: its path and raw
 // query string as Node received them, and the forwarded headers. It is marked as a sample
-// (withSampled): its verified-crawler header is the app's own decision, and `[id]` reads the origin
-// cache as a sample does (v1models.NodeBuiltWindow). A credential description (SampleCredentialHeader)
-// goes on its context, not its headers.
+// (withSampled): its verified-crawler header is the app's own decision. A credential description
+// (SampleCredentialHeader) goes on its context, not its headers.
 func SyntheticV1ModelsRequest(ctx context.Context, req ShadowRequest) (*http.Request, error) {
 	ctx = withSampled(auth.WithRedactedCredentials(ctx))
 	if v, ok := req.Headers[SampleCredentialHeader]; ok {
@@ -132,7 +130,8 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy,
+		trainingDataOmitted: ans.TrainingDataOmitted}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
@@ -142,8 +141,8 @@ func sampledRequest(r *http.Request) bool {
 }
 
 // trainingDataVouch picks what vouches for the Training Data rules: a sample's header, or on a
-// public request (where that header would be the client's and is never read) the rule sets the
-// Node builds now answering published (DESIGN.md §16.8).
+// public request (where that header would be the client's and is never read) the rule set the
+// Node app published (DESIGN.md §16.8).
 func (s *Server) trainingDataVouch(r *http.Request) (string, *v1models.TrainingDataRules) {
 	if sampledRequest(r) {
 		return r.Header.Get(v1models.TrainingDataSQLHeader), nil
@@ -199,8 +198,9 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeList(ctx, s.V1Models.Deps, s.V1Models.Users, v1models.ListRequest{
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
+		RedHost:         s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red",
 		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
-		OwnList: listOwnList(ctx),
+		OwnList: listOwnList(ctx), HandBackOff: s.handBackOff(r, EndpointV1Models),
 	})
 	s.countOwnUsername(ans, err)
 	if err != nil {
@@ -254,6 +254,10 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	if !ok || strings.Contains(id, "/") {
 		return nil, fallback.New("v1-models-path")
 	}
+	if nodeKeptPath(EndpointV1ModelsID, r.URL) {
+		// The app's own route beside `[id]` (`com-face`): never `[id]`'s answer, whatever reads the segment.
+		return nil, fallback.New("v1-models-path")
+	}
 	host, err := v1ModelsHost(r)
 	if err != nil {
 		return nil, err
@@ -261,7 +265,7 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeDetail(ctx, s.V1Models.Deps, v1models.DetailRequest{
 		ID: id, RegionRestricted: s.regionRestricted(r), Serving: !sampledRequest(r), Host: host,
-		TrainingDataSQL: sqlHash, Rules: rules,
+		TrainingDataSQL: sqlHash, Rules: rules, HandBackOff: s.handBackOff(r, EndpointV1ModelsID),
 	})
 	if err != nil {
 		return nil, err
@@ -313,7 +317,7 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredential(ctx, r)); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -410,7 +414,7 @@ func (s *Server) signedInViewer(ctx context.Context, r *http.Request, u *auth.Se
 	if u.IsModerator {
 		return nil, false, fallback.New("v1-models-signed-in-moderator")
 	}
-	own, err := namesOwnList(r)
+	own, err := s.namesOwnList(r)
 	if err != nil {
 		return nil, false, err
 	}
@@ -438,10 +442,10 @@ func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 // `favorites`, `hidden`, `followed`), whatever its value: searchViewer keeps the caller as the viewer
 // for any of them, and the handler's 401 depends on the caller. A query that does not parse is
 // `v1-models-query-encoding`.
-func namesOwnList(r *http.Request) (bool, error) {
-	params, err := feed.ParseSearch(r.URL.RawQuery)
+func (s *Server) namesOwnList(r *http.Request) (bool, error) {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
-		return false, fallback.New("v1-models-query-encoding")
+		return false, err
 	}
 	for _, p := range params {
 		if slices.Contains(auth.ListOwnListKeys, p.Key) {
@@ -509,9 +513,10 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	// instead of `bearer-key-uncacheable`; an own list is still handed back below.
 	// With V1ModelsServeOwnList a scoped key on a query naming an own list is also read for its user
 	// and scope (auth.ListOptions.ScopedUser), the principal still once; otherwise nothing past it.
-	ownNamed, ownErr := namesOwnList(r)
+	ownNamed, ownErr := s.namesOwnList(r)
 	scopedOwn := s.V1ModelsServeOwnList && ownErr == nil && ownNamed
-	key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey, ScopedUser: scopedOwn})
+	key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey,
+		ScopedUser: scopedOwn, NoSessionToken: s.V1ModelsServeKeyProvider})
 	class, user = key.Class, key.User
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
 	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
@@ -526,7 +531,7 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		}
 		return withOwnList(withListViewer(ctx, viewer), own), nil
 	}
-	own, err := namesOwnList(r)
+	own, err := s.namesOwnList(r)
 	if err != nil {
 		return ctx, err
 	}
@@ -568,6 +573,76 @@ const (
 // OwnListOutcomes are the own-list outcomes, in the order the counter is seeded.
 var OwnListOutcomes = []string{OwnListAnswered, OwnListUnauthorized, OwnListFixed, OwnListFavoritesMissing, OwnListHandedBack}
 
+// The `reason` label of feed_go_v1_models_own_list_total: "" on every outcome but handed-back; on
+// handed-back the request's fallback reason (fallback.Reason) when OwnListHandBackReasons holds it,
+// OwnListReasonError for an error that is no fallback (feed_go_fallback_total's `error`), and
+// OwnListReasonOther for any other reason, so the label stays bounded.
+const (
+	OwnListReasonError = "error"
+	OwnListReasonOther = "other"
+)
+
+// ownListStoreReasons are the list route's hand-back reasons past the request alone (the own lists'
+// reads, the signed-in viewer, the caches and stores the list compute reads, its configuration), the
+// part of OwnListHandBackReasons that RequestFallbackReasons does not hold.
+var ownListStoreReasons = []string{
+	// The own lists (v1models.readOwnLists, scopedOwnList, ParseList). favorites-missing is its own
+	// outcome and never reaches handed-back.
+	"v1-models-own-list-favorites-gone", "v1-models-own-list-favorites-multiple",
+	"v1-models-own-list-favorites-permission", "v1-models-own-list-favorites-query-page",
+	"v1-models-own-list-favorites-recently-added", "v1-models-own-list-input",
+	"v1-models-own-list-signed-out", "v1-models-own-list-unconfigured",
+	// The signed-in viewer (signedInViewer, listViewerFor, ServeList's own username).
+	"v1-models-signed-in-file-preferences", "v1-models-signed-in-own-username",
+	// The list compute: the search, its configuration, the username and tag lookups, the caches.
+	"v1-models-query-search-failed", "v1-models-unconfigured", "v1-models-unconfigured-urls",
+	"v1-models-username-miss", "v1-models-username-miss-query", "v1-models-tag",
+	"v1-models-data-miss", "v1-models-data-read-failed", "v1-models-tags-miss", "v1-models-tags-read-failed",
+	"v1-models-tag-name-miss", "v1-models-tag-name-read-failed", "v1-models-tag-name-stale",
+	"v1-models-files-miss", "v1-models-files-read-failed", "v1-models-files-stale",
+	"v1-models-showcase-miss", "v1-models-showcase-miss-failed", "v1-models-showcase-stale",
+	// Audit round 1 on #11277: reached after the caller is recorded (an own list beside
+	// availability=Private, a curated version showcase on a listed model).
+	"v1-models-availability-own-list", "v1-models-curated-showcase",
+	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
+	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
+	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",
+	"v1-models-invalid-utf8", "v1-models-description-owner",
+	"blocked-tags-miss", "blocked-tags-read-failed", "blocked-tags-stale", "blocked-tags-unconfigured",
+	"gallery-settings-miss", "gallery-settings-miss-failed", "gallery-settings-read-failed", "gallery-settings-stale",
+	"statement-timeout", "bulkhead",
+}
+
+// OwnListHandBackReasons is the closed `reason` set of an own list's handed-back outcome, sorted: the
+// list route's request-determined fallbacks (RequestFallbackReasons[EndpointV1Models]), the reasons every
+// compute can end in (computeFallbackReasons), ownListStoreReasons, OwnListReasonError and
+// OwnListReasonOther. feed_go_v1_models_own_list_total is seeded with each, per caller.
+func OwnListHandBackReasons() []string {
+	return sortedUnion(RequestFallbackReasons()[EndpointV1Models], computeFallbackReasons, ownListStoreReasons,
+		[]string{OwnListReasonError, OwnListReasonOther})
+}
+
+// ownListHandBackReasonSet is OwnListHandBackReasons as a set (built once).
+var ownListHandBackReasonSet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range OwnListHandBackReasons() {
+		m[r] = true
+	}
+	return m
+}()
+
+// ownListReason is the `reason` label of an own list handed back with err.
+func ownListReason(err error) string {
+	r := fallback.Reason(err)
+	switch {
+	case r == "":
+		return OwnListReasonError
+	case ownListHandBackReasonSet[r]:
+		return r
+	}
+	return OwnListReasonOther
+}
+
 // ownListObs records the caller of a public list request naming an own list, once the route decided it
 // (noteOwnList); serveV1ModelsLabelled counts it under the request's outcome.
 type ownListObs struct{ caller string }
@@ -602,10 +677,10 @@ func listOwnList(ctx context.Context) bool {
 // named (authedOnlyOptions: `Object.keys(req.query)`, whatever the value); truthy, any of the three
 // read true by its booleanString (searchViewer's `ownList`). A value the schema rejects is not decided
 // here (`v1-models-own-list-input`).
-func ownListQuery(r *http.Request) (authed, truthy bool, err error) {
-	params, err := feed.ParseSearch(r.URL.RawQuery)
+func (s *Server) ownListQuery(r *http.Request) (authed, truthy bool, err error) {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
-		return false, false, fallback.New("v1-models-query-encoding")
+		return false, false, err
 	}
 	for _, p := range params {
 		if !slices.Contains(auth.ListOwnListKeys, p.Key) {
@@ -641,7 +716,7 @@ func ownListQuery(r *http.Request) (authed, truthy bool, err error) {
 // (`v1-models-own-list-signed-out`).
 func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.ListKey) (context.Context, error) {
 	noteOwnList(ctx, OwnListCallerScopedKey)
-	authed, truthy, err := ownListQuery(r)
+	authed, truthy, err := s.ownListQuery(r)
 	if err != nil {
 		return ctx, err
 	}
@@ -667,6 +742,8 @@ func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.Li
 	if err != nil {
 		return ctx, err
 	}
+	// The route's `ownerView`: a scoped key is no full user credential (isSessionOrFullUserKey).
+	viewer.NoOwnerView = true
 	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
 }
 

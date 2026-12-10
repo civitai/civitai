@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import { useRef } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FolderCard } from '~/components/Profile/Folders/FolderCard';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { useFolderCardActions } from '~/components/Profile/Folders/useFolderCardActions';
@@ -38,8 +39,9 @@ function UserFoldersPage() {
     { username },
     { enabled: !!username }
   );
+  const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading: foldersLoading } = trpc.profileFolders.getAll.useQuery(
-    { userId: user?.id ?? 0 },
+    { userId: user?.id ?? 0, browsingLevel },
     { enabled: !!user }
   );
   const isOwner = !!user && currentUser?.id === user.id;
@@ -85,7 +87,7 @@ function UserFoldersPage() {
       </Group>
 
       {folderCount === 0 ? (
-        <Stack align="center" gap="xs" py="xl">
+        <Stack align="center" gap="xs" py="xl" data-profile-panel>
           <Text c="dimmed" ta="center">
             {isOwner
               ? 'Folders gather your models, images and articles in one place on your profile.'

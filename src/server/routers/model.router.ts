@@ -1,8 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { CacheTTL } from '~/server/common/constants';
 import * as z from 'zod';
 import { getActiveSalesSchema } from '~/server/schema/model-sale.schema';
 import { getActiveSalesForModels } from '~/server/services/paid-access.service';
 import { env } from '~/env/server';
-import { CacheTTL } from '~/server/common/constants';
 import {
   changeModelModifierHandler,
   copyGalleryBrowsingLevelHandler,
@@ -20,6 +21,9 @@ import {
   getModelOwnerHandler,
   getModelReportDetailsHandler,
   getModelsInfiniteHandler,
+  getModelsLandingHandler,
+  getForYouShelfHandler,
+  getRecentShelfHandler,
   getModelsPagedSimpleHandler,
   getModelTemplateFieldsHandler,
   getModelTemplateFromBountyHandler,
@@ -44,7 +48,6 @@ import {
 } from '~/server/controllers/model.controller';
 import { dbRead } from '~/server/db/client';
 import {
-  applyUserPreferences,
   cacheIt,
   edgeCacheIt,
   rateLimit,
@@ -95,6 +98,8 @@ import {
   upsertCreatorGalleryHiddenUserSchema,
   removeCreatorGalleryHiddenUserSchema,
   getAllModelsInputSchema,
+  modelsLandingShelfSchema,
+  recentModelsShelfSchema,
 } from '~/server/schema/model.schema';
 import {
   addCreatorGalleryHiddenUser,
@@ -136,6 +141,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -144,7 +150,7 @@ import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { Context } from '~/server/createContext';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
-import { requestServableLevels } from '~/server/utils/browsing-level';
+import { requestServableLevels, modelFaceReader } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -245,12 +251,15 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
   });
 });
 
+// Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
+// `edgeCacheIt`, so the TTL `edgeCacheIt` writes reaches the header (unlike `skipEdgeCache`'s copy).
+const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
+  if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
+  return next();
+});
+
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
-const creatorGalleryHiddenUsersRateLimit = rateLimit(
-  { limit: 100, period: CacheTTL.hour },
-  undefined,
-  { sharedKey: 'creator-gallery-hidden-users' }
-);
+const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
 // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
 const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getModelHandler>>>({
@@ -281,6 +290,10 @@ const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getMod
       }),
     };
   },
+  lockedFiles: (data, viewer) => ({
+    ...data,
+    modelVersions: data.modelVersions.map((version) => lockedVersion(version, viewer)),
+  }),
 });
 
 /**
@@ -333,6 +346,20 @@ export const modelRouter = router({
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
     .query(getModelsInfiniteHandler),
+  getLanding: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .use(edgeCacheSignedOutOnly)
+    .use(edgeCacheIt({ ttl: CacheTTL.sm }))
+    .query(getModelsLandingHandler),
+  getForYouShelf: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .query(getForYouShelfHandler),
+  getRecentShelf: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(recentModelsShelfSchema)
+    .query(getRecentShelfHandler),
   getAllPagedSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
@@ -404,7 +431,7 @@ export const modelRouter = router({
   checkSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(checkSfwFaceSchema)
-    .use(rateLimit({ limit: 300, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-checks')))
     .mutation(({ input, ctx }) => checkSfwFace({ ...input, userId: ctx.user.id })),
   getCoverCandidates: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead, requireFullUserCredential: true })
@@ -414,7 +441,7 @@ export const modelRouter = router({
   draftSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(draftSfwFaceSchema)
-    .use(rateLimit({ limit: 20, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-drafts')))
     .mutation(({ input, ctx }) => draftSfwFace({ ...input, userId: ctx.user.id })),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsDelete })
@@ -525,7 +552,11 @@ export const modelRouter = router({
     .use(associationSourceVisible)
     .query(async ({ input, ctx }) => {
       const { items, regionDependent } = await getAssociatedResourcesSimple(
-        { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
+        {
+          ...input,
+          ...(await resolveAssociatedModelAddons(ctx)),
+          site: modelFaceReader(ctx).site,
+        },
         ...associatedResourcesReadersOf(ctx)
       );
       if (regionDependent) keepAnswerOutOfEdgeCache(ctx);

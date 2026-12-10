@@ -7,7 +7,7 @@ import {
 } from '~/components/TrackView/impressionBuffer';
 import { __trackBufferTestHooks as trackHooks } from '~/components/TrackView/trackEventBuffer';
 import { __trackImpressionTestHooks as dwellHooks } from '~/components/TrackView/useTrackImpression';
-import { IMPRESSION_ENTITIES_MAX, IMPRESSION_SURFACES } from '~/server/schema/track.schema';
+import { IMPRESSION_ENTITIES_MAX, IMPRESSION_SURFACES } from '~/shared/constants/track.constants';
 
 /**
  * Coverage for the impression coalescing layer.

@@ -11,6 +11,7 @@ import {
 import type { OffsiteRatingValue } from '~/shared/constants/browsingLevel.constants';
 import {
   BLOCK_GENERATION_SOURCE_APP_ID_META_KEY,
+  BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY,
   BLOCK_GENERATION_SOURCE_REF_META_KEY,
   BLOCK_PUBLISHED_APP_ID_META_KEY,
   BLOCK_SHARED_UPLOAD_APP_ID_META_KEY,
@@ -19,11 +20,16 @@ import {
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { PersistBlockUploadImageInput } from '~/server/schema/blocks/block-image-upload.schema';
 import { measureUploadedImageWithBytes } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
 import { BLOCK_IMAGE_MAX_BYTES } from '~/shared/constants/block-image-upload.constants';
-import { sniffImageFormat, type ImageMagicFormat } from '~/shared/utils/image-magic-bytes';
+import {
+  sniffImageFormat,
+  sniffVideoMimeType,
+  type ImageMagicFormat,
+} from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
+import { readVideoLengths } from '~/server/utils/video-lengths';
+import { id3TagLength, isMpegFrameSync } from '~/shared/utils/mp3-magic-bytes';
 
 // The provenance keys live in a module with no env/S3 imports; re-exported for existing callers.
 export {
@@ -115,15 +121,16 @@ export async function persistBlockUploadImage(opts: {
     width: measured.width,
     height: measured.height,
     mimeType: measured.mimeType,
-    // Byte size is read from `Image.metadata.size` by the image validators. The
-    // entity tag records which stored object they were measured from — a row from
-    // here is attachable as listing media, so it must carry the same evidence the
-    // listing attach gate re-checks.
+    // Byte size is read from `Image.metadata.size` by the image validators.
     metadata: {
       size: measured.sizeBytes,
-      ...storedObjectEtagMetadata(measured.etag),
       ...blurhashMetadata(blur),
     },
+    // A row from here is attachable as listing media, so it carries the reading the listing
+    // attach gate uses: the entity tag of the measured object, and whether it is animated
+    // (animated block images are kept; the reading lets a listing attach refuse one).
+    // Server-owned keys: `createImage` drops any copy in `metadata`.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     // A server-owned provenance key: `createImage` drops any copy in `metadata`, so this
     // argument is the only way the stamp reaches the row.
     blockProvenance,
@@ -176,6 +183,13 @@ const SUPPORTED_IMAGE_CONTENT_TYPE: Record<ImageMagicFormat, string> = {
   webp: 'image/webp',
 };
 
+type OutputMediaKind = 'image' | 'video' | 'audio';
+
+/** `audio/mpeg` when the bytes are an MP3: an MPEG frame header, after the ID3 tag when one leads. */
+function sniffMp3(bytes: Buffer): 'audio/mpeg' | null {
+  return isMpegFrameSync(bytes.subarray(id3TagLength(bytes))) ? 'audio/mpeg' : null;
+}
+
 /**
  * Hardened fetch of a generation output blob: host-allowlisted ({@link isAllowedOutputHost}),
  * redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated
@@ -189,7 +203,9 @@ export async function fetchGenerationOutputImage(
    * The caller's deadline. Bounds every hop and the body read on top of the per-hop 60 s
    * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
    */
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** What the bytes must be: an image, an MP4 / WebM video, or an MP3. */
+  kind: OutputMediaKind = 'image'
 ): Promise<{ bytes: Buffer; contentType: string }> {
   // The real output blob url 301s to a SAME-host content url, so we FOLLOW
   // redirects manually (up to MAX_OUTPUT_REDIRECTS hops) instead of the browser
@@ -280,11 +296,16 @@ export async function fetchGenerationOutputImage(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
   // Validate by MAGIC BYTES (not the spoofable content-type header / url ext).
-  const contentType = sniffSupportedImage(bytes);
+  const contentType =
+    kind === 'video'
+      ? sniffVideoMimeType(bytes)
+      : kind === 'audio'
+      ? sniffMp3(bytes)
+      : sniffSupportedImage(bytes);
   if (!contentType) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'generation output is not a supported image',
+      message: `generation output is not a supported ${kind}`,
     });
   }
 
@@ -307,6 +328,8 @@ export async function stageGenerationOutputImage({
   source,
   transform,
   signal,
+  video = false,
+  audio = false,
 }: {
   imageUrl: string;
   width: number | null;
@@ -320,8 +343,25 @@ export async function stageGenerationOutputImage({
    * stored and the TIMEOUT refusal is thrown. Absent: unchanged behaviour.
    */
   signal?: AbortSignal;
+  /**
+   * Stage an MP4 / WebM instead of an image. No blurhash; the duration is read from the bytes,
+   * and `width` / `height` stay the orchestrator's or unset: `createImage` probes a video row
+   * that has none.
+   */
+  video?: boolean;
+  /**
+   * Stage an MP3 instead of an image: no blurhash and no dimensions. The duration is the caller's
+   * to supply, as a song's metadata.
+   */
+  audio?: boolean;
 }) {
-  const fetched = await fetchGenerationOutputImage(imageUrl, signal);
+  if ((video || audio) && transform) throw new Error('only an image output can be transformed');
+  if (video && audio) throw new Error('an output is a video or an audio, not both');
+  const fetched = await fetchGenerationOutputImage(
+    imageUrl,
+    signal,
+    video ? 'video' : audio ? 'audio' : 'image'
+  );
   const bytes = transform ? await transform(fetched.bytes) : fetched.bytes;
   const contentType = transform ? sniffSupportedImage(bytes) : fetched.contentType;
   if (!contentType)
@@ -342,6 +382,33 @@ export async function stageGenerationOutputImage({
   } catch (error) {
     throwIfGenerationOutputDeadlinePassed(signal);
     throw error;
+  }
+
+  if (audio)
+    return {
+      url: key,
+      mimeType: contentType,
+      hash: undefined,
+      width: undefined,
+      height: undefined,
+      metadata: { size: bytes.byteLength },
+    };
+
+  if (video) {
+    // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes
+    // a row with no dimensions. The longest length the file states is the one a cap must see. A file
+    // this reader cannot measure (a fragmented MP4) keeps the orchestrator's dimensions, unmeasured.
+    const lengths = readVideoLengths(bytes);
+    const duration = lengths?.length ? Math.max(...lengths) : undefined;
+    return {
+      url: key,
+      mimeType: contentType,
+      hash: undefined,
+      width: width ?? undefined,
+      height: height ?? undefined,
+      metadata:
+        duration === undefined ? { size: bytes.byteLength } : { size: bytes.byteLength, duration },
+    };
   }
 
   // The placeholder an on-site upload gets from the browser preprocessor; without it `MediaHash`
@@ -398,23 +465,30 @@ export async function persistBlockWorkflowOutputImage(opts: {
   imageUrl: string;
   width: number | null;
   height: number | null;
+  /**
+   * The orchestrator blob's media type. `'video'` publishes an MP4 / WebM as a `video` row, which
+   * `createImage` sends down the video scan path; anything else must be an image.
+   */
+  mediaType?: string | null;
   userId: number;
   /** OauthClient id of the publishing app (the token's appId) — provenance marker. */
   appId: string;
 }): Promise<{ imageId: number }> {
   const { imageUrl, width, height, userId, appId } = opts;
+  const video = opts.mediaType === 'video';
 
   const staged = await stageGenerationOutputImage({
     imageUrl,
     width,
     height,
     source: 'block-workflow-output',
+    video,
   });
 
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
     url: staged.url,
-    type: 'image',
+    type: video ? 'video' : 'image',
     mimeType: staged.mimeType,
     hash: staged.hash,
     width: staged.width,
@@ -451,6 +525,8 @@ export async function persistBlockGenerationSourceImage(opts: {
   ref: string;
   /** The request's deadline: bounds the fetch and the store; past it no row is written. */
   signal?: AbortSignal;
+  /** {@link BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY}: set only on the delegate route. */
+  delegateClientId?: string;
 }): Promise<{ imageId: number; url: string; width: number; height: number }> {
   const { imageUrl, width, height, userId, appId, ref, signal } = opts;
   let measured: { width: number; height: number } | undefined;
@@ -473,7 +549,13 @@ export async function persistBlockGenerationSourceImage(opts: {
   // The last point the deadline can stop the write: past it the stored object is left
   // unreferenced (as for any refused upload) and no row is created.
   throwIfGenerationOutputDeadlinePassed(signal);
-  const metadata = { ...staged.metadata, [BLOCK_GENERATION_SOURCE_REF_META_KEY]: ref };
+  const metadata = {
+    ...staged.metadata,
+    [BLOCK_GENERATION_SOURCE_REF_META_KEY]: ref,
+    ...(opts.delegateClientId
+      ? { [BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY]: opts.delegateClientId }
+      : {}),
+  };
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
     url: staged.url,

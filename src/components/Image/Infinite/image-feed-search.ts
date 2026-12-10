@@ -3,10 +3,14 @@ import dayjs from '~/shared/utils/dayjs';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
 import type { ImagesQueryParamSchema } from '~/components/Image/image-query-params';
 import { ImageSort } from '~/server/common/enums';
-import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
+import type {
+  ImageSearchUploadSearchInput,
+  SemanticImageSearchInput,
+} from '~/server/schema/semantic-image-search.schema';
 import {
   MAX_SEARCH_MODEL_VERSIONS,
   SEMANTIC_QUERY_MAX_LENGTH,
+  SEMANTIC_STEER_MAX_LENGTH,
 } from '~/server/schema/semantic-image-search.schema';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { QS } from '~/utils/qs';
@@ -44,7 +48,11 @@ export const IMAGE_FEED_SEARCH_UNAVAILABLE_REASON =
   'Search ranks images by what they show, so these filters only work on the feed without a query.';
 
 export const imageFeedFilterLabels: Record<
-  (typeof imageFeedSearchUnavailableKeys)[number] | 'followed' | 'newCreators',
+  | (typeof imageFeedSearchUnavailableKeys)[number]
+  | 'followed'
+  | 'newCreators'
+  | 'modelId'
+  | 'modelVersionId',
   string
 > = {
   // As the Filters menu and the Followed button word them, so a greyed control reads the same.
@@ -70,6 +78,9 @@ export const imageFeedFilterLabels: Record<
   hideWornHats: 'Worn hats',
   followed: 'Followed',
   newCreators: 'New & Upcoming',
+  // URL-only, from a model page's "view all images" link.
+  modelId: 'Model',
+  modelVersionId: 'Model version',
 };
 
 type FeedFilters = Partial<
@@ -88,9 +99,19 @@ type FeedFilters = Partial<
 const isActive = (value: unknown) =>
   Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false;
 
-/** The unavailable filters that are switched on, so the feed can say they are being ignored. */
-export function ignoredWhileSearching(filters: FeedFilters) {
-  const keys = [...imageFeedSearchUnavailableKeys, 'followed', 'newCreators'] as const;
+/**
+ * The unavailable filters that are switched on, so the feed can say they are being ignored. The
+ * index carries the versions an image used but not their model, so `?modelVersionId=` is applied
+ * when resource search is on (`resources`) and `?modelId=` never is.
+ */
+export function ignoredWhileSearching(filters: FeedFilters, { resources = false } = {}) {
+  const keys = [
+    ...imageFeedSearchUnavailableKeys,
+    'followed',
+    'newCreators',
+    'modelId',
+    ...(resources ? [] : (['modelVersionId'] as const)),
+  ] as const;
   return keys.filter((key) => isActive(filters[key]));
 }
 
@@ -149,6 +170,35 @@ export function parseModelVersionIds(value: unknown) {
   return [...new Set(ids)].slice(0, MAX_SEARCH_MODEL_VERSIONS);
 }
 
+/**
+ * The versions a search narrows to: the feed's own `?modelVersionId=` (a model page's "view all
+ * images" link), then the picked `?modelVersionIds=`. The feed's comes first so the cap never drops it.
+ */
+export const searchModelVersionIds = (picked: unknown, feedVersionId: unknown) =>
+  parseModelVersionIds([
+    ...(feedVersionId ? [feedVersionId] : []),
+    ...parseModelVersionIds(picked),
+  ]);
+
+/**
+ * The route query once the "Made with" picker settles on `ids`: the feed's own version stays in
+ * `?modelVersionId=` while it is kept, so the feed still has it once the search is cleared; the rest
+ * go to `?modelVersionIds=`.
+ */
+export function searchResourceQuery<T extends Record<string, unknown>>(
+  query: T,
+  ids: number[],
+  feedVersionId: number | undefined
+) {
+  const keepsFeedVersion = !!feedVersionId && ids.includes(feedVersionId);
+  const picked = ids.filter((id) => id !== feedVersionId);
+  return {
+    ...query,
+    modelVersionId: keepsFeedVersion ? String(feedVersionId) : undefined,
+    modelVersionIds: picked.join(',') || undefined,
+  };
+}
+
 /** The `?similarTo=` image id, when it is one. */
 export function parseSimilarTo(value: unknown) {
   const id = Number(first(value as string | string[] | undefined));
@@ -157,6 +207,12 @@ export function parseSimilarTo(value: unknown) {
 
 /** The `?prefer=` tag id ("more like this" steering), when it is one. */
 export const parsePrefer = parseSimilarTo;
+
+/** A `?steer=` / `?steerNot=` text, when it is one the search takes. */
+export function parseSteerText(value: unknown) {
+  const text = first(value as string | string[] | undefined)?.trim();
+  return text && text.length <= SEMANTIC_STEER_MAX_LENGTH ? text : undefined;
+}
 
 /**
  * The feed's filters as a semantic image search: only what the index can apply. A query searches by
@@ -170,6 +226,8 @@ export function toSemanticImageSearchInput({
   sort,
   excludeOwn,
   preferTagId,
+  steer,
+  steerNot,
   modelVersionIds,
   now,
 }: {
@@ -177,6 +235,9 @@ export function toSemanticImageSearchInput({
   imageId?: number;
   /** "More like this" steering (behind `moreLikeThisSteer`, decided by the caller). */
   preferTagId?: number;
+  /** "More like this" steered by text (behind `moreLikeThisText`, decided by the caller). */
+  steer?: string;
+  steerNot?: string;
   /** Images made with any of these versions (behind `imageSearchResources`, decided by the caller). */
   modelVersionIds?: number[];
   /** "More like this" without the viewer's own images. */
@@ -191,6 +252,8 @@ export function toSemanticImageSearchInput({
     imageId: query ? undefined : imageId,
     excludeOwn: !query && imageId && excludeOwn ? true : undefined,
     preferTagIds: !query && imageId && preferTagId ? [preferTagId] : undefined,
+    steerText: !query && imageId && steer ? steer : undefined,
+    steerNotText: !query && imageId && steerNot ? steerNot : undefined,
     browsingLevel,
     tagIds: filters.tags?.length ? filters.tags : undefined,
     excludedTagIds: filters.excludedTagIds?.length ? filters.excludedTagIds : undefined,
@@ -206,6 +269,32 @@ export function toSemanticImageSearchInput({
     withMeta: filters.withMeta || undefined,
     limit: 50,
   };
+}
+
+/**
+ * The upload search's input: the feed's filters as `toSemanticImageSearchInput` gives them, around
+ * the dropped image. The upload is the whole query and stays in similarity order, so no text, anchor
+ * image, sort or steering goes with it.
+ */
+export function toSearchUploadSearchInput(
+  upload: { uploadId: string; url: string },
+  args: Pick<
+    Parameters<typeof toSemanticImageSearchInput>[0],
+    'filters' | 'browsingLevel' | 'modelVersionIds' | 'now'
+  >
+): ImageSearchUploadSearchInput {
+  const {
+    query: _query,
+    imageId: _imageId,
+    sort: _sort,
+    excludeOwn: _excludeOwn,
+    preferTagIds: _preferTagIds,
+    steerText: _steerText,
+    steerNotText: _steerNotText,
+    spellcheck: _spellcheck,
+    ...filters
+  } = toSemanticImageSearchInput(args);
+  return { ...filters, uploadId: upload.uploadId, uploadUrl: upload.url };
 }
 
 // The `sortBy` values the retired image search page wrote, by the metric each one ranked on.

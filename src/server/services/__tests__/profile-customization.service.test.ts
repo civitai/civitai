@@ -6,6 +6,8 @@ import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fak
 /**
  * The redesign's members-only page customisation: who may set it, what a visitor is shown, and
  * "Set as background". Membership is the owner's hub session tier, so these answer from it.
+ * Members-only is the profile redesign's decision (#9693).
+ * Who sees an image's review and block state: docs/features/image-rating.md, "Who can see it".
  */
 
 // The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
@@ -18,8 +20,12 @@ vi.mock('@civitai/auth', async (importOriginal) => ({
   }),
 }));
 
-const { assertPageCustomizationAllowed, getProfileCustomization, setProfileBackground } =
-  await import('~/server/services/profile-customization.service');
+const {
+  assertPageCustomizationAllowed,
+  getProfileAbout,
+  getProfileCustomization,
+  setProfileBackground,
+} = await import('~/server/services/profile-customization.service');
 
 const OWNER = 5;
 const VISITOR = 6;
@@ -69,6 +75,21 @@ describe('assertPageCustomizationAllowed', () => {
 
   it('treats the sidebar colour as members-only too', async () => {
     await expect(save({ pageTheme: { sidebar: { color: '#1b2a4a' } } })).rejects.toThrow(
+      /for members/
+    );
+  });
+
+  it('treats the reaction boxes opacity as members-only too, but lets a lapsed member keep theirs', async () => {
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).rejects.toThrow(
+      /for members/
+    );
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue({
+      backgroundImageId: null,
+      sfwBackgroundImageId: null,
+      pageTheme: { reactions: { opacity: 70 } },
+    } as never);
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).resolves.toBeUndefined();
+    await expect(save({ pageTheme: { reactions: { opacity: 50 } } })).rejects.toThrow(
       /for members/
     );
   });
@@ -184,6 +205,39 @@ describe('getProfileCustomization', () => {
     expect(owner.stored?.pageTheme).toEqual({ sidebar: { color: '#1b2a4a' } });
   });
 
+  it('returns a reaction boxes opacity set on its own, to visitors and to the owner to edit', async () => {
+    tier = 'gold';
+    stored({
+      backgroundImageId: null,
+      backgroundImage: null,
+      pageTheme: { reactions: { opacity: 60 } },
+    });
+    const visitor = await getProfileCustomization({ userId: OWNER, viewerId: VISITOR });
+    expect(visitor.pageTheme).toEqual({ reactions: { opacity: 60 } });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
+    expect(owner.stored?.pageTheme).toEqual({ reactions: { opacity: 60 } });
+  });
+
+  it("keeps the every-site reaction boxes opacity under civitai.com's own colours", async () => {
+    tier = 'gold';
+    stored({
+      pageTheme: { dark: { color: '#112233' }, reactions: { opacity: 60 } },
+      sfwPageTheme: { dark: { color: '#445566' }, reactions: { opacity: 90 } },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+      reactions: { opacity: 60 },
+    });
+
+    stored({
+      pageTheme: { dark: { color: '#112233' } },
+      sfwPageTheme: { dark: { color: '#445566' }, reactions: { opacity: 90 } },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+    });
+  });
+
   it('ignores a stored theme that is not the allowed shape', async () => {
     tier = 'gold';
     stored({
@@ -296,6 +350,20 @@ describe('getProfileCustomization', () => {
     expect(moderator.background).toMatchObject({ id: 70 });
   });
 
+  it('🔴 tells its owner only that a background is held for review, not why', async () => {
+    tier = 'gold';
+    stored({ backgroundImage: scannedImage(NsfwLevel.PG, { needsReview: 'poi' }) });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
+    expect(owner.background).toMatchObject({ id: 70, needsReview: 'review' });
+    expect(owner.stored?.backgroundImage).toMatchObject({ id: 70, needsReview: 'review' });
+    const moderator = await getProfileCustomization({
+      userId: OWNER,
+      viewerId: OWNER,
+      isModerator: true,
+    });
+    expect(moderator.background).toMatchObject({ id: 70, needsReview: 'poi' });
+  });
+
   it('withholds an unscanned background from visitors but not from its owner', async () => {
     tier = 'gold';
     stored({ backgroundImage: scannedImage(NsfwLevel.PG, { ingestion: 'Pending' }) });
@@ -372,5 +440,43 @@ describe('setProfileBackground', () => {
     await expect(setProfileBackground({ userId: OWNER, imageId: 70 })).rejects.toThrow(
       /for members/
     );
+  });
+});
+
+describe('getProfileAbout', () => {
+  const pinned = [{ entityType: 'Model', entityId: 7 }];
+  const aboutRow = (bannedAt: Date | null) => {
+    const row = { about: 'my bio link', pinnedItems: pinned, user: { bannedAt } };
+    dbMock.dbRead.userProfile.findUnique.mockResolvedValue(row as never);
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(row as never);
+  };
+
+  // banned-profile policy: see hideForBannedOwner in src/shared/utils/banned-profile.ts (#11725).
+  it("hides a banned user's About text from visitors and signed-out viewers", async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBeNull();
+    expect((await getProfileAbout({ userId: OWNER })).about).toBeNull();
+  });
+
+  // Deliberate (#11725 policy): a ban hides a profile's text, not its media. Pinned items stay.
+  it("keeps a banned user's pinned items visible to visitors and signed-out viewers", async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).pinnedItems).toEqual(
+      pinned
+    );
+    expect((await getProfileAbout({ userId: OWNER })).pinnedItems).toEqual(pinned);
+  });
+
+  it('still shows it to the banned owner and to moderators', async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: OWNER })).about).toBe('my bio link');
+    expect(
+      (await getProfileAbout({ userId: OWNER, viewerId: VISITOR, isModerator: true })).about
+    ).toBe('my bio link');
+  });
+
+  it("shows an unbanned user's About text to visitors", async () => {
+    aboutRow(null);
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBe('my bio link');
   });
 });

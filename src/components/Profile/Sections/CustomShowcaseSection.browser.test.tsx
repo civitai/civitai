@@ -10,6 +10,9 @@ import {
   SignedOutSessionProvider,
 } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { CustomShowcaseSection } from './CustomShowcaseSection';
 
 // The feeds are mocked: these pin what the section asks for and does with the answer, not the feeds' own filtering.
@@ -62,13 +65,21 @@ const feedReturns = (ids: number[]) => {
   useQueryArticles.mockReturnValue({ articles: rows, isLoading: false });
   useQueryImages.mockReturnValue({ images: rows, isLoading: false });
 };
+// Unanswered tRPC keeps the provider on the flags it is given.
+const withFlags = (node: React.ReactNode, flags: Partial<FeatureAccess> = {}) => (
+  <ScriptedTrpcNetwork answer={() => undefined}>
+    <FeatureFlagsProvider flags={flags as FeatureAccess}>{node}</FeatureFlagsProvider>
+  </ScriptedTrpcNetwork>
+);
 const cards = () =>
   [...document.querySelectorAll('[data-testid="card"]')].map((c) => c.textContent);
 const renderSection = async (type: 'Model' | 'Article' | 'Image' = 'Model') => {
   const screen = await renderWithProviders(
-    <SignedOutSessionProvider>
-      <CustomShowcaseSection section={sectionOf(type)} user={user} />
-    </SignedOutSessionProvider>
+    withFlags(
+      <SignedOutSessionProvider>
+        <CustomShowcaseSection section={sectionOf(type)} user={user} />
+      </SignedOutSessionProvider>
+    )
   );
   await vi.waitFor(() =>
     expect(
@@ -146,14 +157,21 @@ describe('CustomShowcaseSection', () => {
 
   describe('more items than its rows show, on a wide screen', () => {
     const many = Array.from({ length: 12 }, (_, i) => i + 1);
-    const renderWide = async (ids: number[]) => {
+    const renderWide = async (
+      ids: number[],
+      type: 'Model' | 'Article' = 'Model',
+      flags: Partial<FeatureAccess> = {}
+    ) => {
       feedReturns(ids);
       const screen = await renderWithProviders(
-        <SignedOutSessionProvider>
-          <div style={{ width: 1200 }}>
-            <CustomShowcaseSection section={{ ...sectionOf('Model'), items: ids }} user={user} />
-          </div>
-        </SignedOutSessionProvider>
+        withFlags(
+          <SignedOutSessionProvider>
+            <div style={{ width: 1200 }}>
+              <CustomShowcaseSection section={{ ...sectionOf(type), items: ids }} user={user} />
+            </div>
+          </SignedOutSessionProvider>,
+          flags
+        )
       );
       await vi.waitFor(() => expect(cards()).toHaveLength(ids.length));
       return screen;
@@ -191,6 +209,23 @@ describe('CustomShowcaseSection', () => {
         </SignedOutSessionProvider>
       );
       await vi.waitFor(() => expect(document.body.textContent).toContain('View all 13'));
+    });
+
+    const shownRows = () =>
+      new Set(
+        [...document.querySelectorAll<HTMLElement>('[data-testid="card"]')]
+          .filter((c) => getComputedStyle(c).visibility !== 'hidden')
+          .map((c) => c.getBoundingClientRect().top)
+      ).size;
+
+    // In the redesign an article showcase folds at two rows, level with the model and image ones.
+    test.each([
+      [false, 1],
+      [true, 2],
+    ])('an Article section with profileRedesign %s folds after %i row(s)', async (on, rows) => {
+      await renderWide(many, 'Article', { profileRedesign: on });
+      await vi.waitFor(() => expect(shown()).toBeLessThan(12));
+      expect(shownRows()).toBe(rows);
     });
 
     test('offers nothing when every item already shows', async () => {

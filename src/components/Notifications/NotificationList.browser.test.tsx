@@ -9,6 +9,7 @@ vi.mock('~/components/Notifications/notification-thumbnails', async (importOrigi
   useNotificationThumbnails: () => new Map(),
 }));
 
+import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { NotificationList } from './NotificationList';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 import { renderWithProviders } from '../../../test/component-setup';
@@ -198,5 +199,58 @@ describe('NotificationList link to another host', () => {
     const { open, push } = await clickRow(appealResult(), () => undefined);
     expect(push).toHaveBeenCalledWith('/models/7');
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+// Policy: civitai/civitai#12164. A row the server sent with its title and rating: the viewer's current level decides whether it shows.
+describe('NotificationList new article from someone you follow', () => {
+  const PG = 1;
+  const R = 4;
+  const TITLE = 'A mature title';
+  const newArticle = {
+    id: 5,
+    type: 'new-article-from-following',
+    category: 'Update',
+    createdAt: new Date('2026-09-10T00:00:00Z'),
+    read: false,
+    details: {
+      articleId: 11,
+      articleTitle: TITLE,
+      articleNsfwLevel: R,
+      username: 'author',
+      articleCategory: null,
+    },
+  } as any;
+
+  const atLevel = (userBrowsingLevel: number) => (
+    <BrowsingModeOverrideCtx.Provider value={{ userBrowsingLevel, blurLevels: 0 }}>
+      <IsClientProvider>
+        <NotificationList items={[newArticle]} searchText="" onItemClick={vi.fn()} />
+      </IsClientProvider>
+    </BrowsingModeOverrideCtx.Provider>
+  );
+
+  test('hides the title below the article’s level and shows it once the level is raised', async () => {
+    const view = await renderWithProviders(atLevel(PG));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("It's hidden at your current browsing level.");
+    });
+    expect(document.body.textContent).not.toContain(TITLE);
+
+    await view.rerender(atLevel(PG | R));
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).toContain(`author published a new article: "${TITLE}"`);
+      },
+      { timeout: 5000 }
+    );
+
+    await view.rerender(atLevel(PG));
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).not.toContain(TITLE);
+      },
+      { timeout: 5000 }
+    );
   });
 });

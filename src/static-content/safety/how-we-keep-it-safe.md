@@ -43,11 +43,11 @@ We check content at the point it comes in, and we keep checking after.
 
 ## How we label AI-generated content
 
-We're adding two labels to everything generated on Civitai, on every site and in every country: Content Credentials (the C2PA standard), which record that a file was made with AI on Civitai, and an invisible watermark that stays with the image even when the visible details are removed. We'll update this page with what's covered as each part goes live.
+We label AI-generated content on every site and in every country. Content Credentials (the C2PA standard) record how a file was made, and an invisible watermark on what our generator makes stays with the file when the visible details are removed. A few kinds of result are exceptions; the check page lists them.
 
-## Is this AI? Check an image
+## Is this AI? Check a file for AI labels
 
-[Check an image's Content Credentials](/safety/is-this-ai). It can't yet confirm an image was made on Civitai; it will once our labels go live.
+[Check a file](/safety/is-this-ai) for Content Credentials and our watermark.
 
 ## For developers
 

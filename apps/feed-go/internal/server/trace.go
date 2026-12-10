@@ -111,6 +111,8 @@ func PublicEndpoint(path string) string {
 		return EndpointV1ModelsID
 	case path == V1ImagesPath:
 		return EndpointV1Images
+	case strings.HasPrefix(path, V1ModelVersionsPath+"/"):
+		return EndpointV1ModelVersions
 	}
 	switch strings.TrimPrefix(path, "/api/trpc/") {
 	case Procedure:
@@ -119,6 +121,36 @@ func PublicEndpoint(path string) string {
 		return EndpointModelGetAll
 	case ProcedureInfinite:
 		return EndpointInfinite
+	case ProcedureHomeBlock:
+		return EndpointHomeBlock
+	case ProcedureRemixCards:
+		return EndpointRemixCards
+	case ProcedureRemixVisibility:
+		return EndpointRemixVisibility
+	case ProcedureResourceSelect:
+		return EndpointResourceSelect
+	case ProcedureCommentSection:
+		return EndpointCommentSection
+	case ProcedureUserCreator:
+		return EndpointUserCreator
+	case ProcedureActiveSales:
+		return EndpointActiveSales
+	case ProcedureStorylinePosts:
+		return EndpointStorylinePosts
+	case ProcedureStickerPlacements:
+		return EndpointStickerPlacements
+	case ProcedureVotableTags:
+		return EndpointVotableTags
+	case ProcedureEngagedModels:
+		return EndpointEngagedModels
+	case ProcedureDonationGoal:
+		return EndpointDonationGoal
+	case ProcedurePlacementSpace:
+		return EndpointPlacementSpace
+	case ProcedureCheckNotifications:
+		return EndpointCheckNotifications
+	case ProcedureGenerationData:
+		return EndpointGenerationData
 	}
 	return ""
 }

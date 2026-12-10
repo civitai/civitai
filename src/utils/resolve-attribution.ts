@@ -13,11 +13,11 @@ export const RESOLVE_CALLERS = [
   'download-route',
   'vault',
   'link',
-  'internal-presigned',
   'orchestrator-preflight',
   'training-data',
   'model3d',
   'wildcard',
+  'tensor-summary',
   'other',
 ] as const;
 export type ResolveCaller = (typeof RESOLVE_CALLERS)[number];

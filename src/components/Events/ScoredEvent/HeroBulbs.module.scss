@@ -10,20 +10,39 @@
 
   // `--bulb` is the bulb's colour in the full string; `--bulb-sm` its colour when every other bulb is
   // dropped on a phone, so a short string still cycles through all the team colours.
+  // The twinkle animates opacity only, which the compositor runs without repainting the page. The
+  // glow fades between two fixed shadows: the dim one on ::before, the bright one on ::after.
   span {
     --c: var(--bulb);
+    position: relative;
     width: 8px;
     height: 11px;
     border-radius: 0 0 5px 5px;
     background: var(--c);
-    box-shadow: 0 0 8px 1px var(--c);
     opacity: 0.8;
     animation: twinkle 2.4s ease-in-out infinite alternate;
 
-    &:nth-child(3n + 1) {
+    &::before,
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+    }
+    &::before {
+      box-shadow: 0 0 3px 0 var(--c);
+    }
+    &::after {
+      box-shadow: 0 0 8px 1px var(--c);
+      animation: glow 2.4s ease-in-out infinite alternate;
+    }
+
+    &:nth-child(3n + 1),
+    &:nth-child(3n + 1)::after {
       animation-delay: -0.8s;
     }
-    &:nth-child(3n + 2) {
+    &:nth-child(3n + 2),
+    &:nth-child(3n + 2)::after {
       animation-delay: -1.6s;
     }
   }
@@ -32,12 +51,18 @@
 @keyframes twinkle {
   to {
     opacity: 0.45;
-    box-shadow: 0 0 3px 0 var(--c);
+  }
+}
+
+@keyframes glow {
+  to {
+    opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bulbs span {
+  .bulbs span,
+  .bulbs span::after {
     animation: none;
   }
 }
@@ -53,6 +78,7 @@
   }
 }
 
-.bulbs[data-offscreen='true'] span {
+.bulbs[data-offscreen='true'] span,
+.bulbs[data-offscreen='true'] span::after {
   animation-play-state: paused;
 }

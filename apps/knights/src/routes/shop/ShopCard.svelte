@@ -63,6 +63,10 @@
       ? 'Gone for today'
       : card.state === 'closed'
       ? 'Not available now'
+      : card.state === 'shields-full'
+      ? 'Shields full'
+      : card.state === 'shield-this-week'
+      ? 'Bought this week'
       : `Buy · ${count(card.price)} gold`
   );
   const buyable = $derived(card.state === 'available');
@@ -93,6 +97,7 @@
       <h3 id="card-{card.id}">{title}</h3>
     {/if}
     {#if variant !== 'pack'}<p class="note">{note}</p>{/if}
+    {#if card.shields}<p class="note">You hold {card.shields.held} of {card.shields.cap}. One can be bought each week.</p>{/if}
     {#if card.kind === 'membership'}
       <a
         class="perks"

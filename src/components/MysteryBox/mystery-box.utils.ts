@@ -1,5 +1,6 @@
 import type { BoxOdds } from '@civitai/shared/box-odds';
 import { computeBoxOdds } from '@civitai/shared/box-odds';
+import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 
 export type MysteryBoxView = RouterOutput['mysteryBox']['getForEvent'][number];
@@ -115,6 +116,15 @@ export function boxActions(
   };
 }
 
+/** Rarest first, as the box's own tier order ranks them; a tie keeps the order they opened in. */
+export function sortByRarity<R extends Pick<MysteryBoxOpenResult, 'tierId'>>(
+  view: Pick<MysteryBoxView, 'tiers'>,
+  results: R[]
+) {
+  const rank = (tierId: number) => view.tiers.find((t) => t.id === tierId)?.sortOrder ?? -1;
+  return [...results].sort((a, b) => rank(b.tierId) - rank(a.tierId));
+}
+
 /** The chance the opened reward had, from the draw's own record. */
 export function revealChance(odds: MysteryBoxOpenResult['odds']) {
   return odds.tierWeight / odds.eligibleWeight / odds.tierPoolSize;
@@ -146,7 +156,9 @@ export function afterHeldOpen(view: HeldMysteryBox, result: MysteryBoxOpenResult
   };
 }
 
-export const boxNoun = (view: Pick<MysteryBoxView, 'seller'>) => (view.seller ? 'item' : 'hat');
+/** What a box holds, in words: a creator's pack sells items; an event box, that event's rewards. */
+export const boxNoun = (view: Pick<MysteryBoxView, 'seller'>, event: string | undefined) =>
+  view.seller ? 'item' : event === TREE_FARM_2026_EVENT ? 'ornament' : 'hat';
 
 export function boxEventOf(source: MysteryBoxSource, view?: MysteryBoxView | HeldMysteryBox) {
   if ('event' in source) return source.event;

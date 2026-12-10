@@ -26,10 +26,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy(),
 }));
 vi.mock('~/components/Sticker/StickerPlacementActions', () => ({
-  StickerPlacementActions: ({ placementIds }: { placementIds: number[] }) => (
+  // The real one calls `onDone(failedCount)` from the mutation's onSuccess. Approve stands in
+  // for an answer that went through, Decline for one that did not.
+  StickerPlacementActions: ({
+    placementIds,
+    onDone,
+  }: {
+    placementIds: number[];
+    onDone?: (failed: number) => void;
+  }) => (
     <div>
-      <button>Approve</button>
-      <button>Decline</button>
+      <button onClick={() => onDone?.(0)}>Approve</button>
+      <button onClick={() => onDone?.(1)}>Decline</button>
       <span data-testid="acting-on">{placementIds.join(',')}</span>
     </div>
   ),
@@ -316,26 +324,90 @@ const select = async (index: number) => {
 };
 
 describe('many pending stickers on one image', () => {
-  test('draw no button pair per sticker; selecting one brings up a single pair for it', async () => {
+  test('draw one button pair, already on the first sticker, with no click', async () => {
     renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
 
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+    expect(approveButtons()).toHaveLength(1);
     expect(stickerButtons().elements()).toHaveLength(8);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    await expect.element(page.getByText('Test · 1 of 8')).toBeVisible();
+    await expect
+      .element(page.getByText('Pick a sticker to approve or decline'))
+      .not.toBeInTheDocument();
+  });
+
+  test('clicking another sticker moves the selection, and the pair acts on that one', async () => {
+    renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
 
     await select(2);
-
-    await expect.poll(() => approveButtons().length).toBe(1);
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
     await expect.element(stickerButtons().nth(2)).toHaveAttribute('aria-pressed', 'true');
+    await expect.element(stickerButtons().nth(0)).toHaveAttribute('aria-pressed', 'false');
 
-    await select(5);
-    await expect.poll(() => approveButtons().length).toBe(1);
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('6');
+    // A second click keeps it: Escape is what clears.
+    await select(2);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    expect(approveButtons()).toHaveLength(1);
+  });
 
-    await select(5);
-    await expect.poll(() => approveButtons().length).toBe(0);
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+  test('goes in reading order, top to bottom then left to right, and the arrows step through it', async () => {
+    // Placed (and drawn) bottom first, so draw order and reading order disagree.
+    renderWithProviders(
+      crowdedStage([pendingAt(1, 0.5, 0.6), pendingAt(2, 0.6, 0.3), pendingAt(3, 0.3, 0.3)]),
+      { user: { id: 7 } }
+    );
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+    await expect.element(page.getByText('Test · 2 of 3')).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    await userEvent.click(page.getByRole('button', { name: 'Previous sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    await expect.element(page.getByText('Test · 3 of 3')).toBeVisible();
+  });
+
+  test('answering moves on to the next sticker, and from the last to the one before', async () => {
+    const four = cluster.slice(0, 4);
+    const view = await renderWithProviders(crowdedStage(four), { user: { id: 7 } });
+    // Answer the second, so where the selection lands differs from the first remaining one.
+    await select(1);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    // The refetch drops the answered one; the selection stays where it moved to, not on 1.
+    await view.rerender(crowdedStage(four.filter(({ id }) => id !== 2)));
+    await expect.element(page.getByText('Test · 2 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    await select(2);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('4');
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+  });
+
+  test('an answer that did not go through stays on that sticker, so it can be retried', async () => {
+    renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    await userEvent.click(page.getByRole('button', { name: 'Decline' }));
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    // Positive control on the same render: one that goes through does move on.
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
   });
 
   test('Escape from the bar clears the selection and does not reach the page', async () => {
@@ -343,7 +415,6 @@ describe('many pending stickers on one image', () => {
     document.addEventListener('keydown', reached);
     try {
       renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
-      await select(0);
       await expect.element(page.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
       (page.getByRole('button', { name: 'Approve' }).element() as HTMLElement).focus();
 
@@ -351,12 +422,40 @@ describe('many pending stickers on one image', () => {
 
       await expect.poll(() => approveButtons().length).toBe(0);
       expect(reached).not.toHaveBeenCalled();
+      await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+      await expect.element(page.getByText('8 waiting')).toBeVisible();
+      expect(
+        stickerButtons()
+          .elements()
+          .map((el) => el.getAttribute('aria-pressed'))
+      ).not.toContain('true');
+
+      // Picking one again brings the pair back.
+      await select(4);
+      await expect.element(page.getByTestId('acting-on')).toHaveTextContent('5');
     } finally {
       document.removeEventListener('keydown', reached);
     }
   });
 
-  test('Escape with nothing selected still reaches the page, so a dialog can close', async () => {
+  test('after Escape, the next crowd of pending stickers is preselected again', async () => {
+    const view = await renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    (page.getByRole('button', { name: 'Approve' }).element() as HTMLElement).focus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+
+    // Down to one (its own pair, no bar), then a crowd again.
+    await view.rerender(crowdedStage(cluster.slice(0, 1)));
+    await expect
+      .element(page.getByRole('group', { name: 'Pending stickers' }))
+      .not.toBeInTheDocument();
+    await view.rerender(crowdedStage(cluster.slice(0, 3)));
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+  });
+
+  test('once Escape has cleared the selection, the next Escape reaches the page, so a dialog can close', async () => {
     const reached = vi.fn();
     document.addEventListener('keydown', reached);
     try {
@@ -364,6 +463,12 @@ describe('many pending stickers on one image', () => {
       await expect.element(page.getByRole('link', { name: 'Review all' })).toBeInTheDocument();
       (page.getByRole('link', { name: 'Review all' }).element() as HTMLElement).focus();
 
+      // The first Escape clears the preselection; the next one is the page's.
+      await userEvent.keyboard('{Escape}');
+      await expect.poll(() => approveButtons().length).toBe(0);
+      expect(reached).not.toHaveBeenCalled();
+
+      (page.getByRole('link', { name: 'Review all' }).element() as HTMLElement).focus();
       await userEvent.keyboard('{Escape}');
 
       expect(reached).toHaveBeenCalled();
@@ -374,8 +479,9 @@ describe('many pending stickers on one image', () => {
 
   test('exactly two pending already use the bar; a non-owner sees none', async () => {
     const view = await renderWithProviders(crowdedStage(cluster.slice(0, 2)), { user: { id: 7 } });
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByText('Test · 1 of 2')).toBeVisible();
+    await expect.poll(() => approveButtons().length).toBe(1);
+    expect(stickerButtons().elements()).toHaveLength(2);
 
     await view.rerender(
       <div style={{ position: 'relative', width: 390, height: 390 }}>
@@ -540,18 +646,20 @@ describe('the bar keeps clear of stickers and the Hide controls pill', () => {
     expect(bar.top - stage.top).toBeLessThan(stage.height / 2);
   });
 
-  test('a selection does not come back when its sticker is answered and later pending again', async () => {
+  test('a selection answered elsewhere falls back to the first, and does not come back when pending again', async () => {
     const view = await renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
-    await select(0);
-    await expect.poll(() => approveButtons().length).toBe(1);
+    await select(3);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('4');
 
-    const answered = [{ ...cluster[0], isPending: false, status: 'Approved' }, ...cluster.slice(1)];
+    const answered = cluster.map((placement) =>
+      placement.id === 4 ? { ...placement, isPending: false, status: 'Approved' } : placement
+    );
     await view.rerender(crowdedStage(answered as PlacedSticker[]));
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
 
     await view.rerender(crowdedStage(cluster));
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    expect(approveButtons()).toHaveLength(1);
   });
 
   test('a sticker at the bottom edge is still selectable', async () => {
@@ -574,5 +682,73 @@ describe('one pending sticker', () => {
     await expect
       .element(page.getByText('Pick a sticker to approve or decline'))
       .not.toBeInTheDocument();
+  });
+});
+
+// A video draws its own controls along the bottom 64px. The owner's buttons are interactive
+// layers over the picture, so they have to stay off that strip, and the strip has to stay
+// reachable beside them.
+describe('on a video, the owner can answer and reach the video controls in the same view', () => {
+  const STRIP_PX = 64;
+  const videoStage = (placements: PlacedSticker[], takenCorners?: typeof EVENT_HAT_CORNERS) => (
+    <div data-testid="stage" style={{ position: 'relative', width: 390, height: 390 }}>
+      <style>{CROWDED_LAYOUT}</style>
+      <div
+        data-testid="video-controls"
+        style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: STRIP_PX }}
+      />
+      <StickerPlacementOverlay
+        placements={placements}
+        viewerId={OWNER_ID}
+        sticker={sticker}
+        isVideo
+        takenCorners={takenCorners}
+      />
+    </div>
+  );
+
+  /** The video controls answer at several points along the strip, not hidden under an overlay. */
+  const expectStripReachable = () => {
+    const controls = page.getByTestId('video-controls').element() as HTMLElement;
+    const strip = controls.getBoundingClientRect();
+    expect(strip.height).toBe(STRIP_PX);
+    for (const fraction of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const hit = document.elementFromPoint(
+        strip.left + strip.width * fraction,
+        strip.top + strip.height / 2
+      );
+      expect(hit).toBe(controls);
+    }
+    return strip;
+  };
+
+  test('a pending sticker low in the video puts Approve and Decline above the strip', async () => {
+    // Centre at 70%: below the sticker there is room in the box, but not above the strip.
+    renderWithProviders(videoStage([pendingAt(1, 0.5, 0.7)]), { user: { id: 7 } });
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+
+    const strip = expectStripReachable();
+    for (const name of ['Approve', 'Decline']) {
+      const button = page.getByRole('button', { name }).element() as HTMLElement;
+      const box = button.getBoundingClientRect();
+      expect(box.bottom).toBeLessThanOrEqual(strip.top);
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      expect(button.contains(hit)).toBe(true);
+    }
+  });
+
+  test('Hide controls stays off the strip when a hat and a sticker leave no top corner', async () => {
+    // Hat in the top-left, sticker by the top-right: the first free corner used to be a bottom one.
+    renderWithProviders(videoStage([pendingAt(1, 0.85, 0.1)], EVENT_HAT_CORNERS), {
+      user: { id: 7 },
+    });
+    const toggle = page.getByRole('button', { name: 'Hide controls' });
+    await expect.element(toggle).toBeVisible();
+
+    const strip = expectStripReachable();
+    const pill = (toggle.element() as HTMLElement).getBoundingClientRect();
+    expect(pill.bottom).toBeLessThanOrEqual(strip.top);
+    const hit = document.elementFromPoint(pill.left + pill.width / 2, pill.top + pill.height / 2);
+    expect((toggle.element() as HTMLElement).contains(hit)).toBe(true);
   });
 });

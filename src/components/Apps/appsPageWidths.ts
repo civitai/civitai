@@ -328,6 +328,23 @@ export const APPS_TWO_COLUMN_DETAIL_MEASURE: AppsMeasureBand = {
 };
 
 /**
+ * The PITCH measure — the `/apps/build` recruiting pitch (`AppsBuildPitch`), which is a
+ * single column of hero copy, feature cards and the Request access panel.
+ *
+ * 🔴 NOT A ROUTE MEASURE, so it is deliberately absent from {@link APPS_PAGE_MEASURES}
+ * and its two-class rule. `/apps/build` stays in {@link APPS_FULL_MEASURE_PAGES}: its
+ * workbench and assistant states need the full container. This is the per-STATE measure
+ * that route's note says the registry cannot express. Applied with `align="center"` in
+ * request mode only; build-mode state A stays left-aligned beside its rail.
+ *
+ * Not {@link APPS_READABLE_MEASURE}: its floor is wider than the pitch's 960 cap, so a
+ * centred box would leave the pitch off-centre inside it. Capping the box at the pitch's
+ * width centres the title and the pitch together. `AppsBuildPitch` reads this constant for
+ * its `maw`.
+ */
+export const APPS_PITCH_MEASURE = 960;
+
+/**
  * CONTENT MEASURE per `/apps/*` route, keyed by the NEXT ROUTE PATHNAME (the
  * `src/pages` path, `[param]` segments included) so a reader can map an entry to a
  * file without guessing.
@@ -390,6 +407,8 @@ export const APPS_PAGE_MEASURES = {
   '/apps/[appBlockId]/revenue': APPS_READABLE_MEASURE,
   /** The conversation on one review decision — a header card and a message thread. */
   '/apps/submissions/[subjectId]': APPS_READABLE_MEASURE,
+  /** A published app's read-only source view: a file list and one file. */
+  '/apps/source/[slug]': APPS_READABLE_MEASURE,
 } as const satisfies Record<string, AppsMeasure>;
 
 export type AppsMeasuredRoute = keyof typeof APPS_PAGE_MEASURES;
@@ -414,11 +433,13 @@ export type AppsMeasuredRoute = keyof typeof APPS_PAGE_MEASURES;
  * ugly. `__tests__/appsPageWidths.test.ts` pins the container against that floor and
  * asserts the counterfactual, so the choice cannot be silently reverted.
  *
- * 🔴 THE RESIDUAL, STATED RATHER THAN LEFT TO BE DISCOVERED: state A's prose runs to the
- * full container on a wide monitor. Fixing it properly means a per-STATE measure, which
- * this module cannot express and `AppsPageLayout` would have to be taught — and hand-
- * rolling a second width mechanism inside the page is the per-page-container pattern
- * this module exists to have deleted. Not worth reintroducing for one state of one route.
+ * 🔴 THE PITCH IS HANDLED PER CALL SITE, NOT HERE. The page's `request` mode (a signed-in
+ * viewer the build gate refuses) renders the pitch on its own, so that branch passes
+ * {@link APPS_PITCH_MEASURE} with `align="center"` straight to `AppsPageLayout` — the
+ * layout's own props, not a second width mechanism. The route entry here still describes
+ * the `build` and `assistant` modes, which take no measure. State A inside the `build`
+ * mode is still uncapped by the layout (the pitch's own `maw` keeps its lines readable, but
+ * it sits at the column's left edge, beside the rail; see {@link APPS_PITCH_MEASURE}).
  *
  * 🔴 `/apps/review` JOINED THIS LIST when its 1368 cap was deleted — see the note on
  * {@link APPS_PAGE_CONTAINER_WIDTH}. Taking the full container is only correct for it

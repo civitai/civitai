@@ -32,7 +32,8 @@ vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', async (impor
   useApplyHiddenPreferences: () => ({
     items: state.gridItems,
     loadingPreferences: false,
-    hiddenCount: 0,
+    hiddenByBrowsingLevel: 0,
+    hiddenByPreferences: 0,
   }),
 }));
 vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', () => ({

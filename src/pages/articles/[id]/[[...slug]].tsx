@@ -27,6 +27,7 @@ import { ArticleProcessing } from '~/components/Article/ArticleProcessing';
 import { Page } from '~/components/AppLayout/Page';
 import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
+import { ModeratorContentImages } from '~/components/Article/ModeratorContentImages';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import {
@@ -75,6 +76,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import { getPublishedArticleIngestion } from '~/server/services/article.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import {
   ArticleEngagementType,
   ArticleIngestionStatus,
@@ -114,7 +116,7 @@ const querySchema = z.object({
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ctx, ssg }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     const result = querySchema.safeParse(ctx.query);
     if (!result.success) return { notFound: true };
 
@@ -185,7 +187,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await ssg.hiddenPreferences.getHidden.prefetch();
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
     }
 
     return { props: removeEmpty(result.data), gating, suppressAds };
@@ -486,6 +488,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
           onComplete={() => queryUtils.article.getById.invalidate({ id: article.id })}
         />
       )}
+      <ModeratorContentImages images={article.moderatorContentImages} isModerator={isModerator} />
       <OwnerRatingControls entityType="Article" entityId={article.id} isOwner={!!isActualOwner} />
       {article.status === ArticleStatus.Published && (
         <FirstPublishCard

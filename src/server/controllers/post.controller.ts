@@ -1,4 +1,8 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
+import {
+  CollectionSubmissionLimitError,
+  withCollectionSubmissionLimits,
+} from '~/server/services/collection-submission-limit';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
@@ -35,6 +39,7 @@ import {
   requestServableLevels,
   resolveRequestBrowsingLevels,
   viewerBrowsingLevel,
+  modelFaceReader,
 } from '~/server/utils/browsing-level';
 import { publishModel3D } from '~/server/services/model3d.service';
 import { createPostOwnerCheck } from '~/server/services/image.service';
@@ -55,10 +60,17 @@ import {
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
-import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
+import {
+  CollectionItemStatus,
+  CollectionMode,
+  CollectionType,
+  EntityType,
+} from '~/shared/utils/prisma/enums';
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { withServedResourceNames } from '~/shared/utils/model-sfw-face';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
 import { Flags } from '~/shared/utils/flags';
@@ -74,6 +86,7 @@ import type {
   UpdatePostImageInput,
 } from './../schema/post.schema';
 import {
+  revertRefusedPublish,
   addPostImage,
   addPostTag,
   addResourceToPostImage,
@@ -409,22 +422,48 @@ export const updatePostHandler = async ({
         if (exists) throw throwBadRequestError('All images must have tools to be submitted');
       }
 
-      if (collection.mode === CollectionMode.Contest) {
-        const postIds = collection.type === CollectionType.Post ? [input.id] : [];
-        const images =
-          collection.type === CollectionType.Image
-            ? await dbWrite.image.findMany({
-                where: { postId: post.id },
-                select: { id: true },
-              })
-            : [];
+      const isContest = collection.mode === CollectionMode.Contest;
+      const isCapped = !isContest && !!collection.metadata?.maxItemsPerUser;
+      const postIds = collection.type === CollectionType.Post ? [input.id] : [];
+      const images =
+        (isContest || isCapped) && collection.type === CollectionType.Image
+          ? await dbWrite.image.findMany({
+              where: { postId: post.id },
+              select: { id: true },
+            })
+          : [];
 
+      if (isCapped) {
+        // Refuses a member already at the cap before the publish spends Buzz or writes a storyline
+        // chapter. Writes nothing; the entry save after the publish still decides a race for the
+        // last slot, and its take-back restores only the post.
+        await withCollectionSubmissionLimits(
+          {
+            collections: [collection],
+            items: [
+              ...postIds.map((postId) => ({ postId })),
+              ...images.map(({ id: imageId }) => ({ imageId })),
+            ].map((entity) => ({
+              ...entity,
+              collectionId: collection.id,
+              addedById: ctx.user.id,
+              status: CollectionItemStatus.REVIEW,
+            })),
+            userId: ctx.user.id,
+            isModerator: ctx.user.isModerator,
+          },
+          async () => undefined
+        );
+      }
+
+      if (isContest) {
         await validateContestCollectionEntry({
           metadata: collection.metadata as CollectionMetadataSchema,
           collectionId: collection.id,
           userId: ctx.user.id,
           isModerator: ctx.user.isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
         });
@@ -453,6 +492,22 @@ export const updatePostHandler = async ({
         })
       : undefined;
 
+    const saveCollectionEntry = async (args: Parameters<typeof bulkSaveItems>[0]) => {
+      try {
+        return await bulkSaveItems(args);
+      } catch (error) {
+        if (error instanceof CollectionSubmissionLimitError) {
+          await revertRefusedPublish({
+            id: updatedPost.id,
+            publishedAt: post?.publishedAt ?? null,
+            stamps:
+              'clearedUnpublishStamps' in updatedPost ? updatedPost.clearedUnpublishStamps : {},
+          });
+        }
+        throw error;
+      }
+    };
+
     const wasPublished = !post?.publishedAt && updatedPost.publishedAt;
     if (wasPublished) {
       const postTags = await db.postTag.findMany({
@@ -468,14 +523,6 @@ export const updatePostHandler = async ({
       const isScheduled = dayjs(updatedPost.publishedAt).isAfter(minimumScheduleTimeForPublish); // Publishing more than minimum schedule time in the future
       const tags = postTags.map((x) => x.tagName);
 
-      if (!isScheduled) {
-        await sendMessagesToCollaborators({
-          entityId: updatedPost.id,
-          entityType: EntityType.Post,
-          userId: ctx.user.id,
-        });
-      }
-
       // Technically, collectionPosts cannot be scheduled.
       if (!!updatedPost?.collectionId && collection) {
         // Create the relevant collectionItem:
@@ -488,7 +535,7 @@ export const updatePostHandler = async ({
           throw throwAuthorizationError('You cannot post to this collection');
 
         if (collection.type === CollectionType.Post) {
-          await bulkSaveItems({
+          await saveCollectionEntry({
             input: {
               collectionId: updatedPost.collectionId,
               postIds: [updatedPost.id],
@@ -496,6 +543,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
@@ -515,7 +563,7 @@ export const updatePostHandler = async ({
             throw throwBadRequestError('No images found for this post');
           }
 
-          const resp = await bulkSaveItems({
+          const resp = await saveCollectionEntry({
             input: {
               collectionId: updatedPost.collectionId,
               imageIds: images.map((i) => i.id),
@@ -524,6 +572,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              impersonatedBy: ctx.impersonatedBy,
               canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },
@@ -540,6 +589,14 @@ export const updatePostHandler = async ({
             });
           }
         }
+      }
+
+      if (!isScheduled) {
+        await sendMessagesToCollaborators({
+          entityId: updatedPost.id,
+          entityType: EntityType.Post,
+          userId: ctx.user.id,
+        });
       }
 
       if (isScheduled) tags.push('scheduled');
@@ -804,7 +861,11 @@ export const removeResourceFromPostImageHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    return await removeResourceFromPostImage({ ...input, user: ctx.user });
+    return await removeResourceFromPostImage({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: !!ctx.user.isModerator,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -826,6 +887,7 @@ export const reorderPostImagesHandler = async ({
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -930,7 +992,9 @@ export const getPostResourcesHandler = async ({
         })
       : [];
     const ownerByModelId = new Map(models.map((m) => [m.id, m.userId]));
-    return rows.map((x) => ({
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const served = await getServedModelNames(modelIds, site, showSfwFace);
+    return withServedResourceNames(rows, served).map((x) => ({
       ...x,
       modelUserId: x.modelId != null ? ownerByModelId.get(x.modelId) ?? null : null,
     }));

@@ -1,4 +1,9 @@
 import { Prisma } from '@prisma/client';
+import {
+  bannedUserUnpublishMeta,
+  unpublishedByOtherSql,
+} from '~/server/common/model-moderator-action';
+import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import { TRPCError } from '@trpc/server';
@@ -30,11 +35,17 @@ import {
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { canViewModel3d } from '~/server/services/model3d.visibility';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
+import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
+import {
+  model3dListedToOthersWhere,
+  model3dReachableByIdWhere,
+} from '~/server/services/semantic-model3d-eligibility';
 import { imageSelect } from '~/server/selectors/image.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -72,13 +83,21 @@ import {
   model3DPostImages,
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageNotRestrictedWhere, withServableImage } from '~/server/common/image-visibility';
+import {
+  imageNotRestrictedWhere,
+  isClearOfReviewHold,
+  notHeldForReviewWhere,
+  ownerMediaAllowedWhere,
+  servableView,
+  withServableImage,
+} from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { handlePolyGenWorkflowResult } from '~/server/services/orchestrator/handlers/polyGen.handler';
 import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-output';
 import type { ImageBlob, PolyGenStep, Workflow, WorkflowStep } from '@civitai/orchestration-client';
 import type { Context } from '~/server/createContext';
 import type { SessionUser as AppSessionUser } from '~/types/session';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 type SessionUser = {
   id: number;
@@ -117,19 +136,36 @@ const model3dImageSelect = { ...imageSelect, meta: false } satisfies Prisma.Imag
 const forDisplay = <T extends Parameters<typeof imageForViewer>[0]>(image: T | null) =>
   image && imageForViewer(image, false);
 
-/** A write's `model3dDetailSelect` row as its caller gets it back: both images stripped. */
-const detailForDisplay = <
-  T extends {
-    thumbnailImage: Parameters<typeof imageForViewer>[0] | null;
-    sourceImage: Parameters<typeof imageForViewer>[0] | null;
-  }
->(
-  row: T
-): T => ({
-  ...row,
-  thumbnailImage: forDisplay(row.thumbnailImage),
-  sourceImage: forDisplay(row.sourceImage),
+type WrittenImage = Parameters<typeof imageForViewer>[0] & {
+  userId: number;
+  needsReview: string | null;
+};
+
+/**
+ * The `ServableOptions` of a 3D model read: an image under any review is shown only to its uploader
+ * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to its uploader only.
+ */
+const model3dView = (view: { asOwner: boolean; asModerator: boolean }) => ({
+  ...servableView(view),
+  everyReviewHolds: true,
 });
+
+/**
+ * A write's `model3dDetailSelect` row as its caller gets it back: each image past its review hold
+ * (`model3dView`), then stripped.
+ */
+const detailForDisplay = <
+  T extends { thumbnailImage: WrittenImage | null; sourceImage: WrittenImage | null }
+>(
+  row: T,
+  user: Pick<SessionUser, 'id' | 'isModerator'>,
+  asOwner: boolean
+): T => {
+  const view = model3dView({ asOwner, asModerator: !!user.isModerator });
+  const shown = <I extends WrittenImage>(image: I | null) =>
+    image && isClearOfReviewHold(image, user.id, view) ? forDisplay(image) : null;
+  return { ...row, thumbnailImage: shown(row.thumbnailImage), sourceImage: shown(row.sourceImage) };
+};
 
 const model3dDetailSelect = {
   id: true,
@@ -232,30 +268,53 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
+/** Whether reads keyed by a 3D model's id answer this viewer. */
+export const canServeModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean }
+) => {
+  if (isModerator) return true;
+  const row = await dbRead.model3D.findFirst({
+    where: {
+      id,
+      OR: [
+        ...(userId ? [{ userId }] : []),
+        {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          nsfwLevel: { not: NsfwLevel.Blocked },
+          ...model3dReachableByIdWhere,
+        },
+      ],
+    },
+    select: { userId: true, poi: true },
+  });
+  return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
+};
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
   user,
-}: GetModel3DByIdInput & { user?: SessionUser | null }) => {
+  asOwner = false,
+  asModerator = false,
+}: GetModel3DByIdInput & {
+  user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held image is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
+  asModerator?: boolean;
+}) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
     const model3d = await dbRead.model3D.findUnique({
       where: { id },
       select: model3dDetailSelect,
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${id}`);
 
-    // Visibility rules:
-    // - Mods see everything.
-    // - Owner sees their own (any status).
-    // - Public sees Published and not-Deleted.
-    const isOwner = !!user && model3d.userId === user.id;
-    if (!isModerator && !isOwner) {
-      if (model3d.status !== Model3DStatus.Published) {
-        throw throwNotFoundError(`No 3D model with id ${id}`);
-      }
-      if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${id}`);
-    }
+    if (!(await canServeModel3DById(id, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${id}`);
 
     // The signed-in user's own recommend (thumbs-up), so the detail page can
     // render the gold thumbs-up toggle in its correct state.
@@ -267,9 +326,10 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id),
+      withServableImage(model3d, 'thumbnailImage', user?.id, model3dView({ asOwner, asModerator })),
       'sourceImage',
-      user?.id
+      user?.id,
+      model3dView({ asOwner, asModerator })
     );
     return {
       ...servable,
@@ -296,9 +356,12 @@ export const getModel3DById = async ({
 export const getModel3DByWorkflowId = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DByWorkflowIdInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's draft is readable. */
+  asModerator?: boolean;
 }) => {
   try {
     const row = await dbRead.model3D.findUnique({
@@ -308,9 +371,8 @@ export const getModel3DByWorkflowId = async ({
     if (!row) return null;
     // The draft is owner- or mod-readable only — public can't peek at someone
     // else's draft via the orchestrator's workflow id.
-    const isModerator = !!user?.isModerator;
     const isOwner = !!user && row.userId === user.id;
-    if (!isModerator && !isOwner) return null;
+    if (!asModerator && !isOwner) return null;
     if (row.deletedAt) return null;
     return row;
   } catch (error) {
@@ -355,7 +417,7 @@ export const ensureModel3DFromWorkflow = async ({
 }) => {
   // Fast path: draft already exists (handler ran earlier, or a prior
   // ensureFromWorkflow call landed it).
-  const existing = await getModel3DByWorkflowId({ input, user });
+  const existing = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (existing) return existing;
 
   try {
@@ -447,7 +509,7 @@ export const ensureModel3DFromWorkflow = async ({
     throw throwDbError(error);
   }
 
-  const created = await getModel3DByWorkflowId({ input, user });
+  const created = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (!created) {
     // Handler succeeded but the row didn't land — surface a server error
     // rather than silently leaving the CTA stuck.
@@ -465,7 +527,9 @@ export const ensureModel3DFromWorkflow = async ({
  */
 async function withUserReviews(
   rows: Prisma.Model3DGetPayload<{ select: typeof model3dListSelect }>[],
-  user?: SessionUser | null
+  user?: SessionUser | null,
+  asOwner = false,
+  asModerator = false
 ) {
   const rowIds = rows.map((r) => r.id);
   const userReviews =
@@ -478,7 +542,12 @@ async function withUserReviews(
   const reviewByModel = new Map(userReviews.map((r) => [r.model3dId, r]));
   return rows.map(({ tags, ...rest }) => {
     const review = reviewByModel.get(rest.id);
-    const servable = withServableImage(rest, 'thumbnailImage', user?.id);
+    const servable = withServableImage(
+      rest,
+      'thumbnailImage',
+      user?.id,
+      model3dView({ asOwner, asModerator })
+    );
     return {
       ...servable,
       thumbnailImage: forDisplay(servable.thumbnailImage),
@@ -495,16 +564,22 @@ async function withUserReviews(
 export async function getModel3DFeedItemsByIds({
   ids,
   user,
+  asOwner = false,
+  asModerator = false,
 }: {
   ids: number[];
   user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
+  asModerator?: boolean;
 }) {
   if (!ids.length) return [];
   const rows = await dbRead.model3D.findMany({
     where: { id: { in: ids } },
     select: model3dListSelect,
   });
-  return withUserReviews(rows, user);
+  return withUserReviews(rows, user, asOwner, asModerator);
 }
 
 export type Model3DGetInfinite = AsyncReturnType<typeof getModel3DsInfinite>;
@@ -525,9 +600,17 @@ export const getModel3DsInfinite = async ({
   unrated,
   browsingLevel,
   user,
-}: GetModel3DsInfiniteInput & { user?: SessionUser | null }) => {
+  asOwner = false,
+  asModerator = false,
+}: GetModel3DsInfiniteInput & {
+  user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
+  asModerator?: boolean;
+}) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     // Access to the feed is gated by the `model3dFeed` flag at the router /
     // page layer. Content visibility below is self-contained — the status
@@ -547,7 +630,7 @@ export const getModel3DsInfinite = async ({
     const isOwner =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeDrafts = isModerator || isOwner;
     const requestedStatuses = statuses?.length ? statuses : status ? [status] : undefined;
 
@@ -571,8 +654,27 @@ export const getModel3DsInfinite = async ({
 
     if (userId) AND.push({ userId });
     if (username) AND.push({ user: { username } });
+
+    if (!canSeeDrafts) AND.push(model3dListedToOthersWhere);
+    const feed: Parameters<typeof enforceBlockedBrowsingTags>[0] = {
+      browsingLevel,
+      userId,
+      username,
+      tags: tagIds,
+    };
+    const { emptyResult } = await enforceBlockedBrowsingTags(feed, {
+      id: user?.id,
+      username: user?.username,
+      isModerator,
+    });
+    if (emptyResult) return { items: [], nextCursor: undefined };
+    const { disablePoi, disableMinor, excludedTagIds = [], tags: allowedTagIds } = feed;
+    if (excludedTagIds.length) AND.push({ tags: { none: { tagId: { in: excludedTagIds } } } });
+    if (disablePoi) AND.push(user ? { OR: [{ poi: false }, { userId: user.id }] } : { poi: false });
+    if (disableMinor)
+      AND.push(user ? { OR: [{ minor: false }, { userId: user.id }] } : { minor: false });
     if (query) AND.push({ name: { contains: query, mode: 'insensitive' } });
-    if (tagIds?.length) AND.push({ tags: { some: { tagId: { in: tagIds } } } });
+    if (allowedTagIds?.length) AND.push({ tags: { some: { tagId: { in: allowedTagIds } } } });
 
     if (collectionId) {
       const permissions = await getUserCollectionPermissionsById({
@@ -622,7 +724,7 @@ export const getModel3DsInfinite = async ({
     const isOwnerScoped =
       !!user &&
       ((!!userId && userId === user.id) ||
-        (!!username && !!user.username && username === user.username));
+        (!!username && !!user.username && username.toLowerCase() === user.username.toLowerCase()));
     const canSeeUnrated = isModerator || isOwnerScoped;
 
     if (unrated && canSeeUnrated) {
@@ -699,7 +801,7 @@ export const getModel3DsInfinite = async ({
       nextCursor = nextItem?.id;
     }
 
-    const items = await withUserReviews(rows, user);
+    const items = await withUserReviews(rows, user, asOwner, asModerator);
     return { items, nextCursor };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -768,9 +870,12 @@ export const getModel3DLicenses = async () => {
 export const upsertModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: UpsertModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const { id, tagIds, tagNames, generationParams, meta, ...data } = input;
@@ -915,6 +1020,15 @@ export const upsertModel3D = async ({
   try {
     if (id) {
       const updated = await dbWrite.$transaction(async (tx) => {
+        // An owner's meta keeps the unpublish stamp, read under the row lock.
+        if (meta != null && !isModerator) {
+          const [locked] = await tx.$queryRaw<{ meta: unknown }[]>`
+            SELECT meta FROM "Model3D" WHERE id = ${id} FOR UPDATE
+          `;
+          const stamp = unpublishStampOf(locked?.meta);
+          if (Object.keys(stamp).length)
+            writeData.meta = { ...withoutUnpublishStamp(meta), ...stamp } as Prisma.InputJsonObject;
+        }
         const row = await tx.model3D.update({
           // A moderator may lock the rating after the lock read above; refuse rather than
           // swap the thumbnail under a locked rating.
@@ -936,7 +1050,7 @@ export const upsertModel3D = async ({
         await queueNsfwRecomputeOnThumbnailChange(row.id, tx);
         return row;
       });
-      return detailForDisplay(updated);
+      return detailForDisplay(updated, user, asOwner);
     }
 
     // Create — name + licenseId are required (handled by zod). Status defaults to Draft.
@@ -957,7 +1071,7 @@ export const upsertModel3D = async ({
       return row;
     });
 
-    return detailForDisplay(created);
+    return detailForDisplay(created, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (
@@ -977,9 +1091,12 @@ export const upsertModel3D = async ({
 export const publishModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: PublishModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const existing = await dbWrite.model3D.findUnique({
@@ -1007,17 +1124,16 @@ export const publishModel3D = async ({
   }
 
   try {
-    const now = new Date();
-    const updated = await dbWrite.model3D.update({
-      where: { id: input.id },
-      data: {
-        status: Model3DStatus.Published,
-        publishedAt: now,
-      },
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      const written = await publishModel3DRow(tx, { id: input.id, ownerOnly: !isModerator });
+      if (!written)
+        throw isModerator
+          ? throwBadRequestError('Cannot publish a deleted 3D model')
+          : throwAuthorizationError(MODERATOR_UNPUBLISHED);
+      return tx.model3D.findUniqueOrThrow({ where: { id: input.id }, select: model3dDetailSelect });
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return detailForDisplay(updated);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1027,9 +1143,12 @@ export const publishModel3D = async ({
 export const unpublishModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: UnpublishModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const existing = await dbWrite.model3D.findUnique({
@@ -1039,15 +1158,19 @@ export const unpublishModel3D = async ({
   if (!existing) throw throwNotFoundError(`No 3D model with id ${input.id}`);
   if (!isModerator && existing.userId !== user.id) throw throwAuthorizationError();
   if (existing.deletedAt) throw throwBadRequestError('Cannot unpublish a deleted 3D model');
+  const stamp = isModerator && existing.userId !== user.id ? unpublishStamp(user.id) : null;
 
   try {
-    const updated = await dbWrite.model3D.update({
-      where: { id: input.id },
-      data: { status: Model3DStatus.Unpublished },
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      if (stamp) await stampModel3DUnpublished(tx, input.id, stamp);
+      return tx.model3D.update({
+        where: { id: input.id },
+        data: { status: Model3DStatus.Unpublished },
+        select: model3dDetailSelect,
+      });
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return detailForDisplay(updated);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1089,6 +1212,105 @@ export const deleteModel3D = async ({
 };
 
 // ---------------------------------------------------------------------------
+// Account-level unpublish (ban / account delete)
+// ---------------------------------------------------------------------------
+
+/** Written by a moderator or the system when it unpublishes; an owner upsert keeps them. */
+const UNPUBLISH_STAMP_KEYS = [
+  'unpublishedReason',
+  'customMessage',
+  'unpublishedAt',
+  'unpublishedBy',
+] as const;
+const MODERATOR_UNPUBLISHED = 'A moderator unpublished this 3D model.';
+
+type MetaObject = Record<string, unknown>;
+type RawWriter = Pick<Prisma.TransactionClient, '$executeRaw'>;
+const asMetaObject = (meta: unknown): MetaObject =>
+  meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as MetaObject) : {};
+
+function withoutUnpublishStamp(meta: unknown): Prisma.InputJsonObject {
+  const rest = { ...asMetaObject(meta) };
+  for (const key of UNPUBLISH_STAMP_KEYS) delete rest[key];
+  return rest as Prisma.InputJsonObject;
+}
+
+function unpublishStampOf(meta: unknown): MetaObject {
+  const current = asMetaObject(meta);
+  return Object.fromEntries(
+    UNPUBLISH_STAMP_KEYS.filter((key) => key in current).map((key) => [key, current[key]])
+  );
+}
+
+const unpublishStamp = (actorId: number) => ({
+  unpublishedReason: 'other',
+  unpublishedAt: new Date().toISOString(),
+  unpublishedBy: actorId,
+});
+
+/** Merges an unpublish stamp into the row's `meta`, in SQL so a concurrent meta write is kept. */
+export const stampModel3DUnpublished = (tx: RawWriter, id: number, stamp: MetaObject) =>
+  tx.$executeRaw`
+    UPDATE "Model3D"
+    SET meta = ${asJsonbObjectSql('meta')} || ${JSON.stringify(stamp)}::jsonb, "updatedAt" = now()
+    WHERE id = ${id}
+  `;
+
+/**
+ * Publishes the row and drops its unpublish stamp. With `ownerOnly`, it writes nothing while the
+ * row carries a stamp from anyone but its owner. Returns the rows written (0 or 1).
+ */
+export const publishModel3DRow = (
+  tx: RawWriter,
+  { id, ownerOnly }: { id: number; ownerOnly: boolean }
+) =>
+  tx.$executeRaw`
+    UPDATE "Model3D" AS m
+    SET
+      status = 'Published'::"Model3DStatus",
+      "publishedAt" = now(),
+      meta = CASE WHEN jsonb_typeof(m.meta) = 'object'
+        THEN m.meta - ${[...UNPUBLISH_STAMP_KEYS]}::text[] ELSE m.meta END,
+      "updatedAt" = now()
+    WHERE m.id = ${id} AND m."deletedAt" IS NULL
+      ${ownerOnly ? Prisma.sql`AND NOT ${Prisma.raw(unpublishedByOtherSql('m'))}` : Prisma.empty}
+  `;
+
+/** The ban counterpart of `unpublishModel3D`, over every Published 3D model the account owns. */
+export async function unpublishModel3DsOfBannedUser({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) {
+  const stamp = bannedUserUnpublishMeta({ actorId, unpublishedAt: new Date().toISOString() });
+  const count = await dbWrite.$executeRaw`
+    UPDATE "Model3D"
+    SET
+      status = 'Unpublished'::"Model3DStatus",
+      meta = ${asJsonbObjectSql('meta')} || ${JSON.stringify(stamp)}::jsonb,
+      "updatedAt" = now()
+    WHERE "userId" = ${userId} AND status = 'Published'::"Model3DStatus" AND "deletedAt" IS NULL
+  `;
+  if (count) await userContentOverviewCache.refresh(userId);
+  return count;
+}
+
+/** The account-delete counterpart of `deleteModel3D`, as a statement for `deleteUser`'s transaction. */
+export const deleteModel3DsOfUserQuery = ({
+  userId,
+  actorId,
+}: {
+  userId: number;
+  actorId: number;
+}) =>
+  dbWrite.model3D.updateMany({
+    where: { userId, deletedAt: null },
+    data: { status: Model3DStatus.Deleted, deletedAt: new Date(), deletedBy: actorId },
+  });
+
+// ---------------------------------------------------------------------------
 // Moderation mutations (mod-only)
 // ---------------------------------------------------------------------------
 
@@ -1105,7 +1327,8 @@ export const setModel3DNsfwLevel = async ({
   nsfwLevel,
   thumbnailImageId,
   user,
-}: SetModel3DNsfwLevelInput & { user: SessionUser }) => {
+  asOwner = false,
+}: SetModel3DNsfwLevelInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
 
   const existing = await dbWrite.model3D.findUnique({
@@ -1135,7 +1358,7 @@ export const setModel3DNsfwLevel = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -1166,7 +1389,8 @@ export const toggleModel3DFlag = async ({
   id,
   field,
   user,
-}: ToggleModel3DFlagInput & { user: SessionUser }) => {
+  asOwner = false,
+}: ToggleModel3DFlagInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
   // Defensive — the zod enum already restricts this, but the cast below relies
   // on it so re-validate.
@@ -1205,7 +1429,7 @@ export const toggleModel3DFlag = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1217,12 +1441,22 @@ export const toggleModel3DFlag = async ({
  * `deletedAt` + `deletedBy`) or `Unpublished` → `Published`. Drafts and
  * already-Published rows are no-ops at the input layer — reject with 400.
  */
-export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user: SessionUser }) => {
+export const restoreModel3D = async ({
+  id,
+  user,
+  asOwner = false,
+}: RestoreModel3DInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
 
   const existing = await dbWrite.model3D.findUnique({
     where: { id },
-    select: { id: true, userId: true, status: true, deletedAt: true, thumbnailImageId: true },
+    select: {
+      id: true,
+      userId: true,
+      status: true,
+      deletedAt: true,
+      thumbnailImageId: true,
+    },
   });
   if (!existing) throw throwNotFoundError(`No 3D model with id ${id}`);
 
@@ -1237,29 +1471,27 @@ export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user:
   // Two-step restore:
   //   Deleted     → Unpublished (clear deletedAt/deletedBy)
   //   Unpublished → Published
-  // Use the *Unchecked* variant so we can null the `deletedBy` scalar FK
-  // directly (the checked variant would require `deletedByUser: { disconnect }`).
-  const data: Prisma.Model3DUncheckedUpdateInput = isDeleted
-    ? {
-        status: Model3DStatus.Unpublished,
-        deletedAt: null,
-        deletedBy: null,
-      }
-    : {
-        status: Model3DStatus.Published,
-        publishedAt: new Date(),
-      };
-
+  // The first step leaves a moderator stamp, so only a moderator takes the second.
   try {
-    const updated = await dbWrite.model3D.update({
-      where: { id },
-      data,
-      select: model3dDetailSelect,
+    const updated = await dbWrite.$transaction(async (tx) => {
+      if (isDeleted) {
+        await stampModel3DUnpublished(tx, id, unpublishStamp(user.id));
+        // Unchecked, to null the `deletedBy` scalar FK directly.
+        const data: Prisma.Model3DUncheckedUpdateInput = {
+          status: Model3DStatus.Unpublished,
+          deletedAt: null,
+          deletedBy: null,
+        };
+        return tx.model3D.update({ where: { id }, data, select: model3dDetailSelect });
+      }
+      if (!(await publishModel3DRow(tx, { id, ownerOnly: false })))
+        throw throwBadRequestError('Cannot publish a deleted 3D model');
+      return tx.model3D.findUniqueOrThrow({ where: { id }, select: model3dDetailSelect });
     });
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1273,18 +1505,19 @@ export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user:
 export const getModel3DFiles = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DFilesInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's unpublished model's files are readable. */
+  asModerator?: boolean;
 }) => {
-  const isModerator = !!user?.isModerator;
+  const isModerator = asModerator;
   const model3d = await dbRead.model3D.findUnique({
     where: { id: input.id },
     select: {
       id: true,
       userId: true,
-      status: true,
-      deletedAt: true,
       files: {
         select: model3dFileSelect,
         orderBy: [
@@ -1296,13 +1529,8 @@ export const getModel3DFiles = async ({
   });
   if (!model3d) throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
-  const isOwner = !!user && model3d.userId === user.id;
-  if (!isModerator && !isOwner) {
-    if (model3d.status !== Model3DStatus.Published) {
-      throw throwNotFoundError(`No 3D model with id ${input.id}`);
-    }
-    if (model3d.deletedAt) throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  }
+  if (!(await canServeModel3DById(input.id, { userId: user?.id, isModerator })))
+    throw throwNotFoundError(`No 3D model with id ${input.id}`);
 
   // Sign each file URL. Two URL shapes can land in Model3DFile.url:
   //   - **Full URL** (e.g. https://civitai-media-uploads.s3.../key.glb) — this
@@ -1353,7 +1581,14 @@ export const getModel3DByPostId = async ({
   postId,
   userId,
   isModerator = false,
-}: GetModel3DByPostIdInput & { userId?: number; isModerator?: boolean }) => {
+  asOwner = false,
+  asModerator = false,
+}: GetModel3DByPostIdInput & {
+  userId?: number;
+  isModerator?: boolean;
+  asOwner?: boolean;
+  asModerator?: boolean;
+}) => {
   const post = await dbRead.post.findUnique({
     where: { id: postId },
     select: {
@@ -1362,8 +1597,6 @@ export const getModel3DByPostId = async ({
           id: true,
           name: true,
           userId: true,
-          status: true,
-          deletedAt: true,
           thumbnailImage: {
             select: {
               id: true,
@@ -1372,6 +1605,7 @@ export const getModel3DByPostId = async ({
               userId: true,
               nsfwLevel: true,
               modelRestricted: true,
+              needsReview: true,
             },
           },
         },
@@ -1381,18 +1615,14 @@ export const getModel3DByPostId = async ({
   const model3d = post?.model3d;
   if (!model3d) return null;
 
-  if (
-    !canViewModel3d({
-      status: model3d.status,
-      deletedAt: model3d.deletedAt,
-      ownerId: model3d.userId,
-      userId,
-      isModerator,
-    })
-  )
-    return null;
+  if (!(await canServeModel3DById(model3d.id, { userId, isModerator }))) return null;
 
-  const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId);
+  const { thumbnailImage: thumbnail } = withServableImage(
+    model3d,
+    'thumbnailImage',
+    userId,
+    model3dView({ asOwner, asModerator })
+  );
   return {
     id: model3d.id,
     name: model3d.name,
@@ -1478,12 +1708,21 @@ export const getVisibleModel3DIds = async ({
 // existing `useApplyHiddenPreferences` consumer doesn't need a separate
 // shape for model3d.
 // ---------------------------------------------------------------------------
-export const getModel3DGallerySettings = async ({ id }: { id: number }) => {
+export const getModel3DGallerySettings = async ({
+  id,
+  user,
+  asModerator = false,
+}: {
+  id: number;
+  user?: SessionUser | null;
+  asModerator?: boolean;
+}) => {
   const row = await dbRead.model3D.findUnique({
     where: { id },
     select: { id: true, userId: true, gallerySettings: true },
   });
   if (!row) return null;
+  if (!(await canServeModel3DById(id, { userId: user?.id, isModerator: asModerator }))) return null;
   const settings = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
   const { tags, users, images } = settings;
   const [hiddenTags, hiddenUsers, creatorHiddenUserIds] = await Promise.all([
@@ -1661,26 +1900,34 @@ export const getModel3DRelatedPosts = async ({
   input,
   user,
   browsingLevel = publicBrowsingLevelsFlag,
+  asOwner = false,
+  asModerator = false,
 }: {
   input: GetModel3DRelatedPostsInput;
   user?: SessionUser | null;
   /** The viewer's resolved, capped level (`relatedPostsBrowsingLevel`); unset reads PG only. */
   browsingLevel?: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own cover is shown under a review hold. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: every post, and a cover under a minor hold. */
+  asModerator?: boolean;
 }) => {
   try {
     const { model3dId, limit, cursor } = input;
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     const model3d = await dbRead.model3D.findUnique({
       where: { id: model3dId },
       select: { id: true, userId: true },
     });
     if (!model3d) throw throwNotFoundError(`No 3D model with id ${model3dId}`);
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
 
     const viewerId = user?.id;
 
     // Visibility:
-    //  - Moderators see everything.
+    //  - Moderators see every post; a cover held for review only if the hold is a minor one.
     //  - Everyone else sees published+public posts rated within their level AND their own posts
     //    (any state, so a user who just created a draft post linked to this
     //    model3d sees it on the page immediately, before they hit Publish).
@@ -1707,9 +1954,23 @@ export const getModel3DRelatedPosts = async ({
       images: { some: coverGate },
     };
     const coverWhere: Prisma.ImageWhereInput = isModerator
-      ? imageNotRestrictedWhere({ viewerId })
+      ? {
+          AND: [
+            imageNotRestrictedWhere({ viewerId }),
+            notHeldForReviewWhere(undefined, { moderatorHoldsVisible: true }),
+          ],
+        }
       : viewerId
-      ? { OR: [{ userId: viewerId }, coverGate] }
+      ? {
+          OR: [
+            {
+              userId: viewerId,
+              AND: [ownerMediaAllowedWhere()],
+              ...(asOwner ? {} : { needsReview: null }),
+            },
+            coverGate,
+          ],
+        }
       : coverGate;
     const visibility: Prisma.PostWhereInput = isModerator
       ? {}
@@ -1761,10 +2022,18 @@ export const getModel3DRelatedPosts = async ({
 
 export const getModel3DReviewSummary = async ({
   input,
+  user,
+  asModerator = false,
 }: {
   input: GetModel3DReviewSummaryInput;
+  user?: SessionUser | null;
+  asModerator?: boolean;
 }) => {
   try {
+    if (
+      !(await canServeModel3DById(input.model3dId, { userId: user?.id, isModerator: asModerator }))
+    )
+      throw throwNotFoundError(`No 3D model with id ${input.model3dId}`);
     // Pure thumbs system: clients compute % from `recommendedCount /
     // ratingCount`. The legacy `rating` 1-5 column was dropped in
     // migration `20260605120000_model3d_drop_legacy_rating`.

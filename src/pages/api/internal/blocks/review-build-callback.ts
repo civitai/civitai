@@ -19,6 +19,9 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
+import { redactBuildFailureExcerpt } from '~/server/services/blocks/build-failure-reason';
+import { settleFailedReviewBuild } from '~/server/services/blocks/review-autodeploy.service';
 import {
   markReviewPreviewState,
   parseReviewDetail,
@@ -26,6 +29,8 @@ import {
 } from '~/server/services/blocks/publish-request.service';
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
 import {
+  bootCheckFailureExcerpt,
+  internalHosts,
   evaluateReviewBootCheck,
   syncBootCheckHold,
 } from '~/server/services/blocks/review-boot-check.service';
@@ -90,30 +95,13 @@ type CallbackBody = {
   ts?: unknown;
   // `true` only from a review build that published the preview itself (no image, no apply Job).
   directPublish?: unknown;
+  // OPTIONAL build-log excerpt of a FAILED build (the same field, and the same extractor, as the
+  // production build-callback). App-produced text: only read when it is a string, and always
+  // re-sanitized and redacted here (`redactBuildFailureExcerpt`) before it is stored or shown.
+  failureReason?: unknown;
   // OPTIONAL structured signals, read and validated by `parseBuildSignals` (same contract
   // as the production build-callback; an invalid one is dropped, never fatal).
 };
-
-const TS_TOLERANCE_SECONDS = 300;
-
-/** Pure replay-freshness check on the HMAC-bound `ts` (enforce-if-present).
- *  Exported so the skew window is unit-tested without driving the handler. */
-export function checkCallbackTimestamp(
-  ts: unknown,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): { ok: true } | { ok: false; reason: string } {
-  if (ts === undefined || ts === null) return { ok: true };
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) {
-    return { ok: false, reason: 'ts present but not a finite number' };
-  }
-  if (Math.abs(nowSec - ts) > TS_TOLERANCE_SECONDS) {
-    return {
-      ok: false,
-      reason: `ts skew ${Math.abs(nowSec - ts)}s exceeds ${TS_TOLERANCE_SECONDS}s`,
-    };
-  }
-  return { ok: true };
-}
 
 function safeEqualHex(a: string, b: string): boolean {
   const A = Buffer.from(a, 'hex');
@@ -158,7 +146,7 @@ export function expectedReviewImageRef(slug: string, sha: string): string {
 // `setNxKeepTtlWithEx` primitive (a single Lua SET NX + EXPIRE returning a typed
 // boolean — true = newly set). Keyed on publishRequestId (not appBlockId — a
 // PENDING request has no appBlockId yet) + the review sha. Complementary to the
-// HMAC-bound `ts` freshness check above: the `ts` window bounds replay to ±300s
+// required HMAC-bound `ts` freshness check: the `ts` window bounds replay
 // without Redis; this dedups concurrent/duplicate authentic callbacks for the
 // same review.
 //
@@ -377,20 +365,29 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       res.status(200).json({ ok: true, applied: false, reason: 'superseded run' });
       return;
     }
-    await markReviewPreviewState(
-      body.publishRequestId,
-      'preview-failed',
-      {
+    // THE BUILD GATE: classify the failure (app / platform / unknown) and put the request where
+    // that leaves it — the app's fault goes to the author, anything else is retried or shown to
+    // moderators (review-autodeploy.service). Never the author's fault without evidence.
+    const settled = await settleFailedReviewBuild({
+      publishRequestId: body.publishRequestId,
+      baseDetail: {
         ...baseDetail,
         // A failure is never a build-only pass, whatever an earlier run of this sha recorded.
         buildOnly: undefined,
         // A direct build may have published its meta to the shared server before it failed:
         // record that, so a different-sha rebuild and a teardown unpublish it the shared way.
         ...(directPublish ? { sharedServer: true } : {}),
+        // Kept for older readers: the step and the pipeline-derived class, as before.
         error: reviewBuildFailureError(body.status, signals.failedStep, failureClass),
       },
-      { requireActivePreview: true }
-    );
+      source: {
+        kind: 'callback',
+        failedStep: signals.failedStep,
+        failedReason: signals.failedReason,
+        excerpt: redactBuildFailureExcerpt(body.failureReason, { hosts: internalHosts() }),
+      },
+      guard: { requireActivePreview: true },
+    });
     // The build publishes files + meta BEFORE this callback, so a failed direct build may have
     // left its preview on the shared server: unpublish this sha. Only past the stale-run guard
     // above (a newer run of the same sha may have published the preview being reviewed), and
@@ -418,8 +415,17 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       failedStep: signals.failedStep ?? 'unreported',
       failureClass: failureClass ?? 'unknown',
     });
-    reviewBuildSettled(body.publishRequestId, false);
-    res.status(200).json({ ok: true, applied: false, reason: 'review build failed' });
+    // The agent review waits for a request moderators will see: not for the app's own failure,
+    // and not while an automatic retry is coming.
+    reviewBuildSettled(body.publishRequestId, false, {
+      startAgentReview: settled.state === 'preview-failed',
+    });
+    res.status(200).json({
+      ok: true,
+      applied: false,
+      reason: 'review build failed',
+      outcome: settled.state,
+    });
     return;
   }
 
@@ -439,13 +445,21 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // `preview-deploying`, which would hold a build slot until it went stale. The row ends
   // `preview-failed` with `buildOnly: true`, so nothing reads it as a live preview.
   if (env.APPS_REVIEW_BUILD_ONLY) {
-    await markReviewPreviewState(
+    const markedBuildOnly = await markReviewPreviewState(
       body.publishRequestId,
       'preview-failed',
       // sharedServer: false — nothing was published, so a teardown must not unpublish.
-      { ...baseDetail, sharedServer: false, buildOnly: true, error: REVIEW_BUILD_ONLY_PASSED },
+      {
+        ...baseDetail,
+        ...passedBuild(baseDetail, body.sha),
+        sharedServer: false,
+        buildOnly: true,
+        error: REVIEW_BUILD_ONLY_PASSED,
+      },
       { requireActivePreview: true }
     );
+    // A passed build: reviewable from now on (the build gate), so moderators are alerted, once.
+    if (!baseDetail.verifiedSha && markedBuildOnly > 0) notifyReviewable(body.publishRequestId);
     // The replay mark guards an apply Job, and there is none here: free it, or a same-sha
     // rebuild within its TTL would have its own success swallowed as a duplicate and keep its
     // slot until stale.
@@ -476,11 +490,19 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   const sharedServer = directPublish
     ? true
     : await isAppBlocksReviewSharedServerEnabled().catch(() => false);
-  baseDetail = { ...baseDetail, sharedServer };
+  // THE BUILD GATE: the build passed, so this request is verified from here on, whatever happens
+  // to its preview (the watchers below spread this detail, so a failed deploy keeps it).
+  const firstPass = !baseDetail.verifiedSha;
+  baseDetail = { ...baseDetail, sharedServer, ...passedBuild(baseDetail, body.sha) };
 
-  await markReviewPreviewState(body.publishRequestId, 'preview-deploying', baseDetail, {
-    requireActivePreview: true,
-  });
+  const markedDeploying = await markReviewPreviewState(
+    body.publishRequestId,
+    'preview-deploying',
+    baseDetail,
+    { requireActivePreview: true }
+  );
+  // Reviewable from now on: the moderator alert that used to fire at submit fires here, once.
+  if (firstPass && markedDeploying > 0) notifyReviewable(body.publishRequestId);
   await recordBuildAttempt({
     mode: 'review',
     status: 'succeeded',
@@ -557,7 +579,11 @@ type ReviewWatchArgs = {
   sha: string;
   baseDetail: ReturnType<typeof parseReviewDetail>;
   /** What to do once the build stops holding a slot. Injectable for the watcher's tests. */
-  onSettled?: (publishRequestId: string, live: boolean) => void;
+  onSettled?: (
+    publishRequestId: string,
+    live: boolean,
+    opts?: { startAgentReview?: boolean }
+  ) => void;
   /** The preview was published to the shared static server (probe it there). */
   sharedServer?: boolean;
   /** The build published the preview itself: no apply Job (or its smoke test) ran. */
@@ -570,7 +596,7 @@ function reviewWatchContext(args: ReviewWatchArgs) {
   // slot (its build callback already ran, so nothing else would release it before the stale
   // window): release it before the queue moves on. A no-op for the active preview just marked.
   const onSettled = args.onSettled ?? reviewBuildSettled;
-  const settled = async (id: string, live: boolean) => {
+  const settled = async (id: string, live: boolean, opts?: { startAgentReview?: boolean }) => {
     try {
       await releaseSettledBuildSlot(id, {
         sha: args.sha,
@@ -579,7 +605,8 @@ function reviewWatchContext(args: ReviewWatchArgs) {
     } catch {
       /* never throws; the stale window is the backstop */
     }
-    onSettled(id, live);
+    if (opts) onSettled(id, live, opts);
+    else onSettled(id, live);
   };
   // Every write below is a WATCHER advancing write — it must only ever touch the
   // preview THIS watcher owns. The reachability wait can keep this watcher alive
@@ -644,26 +671,38 @@ async function settlePublishedReview(
         slug: args.slug,
         host,
         url: args.baseDetail.url,
+        sha: args.sha,
       })
     : null;
-  // Only the build whose guarded write matched (it owns the active preview) may move the hold.
+  // Only the build whose guarded write matched (it owns the active preview) may clear the hold.
   const syncHold = async (marked: number) => {
     if (boot && marked > 0)
       await syncBootCheckHold(args.publishRequestId, boot, { expectedSha: args.sha });
   };
   if (reachable && boot && !boot.live) {
-    // The app never sent BLOCK_READY. Not an apply failure (the deploy worked) and not counted
-    // as one; the replay mark is freed so a same-sha rebuild is not swallowed as a duplicate.
+    // An ENFORCED boot check found the app never sends BLOCK_READY: the APP's own failure under
+    // the build gate, so the author is shown the browser error and moderators never see the
+    // request in their queue (`preview-build-failed`, through the one classifier). Not an apply
+    // failure (the deploy worked) and not counted as one; the replay mark is freed so a same-sha
+    // rebuild is not swallowed as a duplicate.
     await clearReviewApplyMark(args.publishRequestId, args.sha);
-    const marked = await markReviewPreviewState(
-      args.publishRequestId,
-      'preview-failed',
-      { ...args.baseDetail, bootCheck: boot.bootCheck, error: boot.error },
-      guard
-    );
-    await syncHold(marked);
-    if (marked === 0) await unpublishOrphan();
-    await settled(args.publishRequestId, false);
+    // The build's pass is dropped: a build whose app never loads is not a passed build, so the
+    // gate must not read this request as verified (it reads `verifiedSha` before the state).
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (see above)
+    const { verifiedSha, verifiedAt, ...unverified } = args.baseDetail;
+    const failed = await settleFailedReviewBuild({
+      publishRequestId: args.publishRequestId,
+      baseDetail: { ...unverified, bootCheck: boot.bootCheck },
+      source: {
+        kind: 'boot-check',
+        excerpt: bootCheckFailureExcerpt(boot.bootCheck, { hosts: internalHosts() }),
+      },
+      guard,
+    });
+    // No hold is placed: the gate refuses Approve (`syncBootCheckHold`).
+    if (failed.marked === 0) await unpublishOrphan();
+    // Like any app build failure: no agent review is spent on a request moderators will not see.
+    await settled(args.publishRequestId, false, { startAgentReview: false });
   } else if (reachable) {
     const marked = await markReviewPreviewState(
       args.publishRequestId,
@@ -790,9 +829,34 @@ export function reviewBuildFailureError(
  * A review build stopped holding a build slot: start the next queued one and, when it went live,
  * possibly the agent review (review-autodeploy.service). Fire-and-forget, never rejects.
  */
-function reviewBuildSettled(publishRequestId: string, live: boolean): void {
+function reviewBuildSettled(
+  publishRequestId: string,
+  live: boolean,
+  opts: { startAgentReview?: boolean } = {}
+): void {
   void import('~/server/services/blocks/review-autodeploy.service')
-    .then((m) => m.onReviewBuildSettled({ publishRequestId, live }))
+    .then((m) => m.onReviewBuildSettled({ publishRequestId, live, ...opts }))
+    .catch(() => undefined);
+}
+
+/**
+ * The build gate's record of a passed review build: the commit it built, and when. An earlier pass
+ * of this request is kept as it was (its first pass is the one recorded).
+ */
+export function passedBuild(
+  baseDetail: { verifiedSha?: string; verifiedAt?: string },
+  sha: string
+): { verifiedSha: string; verifiedAt: string } {
+  if (baseDetail.verifiedSha && baseDetail.verifiedAt) {
+    return { verifiedSha: baseDetail.verifiedSha, verifiedAt: baseDetail.verifiedAt };
+  }
+  return { verifiedSha: sha, verifiedAt: new Date().toISOString() };
+}
+
+/** The request just became reviewable: alert moderators (review-autodeploy.service). */
+function notifyReviewable(publishRequestId: string): void {
+  void import('~/server/services/blocks/review-autodeploy.service')
+    .then((m) => m.notifyModsOfReviewableRequest(publishRequestId, 'build-passed'))
     .catch(() => undefined);
 }
 

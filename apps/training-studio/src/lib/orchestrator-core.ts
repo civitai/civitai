@@ -22,6 +22,7 @@ import {
   getWorkflow,
   invokeBlobArchiveStepTemplate,
   queryWorkflows,
+  refreshBlob,
   submitWorkflow,
   type BlobArchiveEntry,
   type BuzzClientAccount,
@@ -163,6 +164,19 @@ export function consumerBlobUrl(endpoint: string, air: string, workflowId?: stri
   return `${base}/v2/consumer/blobs/${blobId}${
     workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : ''
   }`;
+}
+
+/** A fresh signed URL for a dataset blob, read outside any run. `consumerBlobUrl` with the run's id
+ *  serves the blocked placeholder for a mature blob when the run's mature content is restricted (a
+ *  non-member's Blue paid for it), so a download would be blurred; this URL serves the blob itself. */
+export async function signedBlobUrl(
+  client: OrchestratorClient,
+  air: string
+): Promise<{ url: string; nsfwLevel?: string }> {
+  const { data, response } = await refreshBlob({ client, path: { blobId: blobIdFromAir(air) } });
+  if (!data?.url)
+    throw new Error(`Dataset image unavailable (${response?.status ?? 'no response'})`);
+  return { url: data.url, nsfwLevel: data.nsfwLevel ?? undefined };
 }
 
 /** The caller's training runs from the orchestrator, newest first, mapped to list rows. */
@@ -540,7 +554,7 @@ export interface EpochArchive {
   expiresAt?: string;
 }
 
-/** A run's checkpoint weights (or its sample images) as zips — the orchestrator's blobArchive recipe
+/** A run's checkpoint weights as zips — the orchestrator's blobArchive recipe
  *  over the run's own blobs, one archive per part of `epochArchiveParts` (usually one). The workflow is
  *  re-read here rather than trusting a client-supplied blob list, so a caller can only archive blobs
  *  the token already scopes to. The zips are built and streamed by the orchestrator; nothing is
@@ -555,7 +569,7 @@ export async function createEpochArchive(
     if (getError?.status === 404) throw new RunNotFoundError('archive: run not found');
     throw new Error(`archive: getWorkflow failed (${getError?.detail ?? 'no data returned'})`);
   }
-  const parts = epochArchiveParts(wf, kind);
+  const parts = epochArchiveParts(wf);
   if (parts.length === 0)
     throw new NothingToArchiveError(`archive: no ${kind} are ready to download yet`);
   const archives: EpochArchive[] = [];

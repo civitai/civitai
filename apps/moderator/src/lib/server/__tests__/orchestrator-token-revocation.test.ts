@@ -7,7 +7,7 @@ vi.mock('@civitai/orchestration-client', () => ({ createCivitaiClient: vi.fn() }
 vi.mock('$env/dynamic/private', () => ({
   env: { ORCHESTRATOR_ENDPOINT: 'https://orch.test/', ORCHESTRATOR_ACCESS_TOKEN: 'svc-token' },
 }));
-vi.mock('../axiom', () => ({ logAxiomError }));
+vi.mock('../axiom', () => ({ logAxiomError, logToAxiom: vi.fn(async () => undefined) }));
 
 const { revokeOrchestratorUserTokens } = await import('../orchestrator');
 

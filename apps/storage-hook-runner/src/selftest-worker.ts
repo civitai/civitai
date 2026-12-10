@@ -1,8 +1,9 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import type { RunnerMode } from './config.ts';
+import { evaluateReadOn } from './read.ts';
 import { evaluateRemix } from './remix.ts';
 import { QuickJSInstance, compileQuickJS } from './sandbox.ts';
-import { runRemixSelfTest, runSelfTest } from './selftest.ts';
+import { runReadSelfTest, runRemixSelfTest, runSelfTest } from './selftest.ts';
 import type { SelfTestReport } from './selftest.ts';
 
 /**
@@ -25,6 +26,8 @@ port.on('message', ({ id }: SelfTestRequest) => {
   const run =
     mode === 'remix'
       ? runRemixSelfTest((args) => evaluateRemix(compiled, args))
+      : mode === 'read'
+      ? runReadSelfTest((args) => instance.use((qjs) => evaluateReadOn(qjs, args)))
       : runSelfTest((args) => instance.evaluate(args));
   void run.then((report) => port.postMessage({ id, report } satisfies SelfTestResponse));
 });

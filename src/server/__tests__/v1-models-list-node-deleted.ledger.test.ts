@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
 /**
  * Node's implementation of the `GET /api/v1/models` list is deleted: the Go feed service computes it,
  * and the route forwards there (src/pages/api/v1/models/index.ts, feed-go-forwarder.ts).
- * `GET /api/v1/models/[id]` is NOT deleted here: it shares the model service code with the list, and
- * has its own deletion change.
+ * `GET /api/v1/models/[id]` was deleted before it, by its own change (its ledger:
+ * v1-models-id-node-deleted.ledger.test.ts), so the list's sample was the last model-route sample and
+ * goes with it, with the Node golden test that ran the list's fixtures.
  *
  * 1. Nothing calls what was deleted: each removed symbol appears nowhere in the tracked sources,
  *    outside an allowlist (the Go service, whose docs and code name the Node originals they port; and
@@ -42,23 +43,35 @@ const ALLOWED_PER_SYMBOL: Record<string, string[]> = {
 };
 
 const REMOVED_SYMBOLS = [
-  // src/pages/api/v1/models/index.ts: the handler's own helpers
+  // src/pages/api/v1/models/index.ts: the handler's own helpers. (Its `searchViewer` is not listed:
+  // semantic-query-guard.ts exports an unrelated function of that name; the route test below holds
+  // the route free of it.)
   'TextSearchError',
   'TEXT_SEARCH_ROUNDS',
   'authedOnlyOptions',
-  'searchViewer',
   // src/server/auth/session-scope.ts: the handler was its only caller (the own-list 401)
   'requestHoldsScope',
-  // feed-go-shadow.ts: the list's shadow sample (its compare URL and its text-search switch)
+  // feed-go-shadow.ts: the list's shadow sample, the last model-route one (`[id]`'s went first): its
+  // entry point, compare URL and path, text-search switch, flag reader, and the Training Data header
+  // only the model samples carried
+  'beginFeedGoShadowV1Models',
   'v1ModelsUrl',
   'v1ModelsQuery',
   'FEED_GO_SHADOW_V1_MODELS_QUERY',
+  'FEED_GO_SHADOW_V1_MODELS_ROUTE',
+  'FEED_GO_SHADOW_V1_MODELS_PATH',
+  'enabledV1Models',
+  'modelSampleHeaders',
+  'FEED_GO_TRAINING_DATA_SQL_HEADER',
 ];
 
 const REMOVED_FILES = [
   'src/tests/api/v1/models/index-feed-go-shadow.test.ts',
   'src/tests/api/v1/models/index-refactor.test.ts',
   'src/tests/api/v1/models/transient-503.test.ts',
+  // The Node golden test of the v1-models fixtures: it ran the list's only, after `[id]`'s deletion.
+  // Its constant checks live on in feed-go-v1-models-constants.test.ts.
+  'src/server/__tests__/feed-go-v1-models.golden.test.ts',
 ];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -87,10 +100,12 @@ describe('the deleted Node implementation of GET /api/v1/models (the list)', () 
   it('scans the tree (positive control: a surviving symbol is found, the tree is not empty)', () => {
     expect(scanned.length).toBeGreaterThan(1000);
     expect(scanned).toContain(ROUTE);
-    // Kept because other code calls them (the block catalogs, `[id]`).
+    // Kept because other code calls them (the block catalogs, the model-version routes).
     expect(occurrences(scanned, /\brunModelSearch\b/).length).toBeGreaterThan(1);
     expect(occurrences(scanned, /\bresolveModelSearchIds\b/).length).toBeGreaterThan(1);
-    expect(occurrences(scanned, /\bbeginFeedGoShadowV1Models\b/).length).toBeGreaterThan(1);
+    expect(occurrences(scanned, /\bgetModelsWithVersions\b/).length).toBeGreaterThan(1);
+    // The images route's sample, the REST sampler's last route, is kept.
+    expect(occurrences(scanned, /\bbeginFeedGoShadowV1Images\b/).length).toBeGreaterThan(1);
     // The per-symbol allowlist is reached: the allowed file does name its symbol.
     expect(
       occurrences(
@@ -118,7 +133,7 @@ describe('the deleted Node implementation of GET /api/v1/models (the list)', () 
     expect(route).toMatch(/await serveFeedGoForwardRest\(\{ route: 'v1-models', req, res \}\);/);
     // Its port marker is held by `node scripts/ports/generate.mjs --check` (CI's ports job).
     expect(route).not.toMatch(
-      /runModelSearch|resolveModelSearchIds|getUserBookmarkCollections|feed-go-shadow|publishTrainingDataRulesLive/
+      /runModelSearch|resolveModelSearchIds|getUserBookmarkCollections|searchViewer|feed-go-shadow|publishTrainingDataRulesLive/
     );
   });
 });
@@ -136,14 +151,13 @@ type CacheRow = {
  * The cache keys whose writer this deletion changes: the deleted handler wrote or refilled each one
  * (through shared code it called), and the Go service reads each one on this route. The handler is no
  * longer one of their writers; pinned: each surviving writer is still defined and still reached from a
- * surviving caller. The `[id]` route's deletion removes the `[id]` sites below, and must name the
- * writer that replaces each.
+ * surviving caller. (`[id]`'s sites went with its own deletion, before this one.)
  */
 const CACHE_WRITERS: CacheRow[] = [
   {
     // getModelsWithVersions (over getModelsRaw) fills these per model, version, tag or user on a miss.
-    // runModelSearch calls it for the block catalogs, and `[id]` calls it directly; the Go service
-    // also computes each miss itself and writes back the ones FEED_GO_CACHE_WRITEBACK lists.
+    // runModelSearch calls it for the block catalogs; the Go service also computes each miss itself
+    // and writes back the ones FEED_GO_CACHE_WRITEBACK lists.
     key:
       'packed:caches:data-for-model-2:<modelId>, packed:caches:model-tags:<modelId>, ' +
       'packed:caches:basic-tags:<tagId>, packed:caches:files-for-model-version-2:<versionId>, ' +
@@ -164,22 +178,24 @@ const CACHE_WRITERS: CacheRow[] = [
         file: 'src/pages/api/v1/blocks/tools.ts',
         pattern: /const \{ items \} = await runModelSearch\(/,
       },
-      {
-        file: 'src/pages/api/v1/models/[id].ts',
-        pattern: /const \{ items \} = await getModelsWithVersions\(\{/,
-      },
     ],
   },
   {
     // The Training Data listing rule set the Node builds list by (feed-go-training-data-rules.ts):
     // the Go service lists a Training Data file on this route only while the hash's live fields are
-    // exactly its own rule set. Each field lives 5 minutes after its last write. The list wrote it on
-    // every request; `[id]` still does.
+    // exactly its own rule set. Each field lives 5 minutes after its last write. Its one writer is the
+    // scheduled job of #11238 (every minute, registered in run-jobs), which removed the handlers'
+    // per-request publisher calls, the list's included.
     key: 'feed-go:training-data-rules-live',
     writers: [
       {
-        file: 'src/pages/api/v1/models/[id].ts',
-        pattern: /\n {2}publishTrainingDataRulesLive\(\);\n/,
+        file: 'src/server/jobs/training-data-rules-live-writer.ts',
+        pattern:
+          /export const trainingDataRulesLiveWriterJob = createJob\(\n {2}'training-data-rules-live-writer',\n {2}'\* \* \* \* \*',/,
+      },
+      {
+        file: 'src/pages/api/webhooks/run-jobs/[[...run]].ts',
+        pattern: /\n {2}trainingDataRulesLiveWriterJob,\n/,
       },
       {
         file: 'src/server/services/feed-go-training-data-rules.ts',
@@ -211,7 +227,9 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
     expect(read(site.file), site.file).toMatch(site.pattern);
   });
 
-  it('the deleted list no longer writes the rule set (the row above names its surviving writer)', () => {
+  // Invariant guard, not regression coverage: on this base (#11238 merged) the list no longer called
+  // the publisher before its deletion either. It keeps a per-request call from coming back.
+  it('invariant guard: the list does not write the rule set (the row above names its writer)', () => {
     expect(read(ROUTE)).not.toMatch(/publishTrainingDataRulesLive/);
   });
 });

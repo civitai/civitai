@@ -10,11 +10,19 @@ import {
   clearHold,
   getOpenHoldCountsBySlug,
   hadLateHold,
+  lockAppAndReadApproveRunning,
+  markReplacedBy,
   placeHold,
   PublishRequestHeldError,
   releaseApproveClaim,
+  replaceOwnPendingRequest,
   resolveHoldsAtApprove,
 } from '~/server/services/blocks/publish-request-holds.service';
+import {
+  NO_LONGER_PENDING_REFUSAL,
+  ReplaceDuringApproveError,
+  replacedByOf,
+} from '~/shared/utils/publish-request-replaced';
 import { MAX_OPEN_HOLDS_PER_APP } from '~/shared/constants/publish-request-holds.constants';
 import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
 import {
@@ -74,8 +82,16 @@ beforeAll(async () => {
     SET TIME ZONE 'UTC';
     CREATE TABLE "User" (id INT PRIMARY KEY, username TEXT);
     INSERT INTO "User" VALUES (900, 'mod-agent'), (901, 'mod-human');
-    CREATE TABLE app_block_publish_requests (id TEXT PRIMARY KEY, slug TEXT, status TEXT);
+    CREATE TABLE app_block_publish_requests (
+      id TEXT PRIMARY KEY, slug TEXT, status TEXT, submitted_by_user_id INT,
+      file_summary JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ,
+      agent_review_override_reason TEXT
+    );
     CREATE TABLE app_listing_publish_requests (id TEXT PRIMARY KEY, slug TEXT, status TEXT);
+    CREATE TABLE app_review_agent_reports (
+      id TEXT PRIMARY KEY, publish_request_id TEXT NOT NULL, status TEXT NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL, code_review JSONB, security_audit JSONB, scope_verdicts JSONB
+    );
     CREATE TABLE "ModActivity" (
       id SERIAL PRIMARY KEY, "userId" INT, activity TEXT, "entityType" TEXT, "entityId" INT,
       "createdAt" TIMESTAMPTZ DEFAULT now()
@@ -88,7 +104,7 @@ afterAll(() => db.close());
 beforeEach(async () => {
   await db.exec(`
     TRUNCATE app_publish_request_holds, app_publish_request_approve_claims, app_block_publish_requests,
-      app_listing_publish_requests, "ModActivity" RESTART IDENTITY;
+      app_listing_publish_requests, app_review_agent_reports, "ModActivity" RESTART IDENTITY;
   `);
 });
 
@@ -360,6 +376,59 @@ describe('approve claim (on-site approves past their hold check)', () => {
       0
     );
   });
+
+  // A start reads the claim under the same app lock, so the run this refuses on is one that began
+  // before the claim; the gate's full SQL is in approve-agent-gate.pglite.test.ts.
+  it('🔴 with the agent-review lane on, refuses while the newest run is running and takes no claim', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports (id, publish_request_id, status, started_at)
+       VALUES ('arar_1', 'pubreq_a', 'running', now())`
+    );
+    await expect(claim({ agentReview: { overrideReason: null } })).rejects.toThrow(
+      PublishRequestHeldError
+    );
+    expect((await db.query('SELECT 1 FROM app_publish_request_approve_claims')).rows).toHaveLength(
+      0
+    );
+    await expect(claim()).resolves.toMatchObject({ slug: 'app-a' });
+  });
+
+  it('with the agent-review lane on, claims once the newest run completed clean', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports
+         (id, publish_request_id, status, started_at, code_review, security_audit, scope_verdicts)
+       VALUES ('arar_1', 'pubreq_a', 'complete', now(), '{}', '{}', '{}')`
+    );
+    await expect(
+      claim({ agentReview: { overrideReason: 'Reviewed the code by hand instead' } })
+    ).resolves.toMatchObject({ slug: 'app-a', agentReviewOverrideReason: null });
+  });
+
+  // The approve records this reason, so a run that failed after the approve's precheck still gets
+  // its override stored and audited.
+  it('🔴 with the agent-review lane on, returns the override reason when the newest run failed', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(
+      `INSERT INTO app_review_agent_reports (id, publish_request_id, status, started_at)
+       VALUES ('arar_1', 'pubreq_a', 'failed', now())`
+    );
+    await expect(
+      claim({ agentReview: { overrideReason: '  Reviewed the code by hand instead ' } })
+    ).resolves.toMatchObject({ agentReviewOverrideReason: 'Reviewed the code by hand instead' });
+  });
+
+  // What an agent-review start reads before inserting its running row.
+  it('🔴 lockAppAndReadApproveRunning sees a live claim on the same app only, until released', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
+    const taken = await claim();
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(true);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-b'))).resolves.toBe(false);
+    await releaseApproveClaim(raw, taken);
+    await expect(tx((t) => lockAppAndReadApproveRunning(t, 'app-a'))).resolves.toBe(false);
+  });
 });
 
 describe('the per-app lock', () => {
@@ -393,6 +462,20 @@ describe('the per-app lock', () => {
     await addRequest('pubreq_a', 'app-a');
     const locked = await tx(async (t) => {
       await claimApprove(t, { slug: 'app-a', publishRequestId: 'pubreq_a', actorUserId: HUMAN });
+      return holdsAppLock(t, 'app-a');
+    });
+    expect(locked).toBe(true);
+  });
+
+  it('🔴 replaceOwnPendingRequest takes it', async () => {
+    await addRequest('pubreq_a', 'app-a');
+    await db.query(`UPDATE app_block_publish_requests SET submitted_by_user_id = 42`);
+    const locked = await tx(async (t) => {
+      await replaceOwnPendingRequest(t, {
+        slug: 'app-a',
+        publishRequestId: 'pubreq_a',
+        submittedByUserId: 42,
+      });
       return holdsAppLock(t, 'app-a');
     });
     expect(locked).toBe(true);
@@ -828,4 +911,105 @@ describe('shared-content HTML sink check hold', () => {
       )
     ).rows.map((r) => r.id);
   }
+});
+
+// RESUBMIT REPLACES: an author's new submit replaces their own version waiting for review. These
+// pin the compare-and-set and its ordering against a moderator's approve (the app lock + claim).
+describe("a resubmit replacing the author's own pending version", () => {
+  const AUTHOR = 42;
+  const OTHER = 43;
+  async function addOwn(id: string, status = 'pending', submittedBy = AUTHOR) {
+    await addRequest(id, 'app-a', status);
+    await db.query(
+      `UPDATE app_block_publish_requests SET submitted_by_user_id = $1 WHERE id = $2`,
+      [submittedBy, id]
+    );
+  }
+  const replace = (submittedByUserId = AUTHOR) =>
+    tx((t) =>
+      replaceOwnPendingRequest(t, {
+        slug: 'app-a',
+        publishRequestId: 'pubreq_old',
+        submittedByUserId,
+      })
+    );
+  const statusOf = async (id: string) =>
+    (
+      await db.query<{ status: string }>(
+        'SELECT status FROM app_block_publish_requests WHERE id = $1',
+        [id]
+      )
+    ).rows[0]?.status;
+
+  it('🔴 retires the author’s own pending version', async () => {
+    await addOwn('pubreq_old');
+    await expect(replace()).resolves.toBe(true);
+    expect(await statusOf('pubreq_old')).toBe('withdrawn');
+  });
+
+  it('🔴 never another user’s pending version: refuses, and it stays pending', async () => {
+    await addOwn('pubreq_old', 'pending', OTHER);
+    await expect(replace()).rejects.toThrow(/pending submission from another user/);
+    expect(await statusOf('pubreq_old')).toBe('pending');
+  });
+
+  it('🔴 a version approved or rejected a moment earlier is not replaced: the submit goes in beside it', async () => {
+    for (const decided of ['approved', 'rejected']) {
+      await db.exec('TRUNCATE app_block_publish_requests');
+      await addOwn('pubreq_old', decided);
+      await expect(replace()).resolves.toBe(false);
+      expect(await statusOf('pubreq_old')).toBe(decided);
+    }
+  });
+
+  it('🔴 refuses while a moderator’s approve of it holds the claim, and replaces once it is released', async () => {
+    await addOwn('pubreq_old');
+    const claimed = await tx((t) =>
+      claimApprove(t, { slug: 'app-a', publishRequestId: 'pubreq_old', actorUserId: HUMAN })
+    );
+    await expect(replace()).rejects.toBeInstanceOf(ReplaceDuringApproveError);
+    expect(await statusOf('pubreq_old')).toBe('pending');
+    await releaseApproveClaim(raw, claimed);
+    await expect(replace()).resolves.toBe(true);
+  });
+
+  it('🔴 an approve arriving after the replace is refused, and takes no claim', async () => {
+    await addOwn('pubreq_old');
+    await replace();
+    const err = await tx((t) =>
+      claimApprove(t, { slug: 'app-a', publishRequestId: 'pubreq_old', actorUserId: HUMAN })
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(PublishRequestHeldError);
+    expect(err.message).toBe(NO_LONGER_PENDING_REFUSAL);
+    expect((await db.query('SELECT 1 FROM app_publish_request_approve_claims')).rows).toHaveLength(
+      0
+    );
+  });
+
+  it('names the replacing submission on the replaced row only, keeping its file summary', async () => {
+    await addOwn('pubreq_old');
+    await db.query(
+      `UPDATE app_block_publish_requests SET file_summary = '{"added":["a.ts"]}' WHERE id = 'pubreq_old'`
+    );
+    await addOwn('pubreq_pending_elsewhere');
+    await db.query(
+      `UPDATE app_block_publish_requests SET slug = 'app-b' WHERE id = 'pubreq_pending_elsewhere'`
+    );
+    await replace();
+    const replacedBy = { publishRequestId: 'pubreq_new', version: '0.1.1' };
+    await expect(markReplacedBy(raw, { publishRequestId: 'pubreq_old', replacedBy })).resolves.toBe(
+      true
+    );
+    // A pending row is never marked.
+    await expect(
+      markReplacedBy(raw, { publishRequestId: 'pubreq_pending_elsewhere', replacedBy })
+    ).resolves.toBe(false);
+    const rows = await db.query<{ id: string; file_summary: unknown }>(
+      'SELECT id, file_summary FROM app_block_publish_requests ORDER BY id'
+    );
+    const byId = Object.fromEntries(rows.rows.map((r) => [r.id, r.file_summary]));
+    expect(replacedByOf(byId.pubreq_old)).toEqual(replacedBy);
+    expect(byId.pubreq_old).toMatchObject({ added: ['a.ts'] });
+    expect(replacedByOf(byId.pubreq_pending_elsewhere)).toBeNull();
+  });
 });

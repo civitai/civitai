@@ -1,6 +1,7 @@
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
+import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { dbRead, dbWrite } from './db';
 import { listWithheldIds, restrictedImageIds } from './retracted-media';
 import { logToAxiom } from './axiom';
@@ -21,6 +22,8 @@ import {
   VOTES_PER_ITEM,
   type ScanLabelCard,
   type ScanLabelFilters,
+  type ReleaseReason,
+  type SkipReason,
 } from '$lib/scan-labels';
 
 export type VoteResult =
@@ -32,9 +35,27 @@ export type VoteResult =
       reachedBlockMajority: boolean;
       decided: boolean;
     }
-  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' | 'blocked-elsewhere' };
+  | {
+      ok: false;
+      reason:
+        | 'not-open'
+        | 'already-voted'
+        | 'full'
+        | 'released'
+        | 'blocked-elsewhere'
+        | 'dismissed';
+    };
 
 type Db = Kysely<DB> | Transaction<DB>;
+
+/**
+ * Void reasons a CSAM-realistic vote still gets through, from a moderator who holds an unreleased claim
+ * on the item; each maps to the refusal any other vote on such an item gets.
+ */
+const LATE_HOLD_VOIDS: Readonly<Record<string, 'blocked-elsewhere' | 'dismissed'>> = {
+  [BLOCKED_ELSEWHERE_VOID_REASON]: 'blocked-elsewhere',
+  [PRE_CUTOFF_VOID_REASON]: 'dismissed',
+};
 
 /** Control items are a blind calibration sample: their flag version must never be a way to pick them. */
 const CONTROL_SOURCE = 'control-sample';
@@ -169,10 +190,13 @@ async function voteRefusal(
   if (!item) return 'not-open';
   // Before the other refusals, so a repeat vote from a second tab is told it already landed.
   if (await hasVoted(db, itemId, userId)) return 'already-voted';
-  const blockedElsewhere =
-    item.status === 'void' && item.voidReason === BLOCKED_ELSEWHERE_VOID_REASON;
-  if (!blockedElsewhere && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM))
-    return 'not-open';
+  const lateHoldVoid =
+    item.status === 'void' &&
+    item.voidReason !== null &&
+    Object.hasOwn(LATE_HOLD_VOIDS, item.voidReason)
+      ? LATE_HOLD_VOIDS[item.voidReason]
+      : undefined;
+  if (!lateHoldVoid && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM)) return 'not-open';
 
   const mine = await db
     .selectFrom('ScanLabelClaim')
@@ -182,8 +206,8 @@ async function voteRefusal(
     .executeTakeFirst();
   // Skipped or dropped: another tab still showing the card can neither vote nor load it.
   if (mine?.releasedAt) return 'released';
-  // After `released`: castVote lets a CSAM hold through this one refusal, and only this one.
-  if (blockedElsewhere) return 'blocked-elsewhere';
+  // After `released`: castVote lets a CSAM hold through these refusals (`LATE_HOLD_VOIDS`), and only these.
+  if (lateHoldVoid) return lateHoldVoid;
   const holdsLiveLease = !!mine && mine.expiresAt > now;
   if (!holdsLiveLease) {
     const leases = await otherLiveLeases(db, itemId, userId, now);
@@ -220,28 +244,43 @@ export async function itemWithheld(itemId: number, csamReview: boolean): Promise
 /**
  * Releases this moderator's claim on an item they have not voted on: the slot frees at once, and
  * `releasedAt` keeps the item out of their own queue for good. Other moderators are unaffected, and
- * nothing is recorded against the item. True when a claim was released.
+ * nothing is recorded against the item. A claim already released keeps its first reason and time.
+ * True when a claim was released.
  */
-async function releaseClaim(itemId: number, userId: number, now: Date): Promise<boolean> {
+async function releaseClaim(
+  itemId: number,
+  userId: number,
+  reason: ReleaseReason,
+  now: Date
+): Promise<boolean> {
   const released = await dbWrite
     .updateTable('ScanLabelClaim')
-    .set({ expiresAt: now, releasedAt: now })
+    .set({ expiresAt: now, releasedAt: now, releaseReason: reason })
     .where('itemId', '=', itemId)
     .where('userId', '=', userId)
+    .where('releasedAt', 'is', null)
     .executeTakeFirst();
   return released.numUpdatedRows > 0n;
 }
 
 /** Skip: release the claim the card's token holds, so the next load serves another card. A token
- *  with no claim of this moderator's (another's, or voted with) releases nothing. */
-export async function skipCard(token: string, userId: number, now = new Date()): Promise<boolean> {
+ *  with no claim of this moderator's (another's, or voted with) releases nothing. A claim the server
+ *  already dropped counts as skipped, and its drop stays recorded as the server's. */
+export async function skipCard(
+  token: string,
+  userId: number,
+  reason: SkipReason = 'skip',
+  now = new Date()
+): Promise<boolean> {
   const claim = await dbWrite
     .selectFrom('ScanLabelClaim')
-    .select('itemId')
+    .select(['itemId', 'releasedAt'])
     .where('token', '=', token)
     .where('userId', '=', userId)
     .executeTakeFirst();
-  return !!claim && releaseClaim(claim.itemId, userId, now);
+  if (!claim) return false;
+  if (claim.releasedAt) return true;
+  return releaseClaim(claim.itemId, userId, reason, now);
 }
 
 type MediaRefusal =
@@ -253,7 +292,9 @@ type MediaRefusal =
 
 /** Refusals that drop the card from this moderator's queue for good rather than serve it again on
  *  the next load. A failed read is likely transient, so it only refuses. */
-const DROPPED: ReadonlySet<MediaRefusal> = new Set(['image-missing', 'withheld']);
+const DROPPED = new Set(['image-missing', 'withheld'] as const);
+const isDropped = (r: MediaRefusal): r is 'image-missing' | 'withheld' =>
+  (DROPPED as ReadonlySet<MediaRefusal>).has(r);
 
 async function cardMedia(
   token: string,
@@ -308,7 +349,7 @@ export async function mediaForToken(
   const { itemId, refused } = result;
   // A token that is not theirs names no item: nothing to drop or log.
   if (itemId === null) return null;
-  const dropped = DROPPED.has(refused) && (await releaseClaim(itemId, claimer.userId, now));
+  const dropped = isDropped(refused) && (await releaseClaim(itemId, claimer.userId, refused, now));
   void logToAxiom({
     name: 'scan-label-media-refused',
     type: 'info',
@@ -511,11 +552,13 @@ export async function castVote(
       .executeTakeFirst();
     const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const refusal = await voteRefusal(trx, item, itemId, userId, now);
-    // A CSAM call on an item the blocked-elsewhere void closed still reaches the hold sweep: an image
-    // blocked for another reason may still need its CSAM report. Only from a moderator the item was
-    // served to: a claim row, its lease expired or not.
+    // A CSAM call on an item a void closed (`LATE_HOLD_VOIDS`) still reaches the hold sweep: the image
+    // may still need its CSAM report. Only from a moderator the item was served to: a claim row, its
+    // lease expired or not.
     const lateHold =
-      csamHold && refusal === 'blocked-elsewhere' && (await hasClaim(trx, itemId, userId));
+      csamHold &&
+      (refusal === 'blocked-elsewhere' || refusal === 'dismissed') &&
+      (await hasClaim(trx, itemId, userId));
     if ((refusal && !lateHold) || !item) return { ok: false, reason: refusal ?? 'not-open' };
 
     const inserted = await trx
@@ -563,9 +606,14 @@ export async function castVote(
       .executeTakeFirst();
     if (!updated.numUpdatedRows) throw new Error(`scan label item ${itemId} vanished mid-vote`);
 
-    // A held item is shown to nobody else: every lease on it goes, not only the voter's.
+    // A held item is shown to nobody else: every live lease on it goes, not only the voter's. Other
+    // moderators' released claims hold no lease and stay, so their skips are still counted.
     let releaseClaims = trx.deleteFrom('ScanLabelClaim').where('itemId', '=', itemId);
-    if (!csamHold) releaseClaims = releaseClaims.where('userId', '=', userId);
+    releaseClaims = csamHold
+      ? releaseClaims.where((eb) =>
+          eb.or([eb('userId', '=', userId), eb('releasedAt', 'is', null)])
+        )
+      : releaseClaims.where('userId', '=', userId);
     await releaseClaims.execute();
 
     return {

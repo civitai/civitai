@@ -90,17 +90,17 @@ func (o Obj) set(k string, v any) Obj {
 // model (a programming error: every caller builds its values from the types above).
 func Pack(v any) []byte { return appendValue(nil, v) }
 
+// Append is Pack appending to b (a caller reusing one buffer across values).
+func Append(b []byte, v any) []byte { return appendValue(b, v) }
+
 func appendValue(b []byte, v any) []byte {
 	switch t := v.(type) {
 	case nil:
-		return append(b, 0xc0)
+		return AppendNil(b)
 	case Undefined:
 		return append(b, 0xd4, 0x00, 0x00)
 	case bool:
-		if t {
-			return append(b, 0xc3)
-		}
-		return append(b, 0xc2)
+		return AppendBool(b, t)
 	case int:
 		return appendNumber(b, float64(t))
 	case int32:
@@ -112,25 +112,13 @@ func appendValue(b []byte, v any) []byte {
 	case string:
 		return appendString(b, t)
 	case []any:
-		n := len(t)
-		switch {
-		case n < 0x10:
-			b = append(b, 0x90|byte(n))
-		case n < 0x10000:
-			b = append(b, 0xdc, byte(n>>8), byte(n))
-		default:
-			b = append(b, 0xdd)
-			b = binary.BigEndian.AppendUint32(b, uint32(n))
-		}
+		b = AppendArrayHeader(b, len(t))
 		for _, e := range t {
 			b = appendValue(b, e)
 		}
 		return b
 	case Obj:
-		if len(t) > 0xffff {
-			panic("jspack.Pack: msgpackr refuses an object of more than 65535 keys")
-		}
-		b = append(b, 0xde, byte(len(t)>>8), byte(len(t)))
+		b = AppendObjHeader(b, len(t))
 		for _, kv := range t {
 			b = appendString(b, kv.K)
 			b = appendValue(b, kv.V)
@@ -138,8 +126,57 @@ func appendValue(b []byte, v any) []byte {
 		return b
 	case time.Time:
 		return appendDate(b, t)
+	case Packer:
+		return t.AppendPack(b)
 	}
 	panic(fmt.Sprintf("jspack.Pack: unsupported %T", v))
+}
+
+// Packer is a value that writes its own encoding: a typed record list held without boxing each
+// member, which must append exactly the bytes Pack writes for the generic value it stands for (built
+// from the Append helpers below).
+type Packer interface {
+	AppendPack(b []byte) []byte
+}
+
+// AppendNil, AppendBool, AppendNumber, AppendString, AppendDate, AppendArrayHeader and AppendObjHeader
+// are Pack's encodings of one value or container header, for a Packer.
+func AppendNil(b []byte) []byte { return append(b, 0xc0) }
+
+// AppendBool is Pack(v) for a bool.
+func AppendBool(b []byte, v bool) []byte {
+	if v {
+		return append(b, 0xc3)
+	}
+	return append(b, 0xc2)
+}
+
+// AppendNumber is Pack(f) for a JS number.
+func AppendNumber(b []byte, f float64) []byte { return appendNumber(b, f) }
+
+// AppendString is Pack(s) for a string.
+func AppendString(b []byte, s string) []byte { return appendString(b, s) }
+
+// AppendDate is Pack(t) for a Date.
+func AppendDate(b []byte, t time.Time) []byte { return appendDate(b, t) }
+
+// AppendArrayHeader is the header Pack writes for an array of n elements.
+func AppendArrayHeader(b []byte, n int) []byte {
+	switch {
+	case n < 0x10:
+		return append(b, 0x90|byte(n))
+	case n < 0x10000:
+		return append(b, 0xdc, byte(n>>8), byte(n))
+	}
+	return binary.BigEndian.AppendUint32(append(b, 0xdd), uint32(n)) //nolint:gosec // G115: an array length
+}
+
+// AppendObjHeader is the header Pack writes for an object of n members (always a map16).
+func AppendObjHeader(b []byte, n int) []byte {
+	if n > 0xffff {
+		panic("jspack.Pack: msgpackr refuses an object of more than 65535 keys")
+	}
+	return append(b, 0xde, byte(n>>8), byte(n))
 }
 
 func appendNumber(b []byte, f float64) []byte {
@@ -281,7 +318,22 @@ func jsonValue(dec *json.Decoder) (any, error) {
 // order, every number as float64, the timestamp extension as time.Time, fixext1 type 0 as
 // Undefined). Declared lengths are checked against the bytes left before anything is allocated.
 func Decode(b []byte) (any, error) {
-	d := &decoder{b: b}
+	return decode(&decoder{b: b})
+}
+
+// BigInt is a msgpack int64 (0xd3) or uint64 (0xcf) as DecodeBigInt reads it: its decimal digits.
+// msgpackr writes those two codes only for a JS BigInt (a number past 32 bits is a float64, 0xcb) and
+// reads them back as a BigInt, which superjson writes as a string with a `bigint` annotation.
+type BigInt string
+
+// DecodeBigInt is Decode, except that an int64 or uint64 is a BigInt rather than a float64: for a
+// caller that must tell a JS BigInt from a number (homeblock, which hands it back). Decode keeps the
+// float64 reading its other callers were built on.
+func DecodeBigInt(b []byte) (any, error) {
+	return decode(&decoder{b: b, bigint: true})
+}
+
+func decode(d *decoder) (any, error) {
 	v, err := d.value(0)
 	if err != nil {
 		return nil, err
@@ -295,6 +347,8 @@ func Decode(b []byte) (any, error) {
 type decoder struct {
 	b []byte
 	i int
+	// bigint: read int64 and uint64 as BigInt (DecodeBigInt).
+	bigint bool
 }
 
 var errShort = errors.New("jspack: msgpack value truncated")
@@ -350,7 +404,13 @@ func (d *decoder) value(depth int) (any, error) {
 		return false, nil
 	case 0xc3:
 		return true, nil
-	case 0xcc, 0xcd, 0xce, 0xcf:
+	case 0xcf:
+		u, err := d.uint(8)
+		if d.bigint {
+			return BigInt(strconv.FormatUint(u, 10)), err
+		}
+		return float64(u), err
+	case 0xcc, 0xcd, 0xce:
 		u, err := d.uint(1 << (c - 0xcc))
 		return float64(u), err
 	case 0xd0:
@@ -364,6 +424,9 @@ func (d *decoder) value(depth int) (any, error) {
 		return float64(int32(u)), err
 	case 0xd3:
 		u, err := d.uint(8)
+		if d.bigint {
+			return BigInt(strconv.FormatInt(int64(u), 10)), err
+		}
 		return float64(int64(u)), err
 	case 0xca:
 		u, err := d.uint(4)

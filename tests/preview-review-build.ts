@@ -75,6 +75,15 @@ export function reviewBuildVerdict(status: ReviewStatusLike): ReviewBuildVerdict
       message: 'review build passed (build-only environment: recorded, not deployed)',
     };
   }
+  // The build gate's verdict on the app's own build failure: decided, and a failure.
+  if (state === 'preview-build-failed') {
+    const error = status.detail?.error ?? '(no error recorded)';
+    return {
+      done: true,
+      pass: false,
+      message: `The review build failed because of the app (build gate): ${error}`,
+    };
+  }
   if (state === 'preview-failed') {
     const error = status.detail?.error ?? '(no error recorded)';
     const atManifest = error.includes('manifest check');

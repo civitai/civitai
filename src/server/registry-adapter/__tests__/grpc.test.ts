@@ -771,6 +771,7 @@ describe('🔴 a shared-collection level subscription is refused on gRPC (level-
       undefined,
       createLevelFeed({
         clients: parseSharedLevelClients(LEVEL_CLIENT),
+        onReadHooked: () => undefined,
         source: {
           head: async () => {
             reads += 1;
@@ -800,6 +801,7 @@ describe('🔴 a shared-collection level subscription is refused on gRPC (level-
           family: [{ urn: SCHEMA, body: { type: 'object' } }],
           appBlockId: 'ab_grpc_board',
           levelsOn: true,
+          readHooked: false,
         }),
         store,
         pollMs: 60_000,

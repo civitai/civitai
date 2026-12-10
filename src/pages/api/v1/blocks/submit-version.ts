@@ -1,9 +1,12 @@
 import type { Logger } from '@civitai/next-axiom';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
 import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
@@ -101,6 +104,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
+  recordPersonalApiKeyAuthentication(req, session);
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
@@ -233,7 +237,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      submitterIsModerator: !!user.isModerator,
+      // Moderator overrides (another owner's app) only through a key withModeratorRightsFor spares.
+      submitterIsModerator: !!withModeratorRightsFor(user, session)?.isModerator,
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
       // stays absent; the service must not invent a value.
       sourceCommit: parsed.data.sourceCommit,
@@ -243,6 +248,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
       // update (recorded for the moderator); absent, such a bundle is refused 409.
       allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
+      // The developer's "What's new"; optional, screened and stored by the service.
+      changelog: parsed.data.changelog,
       // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
       // for this submitter, so with the flag off it is never verified or stored.
       // (The verifier module is loaded only when a token was sent.)
@@ -268,11 +275,18 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       ...(result.actionsRunSourceRecorded === undefined
         ? {}
         : { actionsRunSourceRecorded: result.actionsRunSourceRecorded }),
+      // The author's own version in review that this submission replaced, when there was one.
+      ...(result.replaced ? { replaced: result.replaced } : {}),
     });
   } catch (err) {
     // The service throws plain Errors with human-readable messages (bundle too
     // large, missing manifest, invalid blockId/version/name, etc). Surface as
     // 400 so the CLI can print them — parity with the session route.
+    // The version this would replace is being approved right now: nothing changed; submit again.
+    if (err instanceof ReplaceDuringApproveError) {
+      res.status(409).json({ message: err.message, code: err.code });
+      return;
+    }
     if (err instanceof AppDeveloperTermsNotAcceptedError) {
       res.status(403).json({ message: err.message });
       return;

@@ -4,20 +4,23 @@ import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import {
   FeedSongMenuItems,
   FeedSongPlayButton,
-  useFeedSongCover,
   useFeedSongGenre,
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import clsx from 'clsx';
 
-export const UNTITLED_SONG = 'Untitled song';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+
+export { UNTITLED_SONG };
 
 export function SongStat({
   icon,
@@ -40,7 +43,6 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const track = songTrack(data);
   const title = track.title || UNTITLED_SONG;
   const genre = useFeedSongGenre(data);
-  const cover = useFeedSongCover(data.id);
   const plays = useFeedSongPlays(data.id);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
@@ -55,7 +57,14 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           className="absolute inset-0"
           aria-label={`Open ${title}`}
         >
-          <SongArt url={cover?.url} width={320} iconSize={48} className="size-full" gradient />
+          <SongCardArt
+            songId={data.id}
+            showCover
+            width={320}
+            iconSize={48}
+            className="size-full"
+            gradient
+          />
         </RoutedDialogLink>
         <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between">
           <FeedSongPlayButton
@@ -119,8 +128,8 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           )}
           <SongStat
             icon={<IconThumbUp size={12} />}
-            count={data.stats?.likeCountAllTime ?? 0}
-            label="likes"
+            count={totalReactionCount(data.stats)}
+            label="reactions"
           />
           <SongStat
             icon={<IconMessage size={12} />}

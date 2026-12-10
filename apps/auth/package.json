@@ -1,6 +1,6 @@
 {
   "name": "@civitai/auth-app",
-  "version": "0.1.82",
+  "version": "0.1.89",
   "private": true,
   "type": "module",
   "scripts": {

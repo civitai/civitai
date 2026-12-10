@@ -37,11 +37,12 @@ const EXEMPT = ['src/server/redis/client.ts'];
 
 const BASELINE: Counts = {
   'src/pages/api/testing/fee-allowance-boost.ts': 1,
-  'src/pages/api/testing/redis-cluster.ts': 1,
   'src/pages/api/v1/blocks/dev-token.ts': 2,
   'src/pages/api/v1/blocks/submissions.ts': 2,
   'src/pages/api/v1/blocks/withdraw.ts': 2,
   'src/pages/api/webhooks/freshdesk.ts': 1,
+  // A used exchanged token's jti: an evicted marker would let the token be replayed.
+  'src/server/auth/moderator-exchange-token.ts': 1,
   'src/server/auth/session-invalidation.ts': 2,
   'src/server/events/crucible-team-award.ts': 2,
   'src/server/events/index.ts': 1,
@@ -75,18 +76,16 @@ const BASELINE: Counts = {
   'src/server/services/generation-input-hosts.ts': 1,
   'src/server/services/idempotency-key.service.ts': 4,
   'src/server/services/image-scan-pipeline.ts': 1,
-  'src/server/services/image.service.ts': 1,
   'src/server/services/model-file-scan.service.ts': 1,
   'src/server/services/notice-ledger.service.ts': 1,
   'src/server/services/orchestrator/promptAuditing.ts': 3,
-  'src/server/services/post-batch.service.ts': 2,
+  'src/server/services/post-batch.service.ts': 1,
   'src/server/services/scanner-policies.service.ts': 5,
   'src/server/utils/apps-catalog-rate-limit.ts': 2,
   'src/server/utils/block-gen-idempotency.ts': 2,
   'src/server/utils/block-goods-rate-limit.ts': 4,
   'src/server/utils/block-tip-rate-limit.ts': 4,
   'src/server/utils/moderator-endpoint.ts': 1,
-  'src/server/utils/rate-limiting.ts': 2,
 };
 
 const MESSAGE_GROWN =

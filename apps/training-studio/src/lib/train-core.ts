@@ -9,7 +9,11 @@ import type { AiToolkitTrainingInput } from '@civitai/orchestration-client';
 import { buildKohyaInput } from './kohya-training';
 import { engineTakesRepeats, expandRepeats, isRepeatExt, MAX_REPEATS } from './repeats';
 import { kohyaFamily, type KohyaOptions, type KohyaInput } from './data/kohya';
-import { formatYue2SamplePrompt } from '@civitai/shared/training-audio';
+import {
+  formatYue2SamplePrompt,
+  isAceStepEcosystem,
+  splitAceStepSamplePrompt,
+} from '@civitai/shared/training-audio';
 import { getTrainingLicenseTerms } from '@civitai/shared/generation-license';
 // Client-safe training submit builders: pure body construction + SDK calls against a provided
 // client. Env-derived concerns are parameters — the shell's server wrappers (lib/server/train.ts)
@@ -28,10 +32,8 @@ import {
   type WorkflowTemplate,
 } from '@civitai/orchestration-client';
 import {
-  BLOCKED_CUSTOM_MODEL_MESSAGE,
-  isBlockedCustomModel,
-  isSafeTensorFormat,
-  NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE,
+  customModelRefusal,
+  MISSING_CUSTOM_MODEL_MESSAGE,
 } from '@civitai/shared/training-custom-model';
 import {
   blobIdFromAir,
@@ -82,7 +84,7 @@ import {
 import { FILES_PROCESSING_PARTIAL_REASON, FilesProcessingError } from '$lib/files-processing';
 import type { DatasetRating, StoredRating } from '$lib/dataset-rating';
 import { slugify } from '$lib/slug';
-import { MAX_RUNS } from '$lib/submit-limits';
+import { datasetSizeProblem, MAX_RUNS, untrainableTypesProblem } from '$lib/submit-limits';
 import { datasetCharge, DatasetUnreadableError, MatureRepriceError } from '$lib/mature-charge';
 import { isMatureNsfwLevel } from '$lib/nsfw-rating';
 import type { TrainingTextCheck } from '$lib/training-text';
@@ -177,6 +179,10 @@ export interface SubmitOptions {
   /** Whether this user may train with Kohya (the `KOHYA_FLAG_KEY` gate). Anything but true refuses a
    *  Kohya run before any orchestrator call, and a Kohya continuation once its source run is read. */
   kohyaAllowed?: boolean;
+  /** Whether a custom base model's version may be trained on (not deleted or taken down, and
+   *  published unless it is the user's own). The orchestrator still resolves versions the site has
+   *  removed, which then fail on the worker after the charge. Omitted, no such check runs. */
+  customModelTrainable?: (modelVersionId: number) => Promise<boolean>;
 }
 
 export const KOHYA_UNAVAILABLE = 'Kohya training is not available right now.';
@@ -226,23 +232,25 @@ function pick(obj: object, keys: readonly ExtraParamField[]): Record<string, unk
   return out;
 }
 
+/** Backstop for the Data step's dedupe: the orchestrator rejects a dataset naming one blob twice. An
+ *  edit dataset places items by path instead, where one starting image may serve several pairs.
+ *  Repeat copies are expanded after it, so they are never collapsed. */
+function distinctItems(items: TrainingItem[]): TrainingItem[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = item.path ?? trainingBlobKey(item.air);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** Build one run's training step. The `imageResourceTraining` branch is unreachable while Flux.2 is
  *  refused (`FLUX2_UNAVAILABLE`): the orchestrator takes its `trainingData` only as one zip URL, not
  *  the blob list built here. Ai-toolkit hyperparameters are extra input fields the minimal SDK type
  *  doesn't declare, hence the cast. */
 function buildStep(run: TrainingRunInput, traceMode: string): WorkflowStepTemplate {
-  // Backstop for the Data step's dedupe: the orchestrator rejects a dataset naming one blob twice. An
-  // edit dataset places items by path instead, where one starting image may serve several pairs.
-  // Repeat copies are expanded after it, so they are never collapsed.
-  const seen = new Set<string>();
-  const items = expandRepeats(
-    run.items.filter((item) => {
-      const key = item.path ?? trainingBlobKey(item.air);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-  );
+  const items = expandRepeats(distinctItems(run.items));
   const trainingData = { type: 'blobs' as const, items };
   if (run.engine === 'kohya')
     return {
@@ -313,15 +321,30 @@ function buildStep(run: TrainingRunInput, traceMode: string): WorkflowStepTempla
           ...(run.continueFrom ? { continueFrom: run.continueFrom } : {}),
           ...(traceMode !== 'none' ? { trace: traceMode } : {}),
           trainingData,
-          samples: {
-            prompts:
-              run.ecosystem === 'yue2' ? run.prompts.map(formatYue2SamplePrompt) : run.prompts,
-            ...(run.sourceImages?.length ? { sourceImages: run.sourceImages } : {}),
-          },
+          ...samplesInput(run.ecosystem, run.prompts, run.sourceImages),
         },
       };
 
   return step as unknown as WorkflowStepTemplate;
+}
+
+/** `samples` (and, for ACE-Step, `samplesOverrides`) in the shape each audio sampler reads. */
+function samplesInput(
+  ecosystem: string,
+  prompts: string[],
+  sourceImages?: string[]
+): Record<string, unknown> {
+  const images = sourceImages?.length ? { sourceImages } : {};
+  if (ecosystem === 'yue2')
+    return { samples: { prompts: prompts.map(formatYue2SamplePrompt), ...images } };
+  if (!isAceStepEcosystem(ecosystem)) return { samples: { prompts, ...images } };
+
+  const split = prompts.map(splitAceStepSamplePrompt);
+  const samplesOverrides = split.map((s) => s.override);
+  return {
+    samples: { prompts: split.map((s) => s.prompt), ...images },
+    ...(samplesOverrides.some((o) => Object.keys(o).length) ? { samplesOverrides } : {}),
+  };
 }
 
 // The workflow carries the run name both as `metadata.name` (the displayed title) and a `name:<slug>` tag
@@ -579,6 +602,15 @@ function validateRun(run: TrainingRunInput | undefined, field: string): void {
     } else if (item.ext !== undefined)
       fail(`${field}.items[${i}].ext`, 'is only sent with repeats.');
   });
+  const tooLarge = run.editTraining
+    ? datasetSizeProblem(run.items.length / 2, { pairs: true })
+    : datasetSizeProblem(
+        distinctItems(run.items).reduce((sum, item) => sum + (item.repeats ?? 1), 0),
+        { repeats: run.items.some((item) => item.repeats !== undefined) }
+      );
+  if (tooLarge) throw new TrainingBatchValidationError(tooLarge);
+  const badTypes = untrainableTypesProblem(run.items.map((item) => item.air));
+  if (badTypes) throw new TrainingBatchValidationError(badTypes);
   if (!Array.isArray(run.prompts) || run.prompts.some((p) => !isString(p)))
     fail(`${field}.prompts`, 'must be an array of strings.');
   if (run.sourceImages !== undefined) {
@@ -663,30 +695,50 @@ function validatePairs(run: TrainingRunInput, field: string): void {
   if (unmatched !== undefined) fail(`${field}.items`, `pair ${unmatched} is missing an image.`);
 }
 
-/** Refuse a custom base model whose weights aren't SafeTensor — the rule the main app's
- *  checkCustomModel enforces (single home: @civitai/shared/training-custom-model), read here off
- *  the orchestrator's resolved format instead of a ModelFile row. A 404 refuses too (the AIR names
- *  nothing trainable); any other lookup failure is no validation verdict, so it propagates as the
- *  callers' retryable arm. */
+/** Why a custom base model can't be trained on, or null when it can — the rules the main app's
+ *  checkCustomModel enforces (messages: @civitai/shared/training-custom-model), read here off the
+ *  orchestrator's resolved resource instead of a ModelVersion row. A 404 is a verdict (the AIR names
+ *  nothing); any other lookup failure is not, so it throws as the callers' retryable arm. */
+export async function customModelProblem(
+  client: OrchestratorClient,
+  air: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
+): Promise<string | null> {
+  const { data, response } = await getResource({ client, path: { air } });
+  if (!data) {
+    if (response?.status === 404) return MISSING_CUSTOM_MODEL_MESSAGE;
+    throw new Error(`custom model lookup failed (${response?.status ?? 'no response'})`);
+  }
+  // The orchestrator resolves the version alone, so its AIR names the model and type the version
+  // really belongs to even when the submitted AIR pairs that version with another model id.
+  const requested = Air.parseSafe(air.trim());
+  const resolved = Air.parseSafe(data.air);
+  if (!requested) return MISSING_CUSTOM_MODEL_MESSAGE;
+  const refusal = customModelRefusal(
+    Number(requested.id),
+    resolved && resolved.source === requested.source
+      ? {
+          modelId: Number(resolved.id),
+          isCheckpoint: resolved.type === 'checkpoint',
+          format: data.fileFormat,
+        }
+      : undefined
+  );
+  if (refusal) return refusal;
+  const versionId = Number(resolved?.version);
+  if (isTrainable && Number.isInteger(versionId) && !(await isTrainable(versionId)))
+    return MISSING_CUSTOM_MODEL_MESSAGE;
+  return null;
+}
+
 async function assertCustomModelTrainable(
   client: OrchestratorClient,
   air: string,
-  field: string
+  field: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
 ): Promise<void> {
-  const { data, response } = await getResource({ client, path: { air } });
-  if (!data) {
-    if (response?.status === 404)
-      throw new TrainingBatchValidationError(`${field}.customModel: model could not be found.`);
-    throw new Error(`custom model lookup failed (${response?.status ?? 'no response'})`);
-  }
-  // The orchestrator's AIR is resolved from the version, so it names the model the version belongs to
-  // even when the submitted AIR pairs that version with another model id.
-  if (isBlockedCustomModel(data.air))
-    throw new TrainingBatchValidationError(`${field}.customModel: ${BLOCKED_CUSTOM_MODEL_MESSAGE}`);
-  if (!isSafeTensorFormat(data.fileFormat))
-    throw new TrainingBatchValidationError(
-      `${field}.customModel: ${NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE}`
-    );
+  const problem = await customModelProblem(client, air, isTrainable);
+  if (problem) throw new TrainingBatchValidationError(`${field}.customModel: ${problem}`);
 }
 
 /** Whether each run's dataset is mature, which keeps its charge out of Green. The client's own count is not
@@ -711,14 +763,14 @@ async function rateRuns(
           return r;
         })
       );
-    const { mature: count, failed } = await counts.get(key)!;
+    const { mature: count, failed, verdicts, levels } = await counts.get(key)!;
     const charge = datasetCharge({
       mature: count,
       failed,
       pricedMature: typeof run.meta.matureCount === 'number' && run.meta.matureCount > 0,
       spendsGreen: runCurrencies(run.currencies).includes('green'),
     });
-    if (charge === 'reprice') throw new MatureRepriceError(count);
+    if (charge === 'reprice') throw new MatureRepriceError(count, { verdicts, levels });
     if (charge === 'unreadable') throw new DatasetUnreadableError(failed);
     mature.push(charge === 'mature');
   }
@@ -775,7 +827,8 @@ export async function submitTrainingBatch(
     if (run.customModel && !customModels.has(run.customModel))
       customModels.set(run.customModel, `runs[${i}]`);
   });
-  for (const [air, field] of customModels) await assertCustomModelTrainable(client, air, field);
+  for (const [air, field] of customModels)
+    await assertCustomModelTrainable(client, air, field, opts.customModelTrainable);
 
   const workflowIds: string[] = [];
   try {
@@ -848,6 +901,8 @@ export interface MatureCount {
   unratedKeys: string[];
   /** The stored v2 verdict by the id the caller sent, only for blobs its HEAD could read. */
   verdicts: Record<string, boolean>;
+  /** The X-NSFW-Level by the id the caller sent, for blobs its HEAD could read that carry one. */
+  levels: Record<string, string>;
   /** Of the `rated` images: v2 not mature where the upload rating was mature, and the reverse. */
   v2NotMatureUploadMature: number;
   v2MatureUploadNotMature: number;
@@ -871,11 +926,14 @@ async function countMatureBlobs(
   let v2MatureUploadNotMature = 0;
   const unratedKeys: string[] = [];
   const verdicts: Record<string, boolean> = {};
+  const levels: Record<string, string> = {};
   await forEachPooled(airs, PROBE_CONCURRENCY, async (air) => {
     try {
       const { response } = await headBlob({ client, path: { blobId: blobIdFromAir(air) } });
       if (!response?.ok) failed++;
-      const uploadMature = isMatureNsfwLevel(response?.headers.get('x-nsfw-level'));
+      const level = response?.headers.get('x-nsfw-level');
+      if (level && response?.ok) levels[air] = level;
+      const uploadMature = isMatureNsfwLevel(level);
       // Only for a blob this caller's HEAD could read: the cache is shared across users.
       const v2 = rating && response?.ok ? stored.get(trainingBlobKey(air)) : undefined;
       if (v2) {
@@ -899,6 +957,7 @@ async function countMatureBlobs(
     rated,
     unratedKeys,
     verdicts,
+    levels,
     v2NotMatureUploadMature,
     v2MatureUploadNotMature,
   };
@@ -1101,7 +1160,7 @@ async function buildContinuation(
           continueFrom,
           ...(traceMode !== 'none' ? { trace: traceMode } : {}),
           trainingData: input.trainingData,
-          samples: input.samples,
+          ...continuedSamples(String(input.ecosystem), input),
         };
   const continuedStep = {
     $type: 'training',
@@ -1126,6 +1185,24 @@ async function buildContinuation(
     matureCount,
     unreadable,
   };
+}
+
+/** The source run's samples. ACE-Step runs submitted with the tags still in the prompts get the
+ *  same split a fresh submit does. */
+function continuedSamples(
+  ecosystem: string,
+  input: Record<string, unknown>
+): Record<string, unknown> {
+  const samples = input.samples as { prompts?: unknown; sourceImages?: string[] } | undefined;
+  const overrides = input.samplesOverrides;
+  if (Array.isArray(overrides) && overrides.length) return { samples, samplesOverrides: overrides };
+  if (
+    isAceStepEcosystem(ecosystem) &&
+    Array.isArray(samples?.prompts) &&
+    samples.prompts.every(isString)
+  )
+    return samplesInput(ecosystem, samples.prompts, samples.sourceImages);
+  return { samples };
 }
 
 const KOHYA_CONTINUE_KEYS = SHARED_KOHYA_CONTINUE_KEYS satisfies readonly (keyof KohyaInput)[];

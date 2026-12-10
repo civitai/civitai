@@ -11,10 +11,15 @@ import type * as FliptClient from '~/server/flipt/client';
 /**
  * 🔴 THE BOOT-CHECK HOLD, end to end. The REAL review-build watcher (the real HTTP probe, boot
  * check, guarded preview-state write and hold sync) runs against a real Postgres (PGlite, the
- * holds migration applied), and the REAL approve gate (`checkReviewGatesBeforeApprove`: the
+ * holds migration applied), and the REAL approve hold check (`checkReviewGatesBeforeApprove`: the
  * app's holds, then the request's recorded preview) reads it back. Faked: the network (fetch:
  * the preview answers 200, the checker answers per test), the flag store, and the Prisma
  * delegate calls, which run as SQL against the same database with the real guard's semantics.
+ *
+ * An enforced failure no longer places a hold: the build gate takes it (`preview-build-failed`;
+ * `review-boot-check-durable.rules.test.ts` covers that routing). A hold placed before that (here
+ * seeded as the system user's `Boot check` hold, which is what the old code wrote) is still
+ * cleared by a pass of the active build, and only by that.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -42,6 +47,7 @@ import {
   PublishRequestHeldError,
   resolveHoldsAtApprove,
 } from '~/server/services/blocks/publish-request-holds.service';
+import { isReviewBuildVerified } from '~/shared/constants/app-review-build-gate';
 
 const MIGRATION = path.resolve(
   __dirname,
@@ -220,61 +226,70 @@ afterEach(() => {
   fetchMock.mockReset();
 });
 
-describe('the boot-check hold', () => {
-  it('🔴 enforce + failed: places the hold, and approve is refused with its reason', async () => {
-    await settle();
-    const holds = await openBootHolds();
-    expect(holds).toHaveLength(1);
-    expect(holds[0]).toMatchObject({
+/** A boot-check hold as the code before the build gate placed it on an enforced failure. */
+const legacyHold = () =>
+  holder.db.transaction(async (t) =>
+    placeHold(asRaw(t), {
       publishRequestId: PUBREQ,
-      requestKind: 'onsite',
-      placedByUserId: SYSTEM,
-      placedByLabel: 'Boot check',
+      kind: 'onsite',
+      actorUserId: SYSTEM,
       reason: HOLD_REASON,
-    });
+      label: 'Boot check',
+    })
+  );
+
+const row = async () =>
+  (
+    await holder.db.query<{ deploy_state: string | null; deploy_detail: string | null }>(
+      `SELECT deploy_state, deploy_detail FROM app_block_publish_requests WHERE id = $1`,
+      [PUBREQ]
+    )
+  ).rows[0];
+
+describe('the boot-check hold', () => {
+  it('🔴 enforce + failed places NO hold: the build gate refuses it instead', async () => {
+    await settle();
+    expect(checkerCalls()).toBe(1);
+    expect(await getOpenHoldsBySlug(raw, [SLUG])).toEqual([]);
+    const r = await row();
+    expect(r.deploy_state).toBe('preview-build-failed');
+    expect(
+      isReviewBuildVerified({ deployState: r.deploy_state, deployDetail: r.deploy_detail })
+    ).toBe(false);
+  });
+
+  it('🔴 a held app: a REAL teardown (preview state and detail gone) does not lift the hold', async () => {
+    await legacyHold();
+    await tearDown();
+    expect(await row()).toEqual({ deploy_state: null, deploy_detail: null });
     await expect(approveGate()).rejects.toThrow(HELD_MESSAGE);
     await expect(approveGate()).rejects.toBeInstanceOf(PublishRequestHeldError);
   });
 
-  it('🔴 a REAL teardown (preview state and detail gone) does not lift it', async () => {
-    await settle();
-    await tearDown();
-    const [row] = (
-      await holder.db.query<{ deploy_state: string | null; deploy_detail: string | null }>(
-        `SELECT deploy_state, deploy_detail FROM app_block_publish_requests WHERE id = $1`,
-        [PUBREQ]
-      )
-    ).rows;
-    expect(row).toEqual({ deploy_state: null, deploy_detail: null });
-    // Only the hold can refuse now: the recorded failure is gone with the detail.
-    await expect(approveGate()).rejects.toThrow(HELD_MESSAGE);
-  });
-
-  it('🔴 a rebuild that fails again: still refused, and still ONE hold (no stacking)', async () => {
-    await settle();
+  it('🔴 a held app whose rebuild fails again: still ONE hold, still refused', async () => {
+    await legacyHold();
     await activeBuild(NEWER_SHA);
     await settle(NEWER_SHA);
-    // Both builds really were checked and failed (not a second, unavailable, check).
-    expect(checkerCalls()).toBe(2);
+    expect(checkerCalls()).toBe(1);
     expect(await openBootHolds()).toHaveLength(1);
     await tearDown();
     await expect(approveGate()).rejects.toThrow(HELD_MESSAGE);
   });
 
   it('🔴 a later passed check of the active build clears it (as the system user, with the clear reason)', async () => {
-    await settle();
+    await legacyHold();
     await activeBuild(NEWER_SHA);
     checkerSays(PASSED);
     await settle(NEWER_SHA);
     expect(await openBootHolds()).toHaveLength(0);
-    const [row] = (
+    const [cleared] = (
       await holder.db.query<{
         cleared_kind: string;
         cleared_reason: string;
         cleared_by_user_id: number;
       }>(`SELECT cleared_kind, cleared_reason, cleared_by_user_id FROM app_publish_request_holds`)
     ).rows;
-    expect(row).toEqual({
+    expect(cleared).toEqual({
       cleared_kind: 'cleared',
       cleared_reason: 'A later build of this app passed the boot check.',
       cleared_by_user_id: SYSTEM,
@@ -282,37 +297,28 @@ describe('the boot-check hold', () => {
     await expect(approveGate()).resolves.toEqual({ bootCheckOverridden: false });
   });
 
-  it("🔴 a STALE watcher's pass (an older build) does not clear the newer failure's hold", async () => {
-    // The newer build is active and failed: it holds the app.
+  it("🔴 a STALE watcher's pass (an older build) does not clear the hold", async () => {
+    await legacyHold();
     await activeBuild(NEWER_SHA);
-    await settle(NEWER_SHA);
-    expect(await openBootHolds()).toHaveLength(1);
-    // The older build's watcher, still running, passes late.
     checkerSays(PASSED);
     await settle(SHA);
     expect(await openBootHolds()).toHaveLength(1);
     await expect(approveGate()).rejects.toThrow(HELD_MESSAGE);
   });
 
-  it("🔴 a STALE watcher's failure (an older build) does not place a hold over the newer pass", async () => {
-    await activeBuild(NEWER_SHA);
-    checkerSays(PASSED);
-    await settle(NEWER_SHA);
-    checkerSays(FAILED);
-    await settle(SHA);
-    expect(await openBootHolds()).toHaveLength(0);
-    await expect(approveGate()).resolves.toEqual({ bootCheckOverridden: false });
-  });
-
   it("🔴 a newer build takes over between this watcher's write and its hold sync: the hold is not moved", async () => {
     // This watcher's guarded write matches (it owned the preview then); a rebuild replaces the
-    // preview right after. Only the hold write's own in-transaction ownership check sees it.
+    // preview right after. Only the clear's own in-transaction ownership check sees it.
+    await legacyHold();
+    checkerSays(PASSED);
     writeHooks.after = () => activeBuild(NEWER_SHA);
     await settle(SHA);
-    expect(await openBootHolds()).toHaveLength(0);
+    expect(await openBootHolds()).toHaveLength(1);
   });
 
   it('🔴 the preview write itself fails (ownership unknown): the hold is not moved', async () => {
+    await legacyHold();
+    checkerSays(PASSED);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       writeHooks.fail = true;
@@ -320,16 +326,18 @@ describe('the boot-check hold', () => {
     } finally {
       warn.mockRestore();
     }
-    expect(await openBootHolds()).toHaveLength(0);
+    expect(await openBootHolds()).toHaveLength(1);
   });
 
-  it('a stale watcher of a WITHDRAWN request places nothing', async () => {
+  it('a stale watcher of a WITHDRAWN request clears nothing', async () => {
+    await legacyHold();
     await holder.db.query(
       `UPDATE app_block_publish_requests SET status = 'withdrawn' WHERE id = $1`,
       [PUBREQ]
     );
+    checkerSays(PASSED);
     await settle();
-    expect(await getOpenHoldsBySlug(raw, [SLUG])).toEqual([]);
+    expect(await openBootHolds()).toHaveLength(1);
   });
 
   it('a pass clears ONLY the boot-check hold: a moderator hold on the app stays open', async () => {
@@ -342,7 +350,7 @@ describe('the boot-check hold', () => {
         label: 'code-check',
       })
     );
-    await settle();
+    await legacyHold();
     await activeBuild(NEWER_SHA);
     checkerSays(PASSED);
     await settle(NEWER_SHA);
@@ -351,31 +359,34 @@ describe('the boot-check hold', () => {
   });
 
   it('🔴 a moderator can override it with a written reason (the escape hatch)', async () => {
-    await settle();
+    await legacyHold();
     const [hold] = await openBootHolds();
     const override = { overrideReason: OVERRIDE, shownHoldIds: [hold.id] };
-    await expect(approveGate(override)).resolves.toEqual({ bootCheckOverridden: true });
+    await expect(approveGate(override)).resolves.toEqual({ bootCheckOverridden: false });
     const resolved = await holder.db.transaction((t) =>
       resolveHoldsAtApprove(asRaw(t), { slug: SLUG, actorUserId: 901, ...override })
     );
     expect(resolved).toEqual({ overridden: [hold.id], late: [] });
   });
 
-  it('🔴 the hold write fails: the RECORDED failure still refuses, and the same override passes it', async () => {
-    // A moderator approve of this app is in flight: placeHold refuses to place a hold.
+  it('🔴 a failure recorded before the gate (preview-failed): still refused, and the override passes it', async () => {
     await holder.db.query(
-      `INSERT INTO app_publish_request_approve_claims
-         (slug, publish_request_id, claimed_by_user_id, claimed_at, claim_token)
-       VALUES ($1, $2, 901, now(), 'tok')`,
-      [SLUG, PUBREQ]
+      `UPDATE app_block_publish_requests SET deploy_state = 'preview-failed', deploy_detail = $2
+       WHERE id = $1`,
+      [
+        PUBREQ,
+        JSON.stringify({
+          sha: SHA,
+          bootCheck: {
+            result: 'failed',
+            mode: 'enforce',
+            ms: 1,
+            messagesSeen: [],
+            firstError: null,
+          },
+        }),
+      ]
     );
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      await settle();
-    } finally {
-      error.mockRestore();
-    }
-    expect(await openBootHolds()).toHaveLength(0);
     await expect(approveGate()).rejects.toThrow(DETAIL_REFUSAL);
     await expect(approveGate({ overrideReason: OVERRIDE, shownHoldIds: [] })).resolves.toEqual({
       bootCheckOverridden: true,
@@ -390,7 +401,7 @@ describe('the boot-check hold', () => {
   });
 
   it('enforce + unavailable neither places nor clears a hold', async () => {
-    await settle();
+    await legacyHold();
     await activeBuild(NEWER_SHA);
     checkerSays({ error: 'down' }, 503);
     await settle(NEWER_SHA);

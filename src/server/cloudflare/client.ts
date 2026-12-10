@@ -57,12 +57,46 @@ function tagPurgeTargets(paths: string[], hosts: string[], zones: Map<string, st
 }
 
 const zoneIds = parseZoneIds(env.CF_ZONE_IDS, env.CF_ZONE_ID);
+/** Whether a purge can reach this host's edge cache: false when no zone is configured for it. */
+export function hasPurgeZone(host: string | undefined) {
+  return !!host && zoneIds.has(host.toLowerCase());
+}
+
+const servedHosts = () => new Set(getAllServerHosts().map((host) => host.toLowerCase()));
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+};
 const loggedSkippedHosts = new Set<string>();
 
 export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: string[] }) {
   if (!env.CF_ZONE_ID || !client) return;
   const byZone = new Map<string, string[]>();
-  if (urls?.length) byZone.set(env.CF_ZONE_ID, [...urls]);
+  // A URL goes to its host's zone. Another site of ours with no zone listed is skipped, never sent
+  // to CF_ZONE_ID: a URL outside a zone can fail that zone's whole batch. Any other host (the
+  // image host included) stays on CF_ZONE_ID.
+  const unzoned = new Set<string>();
+  const served = servedHosts();
+  for (const url of urls ?? []) {
+    const host = hostOf(url);
+    const zone = zoneIds.get(host);
+    if (!zone && host !== DEFAULT_HOST && served.has(host)) {
+      unzoned.add(host);
+      continue;
+    }
+    const target = zone ?? env.CF_ZONE_ID;
+    const zoneUrls = byZone.get(target);
+    if (zoneUrls) zoneUrls.push(url);
+    else byZone.set(target, [url]);
+  }
+  for (const host of unzoned)
+    logToAxiom(
+      { name: 'cloudflare-purge-no-zone', type: 'error', payload: { host, source: 'urls' } },
+      'civitai-prod'
+    );
   if (tags) {
     // `edgeCacheIt` records each tag slugged, so read it the same way.
     const paths = (

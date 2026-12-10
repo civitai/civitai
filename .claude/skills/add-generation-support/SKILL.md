@@ -176,14 +176,14 @@ its family grouping.
 `src/server/services/orchestrator/form-graph/<name>.handler.ts`:
 
 ```ts
-import type { <StepTemplateType> } from '@civitai/orchestration-client';          // ImageGenStepTemplate | VideoGenStepTemplate
-import type { <EcosystemSpecificInputType> } from '@civitai/orchestration-client';
+import type { <StepTemplateType>Writable } from '@civitai/orchestration-client';  // ImageGenStepTemplateWritable | VideoGenStepTemplateWritable
+import type { <EcosystemSpecificInputType>Writable } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { <name>VersionIds } from '~/shared/form-graph/generation/<modality>/<name>.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras, type EcosystemData } from './types';
 
-export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTemplateType>]>(
+export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTemplateType>Writable]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required');
 
@@ -194,7 +194,7 @@ export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTe
           engine: '<engine>',
           prompt: data.prompt,
           seed: data.seed,
-        }) as <EcosystemSpecificInputType>,
+        } satisfies <EcosystemSpecificInputType>Writable),
       },
     ];
   }
@@ -203,7 +203,9 @@ export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTe
 
 Key points:
 - Use `removeEmpty` to strip undefined values
-- Cast the input to the ecosystem-specific type so TypeScript validates field names and enum values
+- Type the input with `satisfies` the ecosystem-specific `…Writable` type, never a cast, so TypeScript
+  checks field names and enum values. A top-level input field fed by an earlier step takes a
+  `StepReference` (`{ $ref, path }`); nested fields (e.g. a control net's `image`) do not
 - For resources, use `ctx.airs.getOrThrow(resource.id)` to get the AIR string, or `resourcesToLoras`
   for the common LoRA shape
 
@@ -225,7 +227,7 @@ pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests_
 
 If there are errors, iterate until clean. Common failures:
 
-- **Ecosystem-specific type not found in @civitai/orchestration-client**: fall back to generic `ImageGenStepTemplate`/`VideoGenStepTemplate` with `as <Type>` casts.
+- **Ecosystem-specific type not found in @civitai/orchestration-client**: the orchestrator has not published it yet. Wait for a client release that has it rather than casting to a generic type.
 - **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive).
 - **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your ecosystem subgraph.
 
@@ -271,6 +273,8 @@ INSERT INTO "EcosystemCheckpoints" (id, name) VALUES (3207633, 'Qwen 3') ON CONF
 ```
 
 **This is an unconditional override.** Branch 1 has neither a status check nor a PoI guard, so the version stays covered even if it's later unpublished or the model is flagged. That cuts both ways: it's the only way to exercise generation against a **Draft** version pre-publish, and it's a footgun if you expected coverage to track publish state. When the version is `ExternalGeneration`, prefer letting branch 2 handle it — publishing is then the only step, and unpublishing correctly revokes coverage.
+
+**A generator default must not depend on its model's licence.** Any version you set as `ecosystemSettings[].defaults.model.id`, as a graph's `defaultModelId`, or as `DEFAULT_UPSCALER` that is not `ExternalGeneration` gets an `EcosystemCheckpoints` row, even when it has files and branch 3 already covers it. Branch 3 requires `RentCivit` in `Model.allowCommercialUse`, so a licence edit — through the app or raw SQL — would take every user's default out of generation. The default upscaler went down for about 12 hours that way on 2026-12-07.
 
 Note that sibling versions on one model page routinely land on **different branches** (e.g. Qwen Image 2.0 via branch 1, 3.0 via branch 2; Seedance 2.0 via branch 1, 2.0 Mini via branch 2). That's expected, not drift.
 

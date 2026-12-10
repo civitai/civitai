@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const holder = vi.hoisted(() => ({
   holdRule: false,
@@ -51,6 +52,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { legacyJudgeRatingSeedSql } from '~/server/common/judge-rating';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 /**
  * A collection judge's rating (`metadata.judgeRating`) is a floor under the scan's level. The
@@ -115,6 +117,8 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
+  await db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 afterAll(() => db.close());
 
@@ -326,6 +330,26 @@ describe('resolveScanOutcome with a collection judge rating', () => {
 
     it('leaves the review and the minor flag alone without the minor signal (control)', async () => {
       expect(await afterFloor('tag', false)).toEqual({ needsReview: 'tag', minor: false });
+    });
+
+    // Only a moderator clears "minor": the floor write ORs its signal in, never assigns it.
+    it('leaves a stored minor flag set when the floor raises without the minor signal', async () => {
+      scanTagLevel = PG13;
+      const image = await arrange({
+        nsfwLevel: PG13,
+        metadata: judgeRated(R),
+        scanJobs: { hasMinor: false },
+      });
+      await db.exec(`UPDATE "Image" SET minor = true`);
+
+      const { row } = await scan(image);
+
+      expect(row).toMatchObject({ nsfwLevel: R });
+      const { rows } = await db.query<{ minor: boolean }>(
+        `SELECT minor FROM "Image" WHERE id = $1`,
+        [ID]
+      );
+      expect(rows[0].minor).toBe(true);
     });
   });
 

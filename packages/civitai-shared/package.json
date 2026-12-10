@@ -18,6 +18,7 @@
     "./clickhouse-ip-filters": "./src/clickhouse-ip-filters.ts",
     "./clickup-url": "./src/clickup-url.ts",
     "./lazy": "./src/lazy.ts",
+    "./marketplace-categories": "./src/marketplace-categories.ts",
     "./log-window-cap": "./src/log-window-cap.ts",
     "./env-switch": "./src/env-switch.ts",
     "./type-guards": "./src/type-guards.ts",
@@ -34,6 +35,7 @@
     "./training-options": "./src/training-options.ts",
     "./training-kohya-replay": "./src/training-kohya-replay.ts",
     "./training-text-encoder": "./src/training-text-encoder.ts",
+    "./training-step-default": "./src/training-step-default.ts",
     "./training-flow-draft": "./src/training-flow-draft.ts",
     "./job-queue": "./src/job-queue.ts",
     "./account-deletion-grace": "./src/account-deletion-grace.ts",
@@ -64,6 +66,11 @@
     "./merge-permission": "./src/merge-permission.ts",
     "./service-offering-takedown": "./src/service-offering-takedown.ts",
     "./held-media": "./src/held-media.ts",
+    "./scan-label-void": "./src/scan-label-void.ts",
+    "./csam-report-listing": "./src/csam-report-listing.ts",
+    "./csam-report-listing-harness": "./src/csam-report-listing-harness.ts",
+    "./minor-review-activity": "./src/minor-review-activity.ts",
+    "./minor-ruling-tags": "./src/minor-ruling-tags.ts",
     "./held-url": "./src/held-url.ts",
     "./retracted-media": "./src/retracted-media.ts",
     "./account-action-texts": "./src/account-action-texts.ts",
@@ -74,18 +81,24 @@
     "./report-reward": "./src/report-reward.ts",
     "./new-order-levels": "./src/new-order-levels.ts",
     "./new-order": "./src/new-order.ts",
+    "./nsfw-axes": "./src/nsfw-axes.ts",
+    "./new-order-config": "./src/new-order-config.ts",
     "./knights-shop": "./src/knights-shop.ts",
     "./sensitive-block-scopes": "./src/sensitive-block-scopes.ts",
     "./platform-update-path": "./src/platform-update-path.ts",
     "./usage-limit-view": "./src/usage-limit-view.ts",
     "./html-escape": "./src/html-escape.ts",
     "./song-csam-hold": "./src/song-csam-hold.ts",
+    "./kept-hide-marker": "./src/kept-hide-marker.ts",
+    "./rule-hold-review": "./src/rule-hold-review.ts",
     "./csam-held": "./src/csam-held.ts",
     "./invisible-chars": "./src/invisible-chars.ts",
     "./confusable-fold": "./src/confusable-fold.ts",
     "./username-lookalike": "./src/username-lookalike.ts",
     "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
-    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts"
+    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts",
+    "./safe-fetch": "./src/safe-fetch.ts",
+    "./ssrf-hostname": "./src/ssrf-hostname.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -98,6 +111,7 @@
     "zod": "^4.0.17"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.4.6",
     "@types/semver": "^7.7.1",
     "vitest": "^4.1.11"
   }

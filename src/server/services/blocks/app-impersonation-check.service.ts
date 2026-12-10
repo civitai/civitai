@@ -304,7 +304,7 @@ export async function gatherImpersonationInputs(
       userId: true,
       appBlockId: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
     },
   });
   // A listing keyed to a different app is not this app's listing.

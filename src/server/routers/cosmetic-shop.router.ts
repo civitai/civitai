@@ -1,5 +1,6 @@
 import { itemHolderInFlightLimit } from '~/server/middleware.trpc';
 import { getByIdSchema } from '~/server/schema/base.schema';
+import { editorViewer } from '~/server/auth/full-user-credential';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { getRegion } from '~/server/utils/region-blocking';
 import { creatorMysteryPacksEnabled } from '~/server/schema/creator-shop.schema';
@@ -48,8 +49,10 @@ import {
   publicProcedure,
   router,
   verifiedProcedure,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import { mysteryBoxesShownTo } from '~/server/utils/mystery-box-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -86,18 +89,18 @@ export const cosmeticShopRouter = router({
   }),
   // #endregion
   // #region [Sections]
-  getAllSections: moderatorProcedure.input(getAllCosmeticShopSections).query(({ input }) => {
-    return getShopSections(input);
+  getAllSections: moderatorProcedure.input(getAllCosmeticShopSections).query(({ input, ctx }) => {
+    return getShopSections(input, editorViewer(ctx));
   }),
-  getSectionById: moderatorProcedure.input(getByIdSchema).query(({ input }) => {
-    return getSectionById(input);
+  getSectionById: moderatorProcedure.input(getByIdSchema).query(({ input, ctx }) => {
+    return getSectionById(input, editorViewer(ctx));
   }),
   upsertShopSection: moderatorProcedure
     .input(upsertCosmeticShopSectionInput)
     .mutation(({ input, ctx }) => {
       return upsertCosmeticShopSection({
         ...input,
-        userId: ctx.user.id,
+        ...editorViewer(ctx),
         tracker: ctx.track,
       });
     }),
@@ -144,10 +147,11 @@ export const cosmeticShopRouter = router({
       });
     }),
   purchaseShopItem: verifiedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseCosmeticShopItemInput)
     .use(itemHolderInFlightLimit)
-    .mutation(({ input, ctx }) => {
+    .mutation(async ({ input, ctx }) => {
       // Calculate domain-allowed account types at router level
       const [buzzType] = getAllowedAccountTypes(ctx.features);
 
@@ -156,6 +160,7 @@ export const cosmeticShopRouter = router({
         stickersEnabled: ctx.features.stickers,
         packsEnabled: ctx.features.cosmeticPacks,
         mysteryBoxEnabled: ctx.features.mysteryBox,
+        mysteryBoxesHidden: ctx.features.mysteryBox && !(await mysteryBoxesShownTo(ctx)),
         creatorMysteryPacksEnabled: creatorMysteryPacksEnabled(ctx.features),
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
         userId: ctx.user.id,

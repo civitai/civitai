@@ -6,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => ({
     vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
   evalBoolean: vi.fn<() => { enabled: unknown }>(),
   fliptClient: null as null | { evaluateBoolean: () => { enabled: unknown } },
+  blockedTags: [] as { id: number; name: string }[],
 }));
 
 vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal) => ({
@@ -48,7 +50,10 @@ vi.mock('~/utils/metadata/audit', () => ({
   includesPoi: () => false,
   includesMinor: () => false,
 }));
-vi.mock('~/server/services/system-cache', () => ({ getBrowsingSettingAddons: async () => [] }));
+vi.mock('~/server/services/system-cache', () => ({
+  getBrowsingSettingAddons: async () => [],
+  getBlockedBrowsingTags: async () => h.blockedTags,
+}));
 vi.mock('~/server/services/user-preferences.service', () => ({
   getAllHiddenForUser: async () => ({
     hiddenUsers: [{ id: 901 }],
@@ -62,7 +67,8 @@ const { searchSemanticModels3D, MAX_HITS_PER_USER } = await import(
   '~/server/services/semantic-model3d-search.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, ingestion text, "needsReview" text,
     "tosViolation" boolean DEFAULT false, "blockedFor" text, "nsfwLevel" int,
@@ -74,7 +80,7 @@ const SCHEMA = `
     "deletedAt" timestamp, "nsfwLevel" int, "tosViolation" boolean DEFAULT false,
     unlisted boolean DEFAULT false, minor boolean DEFAULT false, poi boolean DEFAULT false,
     availability text DEFAULT 'Public');
-`;
+` + csamReportListingSql();
 
 const { PG, R } = NsfwLevel;
 
@@ -115,11 +121,13 @@ const search = (
   {
     browsingLevel = PG,
     user,
+    asModerator = !!user?.isModerator,
     tagIds,
     correctedQuery,
   }: {
     browsingLevel?: number;
     user?: SessionUser;
+    asModerator?: boolean;
     tagIds?: number[];
     correctedQuery?: string;
   } = {}
@@ -127,6 +135,7 @@ const search = (
   searchSemanticModels3D({
     input: { query: 'robot', browsingLevel, tagIds, limit: 10 },
     user,
+    asModerator,
     candidateSource: ranking(ids, correctedQuery),
   });
 const shown = (r: { items: { id: number }[] }) => r.items.map((m) => m.id);
@@ -151,6 +160,7 @@ beforeEach(async () => {
   h.includesInappropriate.mockReset().mockReturnValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: true });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
+  h.blockedTags = [];
   loggingMock.logToAxiom.mockClear();
 });
 
@@ -163,6 +173,12 @@ describe('semantic 3D model search', () => {
       excludedUserIds: [901],
       excludedTagIds: [66],
     });
+  });
+
+  it('holds a moderator searching without the moderator view to the safe levels', async () => {
+    await search([], { browsingLevel: PG | R, user: MOD, asModerator: false });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('serves an eligible model, in rank order', async () => {
@@ -211,6 +227,24 @@ describe('semantic 3D model search', () => {
     expect(shown(await search([20, 3], { tagIds: [5] }))).toEqual([3]);
   });
 
+  it('drops a blocked tag from the tag filter', async () => {
+    h.blockedTags = [{ id: 77, name: 'blocked' }];
+    await model(3, { tags: [5] });
+    expect(shown(await search([3], { tagIds: [77, 5] }))).toEqual([3]);
+    expect(sent[0].tagIds).toEqual([5]);
+  });
+
+  it.each([
+    ['a signed-out viewer', undefined],
+    ['the owner', { id: 3, isModerator: false } as SessionUser],
+    ['a moderator', MOD],
+  ])('returns an empty page to %s for a filter of only blocked tags', async (_, user) => {
+    h.blockedTags = [{ id: 77, name: 'blocked' }];
+    await model(3, { tags: [77] });
+    expect(shown(await search([3], { tagIds: [77], user }))).toEqual([]);
+    expect(sent).toHaveLength(0);
+  });
+
   it("narrows a non-moderator's minor query to the safe levels, gate and re-check both", async () => {
     // The containment clamp lifted, so the viewer's own R level is what the verdict narrows.
     h.evalBoolean.mockReturnValue({ enabled: false });
@@ -223,7 +257,8 @@ describe('semantic 3D model search', () => {
     sent = [];
     h.includesInappropriate.mockReturnValue('minor');
     expect(shown(await search([2, 1], { browsingLevel: PG | R, user: viewer }))).toEqual([1]);
-    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.not.arrayContaining([R]) });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('refuses a refused query before asking the index', async () => {
@@ -250,6 +285,7 @@ describeSemanticAuditContract({
     return searchSemanticModels3D({
       input: { query: 'robot', browsingLevel: PG, limit: 10, cursor },
       user,
+      asModerator: !!user?.isModerator,
       candidateSource: source,
     });
   },

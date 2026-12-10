@@ -18,12 +18,19 @@
     goldPerBuzz,
     shopOpen,
     ladder,
+    shields = null,
   }: {
     status: PlayerStatus;
     goldPerBuzz: number;
     shopOpen: boolean;
     ladder: LadderRow[];
+    /** Null, or a cap of 0, shows no shield on the rank pill. */
+    shields?: { held: number; cap: number } | null;
   } = $props();
+  const showShield = $derived(!!shields && shields.cap > 0);
+  const shieldLabel = $derived(
+    shields ? `${shields.held} of ${shields.cap} ${shields.cap === 1 ? 'shield' : 'shields'}` : ''
+  );
 
   const gold = $derived(goldView(status, goldPerBuzz));
   const segment = $derived(pendingSegment(status.xpIntoLevel, status.xpForNextLevel, status.xpPending));
@@ -90,10 +97,16 @@
   </li>
 
   <li>
-    <StatPopover id="rank-popover" label="{status.rank}, level {status.level}, details">
+    <StatPopover
+      id="rank-popover"
+      label="{status.rank}, level {status.level}{showShield ? `, ${shieldLabel}` : ''}, details"
+    >
       {#snippet trigger()}
         <XpGauge level={status.level} {fraction} pending={segment.pending} size={30} />
         <span class="rank-name">{status.rank}</span>
+        {#if showShield}
+          <span class="shield" class:ready={shields!.held > 0} title={shieldLabel}><Icon name="shield" size={14} /></span>
+        {/if}
         {#if floater && floater.xp > 0}
           {#key floater.id}<span class="floater" aria-hidden="true">+{count(floater.xp)} XP</span>{/key}
         {/if}
@@ -235,6 +248,16 @@
 
   .rank-name {
     font: 600 13px/1.2 var(--io-font-ui);
+  }
+  .shield {
+    display: inline-flex;
+    color: var(--io-parchment-muted);
+  }
+  .shield.ready {
+    color: var(--io-gold);
+  }
+  .shield.ready :global(svg) {
+    fill: color-mix(in srgb, var(--io-gold) 35%, transparent);
   }
   .rank-head {
     display: flex;

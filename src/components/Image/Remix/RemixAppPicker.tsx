@@ -20,7 +20,7 @@ export type RemixAppPickerProps = {
 /** "See more": every app, to run one or to pin it to the menu. */
 export function RemixAppPicker({ apps, imageId, onRun }: RemixAppPickerProps) {
   const dialog = useDialogContext();
-  const { loading, priceOf } = useRemixAppPrices(imageId, true);
+  const { loading, offerOf } = useRemixAppPrices(imageId, true);
   const { pins, toggle, canEdit } = useRemixAppPins();
   const offered = apps.map((app) => app.slug);
 
@@ -28,16 +28,14 @@ export function RemixAppPicker({ apps, imageId, onRun }: RemixAppPickerProps) {
     <Modal {...dialog} title="Remix apps" size="md" centered>
       <div className="flex flex-col gap-1">
         {apps.map((app) => {
-          const price = priceOf(app.slug);
-          const refusal = price && 'refusal' in price ? price.refusal : undefined;
-          const cost = price && 'cost' in price ? price.cost : undefined;
+          const offer = offerOf(app.slug);
+          const { cost, refusal } = offer;
           const pinned = pins.includes(app.slug);
           return (
             <div key={app.slug} className="flex items-center gap-2">
               <UnstyledButton
                 className="flex min-w-0 flex-1 items-center gap-3 rounded-md p-2 hover:bg-gray-1 disabled:cursor-not-allowed disabled:opacity-60 dark:hover:bg-dark-5"
-                // Nothing runs without a price on screen, as in the menu.
-                disabled={cost == null}
+                disabled={!offer.open}
                 onClick={() => {
                   dialog.onClose();
                   onRun?.();
@@ -55,7 +53,7 @@ export function RemixAppPicker({ apps, imageId, onRun }: RemixAppPickerProps) {
                     </Text>
                   )}
                 </div>
-                {!refusal && (
+                {offer.showPrice && (
                   <CurrencyBadge
                     currency="BUZZ"
                     unitAmount={cost ?? 0}

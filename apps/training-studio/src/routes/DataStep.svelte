@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
+  import { priceSplit } from '$lib/buzz-balance.svelte';
+  import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import JSZip from 'jszip';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Alert from '@civitai/ui/components/ui/alert/index.js';
@@ -78,12 +80,14 @@
     newBatch,
     nextImgId,
     parseLabel,
+    parseTagLimit,
     plural,
     runCard,
     splitTags,
     startLabelPass,
     tagsHaveTrigger,
     withFilterTags,
+    withTags,
     asDatasetFilter,
     matchesRatingFilter,
     matchesVerdictFilter,
@@ -114,6 +118,7 @@
     selection,
     prices,
     ratingV2 = false,
+    ratingPaused = false,
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -121,6 +126,8 @@
     excludeTags = $bindable([]),
     excludeCharacter = $bindable(true),
     excludeSource = $bindable(true),
+    prependTags = $bindable([]),
+    maxTags = $bindable(null),
     filter = $bindable('all'),
     reuseItems = [],
     findReplace = false,
@@ -133,6 +140,8 @@
     prices: Record<string, number>;
     /** The server rates this dataset with the v2 rating: filter by its verdicts, not upload ratings. */
     ratingV2?: boolean;
+    /** Rating is paused for now: images not rated yet stay on their upload rating. */
+    ratingPaused?: boolean;
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -145,6 +154,9 @@
     /** Drop the tagger's character / source-material (Danbooru "copyright") tags. */
     excludeCharacter: boolean;
     excludeSource: boolean;
+    /** Tags every tag-mode auto-label result starts with, and the cap on the tagger's own tags (null: none). */
+    prependTags: string[];
+    maxTags: number | null;
     /** Owned by the flow so Review's "see which" can land on the Mature view. */
     filter: DatasetFilter;
     findReplace?: boolean;
@@ -246,13 +258,11 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The estimate at the Review step's default step budget (fixed per base model — dataset size no
-  // longer moves it). Null (unpriced) hides the badge.
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
+  // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
-  // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
-  const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);
   const busy = $derived(images.some((i) => i.status === 'uploading'));
   const blockedCount = $derived(images.filter((i) => i.status === 'blocked').length);
   const errorCount = $derived(images.filter((i) => i.status === 'error').length);
@@ -288,6 +298,9 @@
   // Trainable only, matching Review's count — a blocked tile can't cause the Yellow charge.
   const isMature = isImgMature;
   const matureTotal = $derived(images.filter(isMature).length);
+  const estSplit = $derived(
+    estTotal == null ? null : priceSplit(estTotal, buzzMode.value, { mature: matureTotal > 0 })
+  );
   // Under the v2 rating the upload ratings are no filter: Mature / Not mature / Not rated yet are.
   const ratingFilters = $derived(ratingV2 ? [] : ratingChoices(images, filter));
   const notMatureTotal = $derived(images.filter((i) => matchesVerdictFilter(i, 'not-mature')).length);
@@ -525,7 +538,7 @@
       }
       patch(t.id, { previewUrl: url, blobUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
-    // A directly fetchable (https) item only becomes labelable once `blobUrl` exists — the add-time
+    // A directly fetchable (dev-preview) item only becomes labelable once `blobUrl` exists — the add-time
     // drain saw nothing to do, so run it again now.
     void maybeAutoLabel();
   }
@@ -819,7 +832,7 @@
     if (labelRun?.keys.has(r.key)) labelRun.done += 1; // count only this pass's own targets
     img.labelError = r.status === 'failed' ? r.error : undefined;
     if (r.status === 'failed') return;
-    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag));
+    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag, { maxTags, prepend: prependTags }));
   }
 
   // Shares labelController with the drain, so neither starts while the other runs; the drain resumes after.
@@ -964,6 +977,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -1000,6 +1014,12 @@
     );
     if (added.length) excludeTags = [...excludeTags, ...added];
     excludeDraft = '';
+  }
+
+  let prependDraft = $state('');
+  function addPrependTags() {
+    prependTags = withTags(prependTags, prependDraft);
+    prependDraft = '';
   }
 
   // Re-run auto-label for one image (the editor's Re-run) — clears its label first so an already-attempted
@@ -1098,6 +1118,8 @@
     Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
     <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
     To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
   </p>
 {/snippet}
 
@@ -1185,12 +1207,10 @@
       <div class="shrink-0 rounded-xl border border-dark-4 bg-dark-6 px-4 py-2 text-right">
         <div class="font-mono text-xs uppercase tracking-wider text-dark-2">Estimated price</div>
         <div class="font-mono text-lg font-bold leading-tight text-buzz">
-          <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
+          {#if estSplit?.blue}<BuzzAmount amount={estTotal} split={estSplit} size={15} />{:else}<IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}{/if}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
-          {mediaCount(uploadedCount, media)} · {mixedStepBudgets
-            ? 'up to '
-            : ''}~{estSteps.toLocaleString()} steps · adjust at Review
+          {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review
         </div>
       </div>
     {/if}
@@ -1390,6 +1410,47 @@
             Exclude source material tags
           </label>
         </div>
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <label for="prepend-tags" class="font-mono text-xs text-dark-2">Prepend</label>
+          <Input
+            id="prepend-tags"
+            bind:value={prependDraft}
+            placeholder="tag, press Enter"
+            class="h-8 w-40 font-mono text-xs"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addPrependTags();
+              }
+            }}
+            onblur={addPrependTags}
+          />
+          {#each prependTags as t (t)}
+            <span
+              class="inline-flex items-center gap-1 rounded border border-dark-4 bg-dark-7 px-1.5 py-0.5 font-mono text-xs text-dark-2"
+            >
+              {t}
+              <button
+                type="button"
+                aria-label="Stop prepending {t}"
+                onclick={() => (prependTags = prependTags.filter((x) => x !== t))}
+                class="text-dark-2 transition-colors hover:text-white"
+              >
+                <IconX size={11} stroke={2} />
+              </button>
+            </span>
+          {/each}
+          <label for="max-tags" class="ml-2 font-mono text-xs text-dark-2">Tag limit</label>
+          <Input
+            id="max-tags"
+            type="number"
+            min={1}
+            placeholder="No limit"
+            title="Keep at most this many auto-label tags per image, most confident first"
+            bind:value={() => maxTags ?? '', (v) => (maxTags = parseTagLimit(v))}
+            class="h-8 w-24 font-mono text-xs"
+          />
+        </div>
         {/if}
         {#if tagGroups.length}
           <Button
@@ -1401,6 +1462,10 @@
             <IconTag size={13} stroke={2} class="mr-1 inline" />Manage tags
           </Button>
         {/if}
+      {:else if hasCaptions}
+        <Button variant="outline" size="xs" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <IconFileText size={13} stroke={2} class="mr-1 inline" />Manage captions
+        </Button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -1655,6 +1720,12 @@
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
+          {#if ratingV2 && ratingPaused && notRatedTotal > 0}
+            <p class="mt-2 text-xs text-dark-2">
+              Rating is paused for now, so images not rated yet are counted from their upload rating. You can still
+              train.
+            </p>
+          {/if}
           {#if tagGroups.length > 0 || tagFilter}
             <form
               class="mt-2 flex flex-wrap items-center gap-2 text-xs text-dark-2"
@@ -1962,9 +2033,9 @@
   {/if}
 
   <!-- Below lg the actions float over a long image grid instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <Button variant="outline" onclick={onBack}>
       <IconArrowLeft size={15} stroke={2} class="mr-1.5 inline" />Back
@@ -2015,6 +2086,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}

@@ -58,6 +58,7 @@ beforeEach(async () => {
   await pg.exec(migration('20261128120000_scan_label_claim_token'));
   await pg.exec(migration('20261230140000_scan_label_csam_hold'));
   await pg.exec(migration('20271208120000_scan_label_claim_released'));
+  await pg.exec(migration('20271231210600_scan_label_claim_release_reason'));
   await pg.exec(`INSERT INTO "User" VALUES (1, 'a'), (2, 'b')`);
   await pg.exec(`INSERT INTO "ScanLabelQuota" ("userId", "updatedBy") VALUES (1, 1), (2, 1)`);
   db = new Kysely<DB>({ dialect: pgliteDialect(pg) });
@@ -253,7 +254,7 @@ describe('voidBlockedElsewhere', () => {
   // moderator's agreement, not a quota hit or miss, and not the pending block it leaves for the sweep.
   it('leaves every metric unchanged', async () => {
     const before = await metrics();
-    expect(before.actions).toMatchObject({ skipped: 2, pending: 1, failing: 1 });
+    expect(before.actions).toMatchObject({ alreadyBlockedOrGone: 2, pending: 1, failing: 1 });
 
     await voidBlockedElsewhere(db);
 
@@ -314,5 +315,46 @@ describe('voidBlockedElsewhere', () => {
       'in scope is 5, --expect was 4: nothing written'
     );
     expect(await statusOf(ids.blocked)).toMatchObject({ status: 'open' });
+  });
+});
+
+describe('per-moderator skips', () => {
+  it('counts each moderator’s skips in the window, not drops, unrecorded or older ones', async () => {
+    const id = await seed(1);
+    const other = await seed(2);
+    await pg.exec(`INSERT INTO "User" VALUES (3, 'c')`);
+    const claim = (itemId: number, userId: number, at: string, reason: string | null) =>
+      pg.query(
+        `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt", "releaseReason")
+         VALUES ($1, $2, $3, $3, $4)`,
+        [itemId, userId, at, reason]
+      );
+    // User 1 voted twice; one skip and one media-error skip count.
+    await claim(id, 1, '2026-10-14T09:00:00Z', 'skip');
+    await pg.query(`INSERT INTO "Image" ("id") VALUES (3)`);
+    const third = (
+      await pg.query<{ id: number }>(
+        `INSERT INTO "ScanLabelItem" ("imageId", "firstFlaggedAt") VALUES (3, '2026-10-13T08:00:00Z') RETURNING id`
+      )
+    ).rows[0].id;
+    await claim(other, 1, '2026-10-14T09:00:00Z', 'media-error');
+    // The server's drop, a claim released before the column existed, and one before the window.
+    await claim(third, 1, '2026-10-14T09:00:00Z', 'withheld');
+    await claim(third, 2, '2026-10-14T09:00:00Z', null);
+    await claim(third, 3, '2026-10-11T23:59:00Z', 'skip');
+    // User 3 never voted in the window and only skipped: still a row.
+    await claim(id, 3, '2026-10-13T09:00:00Z', 'skip');
+
+    const byUser = Object.fromEntries(
+      (await getModeratorStats(3, NOW, db)).map((m) => [
+        m.userId,
+        { votes: m.votes, skips: m.skips, media: m.mediaErrorSkips, rate: m.skipRate },
+      ])
+    );
+    expect(byUser).toEqual({
+      1: { votes: 2, skips: 2, media: 1, rate: 0.5 },
+      2: { votes: 2, skips: 0, media: 0, rate: 0 },
+      3: { votes: 0, skips: 1, media: 0, rate: 1 },
+    });
   });
 });

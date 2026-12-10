@@ -9,6 +9,7 @@ import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { FolderCounts, FolderItemRef } from '~/server/services/profile-folder-reads.service';
 import {
+  emptyFolderCounts,
   getViewerFolderSummaries,
   seesAllFolders,
 } from '~/server/services/profile-folder-reads.service';
@@ -85,7 +86,8 @@ export async function getProfileFolders(
     userId,
     viewerId,
     isModerator,
-  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean },
+    browsingLevel,
+  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean; browsingLevel: number },
   loadSummaries = getViewerFolderSummaries
 ) {
   const seesAll = seesAllFolders({ userId, viewerId, isModerator });
@@ -105,7 +107,8 @@ export async function getProfileFolders(
 
   const summaries = await loadSummaries(
     folders.map((folder) => folder.id),
-    seesAll
+    seesAll,
+    browsingLevel
   );
 
   const storedRows = (profile?.folderRows ?? []) as FolderRowSchema[];
@@ -118,7 +121,7 @@ export async function getProfileFolders(
         (folder): ProfileFolder => ({
           ...folder,
           hidden: hiddenIds.has(folder.id),
-          counts: summaries.get(folder.id)?.counts ?? { Model: 0, Image: 0, Article: 0, total: 0 },
+          counts: summaries.get(folder.id)?.counts ?? emptyFolderCounts(),
           preview: summaries.get(folder.id)?.preview ?? [],
         })
       )

@@ -19,6 +19,7 @@ const STRANGER = 6;
 type CollectionRow = { id: number; userId: number; mode: string | null; read: string };
 let collections: CollectionRow[];
 let models: { id: number; userId: number }[];
+let posts: { id: number; userId: number }[];
 let folderRows: unknown;
 
 const matches = (row: Record<string, unknown>, where: Record<string, unknown> = {}) =>
@@ -44,6 +45,10 @@ beforeEach(() => {
     { id: 1, userId: OWNER },
     { id: 2, userId: STRANGER },
   ];
+  posts = [
+    { id: 3, userId: OWNER },
+    { id: 4, userId: STRANGER },
+  ];
   folderRows = null;
   const findCollections = async ({ where }: { where: Record<string, unknown> }) =>
     collections
@@ -56,6 +61,8 @@ beforeEach(() => {
   );
   dbMock.dbWrite.model.findMany.mockImplementation((async ({ where }: never) =>
     models.filter((m) => matches(m, where))) as never);
+  dbMock.dbWrite.post.findMany.mockImplementation((async ({ where }: never) =>
+    posts.filter((p) => matches(p, where))) as never);
   dbMock.dbRead.userProfile.findUnique.mockImplementation((async () => ({ folderRows })) as never);
   dbMock.dbWrite.userProfile.update.mockImplementation((async ({ data }: never) => {
     folderRows = (data as { folderRows: unknown }).folderRows;
@@ -94,15 +101,29 @@ describe('assertFolderWriteAllowed', () => {
     ).rejects.toThrow();
   });
 
-  it('refuses posts and 3D models in a folder', async () => {
+  const addPosts = (ids: number[]) =>
+    assertFolderWriteAllowed({
+      collectionIds: [10],
+      userId: OWNER,
+      access,
+      items: { type: 'Post', ids },
+    });
+
+  it("files the owner's own post, and refuses someone else's", async () => {
+    await expect(addPosts([3])).resolves.toBeUndefined();
+    await expect(addPosts([4])).rejects.toThrow(/owner's own content/);
+    await expect(addPosts([3, 4])).rejects.toThrow(/owner's own content/);
+  });
+
+  it('refuses 3D models in a folder', async () => {
     await expect(
       assertFolderWriteAllowed({
         collectionIds: [10],
         userId: OWNER,
         access,
-        items: { type: 'Post', ids: [1] },
+        items: { type: 'Model3D', ids: [1] },
       })
-    ).rejects.toThrow(/models, images and articles/);
+    ).rejects.toThrow(/models, images, articles and posts/);
   });
 });
 
@@ -170,30 +191,41 @@ describe('setFolderRows', () => {
 describe('getProfileFolders', () => {
   beforeEach(() => {
     folderRows = [{ id: 'r1', name: 'Styles', folders: [{ id: 10 }, { id: 12, hidden: true }] }];
+    levelsAsked = [];
   });
   // Counts and card items come from SQL, covered in profile-folders.pglite.test.ts.
+  let levelsAsked: number[] = [];
   // The live read (owner, moderators) and the visitor cache answer with different card items.
-  const summaries = async (ids: number[], seesAll: boolean) =>
-    new Map(
+  const summaries = async (ids: number[], seesAll: boolean, browsingLevel: number) => {
+    levelsAsked.push(browsingLevel);
+    return new Map(
       ids.map((id) => [
         id,
         {
-          counts: { Model: 1, Image: 0, Article: 0, total: 1 },
+          counts: { Model: 1, Image: 0, Article: 0, Post: 0, total: 1 },
           preview: [{ type: 'Model' as const, id: seesAll ? 2 : 1 }],
         },
       ])
     );
+  };
   const folderIds = (result: Awaited<ReturnType<typeof getProfileFolders>>) =>
     result.rows.flatMap((row) => row.folders.map((folder) => folder.id));
 
   it('shows a visitor public folders that are not hidden', async () => {
-    const result = await getProfileFolders({ userId: OWNER, viewerId: STRANGER }, summaries);
+    const result = await getProfileFolders(
+      { userId: OWNER, viewerId: STRANGER, browsingLevel: 1 },
+      summaries
+    );
     expect(folderIds(result)).toEqual([10]);
+    expect(levelsAsked).toEqual([1]);
     expect(result.rows[0].folders[0].preview).toEqual([{ type: 'Model', id: 1 }]);
   });
 
   it('shows the owner every folder, unplaced ones in a trailing untitled row', async () => {
-    const result = await getProfileFolders({ userId: OWNER, viewerId: OWNER }, summaries);
+    const result = await getProfileFolders(
+      { userId: OWNER, viewerId: OWNER, browsingLevel: 1 },
+      summaries
+    );
     expect(folderIds(result)).toEqual([10, 12, 11]);
     expect(result.rows.at(-1)).toMatchObject({ id: null, name: '' });
     expect(result.rows[0].folders[0].preview).toEqual([{ type: 'Model', id: 2 }]);

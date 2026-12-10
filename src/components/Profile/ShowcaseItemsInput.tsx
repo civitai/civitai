@@ -10,12 +10,12 @@ import { ShowcaseOwnItemsPicker } from '~/components/Profile/ShowcaseOwnItemsPic
 import { quoteMeiliValue } from '~/components/Search/meili-filter';
 import { trpc } from '~/utils/trpc';
 import { GenericImageCard } from '~/components/Cards/GenericImageCard';
-import { IconTrash } from '@tabler/icons-react';
+import { IconGripVertical, IconTrash } from '@tabler/icons-react';
 import { isEqual } from 'lodash-es';
 import type { DragEndEvent, UniqueIdentifier } from '@dnd-kit/core';
 import { DndContext, PointerSensor, rectIntersection, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import classes from './ShowcaseItemsInput.module.scss';
 import { withController } from '~/libs/form/hoc/withController';
 import type { SearchIndexKey } from '~/components/Search/search.types';
@@ -186,10 +186,18 @@ export const ShowcaseItemsInput = ({
                     );
 
                     const key = `${item.entityType}-${item.entityId}`;
+                    const handle = (
+                      <SortableItemHandle
+                        label="Reorder item"
+                        className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white"
+                      >
+                        <IconGripVertical size={16} />
+                      </SortableItemHandle>
+                    );
 
                     if (!coverImage) {
                       return (
-                        <SortableItem key={key} id={key}>
+                        <SortableItem key={key} id={key} withHandle>
                           <Paper withBorder radius="md" p="md" pos="relative">
                             <Stack w="100%" h="100%">
                               <Center>
@@ -203,13 +211,14 @@ export const ShowcaseItemsInput = ({
                               </Center>
                             </Stack>
                             {removeBtn}
+                            {handle}
                           </Paper>
                         </SortableItem>
                       );
                     }
 
                     return (
-                      <SortableItem key={key} id={key}>
+                      <SortableItem key={key} id={key} withHandle>
                         <Box pos="relative">
                           <GenericImageCard
                             {...item}
@@ -218,6 +227,7 @@ export const ShowcaseItemsInput = ({
                             hideEventDecoration
                           />
                           {removeBtn}
+                          {handle}
                         </Box>
                       </SortableItem>
                     );

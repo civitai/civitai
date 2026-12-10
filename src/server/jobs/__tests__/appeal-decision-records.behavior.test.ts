@@ -2,11 +2,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type { Removal } from '~/server/jobs/appeal-decision-records';
+import type { V3SweepDeps } from '~/server/jobs/v3-shadow-sweep';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -25,10 +28,27 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 // PGlite infers parameter types where Prisma binds JS numbers as int8, so binding mistakes (the
 // make_interval kind) are invisible here; the no-bound-make-interval guard covers those.
 type Raw = ReturnType<typeof pgliteRaw>;
+
+/** The V3 leg against this database, whose store holds no V3 predictions, so the leg deletes nothing. */
+const v3Deps = (): V3SweepDeps => ({
+  db: pgliteKysely(() => holder.db),
+  deleteClickHouse: async () => undefined,
+  lastSuccess: async () => null,
+  firstRun: async (now) => now,
+  recordSuccess: async () => undefined,
+  now: () => new Date(),
+});
 dbMock.dbWrite.$executeRaw.mockImplementation(((...a: Parameters<Raw['executeRaw']>) =>
   pgliteRaw(holder.db).executeRaw(...a)) as never);
-dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<Raw['queryRaw']>) =>
-  pgliteRaw(holder.db).queryRaw(...a)) as never);
+// Image-subject page queries this test has run. A page loop that stops advancing its cursor fails at the
+// cap with a named error instead of looping forever and hanging the file.
+const pages = { run: 0 };
+const PAGE_CAP = 50;
+dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<Raw['queryRaw']>) => {
+  if (String(a[0]).includes('WITH reported_images') && ++pages.run > PAGE_CAP)
+    throw new Error(`image subject page query ran over ${PAGE_CAP} times`);
+  return pgliteRaw(holder.db).queryRaw(...a);
+}) as never);
 
 const {
   sweepExcludedRecords,
@@ -106,11 +126,13 @@ beforeAll(async () => {
       "withdrawnAt" timestamptz(3), "withdrawReason" text
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   for (const file of MIGRATIONS) await holder.db.exec(readFileSync(file, 'utf8'));
 });
 
 beforeEach(async () => {
   holder.ch = null;
+  pages.run = 0;
   await holder.db.exec(
     `TRUNCATE "AppealDecisionRecord", "Image", "CsamReport", training_labels, label_store.subject,
        label_store.change, "ModActivity", "User" RESTART IDENTITY CASCADE`
@@ -191,7 +213,7 @@ const rows = async () =>
   ).rows;
 const appealLabels = async () =>
   (
-    await holder.db.query(
+    await holder.db.query<{ url: string; label: string; source: string; old_label: string | null }>(
       `SELECT url, label, source, old_label FROM training_labels WHERE source = 'appeal' ORDER BY url`
     )
   ).rows;
@@ -725,6 +747,18 @@ describe('sweepLabelStore', () => {
     expect(await sweepLabelStore()).toBe(1);
     expect(await sweepLabelStore()).toBe(0);
   });
+
+  it('pages through every subject, one per page', async () => {
+    await image(121, { needsReview: 'csam' });
+    await image(122);
+    await image(123, { blockedFor: 'CSAM' });
+    for (const id of [121, 122, 123]) await judged(id);
+
+    expect(await sweepLabelStore(1)).toBe(2);
+    expect(await excludedIds()).toEqual([121, 123]);
+    // Three full pages of one, then the empty page that ends the loop.
+    expect(pages.run).toBe(4);
+  });
 });
 
 describe('sweepLabelStore, model text', () => {
@@ -812,12 +846,13 @@ describe('the nightly run', () => {
       async (ids: number[]) => new Map(ids.map((id) => [id, { label: 'spam', nsfw: null }]))
     );
 
-    expect(await runAppealDecisionRecords(lookup)).toEqual({
+    expect(await runAppealDecisionRecords(lookup, v3Deps())).toEqual({
       swept: 1,
       labels: 0,
       expired: 0,
       objects: 0,
       storeExcluded: 1,
+      v3: { restricted: 0, expired: 0, erased: 0 },
       labelled: 1,
       restored: 1,
       corrected: 1,
@@ -831,6 +866,35 @@ describe('the nightly run', () => {
         )
       ).rows
     ).toEqual([{ subjectId: '102', excludedReason: 'safety' }]);
+  });
+
+  it('a failing V3 leg fails the job, after every other leg has run', async () => {
+    await record({ appealId: 1, imageId: 101 });
+    await record({ appealId: 2, imageId: 102 });
+    await image(101, { userId: 7, nsfwLevel: 4 });
+    await image(102, { userId: 8, nsfwLevel: 4 });
+    await label(101, 'Blocked', 10);
+    await holder.db.query(`INSERT INTO "CsamReport" ("userId") VALUES (8)`);
+    // This database has no V3 store, so the leg fails at its first read: the database is unreachable.
+    const deps = {
+      ...v3Deps(),
+      db: pgliteKysely(() => {
+        throw new Error('V3 database unreachable');
+      }),
+    };
+
+    await expect(
+      runAppealDecisionRecords(
+        vi.fn(
+          async (ids: number[]) => new Map(ids.map((id) => [id, { label: 'spam', nsfw: null }]))
+        ),
+        deps
+      )
+    ).rejects.toThrow('V3 database unreachable');
+    expect(await rows()).toEqual([
+      { appealId: 1, removalLabel: 'spam', restoredLevel: 4, corrected: true },
+    ]);
+    expect((await appealLabels()).map((l) => l.url)).toEqual(['u-101']);
   });
 });
 
@@ -853,7 +917,12 @@ describe('the store sweep, absent or failing', () => {
     );
     vi.mocked(loggingMock.logToAxiom).mockClear();
     try {
-      expect(await runAppealDecisionRecords(vi.fn(async () => new Map()))).toMatchObject({
+      expect(
+        await runAppealDecisionRecords(
+          vi.fn(async () => new Map()),
+          v3Deps()
+        )
+      ).toMatchObject({
         swept: 1,
         storeExcluded: 0,
       });
@@ -878,14 +947,17 @@ describe('the scrub reads one definition of a report listing', () => {
     );
 
   it('the appeal record trigger carries CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
-    expect(migration('20271231210300_csam_scalar_listing_appeal_record')).toContain(
+    expect(migration('20280108130300_appeal_record_listed_image_table')).toContain(
       CSAM_REPORT_LISTED_IMAGE_IDS_SQL
     );
   });
 
   it('label_store.image_row_excluded carries it, schema-qualified', () => {
-    expect(migration('20271231210400_csam_scalar_listing_label_store')).toContain(
-      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace('FROM "CsamReport"', 'FROM public."CsamReport"')
+    expect(migration('20280108130250_label_store_listed_image_functions')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace(
+        'FROM "CsamReportListedImage"',
+        'FROM public."CsamReportListedImage"'
+      )
     );
   });
 });

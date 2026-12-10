@@ -42,6 +42,8 @@ export enum ReviewFilter {
 
 export enum ImageSort {
   MostReactions = 'Most Reactions',
+  // Never remove once shipped: saved filters and shared links carry it.
+  Hot = 'Hot',
   MostComments = 'Most Comments',
   MostCollected = 'Most Collected',
   Newest = 'Newest',
@@ -138,6 +140,7 @@ export enum CosmeticShopSort {
 }
 
 export enum SignalMessages {
+  SiteStatusUpdate = 'site-status:update',
   BuzzUpdate = 'buzz:update',
   ImageGenStatusUpdate = 'image-gen:status-update',
   TrainingUpdate = 'training:update',
@@ -183,6 +186,8 @@ export enum SignalMessages {
   // To one user only: their own live total, while they watch it (watch.ts selfWatchMember).
   EventPointsSelf = 'event-points:self',
   EventPointsTurf = 'event-points:turf',
+  TreeFarmHung = 'tree-farm:hung',
+  TreeFarmLine = 'tree-farm:line',
 }
 
 export enum BountySort {
@@ -309,7 +314,17 @@ export enum ImageConnectionType {
   BountyEntry = 'BountyEntry',
   Article = 'Article',
   CrucibleStartingImage = 'CrucibleStartingImage',
+  /** An image in a model's `description`. */
+  Model = 'Model',
+  /** An image in a model's .com face description (`sfwDescription`). */
+  ModelSfw = 'ModelSfw',
 }
+
+/** The connection types of a model's description images. */
+export const MODEL_DESCRIPTION_CONNECTION_TYPES: readonly string[] = [
+  ImageConnectionType.Model,
+  ImageConnectionType.ModelSfw,
+];
 
 export enum SearchIndexUpdateQueueAction {
   Update = 'Update',
@@ -463,7 +478,9 @@ export enum SignalTopic {
   NewOrderQueue = 'new-order-queue', // with :queueId
   Metric = 'metrics', // with :entityType:entityId
   EventPoints = 'event-points', // with :event:hat:topicId, :event:owner:topicId, or :event:teams
+  TreeFarm = 'tree-farm', // with :event:line, or :event:line:topicId before launch
   ContestScore = 'contest-score', // with :collectionId
+  SiteStatus = 'site-status',
 }
 
 export enum NewOrderImageRatingStatus {

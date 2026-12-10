@@ -51,7 +51,7 @@ const (
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
 	goldenMinInfinite = 177
-	goldenMinModels   = 70
+	goldenMinModels   = 91
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
 )
@@ -120,6 +120,22 @@ type goldenFixture struct {
 		ServeInputFollowed bool `json:"serveInputFollowed"`
 		// ServeHidePaid is FEED_GO_GETALL_SERVE_HIDE_PAID (absent: off, Hide Paid falls back).
 		ServeHidePaid bool `json:"serveHidePaid"`
+		// ServePrice is FEED_GO_GETALL_SERVE_PRICE (absent: off, a price range falls back).
+		ServePrice bool `json:"servePrice"`
+		// ServeInputDownloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE (absent: off, a truthy
+		// `downloadable` falls back).
+		ServeInputDownloadable bool `json:"serveInputDownloadable"`
+		// ServeInputQuery / ServeInputCreatorQuery are FEED_GO_GETALL_SERVE_INPUT_QUERY and
+		// FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY (model-getall/; absent: off, a `query` falls back). No
+		// search backend is configured here: only a creator's name query can be computed.
+		ServeInputQuery        bool `json:"serveInputQuery"`
+		ServeInputCreatorQuery bool `json:"serveInputCreatorQuery"`
+		// ServeInputCollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY (model-getall/; absent:
+		// off, a `query` beside a collection falls back).
+		ServeInputCollectionQuery bool `json:"serveInputCollectionQuery"`
+		// ServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (model-getall/; absent: off, a creator
+		// name the replica misses falls back): the primary is the fixture's primaryCreators.
+		ServeUsernameMiss bool `json:"serveUsernameMiss"`
 		// ServeInputNewCreators and ServePublishedRange are FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS and
 		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE (model-getall/; absent: off, `newCreators` or a
 		// published range falls back).
@@ -167,6 +183,13 @@ type goldenFixture struct {
 		ServeHidden           bool `json:"serveHidden"`
 		ServeImageID          bool `json:"serveImageId"`
 		ServeUnknownKey       bool `json:"serveUnknownKey"`
+		// ServeNextCursor and ServeWithTags are FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR / _WITH_TAGS
+		// (infinite/ fixtures; absent: off, the fixture's `nextCursor` / `withTags` falls back).
+		ServeNextCursor bool `json:"serveNextCursor"`
+		ServeWithTags   bool `json:"serveWithTags"`
+		// ServeClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (infinite/ fixtures; absent: off,
+		// the fixture's `accept_types` / `deletedUser` falls back).
+		ServeClientKeys bool `json:"serveClientKeys"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -446,7 +469,27 @@ type goldenDB struct {
 			Gte goldenTime `json:"gte"`
 			Lt  goldenTime `json:"lt"`
 		} `json:"published"`
+		// Price is a price range Node filters on (absent: none): the bounds it binds (null: that bound
+		// is not in the statement), whether the free-version arm is ORed in (no minimum) and whether
+		// both arms hold the versions to Public (publicOnly).
+		Price *goldenPriceFilter `json:"price"`
+		// Downloadable is the Download Available filter Node adds (absent: none): whether its
+		// version must also be Public (publicOnly).
+		Downloadable *struct {
+			PublicOnly bool `json:"publicOnly"`
+		} `json:"downloadable"`
+		// CreatorUserID is the creator filter's user Node binds (`mm."userId" = ${id}`; absent: no
+		// creator), NameQuery the creator name match's pattern (`m."name" ILIKE ${ilikeContains(nameQuery)}`;
+		// absent: none).
+		CreatorUserID *int    `json:"creatorUserId"`
+		NameQuery     *string `json:"nameQuery"`
 	} `json:"modelPages"`
+	// PrimaryCreators are the users only the primary has (`dbWrite.user.findUnique` after a replica
+	// miss), as Node found them.
+	PrimaryCreators []struct {
+		Username string `json:"username"`
+		ID       int    `json:"id"`
+	} `json:"primaryCreators"`
 	// UserFollows are the Follow rows of UserEngagement (userId, targetUserId) a model-getall fixture's
 	// `followed` read, and FollowsRead how many times Node read them (once per getModelsRaw call).
 	UserFollows []struct {
@@ -684,6 +727,7 @@ type goldenModelRow struct {
 	Poi             bool            `json:"poi"`
 	Nsfw            bool            `json:"nsfw"`
 	NsfwLevel       int             `json:"nsfwLevel"`
+	ModelNsfwLevel  int             `json:"modelNsfwLevel"`
 	Status          string          `json:"status"`
 	CreatedAt       goldenTime      `json:"createdAt"`
 	LastVersionAt   goldenTime      `json:"lastVersionAt"`
@@ -745,12 +789,12 @@ func (g goldenModelVersionRow) row() []any {
 }
 
 var goldenModelColumns = []string{"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "type", "minor", "sfwOnly",
-	"poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode",
+	"poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode",
 	"availability", "rank", "userId", "cursorId"}
 
 func (g goldenModelRow) row() []any {
 	return []any{g.ID, g.Name, goldenPtr(g.SfwName), goldenPtr(g.CoverImageID), goldenPtr(g.SfwCoverImageID), g.Type,
-		g.Minor, g.SfwOnly, g.Poi, g.Nsfw, g.NsfwLevel, g.Status, goldenTimeVal(g.CreatedAt), goldenTimeVal(g.LastVersionAt),
+		g.Minor, g.SfwOnly, g.Poi, g.Nsfw, g.NsfwLevel, g.ModelNsfwLevel, g.Status, goldenTimeVal(g.CreatedAt), goldenTimeVal(g.LastVersionAt),
 		goldenTimeVal(g.PublishedAt), g.Locked, goldenJSONVal(g.Meta), goldenPtr(g.Mode), g.Availability, string(g.Rank),
 		g.UserID, g.CursorID}
 }
@@ -2111,7 +2155,8 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 			MetaSelect:   fx.Config.ServeIncludeMetaSelect,
 			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
 			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
-			UnknownKey: fx.Config.ServeUnknownKey},
+			UnknownKey: fx.Config.ServeUnknownKey, NextCursor: fx.Config.ServeNextCursor, WithTags: fx.Config.ServeWithTags,
+			ClientKeys: fx.Config.ServeClientKeys},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}
@@ -2606,6 +2651,19 @@ func newGoldenModelPG(t testing.TB, fx *goldenFixture) *goldenModelPG {
 			if err := goldenCheckPublished(page.Published, sql, args); err != nil {
 				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
 			}
+			if err := goldenCheckPrice(page.Price, sql, args); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
+			if err := goldenCheckBind("creatorUserId", goldenReCreator, page.CreatorUserID, sql, args); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
+			if err := goldenCheckBind("nameQuery", goldenReNameQuery, page.NameQuery, sql, args); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
+			wantDownloadable, downloadablePublic := page.Downloadable != nil, page.Downloadable != nil && page.Downloadable.PublicOnly
+			if err := goldenCheckDownloadable(wantDownloadable, downloadablePublic, sql); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
 			rows := make([][]any, len(page.Rows))
 			for i, r := range page.Rows {
 				rows[i] = r.row()
@@ -2969,6 +3027,161 @@ func goldenCheckPublished(want *struct {
 	return nil
 }
 
+// goldenPrimaryCreators is the primary as a model-getall fixture records it: the users Node found
+// there after a replica miss (primaryCreators); any other name has no user.
+func goldenPrimaryCreators(fx *goldenFixture) *testkit.DB {
+	return &testkit.DB{Routes: []testkit.Route{{Match: `SELECT id FROM "User" WHERE username = $1`, Rows: func(args []any) (*testkit.Rows, error) {
+		for _, c := range fx.DB.PrimaryCreators {
+			if strings.EqualFold(c.Username, fmt.Sprint(args[0])) {
+				return testkit.NewRows([]string{"id"}, []any{c.ID}), nil
+			}
+		}
+		return testkit.NewRows([]string{"id"}), nil
+	}}}}
+}
+
+// goldenPriceFilter is a price range as Node builds it (getModelsRaw, civitai#11385).
+type goldenPriceFilter struct {
+	Min        *int `json:"min"`
+	Max        *int `json:"max"`
+	FreeArm    bool `json:"freeArm"`
+	PublicOnly bool `json:"publicOnly"`
+}
+
+// The price range's pieces in a page query, whitespace collapsed: a list price compared with a bound
+// (capturing its placeholder), the gated arm's head (with and without the Public hold) and the
+// free-version arm ORed before it.
+var (
+	goldenRePriceMin    = regexp.MustCompile(`::numeric END\) >= \$(\d+)`)
+	goldenRePriceMax    = regexp.MustCompile(`::numeric END\) <= \$(\d+)`)
+	goldenPriceGated    = `AND mv."modelId" = m.id AND COALESCE(`
+	goldenPricePublic   = `AND mv."modelId" = m.id AND mv.availability = 'Public'::"Availability" AND COALESCE(`
+	goldenPriceFreeArm  = `AND mv.id = fv.id ) ) OR EXISTS ( SELECT 1 FROM "PaidAccess" pa`
+	goldenPriceWhitespc = regexp.MustCompile(`\s+`)
+)
+
+// goldenCheckPrice checks a page query against the price range Node built: none in Node, no list
+// price in feed-go's query; else, in every keyset branch, the gated arm (held to Public exactly when
+// Node's is), the free-version arm exactly when Node ORs it in, and each bound Node binds, with its
+// value (a bound Node leaves out is absent).
+func goldenCheckPrice(want *goldenPriceFilter, sql string, args []any) error {
+	flat := goldenPriceWhitespc.ReplaceAllString(sql, " ")
+	if want == nil {
+		if strings.Contains(flat, "terms->'download'") {
+			return errors.New("node filters on no price; feed-go's page query reads a list price")
+		}
+		return nil
+	}
+	branches := 1
+	if strings.Contains(flat, "UNION ALL") {
+		branches = 2
+	}
+	public, plain := strings.Count(flat, goldenPricePublic), strings.Count(flat, goldenPriceGated)
+	if want.PublicOnly && (public != branches || plain != 0) || !want.PublicOnly && (plain != branches || public != 0) {
+		return fmt.Errorf("node's gated arm (Public only %v) is in each of %d branch(es); feed-go's has %d held to Public, %d not",
+			want.PublicOnly, branches, public, plain)
+	}
+	free := strings.Count(flat, goldenPriceFreeArm)
+	if want.FreeArm && free != branches || !want.FreeArm && free != 0 {
+		return fmt.Errorf("node's free-version arm %v in %d branch(es); feed-go's page query has it %d time(s)", want.FreeArm, branches, free)
+	}
+	for _, b := range []struct {
+		name string
+		re   *regexp.Regexp
+		want *int
+	}{{"priceMin", goldenRePriceMin, want.Min}, {"priceMax", goldenRePriceMax, want.Max}} {
+		m := b.re.FindAllStringSubmatch(flat, -1)
+		if b.want == nil {
+			if len(m) != 0 {
+				return fmt.Errorf("node binds no %s; feed-go's page query compares one", b.name)
+			}
+			continue
+		}
+		if len(m) != branches {
+			return fmt.Errorf("node binds %s %d in each of %d branch(es); feed-go's page query has %d", b.name, *b.want, branches, len(m))
+		}
+		for _, mm := range m {
+			n, err := strconv.Atoi(mm[1])
+			if err != nil || n < 1 || n > len(args) {
+				return fmt.Errorf("feed-go's %s has placeholder $%s; its query has %d argument(s)", b.name, mm[1], len(args))
+			}
+			if got, ok := args[n-1].(int); !ok || got != *b.want {
+				return fmt.Errorf("node binds %s %d; feed-go binds $%d = %#v", b.name, *b.want, n, args[n-1])
+			}
+		}
+	}
+	return nil
+}
+
+// The Download Available clause (getModelsRaw's `if (downloadable)`, civitai#11689), whitespace
+// collapsed: its head, and the Public hold that follows the usageControl test under publicOnly.
+const (
+	goldenDownloadableHead   = `EXISTS ( SELECT 1 FROM "ModelVersion" dmv WHERE dmv."modelId" = m.id AND dmv.status = 'Published'::"ModelStatus" AND dmv."usageControl" = 'Download'::"ModelUsageControl"`
+	goldenDownloadablePublic = goldenDownloadableHead + ` AND dmv.availability = 'Public'::"Availability" )`
+	goldenDownloadablePlain  = goldenDownloadableHead + ` )`
+)
+
+// goldenCheckDownloadable checks a page query against the Download Available filter Node built: none
+// in Node, no usageControl test in feed-go's query; else the clause in every keyset branch, held to
+// Public versions exactly when Node's is.
+func goldenCheckDownloadable(want, publicOnly bool, sql string) error {
+	flat := goldenPriceWhitespc.ReplaceAllString(sql, " ")
+	if !want {
+		if strings.Contains(flat, `"usageControl"`) {
+			return errors.New("node has no downloadable filter; feed-go's page query tests usageControl")
+		}
+		return nil
+	}
+	branches := 1
+	if strings.Contains(flat, "UNION ALL") {
+		branches = 2
+	}
+	public, plain := strings.Count(flat, goldenDownloadablePublic), strings.Count(flat, goldenDownloadablePlain)
+	if publicOnly && (public != branches || plain != 0) || !publicOnly && (plain != branches || public != 0) {
+		return fmt.Errorf("node's downloadable clause (Public only %v) is in each of %d branch(es); feed-go's has %d held to Public, %d not",
+			publicOnly, branches, public, plain)
+	}
+	return nil
+}
+
+// The creator filter, a conjunct of its own (`WHERE`/`AND` before it, and not inside an owner-view
+// alternative, which is `OR mm."userId"` or closes with `))`), and the name match, in the
+// whitespace-collapsed statement, each capturing its placeholder.
+var (
+	goldenReCreator   = regexp.MustCompile(`(?:WHERE|AND) mm\."userId" = \$(\d+) (?:AND|ORDER|LIMIT|GROUP)`)
+	goldenReNameQuery = regexp.MustCompile(`m\."name" ILIKE \$(\d+)`)
+)
+
+// goldenCheckBind checks one bound clause against the value Node bound: none in Node, no such clause
+// in feed-go's query; else the clause in every keyset branch, each binding exactly want.
+func goldenCheckBind[T comparable](name string, re *regexp.Regexp, want *T, sql string, args []any) error {
+	flat := goldenPriceWhitespc.ReplaceAllString(sql, " ")
+	m := re.FindAllStringSubmatch(flat, -1)
+	if want == nil {
+		if len(m) != 0 {
+			return fmt.Errorf("node binds no %s; feed-go's page query has %d such clause(s)", name, len(m))
+		}
+		return nil
+	}
+	branches := 1
+	if strings.Contains(flat, "UNION ALL") {
+		branches = 2
+	}
+	if len(m) != branches {
+		return fmt.Errorf("node binds %s %v in each of %d branch(es); feed-go's page query has %d", name, *want, branches, len(m))
+	}
+	for _, mm := range m {
+		n, err := strconv.Atoi(mm[1])
+		if err != nil || n < 1 || n > len(args) {
+			return fmt.Errorf("feed-go's %s has placeholder $%s; its query has %d argument(s)", name, mm[1], len(args))
+		}
+		if got, ok := args[n-1].(T); !ok || got != *want {
+			return fmt.Errorf("node binds %s %v; feed-go binds $%d = %#v", name, *want, n, args[n-1])
+		}
+	}
+	return nil
+}
+
 // goldenCheckIDFilter checks a page's id filter against what Node bound: none in Node, none in
 // feed-go's query; else every copy of the clause (each keyset branch repeats the WHERE) binds exactly
 // Node's ids, in Node's order.
@@ -3059,13 +3272,21 @@ func goldenSetupModelsMode(t testing.TB, fx *goldenFixture, writeBack bool) *gol
 			CoverageNext: fx.Config.CoverageNext, LoadingOpenToAll: fx.Config.LoadingOpenToAll,
 			VisibleDecorationEvents: events,
 			Ports: modelfeed.Ports{IDs: fx.Config.ServeInputIDs, Followed: fx.Config.ServeInputFollowed, HidePaid: fx.Config.ServeHidePaid,
-				NewCreators: fx.Config.ServeInputNewCreators, PublishedRange: fx.Config.ServePublishedRange},
+				NewCreators: fx.Config.ServeInputNewCreators, PublishedRange: fx.Config.ServePublishedRange,
+				Price: fx.Config.ServePrice, Downloadable: fx.Config.ServeInputDownloadable,
+				Query: fx.Config.ServeInputQuery, CreatorQuery: fx.Config.ServeInputCreatorQuery,
+				CollectionQuery: fx.Config.ServeInputCollectionQuery},
 			ServeUserCosmeticsMiss: fx.Config.ServeUserCosmeticsMiss,
 			ServeMembershipMiss:    fx.Config.ServeMembershipMiss,
 		},
 		// The "new & upcoming" boards' cached entries, read-only (as main wires them).
 		NewCreators: &feed.NewCreatorBoards{Cache: env.cache, Now: env.now},
 		Now:         env.now,
+	}
+	if fx.Config.ServeUsernameMiss {
+		// The primary's users (Node's dbWrite.user.findUnique), read only after a replica miss.
+		env.server.Models.Primary = goldenPrimaryCreators(fx)
+		env.server.GetAllServeUsernameMiss = true
 	}
 	// gen-models.mjs models getModelsFeed with the personal-hot-lead flag off for every viewer.
 	env.server.PersonalHotLead = &stubUserFlag{}

@@ -49,6 +49,7 @@ import { useOwnedCosmeticIds } from '~/components/CreatorShop/Storefront/storefr
 import { useSubnavBottom } from '~/hooks/useSubnavBottom';
 import { CosmeticShopSort } from '~/server/common/enums';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useMysteryBoxesShown } from '~/components/MysteryBox/useMysteryBoxesShown';
 
 const merchSections = {
   civitai: {
@@ -98,6 +99,8 @@ export default function CosmeticShopMain() {
   const ownedCosmeticIds = useOwnedCosmeticIds();
   const { wishlistedIds } = useQueryWishlistedShopItems();
   const features = useFeatureFlags();
+  const boxesShown = useMysteryBoxesShown();
+  const packsShown = creatorMysteryPacksEnabled(features) && boxesShown;
   // With pageSearch, the header bar is the shop's search (its ?query=), not the box below.
   const pageSearchText = useFeedSearchQuery();
   const filters = useMemo(
@@ -113,7 +116,7 @@ export default function CosmeticShopMain() {
     document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
   }, [sectionsReady]);
 
-  const { updateLastViewed, isFetched } = useShopLastViewed();
+  const { updateLastViewed, isFetched } = useShopLastViewed({ startsVisit: true });
 
   useEffect(() => {
     setFilters((prev) => ({ ...query, search: prev.search }));
@@ -209,7 +212,7 @@ export default function CosmeticShopMain() {
                 }}
               />
             )}
-            {creatorMysteryPacksEnabled(features) && (
+            {packsShown && (
               <Chip
                 checked={packsOnly}
                 onChange={setPacksOnly}
@@ -229,7 +232,7 @@ export default function CosmeticShopMain() {
             />
           </div>
           <div className="flex flex-col gap-6">
-            {packsOnly && creatorMysteryPacksEnabled(features) ? (
+            {packsOnly && packsShown ? (
               <CommunityMysteryPacks search={filters.search} />
             ) : isLoading || loadingOwnedCosmetics ? (
               <Center p="xl">

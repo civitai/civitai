@@ -1,3 +1,6 @@
+import { RemixReplayRequest } from './contract.ts';
+import { readHostAllowanceMs } from './limits.ts';
+import type { ReadArgs, ReadOutput, ReadPage } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
 import type { HookResult } from './result.ts';
@@ -73,10 +76,15 @@ type RemixSelfTest = {
   name: string;
   source: string;
   logs: RemixArgs['logs'];
+  /** Read through the route's own contract first, so a runner that refuses them fails. */
+  references?: RemixArgs['references'];
   ok: (r: RemixOutput['results']) => boolean;
 };
 
-/** The remix-mode self-test: an app that finishes over its log, and a loop the interrupt stops. */
+/**
+ * The remix-mode self-test: an app that finishes over its log, an image answer handed over as its
+ * handle, and a loop the interrupt stops.
+ */
 export const REMIX_SELF_TESTS: RemixSelfTest[] = [
   {
     name: 'finish',
@@ -88,6 +96,18 @@ export const REMIX_SELF_TESTS: RemixSelfTest[] = [
       'done' in r &&
       r.effects.length === 1 &&
       JSON.stringify(r.done?.outputs) === '["self-test"]',
+  },
+  {
+    name: 'image-answer',
+    source:
+      'export default defineRemixApp({ async run(ctx) { const a = await ctx.ask({ kind: "image", prompt: "p" }); return [a.url]; } });',
+    logs: [[{ type: 'ask', answer: 7 }]],
+    references: [{ imageId: 7, url: 'remix-image:1', width: 1, height: 1 }],
+    ok: ([r]) =>
+      r !== undefined &&
+      'done' in r &&
+      r.effects.length === 1 &&
+      JSON.stringify(r.done?.outputs) === '["remix-image:1"]',
   },
   {
     name: 'interrupt',
@@ -107,8 +127,91 @@ export async function runRemixSelfTest(
   const checks: Record<string, boolean> = {};
   for (const t of REMIX_SELF_TESTS) {
     try {
-      const { results } = await evaluate({ source: t.source, image: REMIX_IMAGE, logs: t.logs });
+      const references =
+        t.references &&
+        RemixReplayRequest.shape.input.parse({
+          source: REMIX_IMAGE,
+          base: t.logs[0],
+          references: t.references,
+        }).references;
+      const { results } = await evaluate({
+        source: t.source,
+        image: REMIX_IMAGE,
+        logs: t.logs,
+        references,
+      });
       checks[t.name] = t.ok(results);
+    } catch {
+      checks[t.name] = false;
+    }
+  }
+  return { ok: Object.values(checks).every(Boolean), checks };
+}
+
+const READ_PAGE: ReadPage = {
+  collection: 'selftest',
+  app: { blockId: 'selftest' },
+  from: null,
+  viewer: { userId: null },
+  docs: ['a', 'b'].map((key, i) => ({
+    key,
+    body: { n: i },
+    version: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    author: { kind: 'app' as const },
+  })),
+};
+
+/** As the route sizes it, from the page's JSON in place of the request's bytes. */
+const READ_HOST_ALLOWANCE_MS = readHostAllowanceMs(
+  READ_PAGE.docs.length,
+  JSON.stringify(READ_PAGE).length
+);
+
+type ReadSelfTest = {
+  name: string;
+  source: string;
+  timeoutMs: number;
+  ok: (r: ReadOutput) => boolean;
+};
+
+/** The read-mode self-test: a transform and a hide on one page, and a loop that faults the page. */
+export const READ_SELF_TESTS: ReadSelfTest[] = [
+  {
+    name: 'transform',
+    source:
+      'export default function read(d) { return d.body.n === 0 ? { body: { seen: d.key } } : { hide: true }; }',
+    timeoutMs: 50,
+    ok: ({ result }) =>
+      JSON.stringify(result) ===
+      '{"kind":"docs","docs":[{"key":"a","body":{"seen":"a"}},{"key":"b","hide":true}]}',
+  },
+  {
+    name: 'interrupt',
+    source: 'export default function read() { for (;;) {} }',
+    timeoutMs: 5,
+    ok: ({ result }) =>
+      result.kind === 'fault' &&
+      result.cause === 'timeout' &&
+      result.detail === 'interrupted at the deadline',
+  },
+];
+
+export async function runReadSelfTest(
+  evaluate: (args: ReadArgs) => Promise<ReadOutput>
+): Promise<SelfTestReport> {
+  const checks: Record<string, boolean> = {};
+  for (const t of READ_SELF_TESTS) {
+    try {
+      checks[t.name] = t.ok(
+        await evaluate({
+          source: t.source,
+          timeoutMs: t.timeoutMs,
+          page: READ_PAGE,
+          hostAllowanceMs: READ_HOST_ALLOWANCE_MS,
+        })
+      );
     } catch {
       checks[t.name] = false;
     }

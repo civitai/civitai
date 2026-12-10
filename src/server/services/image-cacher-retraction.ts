@@ -86,3 +86,46 @@ export class RetractionHeldBackError extends RetractionNotDoneError {
     this.name = 'RetractionHeldBackError';
   }
 }
+
+const COUNT_FIELDS = [
+  'candidates',
+  'retracted',
+  'unverified',
+  'failed',
+  'notRetracted',
+  'lookupErrors',
+] as const;
+
+/** The counts in a retraction answer's `publicBlobRetraction`. */
+export type RetractionCounts = Record<(typeof COUNT_FIELDS)[number], number>;
+
+/** Null when the body has no `publicBlobRetraction`, or any count is missing or not a whole number. */
+export function retractionCounts(body: unknown): RetractionCounts | null {
+  const counts = (body as { publicBlobRetraction?: unknown } | null)?.publicBlobRetraction;
+  if (!counts || typeof counts !== 'object') return null;
+  const read = {} as RetractionCounts;
+  for (const field of COUNT_FIELDS) {
+    const n = (counts as Record<string, unknown>)[field];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+    read[field] = n;
+  }
+  return read;
+}
+
+/**
+ * A 2xx retraction that may have left copies behind: no counts, a failed or skipped delete, a failed
+ * lookup, or no candidates (a completed lookup always finds the computed keys). 🔴 `unverified` is not
+ * one: it counts deletes of computed keys the service cannot confirm existed, which are successes.
+ * Retrying on it would resend every retraction.
+ */
+export const retractionShortfall = (c: RetractionCounts | null) =>
+  !c || c.failed > 0 || c.notRetracted > 0 || c.lookupErrors > 0 || c.candidates === 0;
+
+/** The deleted blobs' public urls in a retraction's answer body; none when it does not say. */
+export function retractedBlobUrls(body: unknown): string[] {
+  const retracted = (body as { retracted?: unknown } | null)?.retracted;
+  if (!Array.isArray(retracted)) return [];
+  return retracted.flatMap((b) =>
+    typeof (b as { url?: unknown } | null)?.url === 'string' ? [(b as { url: string }).url] : []
+  );
+}

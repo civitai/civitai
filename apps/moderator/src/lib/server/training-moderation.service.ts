@@ -1,8 +1,10 @@
 import { env } from '$env/dynamic/private';
 import { sql } from '@civitai/db/kysely';
+import { isWeightsLocked } from '@civitai/shared';
 import { dbRead, dbWrite } from './db';
 import {
   getManagerWorkflow,
+  isOrchestratorConfigured,
   probeOrchestratorBlob,
   type BlobProbe,
   releaseModerationGate,
@@ -42,11 +44,25 @@ type FileMetadata = {
 };
 
 /**
+ * A version's current files, or all of them when none is current. A soft-deleted dataset stays a
+ * fallback for moderators but never outranks its replacement.
+ */
+function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
+  const current = files.filter((file) => file.deletedAt == null);
+  if (current.length) return current;
+  // Latest removal first, so a score tie goes to the dataset that replaced the others.
+  return [...files].sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt));
+}
+
+/**
  * A version can carry several `Training Data` files and only one of them holds the run that matters.
  * Ported from the main app's `pickBestTrainingFile` — the scoring, not just "the first row": picking
  * differently shows a moderator a workflow id that belongs to a different attempt.
  */
-function pickBestTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+export function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   if (files.length <= 1) return files[0];
 
   let best: T | undefined;
@@ -447,7 +463,7 @@ async function buildTrainingReviewQueue(): Promise<TrainingReviewQueue> {
   // finished run, and the queue would check a workflow other than the one Approve acts on.
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'modelVersionId', 'metadata'])
+    .select(['id', 'modelVersionId', 'metadata', 'deletedAt'])
     .where(
       'modelVersionId',
       'in',
@@ -557,6 +573,7 @@ export async function getTrainingVersionDetail(
       'm.name as modelName',
       'u.id as userId',
       'u.username',
+      'mv.flags',
       // The version's own link, else its model's (a draft made before versions carried one).
       sql<
         string | null
@@ -568,8 +585,25 @@ export async function getTrainingVersionDetail(
     .executeTakeFirst();
   if (!version) return null;
 
-  const trainingResults = await getTrainingResults(versionId);
-  const { linkedStudioWorkflowId, ...rest } = version;
+  const stored = await getTrainingResults(versionId);
+  const { linkedStudioWorkflowId, flags, ...rest } = version;
+  // A weights-locked version's epoch urls reach no one, moderators included.
+  const trainingResults =
+    stored && isWeightsLocked(flags)
+      ? {
+          ...stored,
+          epochs: stored.epochs?.map((epoch) => {
+            if (!epoch || typeof epoch !== 'object') return epoch;
+            // `model_url` is the v1 run shape.
+            const {
+              modelUrl: _modelUrl,
+              model_url: _legacyModelUrl,
+              ...kept
+            } = epoch as Record<string, unknown>;
+            return kept;
+          }),
+        }
+      : stored;
 
   return {
     ...rest,
@@ -591,7 +625,10 @@ export async function getTrainingVersionDetail(
  * finding a gate — a run waiting on one is by construction the least complete. On a version with two
  * runs the scored picker returns the finished one, and approving would release the wrong workflow.
  */
-function pickGatedTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+function pickGatedTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   const pending = files.filter((file) => {
     const tr = (file.metadata as FileMetadata | null)?.trainingResults;
     return !!tr?.workflowId && !tr?.completedAt;
@@ -603,7 +640,7 @@ function pickGatedTrainingFile<T extends { metadata: unknown }>(files: T[]): T |
 async function getGateTrainingResults(versionId: number): Promise<TrainingResults | null> {
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'metadata'])
+    .select(['id', 'metadata', 'deletedAt'])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', TRAINING_DATA_FILE_TYPE)
     .orderBy('id', 'asc')
@@ -614,7 +651,7 @@ async function getGateTrainingResults(versionId: number): Promise<TrainingResult
 async function getTrainingResults(versionId: number): Promise<TrainingResults | null> {
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'metadata'])
+    .select(['id', 'metadata', 'deletedAt'])
     .where('modelVersionId', '=', versionId)
     .where('type', '=', TRAINING_DATA_FILE_TYPE)
     .execute();
@@ -634,9 +671,7 @@ export async function moderateTrainingData(input: {
   approve: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
-  const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) return { ok: false, error: 'Orchestrator is not configured.' };
+  if (!isOrchestratorConfigured()) return { ok: false, error: 'Orchestrator is not configured.' };
 
   const trainingResults = await getGateTrainingResults(input.modelVersionId);
   const workflowId = trainingResults?.workflowId;
@@ -1047,7 +1082,7 @@ async function confirmVersionClaims(
   if (!real.length) return new Set();
   const files = await dbWrite
     .selectFrom('ModelFile')
-    .select(['id', 'modelVersionId', 'metadata'])
+    .select(['id', 'modelVersionId', 'metadata', 'deletedAt'])
     .where(
       'modelVersionId',
       'in',

@@ -10,6 +10,7 @@ import { edgeCacheIt } from '~/server/middleware.trpc';
 import { CacheTTL, KEY_VALUE_KEYS } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
 import { getClientBenignLists } from '~/server/services/blocklist.service';
+import { getSiteStatus } from '~/server/services/site-status.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { parseUserMenuDefaultPins } from '~/shared/constants/user-menu.constants';
 
@@ -27,6 +28,10 @@ export const systemRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(() => getLiveNow()),
+  getSiteStatus: publicProcedure
+    .meta({ requiredScope: TokenScope.Full })
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(() => getSiteStatus()),
   getBrowsingSettingAddons: publicProcedure.meta({ requiredScope: TokenScope.Full }).query(() => {
     return getBrowsingSettingAddons();
   }),

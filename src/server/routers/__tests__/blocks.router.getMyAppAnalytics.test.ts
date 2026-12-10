@@ -366,6 +366,38 @@ describe('getMyApps — the card-purchase share is not returned', () => {
   });
 });
 
+describe('getMyRevenue — an app token needs AppBlocksSubmit', () => {
+  const oauth = (tokenScope: bigint) => ({
+    ...fakeCtx(modUser),
+    apiKeyId: 999,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'third-party-app' },
+    tokenScope,
+  });
+
+  it('refuses a Full OAuth token before reading any earnings', async () => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(oauth(TokenScope.Full) as never);
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'a Full OAuth token with AppBlocksSubmit',
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
+    ],
+    ['a session', fakeCtx(modUser)],
+  ])('passes %s', async (_label, ctx) => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(ctx as never);
+    await caller.getMyRevenue({ appBlockId: 'apb_1' });
+    expect(mockGetAuthorFeeEarningsForOwner).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('getMyRevenue — dark-flag short-circuit', () => {
   it('flag ON: returns the caller’s author fees, scoped, and no card-purchase share', async () => {
     const authorFees = {
@@ -620,6 +652,11 @@ function tokenCtx(scope: bigint) {
   return { ...fakeCtx(modUser), apiKeyId: 999, tokenScope: scope };
 }
 
+// A Full personal API key, as bearer-token resolves it.
+function fullKeyCtx() {
+  return { ...tokenCtx(FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
+}
+
 describe('getMyAppAnalytics — OAuth scope gate', () => {
   it('the hard-coded bitmasks match the enum', () => {
     expect(TokenScope.Full).toBe(FULL);
@@ -644,7 +681,7 @@ describe('getMyAppAnalytics — OAuth scope gate', () => {
   });
 
   it('Full personal API key still reaches the service (no regression)', async () => {
-    const caller = blocksRouter.createCaller(tokenCtx(FULL) as never);
+    const caller = blocksRouter.createCaller(fullKeyCtx() as never);
     await expect(caller.getMyAppAnalytics({ appBlockId: 'apb_1' })).resolves.toBe(SENTINEL);
     expect(mockGetMyAppAnalytics).toHaveBeenCalledTimes(1);
   });

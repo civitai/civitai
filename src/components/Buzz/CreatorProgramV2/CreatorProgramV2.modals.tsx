@@ -234,9 +234,13 @@ const BankableBuzzInfo = ({
 }) => {
   const cutover = formatDate(BANKABLE_CUTOVER, 'MMMM D, YYYY', true);
   const paid = bankable.spent ?? 0;
+  const covered = bankable.earned + (bankable.boughtBankable ? bankable.bought ?? 0 : 0);
   const rows = [
     { label: `Your Yellow and Green Buzz on ${cutover}`, amount: bankable.snapshot, sign: '' },
     { label: `Bankable Buzz earned since ${cutover}`, amount: bankable.earned, sign: '+' },
+    ...(bankable.boughtBankable
+      ? [{ label: `Buzz you bought since ${cutover}`, amount: bankable.bought ?? 0, sign: '+' }]
+      : []),
     { label: `Paid to other users since ${cutover}`, amount: paid, sign: '−' },
     {
       label: 'Banked in earlier months, less what you extracted',
@@ -276,11 +280,11 @@ const BankableBuzzInfo = ({
           </Table.Tr>
         </Table.Tbody>
       </Table>
-      {paid > bankable.earned && (
+      {paid > covered && (
         <p className="text-xs">
-          You&apos;ve paid other users <BuzzAmount amount={paid - bankable.earned} /> more than
-          you&apos;ve earned since {cutover}. That comes out of your unbanked Buzz from {cutover},
-          and anything beyond it out of what you earn next.
+          You&apos;ve paid other users <BuzzAmount amount={paid - covered} /> more than you&apos;ve{' '}
+          {bankable.boughtBankable ? 'earned and bought' : 'earned'} since {cutover}. That comes out
+          of your unbanked Buzz from {cutover}, and anything beyond it out of what you earn next.
         </p>
       )}
 
@@ -295,15 +299,19 @@ const BankableBuzzInfo = ({
             <li>Donations, shop sales and bounties</li>
             <li>App author fees</li>
             <li>Sticker, remix and promotion fees</li>
+            {bankable.boughtBankable && <li>Buzz you bought, membership Buzz included</li>}
           </ul>
         </div>
         <div>
           <p className="font-bold">Not bankable</p>
           <ul className="list-disc pl-4">
             <li>Generation compensation</li>
-            <li>Buzz you bought</li>
+            {!bankable.boughtBankable && <li>Buzz you bought</li>}
             <li>Rewards and credits from Civitai</li>
-            <li>Buzz matched by what you paid other users</li>
+            <li>
+              Payments to other users use up bankable Buzz first, so more of what you hold can count
+              here
+            </li>
           </ul>
         </div>
       </div>

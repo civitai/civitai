@@ -392,8 +392,14 @@ describe('skip action', () => {
   it('releases the card’s claim and records no vote', async () => {
     skipCard.mockResolvedValue(true);
     expect(await actions.skip(event({ token: TOKEN }))).toEqual({ skipped: true });
-    expect(skipCard).toHaveBeenCalledExactlyOnceWith(TOKEN, 7);
+    expect(skipCard).toHaveBeenCalledExactlyOnceWith(TOKEN, 7, 'skip');
     expect(castVote).not.toHaveBeenCalled();
+  });
+
+  it('records a skip sent from a card whose media failed as a media-error skip', async () => {
+    skipCard.mockResolvedValue(true);
+    expect(await actions.skip(event({ token: TOKEN, mediaError: '1' }))).toEqual({ skipped: true });
+    expect(skipCard).toHaveBeenCalledExactlyOnceWith(TOKEN, 7, 'media-error');
   });
 
   it('refuses a token that released nothing, so the page says so before it reloads', async () => {

@@ -1,4 +1,5 @@
 import { Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { ImageFeedTagBar } from '~/components/Image/Filters/ImageFeedTagBar';
@@ -35,7 +36,7 @@ export default Page(
   },
   {
     InnerLayout: FeedLayout,
-    announcements: true,
+    announcements: <Announcements className="mb-3" />,
     subNav: <SubNav2 filters={<ImageFeedFilters ml="auto" hideMediaTypes />} />,
   }
 );

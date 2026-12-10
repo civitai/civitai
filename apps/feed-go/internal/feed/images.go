@@ -269,7 +269,7 @@ type ImageResourcer interface {
 // profilePictures] (what the gallery handler always passes): every lookup of the page in one
 // Hydrator.Page call, then the Model3D visibility of the linked models.
 func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, visibleEvents map[string]bool) (*Hydrated, error) {
-	return hydrateRows(ctx, h, rows, viewer, visibleEvents, includes{profilePictures: true, cosmetics: true})
+	return hydrateRows(ctx, h, rows, viewer, viewer.ID, visibleEvents, includes{profilePictures: true, cosmetics: true})
 }
 
 // includes is what an `include` list asks getAllImagesUncaptured to hydrate beyond the default: the
@@ -285,13 +285,15 @@ type includes struct {
 // hydrateRows is Hydrate for the include list inc: without 'profilePictures' every creator's
 // profilePicture is null, and its cache is not read; without 'cosmetics' every creator's cosmetics
 // are [] and every image's frame null, and neither cache is read; with 'tags' the votable tags (and
-// the viewer's votes on them) are read, without them every image's `tags` is undefined.
-func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, visibleEvents map[string]bool, inc includes) (*Hydrated, error) {
+// the viewer's votes on them) are read, without them every image's `tags` is undefined. sessionID is
+// getAllImages' `userId` (`user?.id`), whose reactions and tag votes are read: the viewer's own id,
+// or a key user's, who is no owner (viewer then zero, as getVisibleModel3DIds reads the owner id).
+func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, sessionID int, visibleEvents map[string]bool, inc includes) (*Hydrated, error) {
 	req := hydrate.PageRequest{
 		UserIDs:           make([]int, 0, len(rows)),
 		ImageIDs:          make([]int, 0, len(rows)),
 		VisibleEvents:     visibleEvents,
-		ViewerID:          viewer.ID,
+		ViewerID:          sessionID,
 		NoProfilePictures: !inc.profilePictures,
 		NoCosmetics:       !inc.cosmetics,
 		Tags:              inc.tags,
@@ -477,6 +479,8 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		blockedFor = ownerVisibleBlockedFor(r.BlockedFor)
 	}
 
+	detected, manual := resourceVersionIDs(hy.Resources[r.ID])
+
 	// Key order follows the JS object: the SELECT's columns (spread), with in-place overrides keeping
 	// their position, then the added keys. `...feedThumbnailFields(...)` follows `meta`: its
 	// `nsfwLevel` overrides in place and its `thumbnailUrl` is added there, before `modelVersionIds`.
@@ -510,8 +514,8 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		{Key: "poi", Val: r.Poi},
 		{Key: "restricted", Val: r.Restricted},
 		{Key: "thumbnailUrl", Val: thumbURL},
-		{Key: "modelVersionIds", Val: []any{}},
-		{Key: "modelVersionIdsManual", Val: []any{}},
+		{Key: "modelVersionIds", Val: detected},
+		{Key: "modelVersionIdsManual", Val: manual},
 		{Key: "user", Val: user},
 		{Key: "stats", Val: stats},
 		{Key: "reactions", Val: reactions},
@@ -533,6 +537,21 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		PublishedAt: publishedAt, ModelVerID: intOrNil(r.ModelVersionID), User: user, Stats: stats,
 		sortAt: sortAt,
 	}
+}
+
+// resourceVersionIDs is `modelVersionIds` (the detected resources) and `modelVersionIdsManual` (the
+// uploader-asserted ones) of an image's cached resources, in cached order: `[]` and `[]` without any
+// (no `includeBaseModel`, or an image the lookup found none for).
+func resourceVersionIDs(resources []hydrate.ImageResource) (detected, manual []any) {
+	detected, manual = []any{}, []any{}
+	for _, res := range resources {
+		if res.Detected {
+			detected = append(detected, int64(res.ModelVersionID))
+		} else {
+			manual = append(manual, int64(res.ModelVersionID))
+		}
+	}
+	return detected, manual
 }
 
 func pick(ok bool, v any) any {
@@ -562,7 +581,8 @@ func FetchImages(ctx context.Context, db Querier, cache *QueryCache, h Hydrator,
 		rows = rows[:len(rows)-1]
 		page.NextCursor = next.CursorID
 	}
-	hy, err := Hydrate(ctx, h, rows, viewer, visibleEvents)
+	hy, err := hydrateRows(ctx, h, rows, viewer, viewer.ID, visibleEvents,
+		includes{profilePictures: true, cosmetics: true, baseModel: q.IncludeBaseModel})
 	if err != nil {
 		return nil, err
 	}

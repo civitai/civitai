@@ -35,15 +35,15 @@ describe('Seed Audio', () => {
 
   it('sends a generate step with no model', async () => {
     expect(await submit()).toEqual([
-      { $type: 'seedAudioGen', input: { operation: 'generate', prompt, referenceImage: null } },
+      { $type: 'seedAudioGen', input: { operation: 'generate', prompt } },
     ]);
   });
 
-  it('sends the reference image', async () => {
+  it('drops an image carried over from another audio model', async () => {
     const [step] = await submit({
-      images: [{ url: 'https://x/scene.jpg', width: 512, height: 512 }],
+      images: [{ url: 'https://x/cover.jpg', width: 512, height: 512 }],
     });
-    expect(step.input).toMatchObject({ referenceImage: 'https://x/scene.jpg' });
+    expect(step.input).not.toHaveProperty('referenceImage');
   });
 
   it('refuses Seed Audio when its flag is off', () => {
@@ -53,8 +53,11 @@ describe('Seed Audio', () => {
     );
   });
 
-  it('sends the prompt as typed, quotes included', async () => {
-    const typed = `A deep voice says '"And so, it begins'" and a band starts jazzing`;
+  // BytePlus refuses a prompt with no speech itself; the form must not refuse it first.
+  it.each([
+    ['no quotes', 'A deep voice says and so it begins, then a band starts jazzing'],
+    ['mixed quotes', `A deep voice says '"And so, it begins'" and a band starts jazzing`],
+  ])('sends a prompt with %s as typed', async (_, typed) => {
     const [step] = await submit({ prompt: typed });
     expect(step.input).toMatchObject({ prompt: typed });
   });

@@ -12,6 +12,7 @@ import type { HostStatus } from './openBuzzPurchaseGate';
 import type { BlockHostSurface } from './blockInitFragmentGate';
 import type { AppsRunOrigin } from '~/shared/utils/apps-run-origin';
 import { withRunLaunchOrigin } from '~/shared/utils/apps-run-origin';
+import { pluralize } from '~/shared/utils/pluralize';
 
 export type PageHostStatus = 'loading' | 'ready' | 'timeout' | 'fatal' | 'no_token' | 'error';
 
@@ -513,21 +514,91 @@ export function resolveImageUploadRequest(raw: unknown): ImageUploadRequest | nu
 // authority (ownership guard + app-tag + it resolves the urls itself). Pure +
 // unit-tested like the sibling resolvers.
 
-export type PublishGenerationOutputsRequest = {
-  requestId: string;
+/** A batch item: its indexes are required, so the confirm can state the count. */
+export type PublishBatchItem = { workflowId: string; imageIndexes: number[] };
+
+/** One workflow of a publish. */
+export type PublishGenerationOutputsItem = {
   workflowId: string;
   /** Sanitized to a list of non-negative integers; absent when the block omitted it. */
   imageIndexes?: number[];
+};
+
+/**
+ * Batch limits, the same as `blocks.publishGenerationOutputs` enforces, so the host refuses a
+ * batch the server would refuse BEFORE the viewer is asked, not after they click Publish.
+ */
+export const PUBLISH_BATCH_MAX_OUTPUTS = 20;
+const PUBLISH_MAX_INDEXES_PER_ITEM = 50;
+const PUBLISH_WORKFLOW_ID_MAX = 64;
+
+export type PublishGenerationOutputsRequest = {
+  requestId: string;
   /** Optional advisory title (trimmed of non-string). */
   title?: string;
-};
+} & (
+  | PublishGenerationOutputsItem
+  /** `publishBatch:v1`: several of the app's workflows under one confirm. */
+  | { items: PublishBatchItem[] }
+  /** A batch the host refuses itself, with the reason to reply. */
+  | { error: string }
+);
+
+/** An index list kept only when NON-EMPTY: empty (or all garbage) means "publish all". */
+function sanitizeImageIndexes(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const indexes = raw.filter(
+    (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+  );
+  return indexes.length > 0 ? indexes : undefined;
+}
+
+function resolvePublishItem(raw: unknown): PublishGenerationOutputsItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.workflowId !== 'string' || obj.workflowId.length === 0) return null;
+  const imageIndexes = sanitizeImageIndexes(obj.imageIndexes);
+  return imageIndexes
+    ? { workflowId: obj.workflowId, imageIndexes }
+    : { workflowId: obj.workflowId };
+}
+
+/**
+ * One item of a batch, strictly: its indexes are required, and what a single publish would
+ * quietly widen to "publish all" (garbage or empty indexes) is refused, because the confirm
+ * states exactly how many outputs are published.
+ * Duplicate indexes are dropped so the count is the number of outputs. Returns the error text.
+ */
+function resolveBatchItem(raw: unknown): PublishBatchItem | string {
+  if (!raw || typeof raw !== 'object') return 'each item needs a workflowId';
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.workflowId !== 'string' ||
+    obj.workflowId.length === 0 ||
+    obj.workflowId.length > PUBLISH_WORKFLOW_ID_MAX
+  ) {
+    return 'each item needs a workflowId';
+  }
+  // Required in a batch, so the confirm always states the exact number published.
+  const raws = obj.imageIndexes;
+  if (
+    !Array.isArray(raws) ||
+    raws.length === 0 ||
+    raws.length > PUBLISH_MAX_INDEXES_PER_ITEM ||
+    !raws.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+  ) {
+    return `imageIndexes must be 1 to ${PUBLISH_MAX_INDEXES_PER_ITEM} non-negative integers`;
+  }
+  return { workflowId: obj.workflowId, imageIndexes: [...new Set(raws as number[])] };
+}
 
 /**
  * Validate a raw PUBLISH_GENERATION_OUTPUTS payload from an untrusted iframe.
  * Returns the sanitized request, or `null` when it must be DROPPED (missing
- * requestId or a missing/empty workflowId — nothing legitimate to publish). Note
- * the block sends INDEXES, never urls: the host resolves urls server-side, so the
- * iframe can't inject an arbitrary blob.
+ * requestId, or a single publish with a missing/empty workflowId — nothing
+ * legitimate to publish). A malformed batch is not dropped: it has a requestId, so it
+ * gets an `error` to reply. Note the block sends INDEXES, never urls: the host
+ * resolves urls server-side, so the iframe can't inject an arbitrary blob.
  */
 export function resolvePublishGenerationOutputsRequest(
   raw: unknown
@@ -535,21 +606,120 @@ export function resolvePublishGenerationOutputsRequest(
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.requestId !== 'string' || obj.requestId.length === 0) return null;
-  if (typeof obj.workflowId !== 'string' || obj.workflowId.length === 0) return null;
-  const req: PublishGenerationOutputsRequest = {
-    requestId: obj.requestId,
-    workflowId: obj.workflowId,
-  };
-  if (Array.isArray(obj.imageIndexes)) {
-    const indexes = obj.imageIndexes.filter(
-      (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
-    );
-    // Only carry a NON-EMPTY selection — an empty (or all-garbage) array means
-    // "publish all", identical to omitting the field (never a BAD_REQUEST).
-    if (indexes.length > 0) req.imageIndexes = indexes;
+  const requestId = obj.requestId;
+  const title = typeof obj.title === 'string' ? { title: obj.title } : {};
+  if (obj.items !== undefined) {
+    if (obj.workflowId !== undefined || obj.imageIndexes !== undefined) {
+      return { requestId, error: 'send either workflowId or items' };
+    }
+    if (
+      !Array.isArray(obj.items) ||
+      obj.items.length === 0 ||
+      obj.items.length > PUBLISH_BATCH_MAX_OUTPUTS
+    ) {
+      return { requestId, error: `items must name 1 to ${PUBLISH_BATCH_MAX_OUTPUTS} workflows` };
+    }
+    const items: PublishBatchItem[] = [];
+    for (const raw of obj.items) {
+      const item = resolveBatchItem(raw);
+      if (typeof item === 'string') return { requestId, error: item };
+      items.push(item);
+    }
+    const named = items.reduce((sum, item) => sum + item.imageIndexes.length, 0);
+    if (named > PUBLISH_BATCH_MAX_OUTPUTS) {
+      return {
+        requestId,
+        error: `a batch publishes at most ${PUBLISH_BATCH_MAX_OUTPUTS} outputs; this one names ${named}`,
+      };
+    }
+    if (new Set(items.map((item) => item.workflowId)).size !== items.length) {
+      return { requestId, error: 'items name the same workflow twice' };
+    }
+    return { requestId, items, ...title };
   }
-  if (typeof obj.title === 'string') req.title = obj.title;
-  return req;
+  const item = resolvePublishItem(obj);
+  return item ? { requestId, ...item, ...title } : null;
+}
+
+export type PublishOutputKind = 'image' | 'video';
+
+/** Each workflow's output kinds by position, as one queryAppWorkflows result reports them. */
+export type PublishOutputKinds = Map<string, (PublishOutputKind | undefined)[]>;
+
+/**
+ * Remember the server-reported `kind` of every output position in a queryAppWorkflows result,
+ * so the publish confirm can say what it publishes. Only a succeeded workflow is remembered: a
+ * running one can still gain outputs ahead of a position. Anything malformed is skipped.
+ */
+export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown): void {
+  const workflows = (result as { workflows?: unknown } | null)?.workflows;
+  if (!Array.isArray(workflows)) return;
+  for (const workflow of workflows) {
+    const { workflowId, status, outputs } = (workflow ?? {}) as {
+      workflowId?: unknown;
+      status?: unknown;
+      outputs?: unknown;
+    };
+    if (typeof workflowId !== 'string' || workflowId.length === 0) continue;
+    if (status !== 'succeeded' || !Array.isArray(outputs)) {
+      kinds.delete(workflowId);
+      continue;
+    }
+    kinds.set(
+      workflowId,
+      outputs.map((output) => {
+        const kind = (output as { kind?: unknown } | null)?.kind;
+        return kind === 'image' || kind === 'video' ? kind : undefined;
+      })
+    );
+  }
+}
+
+/**
+ * The confirm's "Publish …" phrase: the count and kind ("1 image", "3 clips") when the server
+ * reported the kind of every selected output, else the count, else "these results".
+ */
+export function describePublishSelection(
+  items: PublishGenerationOutputsItem[],
+  kinds?: PublishOutputKinds
+): string {
+  const known = items.every((item) => item.imageIndexes !== undefined);
+  const count = items.reduce((sum, item) => sum + (item.imageIndexes?.length ?? 0), 0);
+  let results = known ? pluralize(count, 'result') : 'these results';
+  if (known && kinds) {
+    const selected = items.flatMap((item) =>
+      (item.imageIndexes ?? []).map((index) => kinds.get(item.workflowId)?.[index])
+    );
+    if (selected.every((kind) => kind !== undefined)) {
+      const images = selected.filter((kind) => kind === 'image').length;
+      const clips = selected.length - images;
+      results = [
+        images > 0 ? pluralize(images, 'image') : null,
+        clips > 0 ? pluralize(clips, 'clip') : null,
+      ]
+        .filter(Boolean)
+        .join(' and ');
+    }
+  }
+  if (items.length === 1) return results;
+  return `${results} from ${items.length} generations`;
+}
+
+/** The publish confirm's body, its pronoun agreeing with how many outputs are named. */
+export function describePublishConfirm(
+  items: PublishGenerationOutputsItem[],
+  kinds: PublishOutputKinds | undefined,
+  appName: string | null | undefined
+): string {
+  const single = items.length === 1 && items[0].imageIndexes?.length === 1;
+  const scanned = single
+    ? 'It is scanned, then becomes visible'
+    : 'They are scanned, then become visible';
+  const grid = appName ? `“${appName}”` : 'this app';
+  return `Publish ${describePublishSelection(
+    items,
+    kinds
+  )} to ${grid}’s shared grid? ${scanned} to other viewers of this app.`;
 }
 
 // ── PERSIST_GENERATION_SOURCE ────────────────────────────────────────────────

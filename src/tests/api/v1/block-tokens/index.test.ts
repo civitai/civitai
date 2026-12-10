@@ -61,11 +61,11 @@ vi.mock('~/server/redis/client', () => ({
   REDIS_KEYS: { BLOCKS: { TOKEN_RATE_LIMIT: 'rl' } },
 }));
 vi.mock('~/server/utils/server-domain', () => ({
-  getAllServerHosts: () => ['civitai.com', 'civitai.red'],
+  getAllServerHosts: () => ['civitai.com', 'civitai.red', 'civitai.green'],
   // #2670 (color-domain maturity) added a getRequestDomainColor(req) call to the
   // mint. The test reqs carry no `host` header, so the real impl returns
   // undefined → SFW ceiling; mirror that here so the module mock stays complete.
-  getRequestDomainColor: () => undefined,
+  getRequestDomainColor: vi.fn(() => undefined),
   // NSFW-APP-RED-ONLY: the mint now reads the request host's RED capability to
   // pick the maturity ceiling and to refuse a mature app off .red. Mirror the
   // real isHostForColor(host, 'red') semantics for the test hosts.
@@ -86,6 +86,7 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
 vi.mock('~/server/services/feature-flags.service', () => ({
   getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
     appBlocks: !!user?.isModerator,
+    appBlocksModelSlots: !!user?.isModerator,
   })),
 }));
 
@@ -208,7 +209,10 @@ describe('POST /api/v1/block-tokens', () => {
     // history but keeps a sticky mockReturnValue, so re-establish it explicitly.
     const flagMod = await import('~/server/services/feature-flags.service');
     (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockImplementation(
-      ({ user }: { user?: { isModerator?: boolean } }) => ({ appBlocks: !!user?.isModerator })
+      ({ user }: { user?: { isModerator?: boolean } }) => ({
+        appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
+      })
     );
   });
 
@@ -245,6 +249,7 @@ describe('POST /api/v1/block-tokens', () => {
     const flagMod = await import('~/server/services/feature-flags.service');
     (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValueOnce({
       appBlocks: false,
+      appBlocksModelSlots: false,
     });
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
     const req = makeReq({ origin: 'https://civitai.com', body: validBody() });
@@ -273,6 +278,27 @@ describe('POST /api/v1/block-tokens', () => {
     }
     // The per-user gate let it through to the resolve step.
     expect(mockBlockRegistry.resolveBlockInstance).toHaveBeenCalled();
+  });
+
+  it('🔴 model slot: appBlocks alone is NOT enough — without appBlocksModelSlots the mint 403s before any install lookup', async () => {
+    // `app-blocks-enabled` is to widen past the model-page slot's cohort, so the model branch
+    // has its own flag. This caller passes every other gate (a moderator, so the master
+    // `appBlocks` gate and the launch-slot belt both pass); only the model-slot flag is off.
+    mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+    const flagMod = await import('~/server/services/feature-flags.service');
+    (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockImplementation(() => ({
+      appBlocks: true,
+      appBlocksModelSlots: false,
+    }));
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(makeReq({ origin: 'https://civitai.com', body: validBody() }), res);
+    expect(res._status).toBe(403);
+    expect((res._body as { error: string }).error).toBe(
+      'Model-page apps are not available to this account'
+    );
+    expect(mockBlockRegistry.resolveBlockInstance).not.toHaveBeenCalled();
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
   });
 
   it('H1: rejects cross-origin requests via exact-host match (no startsWith bypass)', async () => {
@@ -688,6 +714,7 @@ describe('POST /api/v1/block-tokens', () => {
     // Flag widened to public: anon now passes the master appBlocks flag gate…
     (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
       appBlocks: true,
+      appBlocksModelSlots: true,
     });
     mockSession.value = null; // anonymous (non-mod)
     // generate-from-model's real manifest: models:read:self + ai:write:budgeted,
@@ -716,6 +743,7 @@ describe('POST /api/v1/block-tokens', () => {
     const flagMod = await import('~/server/services/feature-flags.service');
     (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
       appBlocks: true,
+      appBlocksModelSlots: true,
     });
     mockSession.value = { user: { id: 77, bannedAt: null, isModerator: false } } as never;
     mockBlockRegistry.resolveBlockInstance.mockResolvedValue({
@@ -855,6 +883,7 @@ describe('POST /api/v1/block-tokens', () => {
       const flagMod = await import('~/server/services/feature-flags.service');
       (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
         appBlocks: true,
+        appBlocksModelSlots: true,
         canViewNsfw: opts.canViewNsfw,
       });
       mockSession.value = (opts.user ? { user: opts.user } : null) as never;
@@ -1004,6 +1033,73 @@ describe('POST /api/v1/block-tokens', () => {
       );
     });
 
+    it('civitai.red signs domain "red" though getRequestDomainColor reads it as blue', async () => {
+      // civitai.red is configured as both blue and red, and the real resolver
+      // first-matches blue for it.
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('blue');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.red',
+          headers: { host: 'civitai.red' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as { domain: string | null };
+      expect(signArgs.domain).toBe('red');
+      expect((res._body as { domain: string | null }).domain).toBe('red');
+    });
+
+    it('civitai.com keeps domain "blue"', async () => {
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('blue');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.com',
+          headers: { host: 'civitai.com' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as { domain: string | null };
+      expect(signArgs.domain).toBe('blue');
+      expect((res._body as { domain: string | null }).domain).toBe('blue');
+    });
+
+    it('civitai.green keeps domain "green" and the SFW ceiling', async () => {
+      const serverDomain = await import('~/server/utils/server-domain');
+      vi.mocked(serverDomain.getRequestDomainColor).mockReturnValueOnce('green');
+      mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
+      const { sfwBrowsingLevelsFlag } = await import('~/shared/constants/browsingLevel.constants');
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(
+        makeReq({
+          origin: 'https://civitai.green',
+          headers: { host: 'civitai.green' },
+          body: validBody(),
+        }),
+        res
+      );
+      expect(res._status).toBe(200);
+      const signArgs = mockTokenService.sign.mock.calls.at(-1)?.[0] as {
+        domain: string | null;
+        maxBrowsingLevel: number;
+      };
+      expect(signArgs.domain).toBe('green');
+      expect(signArgs.maxBrowsingLevel).toBe(sfwBrowsingLevelsFlag);
+      expect((res._body as { domain: string | null }).domain).toBe('green');
+    });
+
     it('civitai.com (non-red host) keeps the SFW ceiling (not the mature flag)', async () => {
       mockSession.value = { user: { id: 42, bannedAt: null, isModerator: true } } as never;
       const { allBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
@@ -1060,6 +1156,7 @@ describe('POST /api/v1/block-tokens', () => {
       const flagMod = await import('~/server/services/feature-flags.service');
       (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
         appBlocks: true,
+        appBlocksModelSlots: true,
         canViewNsfw: true,
       });
       mockSession.value = {
@@ -1099,6 +1196,7 @@ describe('POST /api/v1/block-tokens', () => {
         const flagMod = await import('~/server/services/feature-flags.service');
         (flagMod.getFeatureFlags as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
           appBlocks: true,
+          appBlocksModelSlots: true,
           canViewNsfw: true,
         });
         mockSession.value = (user ? { user } : null) as never;

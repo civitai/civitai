@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { TRPCError } from '@trpc/server';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
@@ -62,9 +63,8 @@ const ownImagesInput = (
 
 // The own-images path has its own, lower limit: the picker needs no more.
 const ownImagesRateLimit = rateLimit(
-  { limit: 20, period: 60 },
-  (_, ctx) => !!(ctx as { ownImagesOf?: number }).ownImagesOf,
-  { sharedKey: 'semanticImageSearch:search:own' }
+  usageLimits('search.own-images'),
+  (_, ctx) => !!(ctx as { ownImagesOf?: number }).ownImagesOf
 );
 
 // shortcut: estimated, as own-images latency was not yet logged; re-derive from the `ownImages`
@@ -90,6 +90,21 @@ const refuseUnflaggedFilters = (
     });
 };
 
+// Dropped, not refused: a shared ?prefer= / ?steer= link or a stale tab gets plain "more like this".
+const withoutUnflaggedSteering = (
+  ctx: Parameters<typeof guardFlagEnabled>[0],
+  input: SemanticImageSearchInput
+): SemanticImageSearchInput => {
+  const moreLikeThis = guardFlagEnabled(ctx, 'moreLikeThis');
+  const prefer = moreLikeThis && guardFlagEnabled(ctx, 'moreLikeThisSteer');
+  const text = moreLikeThis && guardFlagEnabled(ctx, 'moreLikeThisText');
+  return {
+    ...input,
+    ...(!prefer && { preferTagIds: undefined }),
+    ...(!text && { steerText: undefined, steerNotText: undefined }),
+  };
+};
+
 // Timed first, so flag and rate-limit refusals land on the dashboard too.
 const semanticSearchProcedure = publicProcedure.use(timeSemanticSearch('images'));
 const semanticVideoSearchProcedure = publicProcedure.use(timeSemanticSearch('videos'));
@@ -97,12 +112,7 @@ const semanticVideoSearchProcedure = publicProcedure.use(timeSemanticSearch('vid
 export const semanticImageSearchRouter = router({
   search: semanticSearchProcedure
     // Signed-out visitors share an IP bucket, so theirs is lower.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticImageSearchSchema)
     .use(refuseProfaneSearch)
     .use(imageSearchOrOwnImages)
@@ -111,10 +121,7 @@ export const semanticImageSearchRouter = router({
       const started = Date.now();
       const { ownImagesOf } = ctx;
       const asked = ownImagesOf ? ownImagesInput(input, ownImagesOf) : input;
-      // Dropped, not refused: a shared ?prefer= link or a stale tab gets plain "more like this".
-      const steer =
-        guardFlagEnabled(ctx, 'moreLikeThis') && guardFlagEnabled(ctx, 'moreLikeThisSteer');
-      const searched = steer ? asked : { ...asked, preferTagIds: undefined };
+      const searched = withoutUnflaggedSteering(ctx, asked);
       refuseUnflaggedFilters(ctx, searched);
       const result = await searchSemanticImages({
         input: searched,
@@ -168,19 +175,15 @@ export const semanticImageSearchRouter = router({
   searchVideos: semanticVideoSearchProcedure
     .use(isFlagProtected('semanticVideoSearch'))
     // As search: signed-out visitors share an IP bucket, so theirs is lower.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticImageSearchSchema)
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
       const started = Date.now();
-      refuseUnflaggedFilters(ctx, input);
+      const searched = withoutUnflaggedSteering(ctx, input);
+      refuseUnflaggedFilters(ctx, searched);
       const result = await searchSemanticImages({
-        input,
+        input: searched,
         user: ctx.user,
         ...credentialViews(ctx),
         domain: getRequestBoardDomainColor(ctx.req),
@@ -189,7 +192,7 @@ export const semanticImageSearchRouter = router({
       });
       const latencyMs = Date.now() - started;
       if (!input.cursor) {
-        const { query, imageId, cursor, limit, ...filters } = input;
+        const { query, imageId, cursor, limit, ...filters } = searched;
         void ctx.track
           .search({
             query: query ?? '',
@@ -203,7 +206,7 @@ export const semanticImageSearchRouter = router({
 
   feedback: guardedProcedure
     .use(isFlagProtected('imageSearch'))
-    .use(rateLimit({ limit: 30, period: 60 * 60 }))
+    .use(rateLimit(usageLimits('search.feedback')))
     .input(semanticSearchFeedbackSchema)
     .mutation(async ({ input, ctx }) => {
       const area = 'semantic-image-search' as const;

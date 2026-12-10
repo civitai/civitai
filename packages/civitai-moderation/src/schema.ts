@@ -23,6 +23,9 @@ export const MOD_ACTION = {
   casePartyView: 'case-party-view',
   casePartyAction: 'case-party-action',
   caseTick: 'case-tick',
+  blocklistAdd: 'blocklist-add',
+  blocklistRemove: 'blocklist-remove',
+  v3LabHashPurge: 'v3-lab-hash-purge',
 } as const;
 
 /**
@@ -394,6 +397,61 @@ export type ImageTagModerateResult = z.infer<typeof imageTagModerateResult>;
 /** What the action answers: the result inside `modActionResponse`. */
 export const imageTagModerateResponse = z.object({ result: imageTagModerateResult });
 
+// blocklist-add / blocklist-remove. `type` is checked against the page's lists in the moderator app
+// (`blocklist-edit.ts`), not here. `blocklist*Input` adds the acting moderator, whose grants the
+// moderator app resolves itself.
+export const blocklistEditRequest = z.object({
+  type: z
+    .string()
+    .min(1)
+    .max(64)
+    .describe('The list, as the /blocklists tabs name it, e.g. ProfanityWord.'),
+  id: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_INT4)
+    .optional()
+    .describe('The row id you read. Absent acts on the row the list enforces.'),
+  entries: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(500)
+        // The /blocklists page reads entries comma-separated, so an entry holding one could never
+        // be removed there.
+        .refine((entry) => !entry.includes(','), 'An entry cannot contain a comma.')
+    )
+    .min(1)
+    .max(1000)
+    .describe('Entries exactly as stored; a removal matches them case-insensitively.'),
+});
+export const blocklistAddRequest = blocklistEditRequest.extend({
+  confirmImpact: z
+    .boolean()
+    .optional()
+    .describe('ProfanityWord only: add even though the entries match allowed words (else 409).'),
+});
+export type BlocklistAddRequest = z.infer<typeof blocklistAddRequest>;
+export type BlocklistRemoveRequest = z.infer<typeof blocklistEditRequest>;
+
+const actingModerator = { userId: z.number().int().positive().max(MAX_INT4) };
+export const blocklistAddInput = blocklistAddRequest.extend(actingModerator);
+export type BlocklistAddInput = z.infer<typeof blocklistAddInput>;
+export const blocklistRemoveInput = blocklistEditRequest.extend(actingModerator);
+export type BlocklistRemoveInput = z.infer<typeof blocklistRemoveInput>;
+
+/** What both actions answer inside `modActionResponse`: how many entries the row gained or lost. A
+ *  refusal is a 4xx with the page's own message, never `count: 0`. */
+export const blocklistEditResult = z.object({
+  count: z.number().int().positive(),
+  cacheStale: z.boolean(),
+});
+export type BlocklistEditResult = z.infer<typeof blocklistEditResult>;
+export const blocklistEditResponse = z.object({ result: blocklistEditResult });
+
 // Called by the main app's public /requests pages, signed out as well as in. Nothing here carries an
 // acting moderator: the submitter is a member of the public, so the spoke verifies Turnstile itself and
 // rate-limits by the forwarded ip. Field values are checked against the definition in the spoke, never here.
@@ -401,6 +459,24 @@ export const imageTagModerateResponse = z.object({ result: imageTagModerateResul
 const processKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 /** A case's public reference, e.g. TD-26-AJEDE5. */
 export const casePublicRef = z.string().regex(/^[A-Z]{2}-\d{2}-[A-Z0-9]{6}$/);
+
+/** A moderator's outcome for a case. The same set is the CHECK on `case_record.decision` in apps/moderator/cases/schema.sql. */
+export const CASE_DECISIONS = {
+  removed: 'Removed',
+  partial: 'Partly removed',
+  restricted: 'Restricted',
+  rejected: 'Rejected',
+  not_actionable: 'Not actionable',
+  withdrawn: 'Withdrawn',
+} as const;
+export type CaseDecision = keyof typeof CASE_DECISIONS;
+export const caseDecision = z.enum(
+  Object.keys(CASE_DECISIONS) as [CaseDecision, ...CaseDecision[]]
+);
+/** The label for a stored decision; a value this build doesn't know shows as itself. */
+export const caseDecisionLabel = (decision: string) =>
+  (CASE_DECISIONS as Record<string, string>)[decision] ?? decision;
+
 const fieldValue = z.union([
   z.string().max(20_000),
   z.array(z.string().max(2_000)).max(200),
@@ -418,6 +494,9 @@ export type CaseDefinitionsInput = z.infer<typeof caseDefinitionsInput>;
 
 /** The scheduled clock evaluation; takes no input. */
 export const caseTickInput = z.object({});
+
+/** The daily clear of the V3 Lab's kept upload hashes past their year. No acting moderator. */
+export const v3LabHashPurgeInput = z.object({});
 export type CaseTickInput = z.infer<typeof caseTickInput>;
 
 export const caseIntakeInput = z.object({
@@ -452,3 +531,10 @@ export const casePartyActionInput = z.object({
   values: fieldValues,
 });
 export type CasePartyActionInput = z.infer<typeof casePartyActionInput>;
+
+/** One case, read for the moderator `userId` names. */
+export const caseDetailInput = z.object({
+  ref: casePublicRef,
+  userId: z.number().int().positive().max(2_147_483_647),
+});
+export type CaseDetailInput = z.infer<typeof caseDetailInput>;

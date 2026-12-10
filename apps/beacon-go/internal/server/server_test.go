@@ -913,6 +913,16 @@ func TestTrackBatchRowsSeeded(t *testing.T) {
 	if n := testutil.CollectAndCount(m.TrackBatchInsertRows); n != 2*4 {
 		t.Fatalf("%d insert rows series, want 2 tables × 4 results", n)
 	}
+	if n := testutil.CollectAndCount(m.TrackBatchInsertRetries); n != 2*3 {
+		t.Fatalf("%d insert retries series, want 2 tables × 3 results", n)
+	}
+	for _, table := range []string{"impressions", "feedEvents"} {
+		for _, r := range []string{"ok", "rejected", "failed"} {
+			if got := testutil.ToFloat64(m.TrackBatchInsertRetries.WithLabelValues(table, r)); got != 0 {
+				t.Errorf("insert retries %s %s = %v", table, r, got)
+			}
+		}
+	}
 	for _, table := range []string{"impressions", "feedEvents"} {
 		for _, r := range []string{"ok", "rejected", "failed", "dropped"} {
 			if got := testutil.ToFloat64(m.TrackBatchInsertRows.WithLabelValues(table, r)); got != 0 {

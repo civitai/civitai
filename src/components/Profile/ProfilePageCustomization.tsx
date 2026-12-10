@@ -3,9 +3,15 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useComputedColorScheme } from '@mantine/core';
 import {
   profileBarBackground,
+  profileCardBackground,
   profileCardInk,
   profilePageCardBackground,
+  profileInkVars,
+  profileSidebarBackground,
+  mantineInkVars,
+  themePanel,
 } from '~/components/Profile/profile-card-color';
+import type { ProfileInk } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { Flags } from '~/shared/utils/flags';
@@ -26,6 +32,83 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     { userId, browsingLevel },
     { enabled: redesign }
   );
+  if (!redesign || !data) return null;
+
+  const background =
+    data.background && Flags.intersects(browsingLevel, data.background.nsfwLevel)
+      ? data.background
+      : null;
+  // Light-mode visitors get the light colours when the member set them, else the dark ones.
+  const theme = (scheme === 'light' && data.pageTheme?.light) || data.pageTheme?.dark;
+  const cardColor = theme?.color ?? null;
+  const cardOpacity = theme?.opacity ?? null;
+  // On the theme's own panel colour (no colour picked) the text needs no change.
+  const card = profilePageCardBackground(cardColor, cardOpacity, !!background, scheme);
+  const bar = profileBarBackground(cardColor);
+  const cardInk = profileCardInk(cardColor, cardOpacity, scheme);
+  // The bar is the same colour, nearly opaque, so it can need the other ink.
+  const barInk = profileCardInk(cardColor, 93, scheme);
+  const sidebarColor = data.pageTheme?.sidebar?.color ?? null;
+  // The sidebar's gradient starts at its colour and darkens, so read its ink at the top.
+  const sidebarInk = profileCardInk(sidebarColor, 100, scheme);
+  const reactionsOpacity = data.pageTheme?.reactions?.opacity;
+  const reactions =
+    reactionsOpacity != null ? profileCardBackground(themePanel[scheme], reactionsOpacity) : null;
+  if (!background && !card && !sidebarColor && !reactions) return null;
+  // Tab content that sits straight on the page (the shop) becomes a card only over a background.
+  const cards = background ? '[data-profile-card],[data-profile-panel]' : '[data-profile-card]';
+  const lightButtons = cards
+    .split(',')
+    .map((selector) => `${selector} .mantine-Button-root[data-variant="light"]`)
+    .join(',');
+
+  const rules = [
+    card && `:root{--profile-card-bg:${card}}${cards}{background-color:${card}!important}`,
+    cardInk && `:root{${inkVars(cardInk)}}${cards}{${mantineInk}}`,
+    sidebarColor &&
+      sidebarInk &&
+      `[data-profile-sidebar]{background:${profileSidebarBackground(
+        sidebarColor
+      )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
+    // Gray subtle icons (the profile links) colour from gray-light-color, not the text variables.
+    // Re-pointed on the icon only: gray light buttons ("Show all" badges) are darkened below and
+    // need their light text.
+    sidebarColor &&
+      sidebarInk &&
+      '[data-profile-sidebar] .mantine-ActionIcon-root[data-variant="subtle"]{--mantine-color-gray-light-color:var(--profile-ink-text)}',
+    // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
+    cardInk === 'dark' && `${lightButtons}{background-color:rgba(26,27,30,.85)}`,
+    sidebarInk === 'dark' &&
+      '[data-profile-sidebar] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
+    bar &&
+      barInk &&
+      `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
+        barInk
+      )}${mantineInk}}`,
+    // The image cards' own background is their reaction box: the picture covers the rest.
+    reactions &&
+      `[data-profile-content] [data-images-card]{background-color:${reactions}!important}`,
+    // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
+    // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
+    background && '[data-profile-content]{padding-left:24px;padding-right:24px}',
+    background &&
+      '[data-profile-panel]{padding:16px;border-radius:var(--mantine-radius-md)}[data-profile-panel]:empty{display:none}',
+  ].filter(Boolean);
+
+  return (
+    <>
+      <style>{rules.join('')}</style>
+      {background && <ProfilePageBackground url={background.url} />}
+    </>
+  );
+}
+
+/**
+ * Pinned to the top of the scroll area and one screen tall, so it never grows with the profile or
+ * scrolls away: the content scrolls over it, under a light scrim. The image pans with the page
+ * (alignBackground), so the bottom of the profile shows its bottom.
+ */
+export function ProfilePageBackground({ url }: { url: string }) {
   const [backgroundEl, setBackgroundEl] = useState<HTMLDivElement | null>(null);
   const scrollRef = useScrollAreaRef();
   useEffect(() => {
@@ -50,72 +133,26 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       resizes.disconnect();
     };
   }, [backgroundEl, scrollRef]);
-  if (!redesign || !data) return null;
-
-  const background =
-    data.background && Flags.intersects(browsingLevel, data.background.nsfwLevel)
-      ? data.background
-      : null;
-  // Light-mode visitors get the light colours when the member set them, else the dark ones.
-  const theme = (scheme === 'light' && data.pageTheme?.light) || data.pageTheme?.dark;
-  const cardColor = theme?.color ?? null;
-  const cardOpacity = theme?.opacity ?? null;
-  // On the theme's own panel colour (no colour picked) the text needs no change.
-  const card = profilePageCardBackground(cardColor, cardOpacity, !!background, scheme);
-  const bar = profileBarBackground(cardColor);
-  const cardInk = profileCardInk(cardColor, cardOpacity, scheme);
-  // The bar is the same colour, nearly opaque, so it can need the other ink.
-  const barInk = profileCardInk(cardColor, 93, scheme);
-  const sidebarColor = data.pageTheme?.sidebar?.color ?? null;
-  // The sidebar's gradient starts at its colour and darkens, so read its ink at the top.
-  const sidebarInk = profileCardInk(sidebarColor, 100, scheme);
-  if (!background && !card && !sidebarColor) return null;
-
-  const rules = [
-    card &&
-      `:root{--profile-card-bg:${card}}[data-profile-card]{background-color:${card}!important}`,
-    cardInk && `:root{${inkVars(cardInk)}}[data-profile-card]{${mantineInk}}`,
-    sidebarColor &&
-      sidebarInk &&
-      `[data-profile-sidebar]{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${sidebarColor}!important;${inkVars(
-        sidebarInk
-      )}${mantineInk}}`,
-    // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
-    cardInk === 'dark' &&
-      '[data-profile-card] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
-    sidebarInk === 'dark' &&
-      '[data-profile-sidebar] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
-    bar &&
-      barInk &&
-      `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
-        barInk
-      )}${mantineInk}}`,
-    // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
-    // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
-    background && '[data-profile-content]{padding-left:24px;padding-right:24px}',
-  ].filter(Boolean);
 
   return (
     <>
-      <style>{rules.join('')}</style>
-      {background && (
-        // Pinned to the top of the scroll area and one screen tall, so it never grows with the
-        // profile or scrolls away: the content scrolls over it, under a light scrim. The image
-        // pans with the page (alignBackground), so the bottom of the profile shows its bottom.
-        <div
-          ref={setBackgroundEl}
-          aria-hidden
-          className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
-          style={{
-            backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
-              getEdgeUrl(background.url, { width: 1920 })
-            )})`,
-            backgroundSize: 'cover',
-            // The vertical position is alignBackground's, so React never resets it on re-render.
-            backgroundPositionX: 'center',
-          }}
-        />
-      )}
+      {/* The layer starts below the tab bar, so its screen of height reaches past a short page
+          and would scroll the footer up off the bottom. Clipping keeps it inside the content,
+          plus the footer's 12px top margin; `clip` is no scroll container, so it still sticks. */}
+      <style>{'[data-profile-content]{overflow-y:clip;overflow-clip-margin:12px}'}</style>
+      <div
+        ref={setBackgroundEl}
+        aria-hidden
+        className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
+        style={{
+          backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
+            getEdgeUrl(url, { width: 1920 })
+          )})`,
+          backgroundSize: 'cover',
+          // The vertical position is alignBackground's, so React never resets it on re-render.
+          backgroundPositionX: 'center',
+        }}
+      />
     </>
   );
 }
@@ -136,14 +173,9 @@ function alignBackground(el: HTMLElement, scroller: HTMLElement) {
   );
 }
 
-// Text that stays legible on the member's card colour: Mantine's text variables, re-pointed inside
-// the tinted areas. Panels read the same variables from ProfileSection.module.css.
-
-const inks = {
-  dark: { text: '#212529', dimmed: '#495057', bright: '#000000', anchor: '#1864ab' },
-  light: { text: '#c1c2c5', dimmed: '#909296', bright: '#ffffff', anchor: '#74c0fc' },
-};
-const inkVars = (ink: keyof typeof inks) =>
-  `--profile-ink-text:${inks[ink].text};--profile-ink-dimmed:${inks[ink].dimmed};--profile-ink-bright:${inks[ink].bright};--profile-ink-anchor:${inks[ink].anchor};`;
-const mantineInk =
-  'color:var(--profile-ink-text);--mantine-color-text:var(--profile-ink-text);--mantine-color-dimmed:var(--profile-ink-dimmed);--mantine-color-bright:var(--profile-ink-bright);--mantine-color-anchor:var(--profile-ink-anchor);';
+const css = (properties: Record<string, string>) =>
+  Object.entries(properties)
+    .map(([property, value]) => `${property}:${value};`)
+    .join('');
+const inkVars = (ink: ProfileInk) => css(profileInkVars(ink));
+const mantineInk = css(mantineInkVars);

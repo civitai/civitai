@@ -202,7 +202,7 @@ describe('submitVersion — App Storage permission hooks', () => {
     const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
     expect(err?.name).toBe('StorageHookRefusal');
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_available' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_available' },
     ]);
     expect(err?.message).toBe(
       'storage hooks: storage.collections.cards.hook is not available yet — permission hooks arrive in a later phase of App Storage; remove hook (the collection schema still applies)'
@@ -216,7 +216,7 @@ describe('submitVersion — App Storage permission hooks', () => {
     h.isFlipt.mockResolvedValue(false);
     const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     // Its own message: not the "arrives in a later phase" text of the feature switch.
     expect(err?.message).toBe(NOT_IN_COHORT_MESSAGE);
@@ -233,7 +233,7 @@ describe('submitVersion — App Storage permission hooks', () => {
     h.getSessionUserById.mockResolvedValue(null);
     const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     expect(h.isFlipt).not.toHaveBeenCalled();
     expectNothingWritten();
@@ -243,7 +243,7 @@ describe('submitVersion — App Storage permission hooks', () => {
     h.isFlipt.mockRejectedValue(new Error('flipt down'));
     const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     expectNothingWritten();
   });
@@ -282,6 +282,7 @@ describe('submitVersion — App Storage permission hooks', () => {
         {
           collection: 'cards',
           file: HOOK_FILE,
+          kind: 'write',
           reason: 'sha_mismatch',
           expected: HOOK_SHA,
           actual: sha256(shipped),
@@ -295,7 +296,7 @@ describe('submitVersion — App Storage permission hooks', () => {
       h.isFlipt.mockResolvedValue(false);
       const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expect(h.isFlipt).toHaveBeenCalledWith(
         'app-blocks-storage-hooks',
@@ -310,7 +311,7 @@ describe('submitVersion — App Storage permission hooks', () => {
       h.isFlipt.mockResolvedValue(false);
       const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expectNothingWritten();
     });
@@ -327,7 +328,7 @@ describe('submitVersion — App Storage permission hooks', () => {
         })
       );
       expect(err?.problems).toEqual([
-        { collection: 'notes', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'notes', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expectNothingWritten();
     });
@@ -337,7 +338,7 @@ describe('submitVersion — App Storage permission hooks', () => {
       h.features.hooks = false;
       const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_available' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_available' },
       ]);
       expectNothingWritten();
     });
@@ -350,6 +351,7 @@ describe('submitVersion — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: WRONG_SHA,
         actual: HOOK_SHA,
@@ -362,7 +364,9 @@ describe('submitVersion — App Storage permission hooks', () => {
     const err = await rejection(
       submit(hooked({ file: HOOK_FILE, sha256: HOOK_SHA }), { 'hooks/other.js': HOOK_SRC })
     );
-    expect(err?.problems).toEqual([{ collection: 'cards', file: HOOK_FILE, reason: 'missing' }]);
+    expect(err?.problems).toEqual([
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'missing' },
+    ]);
     expectNothingWritten();
   });
 
@@ -375,6 +379,7 @@ describe('submitVersion — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'too_large',
         expected: '65536',
         actual: '65537',
@@ -388,7 +393,9 @@ describe('submitVersion — App Storage permission hooks', () => {
     const err = await rejection(
       submit(hooked({ file: HOOK_FILE, sha256: sha256(binary) }), { [HOOK_FILE]: binary })
     );
-    expect(err?.problems).toEqual([{ collection: 'cards', file: HOOK_FILE, reason: 'not_text' }]);
+    expect(err?.problems).toEqual([
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_text' },
+    ]);
     expectNothingWritten();
   });
 
@@ -404,13 +411,17 @@ describe('submitVersion — App Storage permission hooks', () => {
         }
       )
     );
-    expect(err?.problems).toEqual([{ collection: 'cards', file, reason: 'under_output_dir' }]);
+    expect(err?.problems).toEqual([
+      { collection: 'cards', file, kind: 'write', reason: 'under_output_dir' },
+    ]);
     expectNothingWritten();
   });
 
   it('🔴 refuses a malformed hook declaration with the parser’s reason', async () => {
     const err = await rejection(submit(hooked({ file: HOOK_FILE, sha256: 'ABC' })));
-    expect(err?.problems).toEqual([{ collection: 'cards', file: HOOK_FILE, reason: 'invalid' }]);
+    expect(err?.problems).toEqual([
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'invalid' },
+    ]);
     expect(err?.message).toContain(
       'storage.collections.cards.hook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters'
     );
@@ -482,6 +493,288 @@ describe('submitVersion — App Storage permission hooks', () => {
   });
 });
 
+/**
+ * App Storage READ HOOKS (`readHook`, `kind: 'read'`) through the same pin. The `readHooks` switch
+ * ships ON; the off cases turn it off through the same replaced switch object, and every case
+ * restores it.
+ */
+describe('submitVersion — App Storage read hooks', () => {
+  const READ_FILE = 'hooks/read.js';
+  const READ_SRC = 'export default function read(input) { return input; }\n';
+  const READ_SHA = sha256(READ_SRC);
+  const BOTH_FILES = { [HOOK_FILE]: HOOK_SRC, [READ_FILE]: READ_SRC };
+  const readHooked = (readHook: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    collections: { cards: { visibility: 'private', ...extra, readHook } },
+  });
+  const approve = (storage: unknown) => {
+    const manifest = { ...V1_MANIFEST, storage };
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: EXISTING_APP, manifest });
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_v1', manifest },
+    ]);
+  };
+
+  beforeEach(() => {
+    h.features.readHooks = true;
+  });
+  afterEach(() => {
+    h.features.readHooks = true;
+  });
+
+  it('🔴 refuses a declared readHook while the readHooks switch is off, as not available', async () => {
+    h.features.readHooks = false;
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })
+    );
+    expect(err?.name).toBe('StorageHookRefusal');
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_available' },
+    ]);
+    expect(err?.message).toBe(
+      'storage hooks: storage.collections.cards.readHook is not available yet — read hooks arrive in a later phase of App Storage; remove readHook'
+    );
+    expect(h.isFlipt).not.toHaveBeenCalled();
+    expectNothingWritten();
+  });
+
+  it('🔴 with readHooks off, refuses only the readHook — not a write hook beside it', async () => {
+    h.features.readHooks = false;
+    const err = await rejection(
+      submit(
+        {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: HOOK_FILE, sha256: HOOK_SHA },
+              readHook: { file: READ_FILE, sha256: READ_SHA },
+            },
+          },
+        },
+        BOTH_FILES
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_available' },
+    ]);
+    expectNothingWritten();
+  });
+
+  // The `hook` prefix ends where the key does: a sibling key that merely STARTS with `hook`
+  // (`hookX`) is not the write hook's error, and `readHook` keeps its own.
+  it('🔴 an invalid hook, an invalid readHook and a hookX key: each hook lists only its own key’s errors', async () => {
+    const err = await rejection(
+      submit(
+        {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: HOOK_FILE, sha256: 'ABC' },
+              hookX: true,
+              readHook: { file: READ_FILE, sha256: 'DEF' },
+            },
+          },
+        },
+        BOTH_FILES
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'write', file: HOOK_FILE, reason: 'invalid' },
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'invalid' },
+    ]);
+    expect(err?.message).toBe(
+      'storage hooks: storage.collections.cards.hook is not a valid hook declaration; storage.collections.cards.readHook is not a valid hook declaration; storage.collections.cards.hook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters; storage.collections.cards.readHook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters'
+    );
+    expectNothingWritten();
+  });
+
+  it('accepts a valid readHook and records its source by sha', async () => {
+    const result = await submit(readHooked({ file: READ_FILE, sha256: READ_SHA, timeoutMs: 120 }), {
+      [READ_FILE]: READ_SRC,
+    });
+    expect(result.slug).toBe(SLUG);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    expect(sourceInserts()).toEqual([[[READ_SHA], [READ_SRC], [Buffer.byteLength(READ_SRC)]]]);
+  });
+
+  it('records both sources when a collection declares a write hook and a read hook', async () => {
+    await submit(
+      {
+        collections: {
+          cards: {
+            visibility: 'private',
+            hook: { file: HOOK_FILE, sha256: HOOK_SHA },
+            readHook: { file: READ_FILE, sha256: READ_SHA },
+          },
+        },
+      },
+      BOTH_FILES
+    );
+    expect(sourceInserts()).toEqual([
+      [
+        [HOOK_SHA, READ_SHA],
+        [HOOK_SRC, READ_SRC],
+        [Buffer.byteLength(HOOK_SRC), Buffer.byteLength(READ_SRC)],
+      ],
+    ]);
+  });
+
+  it('🔴 refuses a readHook whose sha256 is not the bundled file’s, as kind read', async () => {
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: WRONG_SHA }), { [READ_FILE]: READ_SRC })
+    );
+    expect(err?.problems).toEqual([
+      {
+        collection: 'cards',
+        kind: 'read',
+        file: READ_FILE,
+        reason: 'sha_mismatch',
+        expected: WRONG_SHA,
+        actual: READ_SHA,
+      },
+    ]);
+    expect(err?.message).toContain('storage.collections.cards.readHook.sha256 is');
+    expectNothingWritten();
+  });
+
+  it('🔴 refuses a readHook file over 65536 bytes, even with the right sha256', async () => {
+    const big = `//${'x'.repeat(65_535)}`; // 65537 bytes
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: sha256(big) }), { [READ_FILE]: big })
+    );
+    expect(err?.problems).toEqual([
+      {
+        collection: 'cards',
+        kind: 'read',
+        file: READ_FILE,
+        reason: 'too_large',
+        expected: '65536',
+        actual: '65537',
+      },
+    ]);
+    expectNothingWritten();
+  });
+
+  it('🔴 refuses a readHook file inside outputDir', async () => {
+    const file = 'dist/read.js';
+    const err = await rejection(
+      submit(
+        readHooked({ file, sha256: READ_SHA }),
+        { [file]: READ_SRC },
+        { buildCommand: 'npm run build', outputDir: 'dist' }
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file, reason: 'under_output_dir' },
+    ]);
+    expectNothingWritten();
+  });
+
+  it('🔴 refuses a readHook on a collection exported to the public registry', async () => {
+    const err = await rejection(
+      submit(
+        readHooked(
+          { file: READ_FILE, sha256: READ_SHA },
+          { visibility: 'shared', write: 'own', registry: 'public' }
+        ),
+        { [READ_FILE]: READ_SRC },
+        {
+          scopes: ['apps:storage', 'apps:storage:publish'],
+          scopeJustifications: { 'apps:storage:publish': 'Shares cards' },
+        }
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'invalid' },
+    ]);
+    expect(err?.message).toContain(
+      'storage.collections.cards.readHook cannot be combined with registry — the registry export is read with no viewer'
+    );
+    expectNothingWritten();
+  });
+
+  it('🔴 refuses a new readHook from an author outside the cohort, as not_in_cohort (kind read)', async () => {
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_in_cohort' },
+    ]);
+    expect(err?.message).toBe(
+      'storage hooks: storage.collections.cards.readHook is new or changed since the approved version, and adding or changing a read hook is not enabled for this account yet — read hooks are in a limited rollout; keep the approved readHook or remove readHook'
+    );
+    expect(h.isFlipt).toHaveBeenCalledWith(
+      'app-blocks-storage-hooks',
+      String(AUTHOR),
+      expect.anything()
+    );
+    expectNothingWritten();
+  });
+
+  it('🔴 write hook unchanged + readHook added is CHANGED: only the readHook needs the cohort', async () => {
+    approve(hooked({ file: HOOK_FILE, sha256: HOOK_SHA }));
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(
+      submit(
+        {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: HOOK_FILE, sha256: HOOK_SHA },
+              readHook: { file: READ_FILE, sha256: READ_SHA },
+            },
+          },
+        },
+        BOTH_FILES
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_in_cohort' },
+    ]);
+    expectNothingWritten();
+  });
+
+  it('🔴 a readHook is not matched against the approved WRITE hook of the same collection', async () => {
+    // The approved version pins this exact (file, sha256) — but as `hook`. Moving it to `readHook`
+    // is a new read hook.
+    approve(hooked({ file: READ_FILE, sha256: READ_SHA }));
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_in_cohort' },
+    ]);
+  });
+
+  it('🔴 cohort-gates a readHook whose sha256 changed since the approved version', async () => {
+    approve(readHooked({ file: READ_FILE, sha256: APPROVED_OLD_SHA }));
+    h.isFlipt.mockResolvedValue(false);
+    const err = await rejection(
+      submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_in_cohort' },
+    ]);
+    expectNothingWritten();
+  });
+
+  it('passes a readHook pinned exactly as approved with the author outside the cohort, bytes still verified', async () => {
+    approve(readHooked({ file: READ_FILE, sha256: READ_SHA }));
+    h.isFlipt.mockResolvedValue(false);
+    const result = await submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), {
+      [READ_FILE]: READ_SRC,
+    });
+    expect(result.slug).toBe(SLUG);
+    expect(h.isFlipt).not.toHaveBeenCalledWith(
+      'app-blocks-storage-hooks',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(sourceInserts()).toEqual([[[READ_SHA], [READ_SRC], [Buffer.byteLength(READ_SRC)]]]);
+  });
+});
+
 describe('recordPendingFromPush — App Storage permission hooks', () => {
   const SHA = '0123456789abcdef0123456789abcdef01234567';
   const push = (storage: unknown, pusherUserId: number | null = AUTHOR) =>
@@ -511,6 +804,7 @@ describe('recordPendingFromPush — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: HOOK_SHA,
         actual: sha256(`${HOOK_SRC}// edited after pinning\n`),
@@ -527,7 +821,7 @@ describe('recordPendingFromPush — App Storage permission hooks', () => {
     cohort(AUTHOR); // the owner is in, the pusher is not
     const err = await rejection(push(hooked({ file: HOOK_FILE, sha256: HOOK_SHA }), PUSHER));
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     expect(err?.message).toBe(NOT_IN_COHORT_MESSAGE);
     expect(h.getSessionUserById).toHaveBeenCalledWith(PUSHER);
@@ -553,7 +847,7 @@ describe('recordPendingFromPush — App Storage permission hooks', () => {
     pushFile(HOOK_FILE, HOOK_SRC);
     const err = await rejection(push(hooked({ file: HOOK_FILE, sha256: HOOK_SHA }), null));
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     expect(h.getSessionUserById).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
@@ -585,7 +879,7 @@ describe('recordPendingFromPush — App Storage permission hooks', () => {
       dbMock.dbWrite.appBlock.findFirst.mockRejectedValue(new Error('db down'));
       const err = await rejection(push(hooked({ file: HOOK_FILE, sha256: HOOK_SHA }), PUSHER));
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
       expect(sourceInserts()).toEqual([]);
@@ -594,7 +888,9 @@ describe('recordPendingFromPush — App Storage permission hooks', () => {
 
   it('🔴 refuses a pushed hook file the commit does not contain', async () => {
     const err = await rejection(push(hooked({ file: HOOK_FILE, sha256: HOOK_SHA })));
-    expect(err?.problems).toEqual([{ collection: 'cards', file: HOOK_FILE, reason: 'missing' }]);
+    expect(err?.problems).toEqual([
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'missing' },
+    ]);
     expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
   });
 
@@ -1183,7 +1479,12 @@ describe('submitVersion — App Storage extensions', () => {
         expect.anything()
       );
       expect(h.getSessionUserById).not.toHaveBeenCalledWith(AUTHOR);
-      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      // Nothing superseded (the push's write that retires the slug's other pending request). Named
+      // rather than "no updateMany at all": the previous case's submit starts the automatic review
+      // build fire-and-forget, and its bookkeeping write can land during this case.
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: 'withdrawn' } })
+      );
       expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
     });
 

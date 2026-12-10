@@ -18,6 +18,7 @@ import clsx from 'clsx';
 import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
+import { ModeratorImageIdLinks } from '~/components/Article/ModeratorContentImages';
 import { useRescanArticle } from '~/hooks/useRescanArticle';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -282,11 +283,7 @@ export function ArticleProblematicImages({
                         <Text size="xs" fw={500} c="red.7">
                           Blocked: {image.blockedFor || 'Policy violation'}
                         </Text>
-                        {canOverride && (
-                          <Text size="xs" c="dimmed">
-                            ID: {image.id}
-                          </Text>
-                        )}
+                        {canOverride && <ModeratorImageIdLinks id={image.id} />}
                       </Stack>
                     </div>
                     {canOverride && (
@@ -335,11 +332,7 @@ export function ArticleProblematicImages({
                         <Text size="xs" fw={500} c="yellow.7">
                           {errorImageCause(image)}
                         </Text>
-                        {canOverride && (
-                          <Text size="xs" c="dimmed">
-                            ID: {image.id}
-                          </Text>
-                        )}
+                        {canOverride && <ModeratorImageIdLinks id={image.id} />}
                       </Stack>
                     </div>
                     {(canRetry || canOverride) && (

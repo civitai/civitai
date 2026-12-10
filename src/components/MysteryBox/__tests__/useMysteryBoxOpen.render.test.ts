@@ -23,6 +23,8 @@ const { spies } = vi.hoisted(() => ({
     invalidateBoxes: vi.fn(),
     invalidateHats: vi.fn(),
     invalidateStickerHats: vi.fn(),
+    invalidateOrnaments: vi.fn(),
+    invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
     invalidateHeld: vi.fn(),
     invalidateOpenings: vi.fn(),
@@ -45,7 +47,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         },
         event: { getMyHats: { invalidate: spies.invalidateHats } },
         hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
-        user: { checkNotifications: { setData: spies.setCounts } },
+        treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
+        user: {
+          checkNotifications: { setData: spies.setCounts },
+          getCosmetics: { invalidate: spies.invalidateCosmetics },
+        },
       }),
     }
   ),
@@ -73,7 +79,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   version: 3,
   team: 'Pink',
   art: null,
-  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null },
+  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null, dailyBlue: null },
   packListing: {
     shopItemId: 43,
     title: 'Box 3-pack',
@@ -129,6 +135,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   for (const spy of Object.values(spies)) if (typeof spy === 'function') spy.mockReset();
   spies.reducedMotion.value = false;
+  spies.invalidateBoxes.mockResolvedValue(undefined);
+  spies.invalidateHeld.mockResolvedValue(undefined);
   source = { event: 'birthday2026' };
   container = document.createElement('div');
   root = createRoot(container);
@@ -167,8 +175,10 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateCosmetics).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
-    // A won hat must show in the Hat Turf sticker list without a reload.
     expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
@@ -185,14 +195,16 @@ describe('useMysteryBoxOpen', () => {
     expect(hook.phase).toBe('revealed');
   });
 
-  it('buys the pack at its own price, holds every box it granted, and opens its first', async () => {
+  it('buys the pack at its own price and opens every box it granted, its guaranteed one first', async () => {
     spies.purchase.mockResolvedValue({
       kind: 'box',
-      boxItemId: '501',
+      boxItemId: '502',
       boxItemIds: ['501', '502', '503'],
       boxDefinitionId: 9,
     });
-    spies.open.mockResolvedValue(opened());
+    spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>
+      opened(boxItemId)
+    );
 
     await act(async () => {
       await hook.buyAndOpen(view(), { pack: true });
@@ -203,10 +215,151 @@ describe('useMysteryBoxOpen', () => {
       expectedUnitAmount: 1350,
       expectedVersion: 3,
     });
-    expect(spies.open).toHaveBeenCalledWith({ boxItemId: '501', expectedVersion: 3 });
+    expect(spies.open.mock.calls.map(([input]) => input)).toEqual([
+      { boxItemId: '502', expectedVersion: 3 },
+      { boxItemId: '501', expectedVersion: 3 },
+      { boxItemId: '503', expectedVersion: 3 },
+    ]);
+    expect(hook.results.map((r) => r.boxItemId)).toEqual(['502', '501', '503']);
+    expect(viewAfterUpdates(view()).heldBoxItemIds).toEqual([]);
+    // Non-zero start: the badge floors at 0, so from 0 a double count would still read 0.
+    expect(unopenedAfterUpdates(5)).toBe(5);
+  });
+
+  it('stops an open-all at the first failure: shows what opened, keeps the rest held', async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501', '502', '503'],
+      boxDefinitionId: 9,
+    });
+    spies.open
+      .mockResolvedValueOnce(opened('501'))
+      .mockRejectedValueOnce(new Error('This box could not be opened. Please try again.'));
+    let refetchedAt = -1;
+    spies.invalidateBoxes.mockImplementation(async () => {
+      refetchedAt = spies.setData.mock.calls.length;
+    });
+
+    await act(async () => {
+      await hook.buyAndOpen(view(), { pack: true });
+    });
+
+    expect(spies.open).toHaveBeenCalledTimes(2);
+    expect(hook.result?.boxItemId).toBe('501');
     expect(viewAfterUpdates(view()).heldBoxItemIds).toEqual(['502', '503']);
-    // Three bought, one opened.
-    expect(unopenedAfterUpdates(0)).toBe(2);
+    // The failure refetch reads a replica that may still hold 501; it is dropped again after.
+    const lagging = view({ heldBoxItemIds: ['501', '502', '503'] });
+    const afterRefetch = spies.setData.mock.calls
+      .slice(refetchedAt)
+      .reduce((views: MysteryBoxView[], [, update]) => update(views), [lagging])[0];
+    expect(afterRefetch.heldBoxItemIds).toEqual(['502', '503']);
+    expect(spies.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Your box is safe',
+        reason: expect.stringMatching(/^Opened 1\. /),
+      })
+    );
+  });
+
+  it('stops an open-all when the modal closes mid-run; the rest stay held', async () => {
+    let release!: (result: ReturnType<typeof opened>) => void;
+    spies.open
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockImplementation(async ({ boxItemId }: { boxItemId: string }) => opened(boxItemId));
+    let run!: Promise<unknown>;
+    await act(async () => {
+      run = hook.openAll(view({ heldBoxItemIds: ['701', '702', '703'] }));
+    });
+    await act(async () => root.unmount());
+    await act(async () => {
+      release(opened('701'));
+      await run;
+    });
+
+    expect(spies.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens every box under StrictMode, which mounts, cleans up and mounts again', async () => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () =>
+      root.render(React.createElement(React.StrictMode, null, React.createElement(Harness)))
+    );
+    spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>
+      opened(boxItemId)
+    );
+
+    await act(async () => {
+      await hook.openAll(view({ heldBoxItemIds: ['801', '802', '803'] }));
+    });
+
+    expect(spies.open).toHaveBeenCalledTimes(3);
+  });
+
+  // OPEN_ALL_MAX is one 10x pack per run, a product decision; raising it means changing this.
+  it('opens at most ten held boxes in one open-all', async () => {
+    const held = Array.from({ length: 12 }, (_, i) => String(600 + i));
+    spies.open.mockImplementation(async ({ boxItemId }: { boxItemId: string }) =>
+      opened(boxItemId)
+    );
+
+    await act(async () => {
+      await hook.openAll(view({ heldBoxItemIds: held }));
+    });
+
+    expect(spies.open).toHaveBeenCalledTimes(10);
+    expect(hook.results).toHaveLength(10);
+    expect(viewAfterUpdates(view({ heldBoxItemIds: held })).heldBoxItemIds).toEqual(['610', '611']);
+  });
+
+  it("buys in Blue from the Blue button, and marks today's Blue box used on every box", async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blueView = (boxDefinitionId: number) =>
+      view({ boxDefinitionId, listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blueView(9), { blue: true });
+    });
+
+    expect(spies.purchase).toHaveBeenCalledWith({
+      shopItemId: 42,
+      expectedUnitAmount: 500,
+      expectedVersion: 3,
+      payWith: 'blue',
+    });
+    // The allowance is the buyer's for the day, so another box's Blue button goes too.
+    const after = spies.setData.mock.calls.reduce(
+      (views: MysteryBoxView[], [, update]) => update(views),
+      [blueView(9), blueView(10)]
+    );
+    expect(after.map((v: MysteryBoxView) => v.listing?.dailyBlue)).toEqual([
+      { usedToday: true },
+      { usedToday: true },
+    ]);
+  });
+
+  it('leaves the Blue button alone after a paid-Buzz buy', async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blue = view({ listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blue);
+    });
+
+    expect(viewAfterUpdates(blue).listing?.dailyBlue).toEqual({ usedToday: false });
   });
 
   it('goes straight to the reveal with reduced motion', async () => {
@@ -402,7 +555,10 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(spies.invalidateHeld).not.toHaveBeenCalled();
     expect(spies.setData).not.toHaveBeenCalled();
     expect(spies.invalidateBoxes).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     expect(unopenedAfterUpdates(2)).toBe(1);
   });
 
@@ -414,6 +570,18 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(unopenedAfterUpdates(0)).toBe(0);
+  });
+
+  it('refreshes ornaments, not hats, for a Tree Farm box', async () => {
+    spies.open.mockResolvedValue(opened('501'));
+
+    await act(async () => {
+      await hook.openHeld(heldView({ event: 'treefarm2026' }));
+    });
+
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateHats).not.toHaveBeenCalled();
+    expect(spies.invalidateStickerHats).not.toHaveBeenCalled();
   });
 
   it('touches no event read for a box with no event', async () => {

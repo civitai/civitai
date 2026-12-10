@@ -7,6 +7,7 @@ import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { applyGrants } from '../access';
 import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Pins the media access rule (`restrictedImageIds` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
@@ -164,6 +165,7 @@ beforeEach(async () => {
   declineRemoval.mockClear();
   db = await freshPglite();
   await db.exec(IMAGE_PAGES_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
     `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER)`
   );
@@ -1097,7 +1099,7 @@ describe('the reported and review queues, without the grant', () => {
   const CLEAN = 990000082;
   beforeEach(() =>
     db.exec(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image TEXT;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, definition JSONB);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, "enabled" BOOLEAN NOT NULL DEFAULT true, definition JSONB);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" ("ruleId" INTEGER, action TEXT);
       CREATE TABLE IF NOT EXISTS "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
       CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
@@ -1260,7 +1262,7 @@ describe('the reported and review queues, without the grant', () => {
   });
 
   it('withholds every card, rather than failing to load, when the read fails', async () => {
-    await db.exec(`DROP TABLE "CsamReport"`);
+    await db.exec(`DROP TABLE "CsamReportListedImage", "CsamReport"`);
     const cards = await minor(WITHOUT_GRANT);
     expect([...cards.values()].map((c) => c.restricted)).toEqual([true, true]);
   });
@@ -1412,6 +1414,9 @@ describe('delegated image.moderate', () => {
       -- Read by the kept-for-deleted-owner check after an accept.
       CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
       INSERT INTO "UserRole" ("userId", "role") VALUES (${GRANT_HOLDER}, 'moderator:csam-review');
+      -- moderatorById refuses an id that is not a moderator now.
+      INSERT INTO "User" (id, username, "isModerator") VALUES
+        (${WITHOUT_GRANT.id}, 'mod', true), (${GRANT_HOLDER}, 'csam-mod', true);
     `);
   });
 

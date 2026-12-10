@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { Prisma } from '@prisma/client';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -6,6 +7,13 @@ import { tagIdsForImagesCache, refreshThumbnailCache, imageTagsCache } from '~/s
 import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
+import {
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  minorTagsDisabledActivityRows,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
@@ -98,8 +106,26 @@ export async function insertTagsOnImageNew(args: TagsOnImageNewArgs[], tx?: TagW
   );
 }
 
-export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
+/**
+ * For an image withheld from the moderator: `skip` leaves the tag as it is; `review` keeps its
+ * disabled state and only marks it for review.
+ */
+type WithheldFence = { csamReview: boolean; then: 'skip' | 'review' };
+
+export async function upsertTagsOnImageNew(
+  args: TagsOnImageNewArgs[],
+  { withheld }: { withheld?: WithheldFence } = {}
+) {
   if (!args.length) return;
+  const open = withheld && notWithheldImageSql('t."imageId"', withheld);
+  const [disabled, needsReview] =
+    open && withheld.then === 'review'
+      ? [
+          `CASE WHEN ${open} THEN t."disabled"::boolean END`,
+          `CASE WHEN ${open} THEN t."needsReview"::boolean ELSE true END`,
+        ]
+      : ['t."disabled"::boolean', 't."needsReview"::boolean'];
+  const where = open && withheld.then === 'skip' ? `WHERE ${open}` : '';
 
   const withTagRules = await applyTagRules(args);
 
@@ -116,8 +142,9 @@ export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
       .join(', ');
 
     await pgDbWrite.query(`
-          SELECT upsert_tag_on_image(t."imageId", t."tagId", t."source"::"TagSource", t."confidence"::integer, t."automated"::boolean, t."disabled"::boolean, t."needsReview"::boolean)
-          FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview");
+          SELECT upsert_tag_on_image(t."imageId", t."tagId", t."source"::"TagSource", t."confidence"::integer, t."automated"::boolean, ${disabled}, ${needsReview})
+          FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
+          ${where};
         `);
 
     const imageIds = [...new Set(items.map((x) => x.imageId))];
@@ -135,16 +162,66 @@ export async function upsertTagsOnImageNew(args: TagsOnImageNewArgs[]) {
   });
 }
 
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags
+ * (`minorTagsToDisableSql`), with an undo row per image (`minorTagsDisabledActivityRows`). Disabled,
+ * not deleted, so a rescan (insert-or-skip) does not bring them back. The moderator app's
+ * `disableMinorTagsAfterRuling` is the same rule on its own DB client. Returns the rows it disabled.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  moderatorId,
+  kind,
+  rulingModeratorId,
+}: {
+  imageIds: number[];
+  /** The ModActivity row's actor: the ruling moderator, or the system user for a backfill. */
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
+  /** A backfill's: the moderator whose earlier ruling this carries out. */
+  rulingModeratorId?: number;
+}) {
+  if (!imageIds.length) return [];
+  const rows = await dbWrite.$queryRaw<
+    { imageId: number; tagId: number; attributes: number }[]
+  >`${Prisma.raw(minorTagsToDisableSql(imageIds))}`;
+  if (!rows.length) return rows;
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheld: { csamReview: false, then: 'skip' } }
+  );
+  const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind, rulingModeratorId });
+  await dbWrite.$executeRaw`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${Prisma.join(
+      activity.map(
+        (row) =>
+          Prisma.sql`(${row.userId}, 'image', ${row.entityId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${row.details}::jsonb, clock_timestamp())`
+      )
+    )}
+  `;
+  return rows;
+}
+
 export async function deleteTagsOnImageNew(
   args: { imageId: number; tagId: number }[],
-  tx?: TagWriteTransaction
+  tx?: TagWriteTransaction,
+  { withheld }: { withheld?: Pick<WithheldFence, 'csamReview'> } = {}
 ) {
+  const open = withheld ? `AND ${notWithheldImageSql('"TagsOnImageNew"."imageId"', withheld)}` : '';
   await Limiter().process(args, async (items) => {
     const values = items.map((item) => `(${item.imageId}, ${item.tagId})`).join(', ');
 
     await (tx?.client ?? pgDbWrite).query(`
       DELETE FROM "TagsOnImageNew"
-      WHERE ("imageId", "tagId") IN (SELECT * FROM (VALUES ${values}) AS t("imageId", "tagId"));
+      WHERE ("imageId", "tagId") IN (SELECT * FROM (VALUES ${values}) AS t("imageId", "tagId"))
+        ${open};
     `);
 
     if (!tx) await bustImageTagCaches(items);

@@ -1,9 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { DEFAULT_MAX_QUEUE, REMIX_DEFAULT_MAX_PER_APP, defaultMaxPerApp } from './limits.ts';
+import {
+  DEFAULT_MAX_QUEUE,
+  REMIX_DEFAULT_MAX_PER_APP,
+  defaultMaxPerApp,
+  readDefaultMaxPerApp,
+} from './limits.ts';
 
-/** The one signed route a process serves: `check` is /v1/check, `remix` is /v1/remix/replay. */
-export type RunnerMode = 'check' | 'remix';
+/**
+ * The one signed route a process serves: `check` is /v1/check, `remix` is /v1/remix/replay,
+ * `read` is /v1/read.
+ */
+export type RunnerMode = 'check' | 'remix' | 'read';
+const MODES: readonly string[] = ['check', 'remix', 'read'] satisfies RunnerMode[];
+
+function defaultMaxPerAppFor(mode: RunnerMode, maxQueue: number, poolSize: number): number {
+  if (mode === 'remix') return REMIX_DEFAULT_MAX_PER_APP;
+  if (mode === 'read') return readDefaultMaxPerApp(poolSize);
+  return defaultMaxPerApp(maxQueue);
+}
 
 /** Runtime configuration, from the environment. See .env.example. Fails fast on a bad value. */
 export type Config = {
@@ -63,23 +78,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The same secret signs requests (civitai) and responses (here); a short one is a config bug.
   if (secret.length < 32) throw new Error('STORAGE_HOOK_RUNNER_SECRET must be at least 32 chars');
   // Required, so a process never serves unreviewed remix code from the permission-check pool.
-  const mode = env.RUNNER_MODE;
-  if (mode !== 'check' && mode !== 'remix') throw new Error('RUNNER_MODE must be check or remix');
+  const raw = env.RUNNER_MODE;
+  if (raw === undefined || !MODES.includes(raw)) {
+    throw new Error('RUNNER_MODE must be check, remix or read');
+  }
+  const mode = raw as RunnerMode;
   const maxQueue = int('MAX_QUEUE', DEFAULT_MAX_QUEUE, env);
+  // One worker per CPU the container may use: the cgroup v2 CPU quota when there is one, else
+  // the cores Node sees. POOL_SIZE overrides it.
+  const poolSize = int('POOL_SIZE', poolSizeFromCpuMax(readCpuMax(), availableParallelism()), env);
   return {
     secret,
     mode,
     host: env.HOST || '0.0.0.0',
     port: int('PORT', 8080, env),
     metricsPort: int('METRICS_PORT', 9091, env),
-    // One worker per CPU the container may use: the cgroup v2 CPU quota when there is one, else
-    // the cores Node sees. POOL_SIZE overrides it.
-    poolSize: int('POOL_SIZE', poolSizeFromCpuMax(readCpuMax(), availableParallelism()), env),
+    poolSize,
     maxQueue,
-    maxPerApp: int(
-      'MAX_PER_APP',
-      mode === 'remix' ? REMIX_DEFAULT_MAX_PER_APP : defaultMaxPerApp(maxQueue),
-      env
-    ),
+    maxPerApp: int('MAX_PER_APP', defaultMaxPerAppFor(mode, maxQueue, poolSize), env),
   };
 }

@@ -73,6 +73,7 @@ function mkRow(overrides: {
   ingestion: string;
   createdAt: Date;
   isBackfill: boolean;
+  isModelDescription?: boolean;
   scanRequestedAt: Date | null;
   retryCount?: number;
   failureClass?: string | null;
@@ -87,6 +88,7 @@ function mkRow(overrides: {
     retryCount: 0,
     failureClass: null,
     rateLimitedSince: null,
+    isModelDescription: false,
     ...overrides,
   };
 }
@@ -95,7 +97,7 @@ const { execLog, mockIngestImage, mockDeleteImages, mockLimitConcurrency } = vi.
   const execLog: { sql: string; values: unknown[] }[] = [];
   return {
     execLog,
-    mockIngestImage: vi.fn(async () => true),
+    mockIngestImage: vi.fn(async (_args: { image: { id: number }; lowPriority?: boolean }) => true),
     mockDeleteImages: vi.fn(async () => undefined),
     // Sequential for deterministic assertions.
     mockLimitConcurrency: vi.fn(async (tasks: Array<() => Promise<unknown>>) => {
@@ -144,7 +146,7 @@ async function runJob<T extends { run: (ctx: any) => { result: Promise<unknown> 
 
 // Ids passed to ingestImage this run (the images actually (re-)sent for scanning).
 function sentIds() {
-  return mockIngestImage.mock.calls.map((c) => (c[0] as { image: { id: number } }).image.id);
+  return mockIngestImage.mock.calls.map(([arg]) => arg.image.id);
 }
 // The id array targeted by a raw write is the sole array among its interpolated
 // values (the UPDATE interpolates only the ids; the DELETE also interpolates the
@@ -159,6 +161,18 @@ function ageOutUpdate() {
 }
 function pruneDelete() {
   return execLog.find((c) => c.sql.includes('DELETE FROM "JobQueue"'));
+}
+
+function runWith(rows: ReturnType<typeof mkRow>[]) {
+  mockDbRead.jobQueue.findMany.mockImplementationOnce(async () =>
+    rows.map(({ id }) => ({ entityId: id }))
+  );
+  mockDbWrite.$queryRaw.mockImplementationOnce(async () => rows);
+  return runJob(ingestImages) as Promise<{ agedOutPending: number }>;
+}
+// The lowPriority flag each image was sent with, by id.
+function sentLowPriority() {
+  return new Map(mockIngestImage.mock.calls.map(([arg]) => [arg.image.id, !!arg.lowPriority]));
 }
 
 beforeEach(() => {
@@ -227,13 +241,6 @@ describe('ingest-images pending age-out', () => {
 // told to wait, and the Error lane's retry ceilings would then drop the scan.
 describe('ingest-images pending age-out — rate-limited uploads', () => {
   const COOLED = new Date(Date.now() - 10 * 60 * 1000); // past the 5-min retry delay
-  function runWith(rows: ReturnType<typeof mkRow>[]) {
-    mockDbRead.jobQueue.findMany.mockImplementationOnce(async () =>
-      rows.map(({ id }) => ({ entityId: id }))
-    );
-    mockDbWrite.$queryRaw.mockImplementationOnce(async () => rows);
-    return runJob(ingestImages) as Promise<{ agedOutPending: number }>;
-  }
 
   it('an old Pending upload whose last submit was a 429 stays Pending and is re-sent', async () => {
     const result = await runWith([
@@ -287,5 +294,82 @@ describe('ingest-images pending age-out — rate-limited uploads', () => {
     expect(result.agedOutPending).toBe(1);
     expect(targetIds(ageOutUpdate())).toEqual([7]);
     expect(sentIds()).not.toContain(7);
+  });
+});
+
+// The SELECT reports a model description image as isBackfill=false (no Published Article
+// connection); the job moves it to the backfill lane and ages it out on its own 24h clock.
+describe('ingest-images — model description images', () => {
+  const DAY_OLD = new Date(Date.now() - 25 * HOUR);
+
+  it('sends a description image on the low-priority lane, not on the 30-min upload clock', async () => {
+    const result = await runWith([
+      mkRow({
+        id: 20,
+        ingestion: 'Pending',
+        createdAt: OLD,
+        isBackfill: false,
+        isModelDescription: true,
+        scanRequestedAt: null,
+      }),
+      // Control: an upload of the same age is aged out by the upload clock.
+      mkRow({
+        id: 21,
+        ingestion: 'Pending',
+        createdAt: OLD,
+        isBackfill: false,
+        scanRequestedAt: null,
+      }),
+    ]);
+
+    expect(targetIds(ageOutUpdate())).toEqual([21]);
+    expect(result.agedOutPending).toBe(1);
+    expect(sentLowPriority().get(20)).toBe(true);
+  });
+
+  it('ages a description image Pending for over a day out to Error, and does not re-send it', async () => {
+    const result = await runWith([
+      mkRow({
+        id: 22,
+        ingestion: 'Pending',
+        createdAt: DAY_OLD,
+        isBackfill: false,
+        isModelDescription: true,
+        scanRequestedAt: OLD_SCAN,
+      }),
+      // Control: an article backfill row of the same age stays Pending and is sent.
+      mkRow({
+        id: 23,
+        ingestion: 'Pending',
+        createdAt: DAY_OLD,
+        isBackfill: true,
+        scanRequestedAt: null,
+      }),
+    ]);
+
+    expect(targetIds(ageOutUpdate())).toEqual([22]);
+    expect(result.agedOutPending).toBe(1);
+    expect(sentIds()).toEqual([23]);
+    // Kept in the queue so the next run picks it up through the Error lane.
+    expect(targetIds(pruneDelete())).not.toContain(22);
+  });
+
+  // The Error lane retries only a row with scanRequestedAt, so a never-sent row aged out to Error
+  // would never be scanned (an old row a backfill linked).
+  it('sends a day-old description image that was never sent, instead of aging it out', async () => {
+    const result = await runWith([
+      mkRow({
+        id: 24,
+        ingestion: 'Pending',
+        createdAt: DAY_OLD,
+        isBackfill: false,
+        isModelDescription: true,
+        scanRequestedAt: null,
+      }),
+    ]);
+
+    expect(ageOutUpdate()).toBeUndefined();
+    expect(result.agedOutPending).toBe(0);
+    expect(sentLowPriority().get(24)).toBe(true);
   });
 });

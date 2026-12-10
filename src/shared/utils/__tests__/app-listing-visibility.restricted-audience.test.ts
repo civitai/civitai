@@ -58,9 +58,8 @@ describe('restrictedAudienceForViewer — the full viewer × level matrix on an 
 
 describe('restrictedAudienceForViewer — the boundaries that matter most', () => {
   it('🔴 `private` reaches ONLY the owner and moderators — never a tester, a regular user or anonymous', () => {
-    // A `private` app stays openable by URL, so the people holding that URL must not be
-    // told how it is restricted. No cohort is admitted by `private`, the tester's
-    // included.
+    // Someone holding a `private` app's URL must not be told how it is restricted. No
+    // cohort is admitted by `private`, the tester's included.
     expect(derive('tester', 'private')).toBeNull();
     expect(derive('regular', 'private')).toBeNull();
     expect(derive('anonymous', 'private')).toBeNull();

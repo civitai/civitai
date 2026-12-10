@@ -36,7 +36,7 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import type { PaginationInput } from '~/server/schema/base.schema';
 import type { Ncmec } from '~/server/http/ncmec/ncmec.schema';
 import { isDev, isProd } from '~/env/other';
-import { getFileForModelVersion } from '~/server/services/file.service';
+import { getReportPackTrainingDataFile } from '~/server/services/file.service';
 import { CYBERTIP_CONTACT_EMAIL } from '~/server/common/constants';
 import { removeEmpty } from '~/utils/object-helpers';
 import type { Report } from '@civitai/cybertipline-tools';
@@ -2290,14 +2290,7 @@ async function getTrainingDataZipStream({
   versionId: number;
 }) {
   const reportingUser = await getReportingUser(reportedById);
-  const modelFile = await getFileForModelVersion({
-    modelVersionId: versionId,
-    type: 'Training Data',
-    user: reportingUser ?? undefined,
-    // Fetched server-side to build a report, not on a user's behalf.
-    attribution: { caller: 'other', actor: 'internal' },
-    redCapable: true,
-  });
+  const modelFile = await getReportPackTrainingDataFile(versionId, reportingUser ?? undefined);
   if (modelFile.status !== 'success') throw new Error('training data not found');
 
   const response = await fetch(modelFile.url);

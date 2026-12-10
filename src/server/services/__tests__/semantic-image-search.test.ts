@@ -315,6 +315,33 @@ describe('a stale index cannot surface a hidden image', () => {
   });
 });
 
+describe("the Similar tab's cache metric", () => {
+  it("counts the request's candidate blocks under the source it names", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const count = async (source: string) => {
+      const { values } = await semanticSearchCandidateCache().get();
+      return values
+        .filter((v) => v.labels.index === 'images' && v.labels.source === source)
+        .reduce((sum, v) => sum + v.value, 0);
+    };
+    const before = { similar: await count('similar-tab'), other: await count('other') };
+    h.fakeGetAllImages = visibleOnly(new Set([101, 102]));
+    const { source } = rankedSource([101, 102]);
+
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ source: 'similar-tab' }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(await count('similar-tab')).toBe(before.similar + 1);
+    expect(await count('other')).toBe(before.other);
+  });
+});
+
 describe('the CSAM-flag rule', () => {
   const FLAGGED_IMAGE = 202;
   const FLAGGED_IMAGE_2 = 204;
@@ -903,6 +930,97 @@ describe('"more like this" with a preferred tag', () => {
 
   it('does not boost a text search', async () => {
     expect(await run([555], { imageId: undefined, query: 'otters' })).toHaveLength(0);
+  });
+});
+
+// More like this steered by text (docs/features/semantic-image-search-page.md): each text is judged as a query is.
+describe('"more like this" steered by text', () => {
+  const MOD = { id: 501, isModerator: true } as SessionUser;
+  const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
+  const SAFE = [1, 2];
+  const MINOR_TEXT = 'judged minor';
+  const POI_TEXT = 'judged poi';
+  const run = (
+    over: Partial<SemanticImageSearchInput>,
+    user: SessionUser = VIEWER,
+    anchorLevel = 16
+  ) => {
+    const { source, calls } = rankedSource([101, 102]);
+    h.fakeGetAllImages = async ({ ids }) => ({
+      items: ids.map((id) => ({ id, nsfwLevel: id === ANCHOR ? anchorLevel : PG })),
+      nextCursor: undefined,
+    });
+    return searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ browsingLevel: ALL_LEVELS, ...over }),
+      user,
+      candidateSource: source,
+    }).then((result) => ({ result, calls, audited: h.recordAudit.mock.lastCall?.[0] }));
+  };
+  beforeEach(() => {
+    h.recordAudit.mockReset();
+    // 'minor' is the verdict that refuses a moderator and only narrows anyone else.
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === MINOR_TEXT ? 'minor' : false
+    );
+  });
+
+  it.each([
+    ['less-of', { steerText: 'monochrome', steerNotText: MINOR_TEXT }],
+    ['more-of', { steerText: MINOR_TEXT, steerNotText: 'people' }],
+  ])('refuses a moderator whose %s text is refused, before asking the index', async (_, texts) => {
+    const { result, calls, audited } = await run(texts, MOD);
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+      refusedBy: 'minor',
+    });
+    expect(calls).toHaveLength(0);
+    expect(audited).toMatchObject({ searchPath: 'refused_steer', wordVerdict: 'minor' });
+  });
+
+  it('searches the steered query and records both texts', async () => {
+    const { result, calls, audited } = await run(
+      { steerText: 'monochrome', steerNotText: 'people', preferTagIds: [55] },
+      MOD
+    );
+    expect(result.items.map((i) => i.id)).toEqual([101, 102]);
+    // One call: the preferred tag is not applied to a steered search.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].query).toEqual({ similarTo: ANCHOR, steer: 'monochrome', steerNot: 'people' });
+    expect(audited).toMatchObject({
+      searchPath: 'steered',
+      query: 'monochrome',
+      negativeQuery: 'people',
+    });
+  });
+
+  it('narrows a non-moderator to the safe levels on a minor steer text', async () => {
+    const plain = await run({ steerText: 'monochrome' });
+    expect(plain.calls[0].filter.gate.nsfwLevels).toContain(16);
+    const { calls, audited } = await run({ steerText: MINOR_TEXT });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual(SAFE);
+    expect(audited).toMatchObject({ searchPath: 'narrowed' });
+  });
+
+  it.each([
+    ['a narrowing more-of', { steerText: MINOR_TEXT, steerNotText: POI_TEXT }],
+    ['a narrowing less-of', { steerText: POI_TEXT, steerNotText: MINOR_TEXT }],
+  ])('refuses a non-moderator when %s sits beside a refused text', async (_, texts) => {
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === MINOR_TEXT ? 'minor' : prompt === POI_TEXT ? 'poi' : false
+    );
+    const { result, calls, audited } = await run(texts);
+    expect(result).toMatchObject({ items: [], refused: true });
+    expect(calls).toHaveLength(0);
+    expect(audited).toMatchObject({ searchPath: 'refused_steer' });
+  });
+
+  it('caps the steered search at its anchor, as "more like this" does', async () => {
+    const { calls } = await run({ steerNotText: 'people' }, VIEWER, PG);
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
   });
 });
 
@@ -1581,7 +1699,12 @@ describe('search by uploaded image', () => {
   const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
   const R = 4;
   const IMAGE_URL = 'https://image.test/upload.jpeg';
-  const run = (nsfwLevel: number, browsingLevel: number, user: SessionUser = VIEWER) => {
+  const run = (
+    nsfwLevel: number,
+    browsingLevel: number,
+    user: SessionUser = VIEWER,
+    pgOnly?: boolean
+  ) => {
     const { source, calls } = rankedSource([101, 102]);
     h.fakeGetAllImages = async (args) => ({
       items: args.ids.map((id) => ({ id, nsfwLevel: PG })),
@@ -1592,7 +1715,7 @@ describe('search by uploaded image', () => {
       input: { browsingLevel, limit: 50 } as SemanticImageSearchInput,
       user,
       candidateSource: source,
-      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL },
+      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL, pgOnly },
     }).then((page) => ({ page, calls }));
   };
 
@@ -1601,16 +1724,21 @@ describe('search by uploaded image', () => {
     expect(calls[0].query).toEqual({ imageUrl: IMAGE_URL });
     expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
     expect(page.items.map((i) => i.id)).toEqual([101, 102]);
+    expect(page).toMatchObject({ refused: false });
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'served', resultIds: [101, 102] })
     );
   });
 
-  it('returns nothing for an upload above the viewer, without asking the index', async () => {
-    const { page, calls } = await run(R, PG | 2);
+  it.each([
+    ['a viewer', VIEWER],
+    ['a moderator', { id: 501, isModerator: true } as SessionUser],
+  ])('refuses an upload above the level, without asking the index, for %s', async (_, user) => {
+    const { page, calls } = await run(R, PG | 2, user);
     expect(page.items).toEqual([]);
-    // A level refusal of the upload, not of any words: not marked refused.
-    expect(page).toMatchObject({ refused: false });
+    // Marked refused, so the chip shows the refusal; no word check refused it, so none is named.
+    expect(page).toMatchObject({ refused: true });
+    expect(page).not.toHaveProperty('refusedBy');
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })
@@ -1621,6 +1749,21 @@ describe('search by uploaded image', () => {
     const { page, calls } = await run(R, ALL_LEVELS);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4]);
     expect(page.items.length).toBeGreaterThan(0);
+  });
+
+  // The PG-only rule was decided in civitai/civitai#11556.
+  it('searches a PG-only upload at PG whatever the viewer asks for, and refuses one above PG', async () => {
+    // Positive control for the refusal below; the level cap alone already gives [PG] here.
+    const pg = await run(PG, ALL_LEVELS, VIEWER, true);
+    expect(pg.calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+    expect(pg.page.items.length).toBeGreaterThan(0);
+
+    const r = await run(R, ALL_LEVELS, VIEWER, true);
+    expect(r.page.items).toEqual([]);
+    expect(r.calls).toHaveLength(0);
+    expect(h.recordAudit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchPath: 'refused_upload_level' })
+    );
   });
 
   it('never serves an upload from the shared candidate cache', async () => {

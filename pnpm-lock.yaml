@@ -92,10 +92,10 @@ importers:
         version: link:packages/civitai-buzz
       '@civitai/components':
         specifier: ^0.13.0
-        version: 0.13.0(@civitai/sdk@0.33.0)
+        version: 0.13.0(@civitai/sdk@0.38.0)
       '@civitai/components-chat':
         specifier: ^0.37.0
-        version: 0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
+        version: 0.37.0(@civitai/sdk@0.38.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -109,8 +109,8 @@ importers:
         specifier: workspace:*
         version: link:packages/civitai-flipt
       '@civitai/generation-metadata':
-        specifier: ^0.5.0
-        version: 0.5.0
+        specifier: ^0.5.3
+        version: 0.5.3
       '@civitai/mod-utils':
         specifier: workspace:*
         version: link:packages/civitai-mod-utils
@@ -121,11 +121,11 @@ importers:
         specifier: ^0.17.0
         version: 0.17.0(patch_hash=1cafa5d3be23d421780ce432e5d3f370d48d39c3cb9c2a71df53c03be2037b02)(next@16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0))
       '@civitai/orchestration-client':
-        specifier: 0.2.9
-        version: 0.2.9
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/sdk':
-        specifier: ^0.33.0
-        version: 0.33.0
+        specifier: ^0.38.0
+        version: 0.38.0
       '@civitai/shared':
         specifier: workspace:*
         version: link:packages/civitai-shared
@@ -906,7 +906,7 @@ importers:
         version: link:../../packages/civitai-app-assistant
       '@civitai/components-chat':
         specifier: 0.36.0
-        version: 0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
+        version: 0.36.0(@civitai/sdk@0.38.0)(lit@3.3.3)(zod@4.6.7)
       '@dbos-inc/dbos-sdk':
         specifier: 5.3.0
         version: 5.3.0
@@ -1360,8 +1360,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-notifications
       '@civitai/orchestration-client':
-        specifier: 0.2.9
-        version: 0.2.9
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1524,8 +1524,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-db-schema
       '@civitai/orchestration-client':
-        specifier: 0.2.9
-        version: 0.2.9
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1642,7 +1642,7 @@ importers:
         version: link:../../packages/civitai-buzz
       '@civitai/components':
         specifier: 0.13.0
-        version: 0.13.0(@civitai/sdk@0.33.0)
+        version: 0.13.0(@civitai/sdk@0.38.0)
       '@civitai/db':
         specifier: workspace:*
         version: link:../../packages/civitai-db
@@ -1653,8 +1653,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-flipt
       '@civitai/orchestration-client':
-        specifier: 0.2.9
-        version: 0.2.9
+        specifier: 0.3.3
+        version: 0.3.3
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1735,7 +1735,11 @@ importers:
         specifier: 6.4.4
         version: 6.4.4(@types/node@20.19.9)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1)
 
-  packages/civitai-app-assistant: {}
+  packages/civitai-app-assistant:
+    devDependencies:
+      '@civitai/shared':
+        specifier: workspace:*
+        version: link:../civitai-shared
 
   packages/civitai-auth:
     dependencies:
@@ -1913,7 +1917,7 @@ importers:
     dependencies:
       '@civitai/components':
         specifier: 0.9.2
-        version: 0.9.2(@civitai/sdk@0.33.0)
+        version: 0.9.2(@civitai/sdk@0.38.0)
       '@civitai/shared':
         specifier: workspace:*
         version: link:../civitai-shared
@@ -1980,6 +1984,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.4.6
+        version: 0.4.6
       '@types/semver':
         specifier: ^7.7.1
         version: 7.7.1
@@ -2567,8 +2574,8 @@ packages:
     resolution: {integrity: sha512-j+aIZy+d3mvPhE93lrx9d3k08PABFeH025DIYuR1T5LWqJ9xnAHTuFXdhLCeIDZESdOg95fNJcVqhOvAcCpddw==}
     engines: {node: '>=22.18.0', npm: '>=10', pnpm: '>=10'}
 
-  '@civitai/generation-metadata@0.5.0':
-    resolution: {integrity: sha512-Fqa4DTJlGILWfQnP9th26QYAraG9nZITMzcSo//6bs2UvGIAZIDUUh0V8bUhJhTRWN2r78QdKFt9CCw5t7U3dA==}
+  '@civitai/generation-metadata@0.5.3':
+    resolution: {integrity: sha512-H2xI1ztTqzS07xSBLrE5dVpblTM30EYUGH0oeVBDPqrVtz3E1jzx5+Dz+Um/osZUg6mkL5z9WLw20s96OF6Htw==}
     engines: {node: '>=20'}
 
   '@civitai/next-axiom@0.17.0':
@@ -2577,12 +2584,12 @@ packages:
     peerDependencies:
       next: ^12.1.4 || ^13 || ^14
 
-  '@civitai/orchestration-client@0.2.9':
-    resolution: {integrity: sha512-mRQjZp0Hp23WGyrbn7ZlfTCxXWWgXOJfBHeOiAKI1hWsbQnt3V+HhQ756AN/WTTHyyOElv4wT3PeM6quZ61LbQ==}
+  '@civitai/orchestration-client@0.3.3':
+    resolution: {integrity: sha512-rJCZa5g9KAmUOq+wBO2zaIbWU42ysVgiZ4yGM03pWCFoso0JWd+KGxiT25v6EO7592v96DCrYXb+C424CrrUIg==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/sdk@0.33.0':
-    resolution: {integrity: sha512-L68MIna9An+KynhNQrBrRK1k9fmyxT1zXI/TjbWuVoxGJmjbngitvEHZnl2HA1vjqIcZCTbcF6Qtcf2lMU0euw==}
+  '@civitai/sdk@0.38.0':
+    resolution: {integrity: sha512-bMKn66qbKFUG1wfn9sfiSWAOMmyIXE+Px8wd6vgTxrIo8xfnZRkUfRbh6GWAD/Y5NA4A4THBYn3kEJpR7sM4wg==}
     engines: {node: '>=20'}
 
   '@civitai/theme@0.5.2':
@@ -13572,11 +13579,11 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@civitai/components-chat@0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.0(@civitai/sdk@0.38.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
-      '@civitai/sdk': 0.33.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.38.0)
+      '@civitai/sdk': 0.38.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13588,11 +13595,11 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.37.0(@civitai/sdk@0.38.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
-      '@civitai/sdk': 0.33.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.38.0)
+      '@civitai/sdk': 0.38.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13604,32 +13611,32 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components@0.13.0(@civitai/sdk@0.33.0)':
+  '@civitai/components@0.13.0(@civitai/sdk@0.38.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.33.0
+      '@civitai/sdk': 0.38.0
 
-  '@civitai/components@0.13.1(@civitai/sdk@0.33.0)':
+  '@civitai/components@0.13.1(@civitai/sdk@0.38.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.33.0
+      '@civitai/sdk': 0.38.0
 
-  '@civitai/components@0.9.2(@civitai/sdk@0.33.0)':
+  '@civitai/components@0.9.2(@civitai/sdk@0.38.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.33.0
+      '@civitai/sdk': 0.38.0
 
   '@civitai/cybertipline-tools@0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)':
     dependencies:
       fast-xml-parser: 5.10.1
 
-  '@civitai/generation-metadata@0.5.0':
+  '@civitai/generation-metadata@0.5.3':
     dependencies:
       exifreader: 4.52.0
       zod: 4.6.7
@@ -13639,15 +13646,15 @@ snapshots:
       next: 16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0)
       whatwg-fetch: 3.6.20
 
-  '@civitai/orchestration-client@0.2.9':
+  '@civitai/orchestration-client@0.3.3':
     dependencies:
       '@hey-api/client-fetch': 0.1.14
       rfc6902: 5.2.0
       tslib: 2.8.1
 
-  '@civitai/sdk@0.33.0':
+  '@civitai/sdk@0.38.0':
     dependencies:
-      '@civitai/orchestration-client': 0.2.9
+      '@civitai/orchestration-client': 0.3.3
 
   '@civitai/theme@0.5.2': {}
 
@@ -17749,9 +17756,9 @@ snapshots:
       obug: 2.1.1
       std-env: 4.2.0
       tinyrainbow: 3.1.0
-      vitest: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@24.13.3)(@vitest/browser-playwright@4.1.11)(@vitest/coverage-v8@4.1.11)(happy-dom@20.14.6(bufferutil@4.0.9)(utf-8-validate@5.0.10))(jsdom@27.4.0(@noble/hashes@1.8.0)(bufferutil@4.0.9)(utf-8-validate@5.0.10))(msw@2.12.10(@types/node@24.13.3)(typescript@5.9.2))(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))
+      vitest: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@20.19.9)(@vitest/browser-playwright@4.1.11)(@vitest/coverage-v8@4.1.11)(happy-dom@20.14.6(bufferutil@4.0.9)(utf-8-validate@5.0.10))(jsdom@27.4.0(@noble/hashes@1.8.0)(bufferutil@4.0.9)(utf-8-validate@5.0.10))(msw@2.12.10(@types/node@20.19.9)(typescript@5.9.3))(vite@6.4.4(@types/node@20.19.9)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1))
     optionalDependencies:
-      '@vitest/browser': 4.1.11(bufferutil@4.0.9)(msw@2.12.10(@types/node@24.13.3)(typescript@5.9.2))(utf-8-validate@5.0.10)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))(vitest@4.1.11)
+      '@vitest/browser': 4.1.11(bufferutil@4.0.9)(msw@2.12.10(@types/node@20.19.9)(typescript@5.9.3))(utf-8-validate@5.0.10)(vite@6.4.4(@types/node@20.19.9)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1))(vitest@4.1.11)
 
   '@vitest/expect@4.1.11':
     dependencies:

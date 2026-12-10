@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -142,7 +143,7 @@ const SCHEMA = `
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 beforeAll(async () => {
-  h = await startPglitePrisma(SCHEMA);
+  h = await startPglitePrisma(SCHEMA + WITHHELD_RULE_TABLES_SQL);
   const triggers = readFileSync(
     path.resolve(
       __dirname,
@@ -280,7 +281,8 @@ describe('a csam hold on the lyrics', () => {
     expect(await visibleTo()).toEqual([]);
     expect(await feedSongs(STRANGER)).toEqual([]);
     expect(await feedSongs()).toEqual([]);
-    expect(await visibleTo(MOD, true)).toEqual([SONG]);
+    // The CSAM review's hold, withheld from moderators too (`moderatorWithheldSql`).
+    expect(await visibleTo(MOD, true)).toEqual([]);
     expect(await visibleTo(OWNER)).toEqual([]);
     expect(await feedSongs(OWNER)).toEqual([]);
   });

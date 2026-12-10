@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import {
+  protectedProcedure,
+  publicProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import {
   awardMilestones,
   getReferrerBalance,
@@ -180,6 +185,7 @@ export const referralRouter = router({
     }),
 
   redeem: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(redeemInput)
     .mutation(async ({ ctx, input }) => {

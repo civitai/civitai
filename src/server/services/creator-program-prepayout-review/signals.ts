@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { PAYMENT_REFUND_ACTIVITY_PREFIX } from '~/shared/constants/creator-program.constants';
 
 const positive = z.number().positive();
 
@@ -33,6 +34,7 @@ export const PREPAYOUT_SIGNALS = [
   'payout-jump',
   'batch-payer',
   'withheld-carried',
+  'refunded-payment',
 ] as const;
 export type PrepayoutSignal = (typeof PREPAYOUT_SIGNALS)[number];
 
@@ -43,6 +45,7 @@ export const SIGNAL_LABELS: Record<PrepayoutSignal, string> = {
   'payout-jump': 'payout far above their usual',
   'batch-payer': 'funded by other creators in the same payout',
   'withheld-carried': 'withheld last cycle and up for a new decision',
+  'refunded-payment': 'a payment of theirs was refunded or charged back',
 };
 
 export type Counterparty = { userId: number; received: number; sent: number };
@@ -56,7 +59,12 @@ export type CreatorMetrics = {
   counterparties: Counterparty[];
   /** The creator's payouts in the previous batches, most recent first. */
   priorPayoutsCents: number[];
-  account: { muted: boolean; pendingRestriction: boolean };
+  account: {
+    muted: boolean;
+    pendingRestriction: boolean;
+    /** A payment of theirs was refunded or charged back recently (`REFUNDED_PAYMENT_SQL`). */
+    refundedPayment?: boolean;
+  };
 };
 
 export type BatchContext = {
@@ -98,6 +106,8 @@ export function evaluateCreator(metrics: CreatorMetrics, ctx: BatchContext) {
   if (metrics.account.muted || metrics.account.pendingRestriction)
     fired.set('restricted', { value: 1, limit: 1 });
 
+  if (metrics.account.refundedPayment) fired.set('refunded-payment', { value: 1, limit: 1 });
+
   const topPayer = [...metrics.counterparties].sort((a, b) => b.received - a.received)[0];
   if (topPayer && metrics.bankable > 0) {
     const share = topPayer.received / metrics.bankable;
@@ -124,3 +134,14 @@ export function evaluateCreator(metrics: CreatorMetrics, ctx: BatchContext) {
 
   return fired;
 }
+
+/**
+ * Whether user `u` had a payment refunded or a dispute lost recently, from their `ModActivity`
+ * history. Stripe accepts disputes for up to 120 days after a charge.
+ */
+export const REFUNDED_PAYMENT_SQL = `EXISTS (
+  SELECT 1 FROM "ModActivity" m
+  WHERE m."entityType" = 'user' AND m."entityId" = u.id
+    AND m."createdAt" > now() - interval '120 days'
+    AND (m.activity LIKE '${PAYMENT_REFUND_ACTIVITY_PREFIX}%' OR m.activity LIKE 'chargeback:%')
+)`;

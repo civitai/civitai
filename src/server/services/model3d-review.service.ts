@@ -3,6 +3,10 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
+import { canServeModel3DById } from '~/server/services/model3d.service';
+import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
+import { isServableLevel, isServableLevelOrOwnUnrated } from '~/server/common/image-visibility';
+import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -45,6 +49,7 @@ const reviewSelect = {
       images: {
         select: {
           id: true,
+          userId: true,
           url: true,
           name: true,
           width: true,
@@ -206,12 +211,23 @@ export const upsertModel3DReview = async ({
 export const getModel3DReviews = async ({
   input,
   user,
+  browsingLevel = publicBrowsingLevelsFlag,
+  asModerator = false,
+  asOwner = false,
 }: {
   input: GetModel3DReviewsInput;
   user?: SessionUser | null;
+  /** The viewer's resolved, capped level (`relatedPostsBrowsingLevel`); unset reads PG only. */
+  browsingLevel?: number;
+  /** `actsAsModerator(ctx)`: excluded reviews are listed, and review images at every level. */
+  asModerator?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held review images are listed. */
+  asOwner?: boolean;
 }) => {
   try {
     const { model3dId, username, hasDetails } = input;
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator: asModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
     const { take, skip } = getPagination(input.limit, input.page);
 
     const where: Prisma.Model3DReviewWhereInput = {
@@ -220,9 +236,7 @@ export const getModel3DReviews = async ({
       ...(hasDetails ? { details: { not: null } } : {}),
       // Hide reviews that were excluded by a mod, unless the requester is the
       // mod or the review's author.
-      ...(user?.isModerator
-        ? {}
-        : { OR: [{ exclude: false }, ...(user ? [{ userId: user.id }] : [])] }),
+      ...(asModerator ? {} : { OR: [{ exclude: false }, ...(user ? [{ userId: user.id }] : [])] }),
     };
 
     const [items, count] = await Promise.all([
@@ -236,7 +250,33 @@ export const getModel3DReviews = async ({
       dbRead.model3DReview.count({ where }),
     ]);
 
-    return getPagingData({ items, count }, take, input.page);
+    const ownerId = asOwner ? user?.id : undefined;
+    const visibleImageIds = await getImageIdsVisibleToViewer({
+      ids: items.flatMap((review) => review.post?.images.map((image) => image.id) ?? []),
+      userId: ownerId,
+      isModerator: asModerator,
+      ownerKeepsBlockedRow: false,
+    });
+    const visibleItems = items.map((review) =>
+      review.post
+        ? {
+            ...review,
+            post: {
+              ...review.post,
+              images: review.post.images.filter(
+                (image) =>
+                  visibleImageIds.has(image.id) &&
+                  (asModerator ||
+                    (ownerId
+                      ? isServableLevelOrOwnUnrated(image, browsingLevel, ownerId)
+                      : isServableLevel(image.nsfwLevel, browsingLevel)))
+              ),
+            },
+          }
+        : review
+    );
+
+    return getPagingData({ items: visibleItems, count }, take, input.page);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

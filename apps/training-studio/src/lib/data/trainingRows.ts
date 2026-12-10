@@ -11,6 +11,7 @@ import {
   trainingReviewState,
 } from '@civitai/shared/training-review';
 import { slugify } from '$lib/slug';
+import { extOfAir } from '$lib/media';
 import {
   cardByAirEcosystem,
   cardByEcosystem,
@@ -65,37 +66,82 @@ export type RunState =
   | 'unreviewed'
   | 'failed';
 
+/** A `civitai-badge` intent, plus `neutral` for the grey states the kit has no intent for. */
+export type RunStateIntent = 'info' | 'success' | 'warning' | 'error' | 'neutral';
+
+export interface RunStateBadgeStyle {
+  label: string;
+  cls: string;
+  dot: string;
+  intent: RunStateIntent;
+  pulse?: boolean;
+}
+
 /** Badge presentation per run state, shared by the My-trainings list and the run detail page so the
  * two can't drift when a state is added or recolored. */
-export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot: string }> = {
-  ready: { label: 'Ready', cls: 'text-emerald-400 bg-emerald-500/15', dot: 'bg-emerald-400' },
+export const RUN_STATE_BADGE: Record<RunState, RunStateBadgeStyle> = {
+  ready: {
+    label: 'Ready',
+    cls: 'text-emerald-400 bg-emerald-500/15',
+    dot: 'bg-emerald-400',
+    intent: 'success',
+  },
   training: {
     label: 'Training',
     cls: 'text-primary bg-primary/15',
-    dot: 'bg-primary animate-pulse',
+    dot: 'bg-primary',
+    intent: 'info',
+    pulse: true,
   },
   review: {
     label: TRAINING_REVIEW_COPY.pendingLabel,
     cls: 'text-buzz bg-buzz/15',
     dot: 'bg-buzz',
+    intent: 'warning',
   },
   published: {
     label: 'Published',
     cls: 'text-emerald-400 bg-emerald-500/15',
     dot: 'bg-emerald-400',
+    intent: 'success',
   },
   rejected: {
     label: TRAINING_REVIEW_COPY.notApprovedLabel,
     cls: 'text-red-400 bg-red-500/15',
     dot: 'bg-red-400',
+    intent: 'error',
   },
   unreviewed: {
     label: TRAINING_REVIEW_COPY.unreviewedLabel,
     cls: 'text-dark-1 bg-dark-4',
     dot: 'bg-dark-2',
+    intent: 'neutral',
   },
-  failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
+  failed: {
+    label: 'Failed',
+    cls: 'text-red-400 bg-red-500/15',
+    dot: 'bg-red-400',
+    intent: 'error',
+  },
 };
+
+/** Why a `training` run hasn't started training: waiting for a worker, or a worker is still fetching
+ *  the base model. */
+export type TrainingWaiting = 'queued' | 'preparing';
+
+/** Static dot: nothing is progressing yet. */
+const WAITING_BADGE: Record<TrainingWaiting, RunStateBadgeStyle> = {
+  queued: { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary', intent: 'neutral' },
+  preparing: {
+    label: 'Preparing',
+    cls: 'text-dark-1 bg-dark-4',
+    dot: 'bg-primary',
+    intent: 'neutral',
+  },
+};
+
+export const runStateBadge = (state: RunState, waiting?: TrainingWaiting) =>
+  waiting ? WAITING_BADGE[waiting] : RUN_STATE_BADGE[state];
 
 /** Runs that ended without training: no weights, nothing to cancel. */
 const ENDED_UNTRAINED: ReadonlySet<RunState> = new Set(['failed', 'rejected', 'unreviewed']);
@@ -115,6 +161,7 @@ export interface TrainingRow {
    * shows an indeterminate bar rather than a misleading percentage. */
   progressPct: number;
   progress: string;
+  waiting?: TrainingWaiting;
   /** Real sample URLs from a finished run's last epoch (the list shows these instead of the gradient
    * placeholders). Empty until a run produces samples. */
   sampleUrls: string[];
@@ -190,7 +237,7 @@ const STATE_BY_STATUS: Record<WorkflowStatus, RunState> = {
 
 /** Missing fields are valid when reading older or foreign workflows. */
 type TrainingStepInput = Partial<
-  Omit<AiToolkitTrainingInput, 'engine' | 'optimizerType' | 'lrScheduler'>
+  Omit<AiToolkitTrainingInput, 'engine' | 'ecosystem' | 'optimizerType' | 'lrScheduler'>
 > &
   Partial<
     Omit<
@@ -199,6 +246,7 @@ type TrainingStepInput = Partial<
     >
   > & {
     engine?: string;
+    ecosystem?: string;
     optimizerType?: AiToolkitTrainingInput['optimizerType'] | KohyaTrainingInput['optimizerType'];
     lrScheduler?: AiToolkitTrainingInput['lrScheduler'] | KohyaTrainingInput['lrScheduler'];
     /** Base checkpoint AIR, when the run pinned one. */
@@ -340,6 +388,7 @@ function resolveWorkflow(w: FetchedWorkflow) {
     state === 'training'
       ? trainingQueue(queueStep?.status ?? w.status, queueStep?.queuePosition)
       : undefined;
+  const waiting: TrainingWaiting | undefined = queue && (queue.preparing ? 'preparing' : 'queued');
 
   // Base model: the exact `air` the run trained on, else the card the user picked (metadata), else
   // the step's ecosystem. cardType must beat the ecosystem fallback: several cards share an
@@ -370,6 +419,7 @@ function resolveWorkflow(w: FetchedWorkflow) {
     output,
     progress,
     queue,
+    waiting,
     startedAt: (step as { startedAt?: string | null } | undefined)?.startedAt ?? undefined,
     completedAt: (step as { completedAt?: string | null } | undefined)?.completedAt ?? undefined,
     // The studio stamps the chosen media, so it wins over the card; the 'image' default is only for a
@@ -434,6 +484,7 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     name,
     media,
     progress: progressRate,
+    waiting,
   } = resolveWorkflow(w);
   if (!state) return null;
 
@@ -469,11 +520,16 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     // COMPLETED checkpoints, starting at 0/N — the main site's counter shape ("Progress: 0/10"),
     // and what the detail header shows; "epoch N+1" read as one already done.
     progress:
-      state === 'training'
+      waiting === 'preparing'
+        ? 'preparing the base model'
+        : waiting
+        ? 'waiting for a trainer'
+        : state === 'training'
         ? input.epochs
           ? `checkpoint ${completedEpochs} / ${input.epochs}`
           : w.status
         : '',
+    waiting,
     sampleUrls,
     media,
     isVideo: media === 'video',
@@ -568,8 +624,9 @@ export interface EpochTrace {
  *  without finished weights. Later epochs' traces aren't written until their turn. */
 export const liveTraceIndex = (traces: EpochTrace[]) => traces.findIndex((t) => !t.done);
 
-/** A training step no worker has started yet. The workflow is already `training` then, but the trace
- *  stays empty until a worker picks the job up, which can take hours when the trainers are busy. */
+/** A training step that hasn't started training: waiting for a worker, or a worker fetching the base
+ *  model. The workflow is already `training` then, but the trace stays empty until training starts,
+ *  which can take hours when the trainers are busy. */
 export interface TrainingQueue {
   /** The worker's resources (the base model) are downloading, rather than the job waiting its turn. */
   preparing: boolean;
@@ -595,13 +652,16 @@ function trainingQueue(
   };
 }
 
-/** The queued run's panel copy. An estimated start already in the past is dropped: it reads as a
+/** A waiting run's panel copy. An estimated start already in the past is dropped: it reads as a
  *  promise the queue has broken, and the orchestrator re-estimates on the next poll. */
 export function queueLines(queue: TrainingQueue, now: Date): { title: string; details: string[] } {
   const details: string[] = [];
-  if (queue.noWorker) details.push('Every trainer that can run this model is busy right now.');
-  const ahead = queue.precedingJobs ?? 0;
-  if (ahead > 0) details.push(`${ahead} training${ahead === 1 ? '' : 's'} ahead of yours.`);
+  // A preparing run already has its trainer, so queue-position lines no longer apply to it.
+  if (!queue.preparing) {
+    if (queue.noWorker) details.push('Every trainer that can run this model is busy right now.');
+    const ahead = queue.precedingJobs ?? 0;
+    if (ahead > 0) details.push(`${ahead} training${ahead === 1 ? '' : 's'} ahead of yours.`);
+  }
   const start = queue.estimatedStartAt ? new Date(queue.estimatedStartAt) : null;
   if (start && start.getTime() > now.getTime()) {
     const sameDay = start.toDateString() === now.toDateString();
@@ -625,6 +685,7 @@ export interface TrainingDetail {
   base: string;
   code: string;
   state: RunState;
+  waiting?: TrainingWaiting;
   createdAt: string;
   /** While held for review: when the hold began, the clock for offering a support ticket. */
   heldSince?: string;
@@ -638,6 +699,8 @@ export interface TrainingDetail {
   /** The training step's orchestrator ecosystem (e.g. `sdxl`) — what an epoch's blob AIR is scoped
    *  by. Absent on runs whose step carries none (older main-app runs). */
   ecosystem?: string;
+  /** The training engine (`kohya` / `ai-toolkit`) — picks the time-estimate rate. */
+  engine?: string;
   /** Sample media type — drives how samples render (image tiles, `<video>`, or a full-width `<audio>` card). */
   media: Media;
   /** Convenience: video-model samples are `<video>`. */
@@ -685,6 +748,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     meta,
     input,
     state,
+    waiting,
     output,
     media,
     base,
@@ -807,6 +871,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     base,
     code,
     state,
+    waiting,
     createdAt: w.createdAt,
     ...(state === 'review' && {
       heldSince: trainingHeldSince(startedAt, w.createdAt) ?? undefined,
@@ -814,6 +879,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     startedAt,
     completedAt,
     ecosystem: typeof input.ecosystem === 'string' && input.ecosystem ? input.ecosystem : undefined,
+    engine: typeof input.engine === 'string' && input.engine ? input.engine : undefined,
     media,
     isVideo: media === 'video',
     prompts,
@@ -850,6 +916,11 @@ export function runFileStem(name: string, base: string): string {
   return baseSlug && !run.includes(baseSlug) ? `${run}-${baseSlug}` : run;
 }
 
+/** The run's "Training settings" download, named like its other files. */
+export function settingsFileName(name: string, base: string): string {
+  return `${runFileStem(name, base)}-training-settings.json`;
+}
+
 /** Zero-padded to the run's largest epoch number (min 2 digits) so names sort in epoch order. */
 export function epochTag(epoch: number, maxEpoch: number): string {
   return String(epoch).padStart(Math.max(2, String(maxEpoch).length), '0');
@@ -879,7 +950,7 @@ export function namedDownloadUrl(url: string, fileName: string): string {
   return `${url}${sep}filename=${encodeURIComponent(fileName)}&download=true`;
 }
 
-export type ArchiveKind = 'weights' | 'samples';
+export type ArchiveKind = 'weights';
 export interface ArchivePart {
   entries: { blobId: string; fileName: string }[];
   archiveName: string;
@@ -903,21 +974,19 @@ export function estimateArchiveTokenLength(part: ArchivePart): number {
   return Math.ceil(manifest.length / 3) * 4 + 64;
 }
 
-/** A run's "download all" archives of one kind — `weights` (every epoch's LoRA) or `samples` (every
- *  epoch's sample images) — ascending by epoch, deduped by blob id, packed into as few parts as
- *  `ARCHIVE_TOKEN_BUDGET` and `MAX_ARCHIVE_ENTRIES` allow. Weights and samples are separate archives
- *  so the file a user can't regenerate never shares a URL budget with dozens of images. Legacy runs
- *  whose epochs carry only signed URLs (no blob ids) yield no parts. */
-export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): ArchivePart[] {
+/** A run's "download all" weights archives (every epoch's LoRA), ascending by epoch, deduped by blob
+ *  id, packed into as few parts as `ARCHIVE_TOKEN_BUDGET` and `MAX_ARCHIVE_ENTRIES` allow. Samples are
+ *  zipped in the browser instead (`sampleZipEntries`). Legacy runs whose epochs carry only signed URLs
+ *  (no blob ids) yield no parts. */
+export function epochArchiveParts(w: FetchedWorkflow): ArchivePart[] {
   const { output, name, base } = resolveWorkflow(w);
-  // Flat names (`<run>-<base>-epoch-03.safetensors`, `…-epoch-03-sample-2.png`): the orchestrator
-  // strips path components from entry names.
+  // Flat names (`<run>-<base>-epoch-03.safetensors`): the orchestrator strips path components from
+  // entry names.
   const stem = runFileStem(name, base);
   const epochs = [...(output.epochs ?? [])].sort(
     (a, b) => (a.epochNumber ?? 0) - (b.epochNumber ?? 0)
   );
   const maxEpoch = epochs.at(-1)?.epochNumber ?? 0;
-  const tag = (e: TrainingEpochOutput) => epochTag(e.epochNumber ?? 0, maxEpoch);
 
   const entries: ArchivePart['entries'] = [];
   const seen = new Set<string>();
@@ -927,18 +996,11 @@ export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): Archiv
     entries.push({ blobId, fileName });
   };
   for (const e of epochs) {
-    if (kind === 'weights') {
-      const key = epochModelKey(e.model);
-      if (key) add(key, epochWeightsFileName(stem, e.epochNumber ?? 0, maxEpoch, key));
-    } else {
-      epochSamples(e).forEach((sample, i) => {
-        if (!sample.available || typeof sample.id !== 'string' || !sample.id) return;
-        add(sample.id, `${stem}-epoch-${tag(e)}-sample-${i + 1}${blobExt(sample.id, '')}`);
-      });
-    }
+    const key = epochModelKey(e.model);
+    if (key) add(key, epochWeightsFileName(stem, e.epochNumber ?? 0, maxEpoch, key));
   }
 
-  const label = kind === 'weights' ? 'checkpoints' : 'samples';
+  const label = 'checkpoints';
   // Packed against the longest name a part can get, so renaming parts afterwards can't push one over.
   const nameFor = (i: number, total: number) =>
     total === 1 ? `${stem}-${label}.zip` : `${stem}-${label}-${i + 1}-of-${total}.zip`;
@@ -958,6 +1020,39 @@ export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): Archiv
   }
   if (current.length) groups.push(current);
   return groups.map((g, i) => ({ entries: g, archiveName: nameFor(i, groups.length) }));
+}
+
+/** One sample image for the client-built samples zip: `base` names the image and its `.txt` (the
+ *  prompt that made it), as the dataset zip pairs an image with its caption. */
+export interface SampleZipEntry {
+  base: string;
+  ext?: string;
+  caption: string;
+  url: string;
+}
+
+/** Every epoch's samples, ascending, as `<run>-<base>-epoch-NN-sample-K`: K is the prompt slot, kept
+ *  when a slot's sample is missing so a name always means the same prompt across epochs. */
+export function sampleZipEntries(
+  d: Pick<TrainingDetail, 'name' | 'base' | 'prompts' | 'epochs'>
+): SampleZipEntry[] {
+  const stem = runFileStem(d.name, d.base);
+  const epochs = [...d.epochs].sort((a, b) => a.number - b.number);
+  const maxEpoch = Math.max(0, ...epochs.map((e) => e.number));
+  return epochs.flatMap((e) =>
+    e.samples.flatMap((url, i) =>
+      url
+        ? [
+            {
+              base: `${stem}-epoch-${epochTag(e.number, maxEpoch)}-sample-${i + 1}`,
+              ext: extOfAir(url),
+              caption: d.prompts[i] ?? '',
+              url,
+            },
+          ]
+        : []
+    )
+  );
 }
 
 /** Preview rows for the dev-login user (id 0), who has no real orchestrator token. */
@@ -985,6 +1080,21 @@ export const SAMPLE_ROWS: TrainingRow[] = [
     sub: `${mediaCount(28, 'image')} · style`,
     progressPct: 62,
     progress: 'step 5,120 / 8,400 · checkpoint 6/10',
+    sampleUrls: [],
+    media: 'image',
+    isVideo: false,
+    hasModel: false,
+  },
+  {
+    name: 'watercolor_portraits',
+    base: 'Flux · Dev',
+    baseFamily: 'Flux',
+    code: 'FL',
+    state: 'training',
+    sub: `${mediaCount(20, 'image')} · style`,
+    progressPct: 0,
+    progress: 'waiting for a trainer',
+    waiting: 'queued',
     sampleUrls: [],
     media: 'image',
     isVideo: false,

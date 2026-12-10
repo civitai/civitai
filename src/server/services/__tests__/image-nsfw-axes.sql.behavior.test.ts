@@ -7,6 +7,7 @@ import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as Flipt from '~/server/flipt/client';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 // The real SQL of the scan's verdict UPDATE with its nsfwAxes term, against the real migration.
 
@@ -52,8 +53,10 @@ import {
   type NsfwAxes,
   type RatingAxes,
 } from '../image-nsfw-axes';
+import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const migration = readFileSync(
   join(
@@ -101,6 +104,8 @@ beforeAll(async () => {
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
+  await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
   await holder.db.exec(migration);
 });
 
@@ -395,20 +400,30 @@ describe('the nsfwAxes write never changes the scan', () => {
     await seed({ current: 'wf-1' });
     await scan('wf-1');
     const withoutAxes = writtenSql();
-    expect(mockIsFlipt).not.toHaveBeenCalled();
+    expect(
+      mockIsFlipt.mock.calls.filter(
+        ([flag]) => flag === FLIPT_FEATURE_FLAGS.IMAGE_AXIS_SHADOW_WRITE
+      )
+    ).toEqual([]);
 
     dbMock.dbWrite.$executeRaw.mockClear();
     mockIsFlipt.mockResolvedValue(false);
     await scan('wf-1', axes(3));
 
-    expect(mockIsFlipt).toHaveBeenCalledWith(expect.anything(), String(ID));
+    expect(mockIsFlipt).toHaveBeenCalledWith(
+      FLIPT_FEATURE_FLAGS.IMAGE_AXIS_SHADOW_WRITE,
+      String(ID)
+    );
     expect(writtenSql()).toEqual(withoutAxes);
     expect(JSON.stringify(withoutAxes)).not.toContain('nsfwAxes');
     expect((await row()).nsfwAxes).toBeNull();
   });
 
   it('writes the verdict without axes when Flipt is unreachable', async () => {
-    mockIsFlipt.mockRejectedValue(new Error('flipt down'));
+    mockIsFlipt.mockImplementation(async (key: string) => {
+      if (key === FLIPT_FEATURE_FLAGS.IMAGE_AXIS_SHADOW_WRITE) throw new Error('flipt down');
+      return true;
+    });
     await seed({ current: 'wf-1' });
     await scan('wf-1', axes(3));
 

@@ -750,7 +750,7 @@ describe('projectAppWorkflow', () => {
       images: [{ url: 'https://cdn/i1.png', width: 1024, height: 768, nsfwLevel: 1 }],
       cost: 30,
       createdAt: '2026-07-15T12:00:00.000Z',
-      outputs: [{ url: 'https://cdn/i1.png', nsfwLevel: 'pg' }],
+      outputs: [{ url: 'https://cdn/i1.png', nsfwLevel: 'pg', kind: 'image' }],
     });
   });
 
@@ -1642,7 +1642,7 @@ describe('block input yields populated workflow metadata params (real graph path
   // flux-kontext-graph / qwen-graph). `checkpointVersionId` uses each ecosystem's
   // real locked version id so the modelLocked graph doesn't remap it.
   it.each([
-    ['OpenAI', 'OpenAI', 2880272],
+    ['OpenAI', 'OpenAI', 3311434],
     ['Qwen', 'Qwen', 2558804],
     ['Flux.1 Kontext', 'Flux1Kontext', 1892509],
   ])(
@@ -2099,7 +2099,7 @@ describe('edit-only checkpoint version + no sourceImage', () => {
   // not workflow-scoped at all — both modes must keep working on one version.
   it.each([
     ['Flux.2 D', 'Flux2', 2439067],
-    ['OpenAI', 'OpenAI', 2880272],
+    ['OpenAI', 'OpenAI', 3311434],
   ])(
     'keeps BOTH modes working for the dual-capable ecosystem %s',
     (baseModel, ecoKey, versionId) => {
@@ -2499,8 +2499,36 @@ describe('projectAppWorkflow: customComfy blobs', () => {
       images: [{ url: 'https://cdn/pano.png', width: null, height: null, nsfwLevel: 1 }],
       cost: 47,
       createdAt: '2026-07-17T00:00:00.000Z',
-      outputs: [{ url: 'https://cdn/pano.png', nsfwLevel: 'pg' }],
+      outputs: [{ url: 'https://cdn/pano.png', nsfwLevel: 'pg', kind: 'image' }],
     });
+  });
+
+  it('names the kind of an output only when the orchestrator declared image or video', () => {
+    const blob = (id: string, type?: string) => ({
+      id,
+      ...(type ? { type } : {}),
+      url: `https://cdn/${id}`,
+      available: true,
+      nsfwLevel: 'pg',
+    });
+    const wf = fakeWorkflow({
+      status: 'succeeded',
+      steps: [
+        {
+          $type: 'customComfy',
+          name: 'block-custom-comfy',
+          status: 'succeeded',
+          metadata: {},
+          output: { blobs: [blob('v.mp4', 'video'), blob('i.png', 'image'), blob('x.bin')] },
+        },
+      ],
+    });
+    const { outputs } = projectAppWorkflow(wf as never, TEST_OUTPUT_CEILING);
+    expect(outputs?.map((output) => ('kind' in output ? output.kind : undefined))).toEqual([
+      'video',
+      'image',
+      undefined,
+    ]);
   });
 
   it('carries numeric width/height from a customComfy blob, null otherwise', () => {

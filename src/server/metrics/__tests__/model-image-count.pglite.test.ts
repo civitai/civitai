@@ -193,8 +193,16 @@ describe('the count', () => {
       path.resolve(__dirname, '../../services/image.service.ts'),
       'utf8'
     );
-    const start = source.indexOf('export const getImagesForModelVersion = ');
-    const body = source.slice(start, source.indexOf('\nexport ', start + 1));
+    const bodyOf = (head: string) => {
+      const start = source.indexOf(head);
+      expect(start, head).toBeGreaterThan(-1);
+      return source.slice(start, source.indexOf('\nexport ', start + 1));
+    };
+    // The reader builds its statement in `imagesForModelVersionStatement`.
+    expect(bodyOf('export const getImagesForModelVersion = ')).toContain(
+      'imagesForModelVersionStatement('
+    );
+    const body = bodyOf('export function imagesForModelVersionStatement(');
     expect(body).toContain('reviewedGalleryImageConditions(');
     expect(body).toContain('imageBlockedForConditions(');
     expect(body).toContain('minorMatureImageVisibleSql(');

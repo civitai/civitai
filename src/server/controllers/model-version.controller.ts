@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
@@ -32,8 +36,8 @@ import type {
 } from '~/server/schema/model-version.schema';
 import {
   type BaseModel,
+  canUseBaseModel,
   DEPRECATED_BASE_MODELS,
-  isHiddenBaseModel,
 } from '~/shared/constants/basemodel.constants';
 import {
   baseModelLicenses,
@@ -117,7 +121,16 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+  withServedModelNames,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -133,7 +146,10 @@ import { modelFileSelect } from '../selectors/modelFile.selector';
 import { getDownloadFilename, getFilesByEntity } from '../services/file.service';
 import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
-import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import {
+  assertBountyEntryFileUrlAllowed,
+  assertNotWeightsLockedElsewhere,
+} from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
@@ -178,6 +194,7 @@ export const getVersionsByIdsHandler = ({
   getVersionsByIds({
     ...input,
     browsingLevel: getRequestBrowsingLevel(ctx),
+    site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     viewer: ownerOrModeratorViewer(ctx),
   });
 
@@ -247,6 +264,8 @@ const loadModelVersion = async ({
             id: true,
             name: true,
             sfwName: true,
+            sfwCoverImageId: true,
+            nsfwLevel: true,
             type: true,
             status: true,
             mode: true,
@@ -262,7 +281,13 @@ const loadModelVersion = async ({
             meta: true,
           },
         },
-        files: withFiles ? { select: modelFileSelect, where: { replacedAt: null } } : false,
+        files: withFiles
+          ? {
+              // Not in modelFileSelect: the editor needs it to label a file whose bytes were purged.
+              select: { ...modelFileSelect, dataPurged: true },
+              where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
+            }
+          : false,
         posts: withFiles ? { select: { id: true, userId: true } } : false,
         requireAuth: true,
         settings: true,
@@ -353,6 +378,7 @@ const loadModelVersion = async ({
     const generationResources = await getResourceData(recommendedResourceIds, {
       user: ctx?.user,
       browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     }).then((data) =>
       data.map((item) => {
         return withPairedStrength(
@@ -423,20 +449,42 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, ...model } = version.model;
+    const {
+      meta: modelMeta,
+      nsfwLevel,
+      sfwCoverImageId,
+      ...model
+    } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
-    // As on the model page: owners and moderators keep the .red listing, since this seeds the editor.
-    const withSfwFace = !isOwnerOrMod && model.sfwName != null && showsSfwFace(browsingLevel);
+    // Owners and moderators keep the .red listing, since this seeds the editor.
+    const servedFace = servedModelFace(
+      { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
+    );
 
-    return {
+    // The editor keeps what the owner linked.
+    const servedLinkedComponents = isOwnerOrMod
+      ? linkedComponents
+      : withServedModelNames(
+            linkedComponents,
+            await getServedModelNames(
+              linkedComponents.map((c) => c.modelId),
+              modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+              showsSfwFace(browsingLevel)
+            )
+          );
+
+    const served = {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
-      // A .com face has no per-version description; the .red one is not shown in its place.
-      description: withSfwFace ? null : version.description,
+      // Only the stored .red pair shows version notes.
+      description: servedFace === 'own' ? version.description : null,
       model: {
-        ...resolveModelFace(model, withSfwFace),
+        ...resolveModelFace(model, servedFace === 'face'),
+        name: servedModelText(model, servedFace).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
@@ -464,12 +512,20 @@ const loadModelVersion = async ({
         : version.files?.filter(
             (file) => file.visibility === 'Public' || file.type === 'Training Data'
           )) as unknown as Array<
-        Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata; downloadName?: string }
+        Omit<ModelFileModel, 'metadata'> & {
+          metadata: FileMetadata;
+          downloadName?: string;
+          dataPurged?: boolean;
+        }
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
-      linkedComponents,
+      linkedComponents: servedLinkedComponents,
     };
+    // The owner's download name would show the stored name to a viewer served another one.
+    if (servedFace === 'face')
+      return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
+    return served;
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);
@@ -527,13 +583,15 @@ async function getAwardedEntryFiles({ bountyId, userId }: { bountyId: number; us
     return null;
 
   const files = await getFilesByEntity({ id: entry.id, type: 'BountyEntry' });
-  for (const file of files)
+  for (const file of files) {
     assertBountyEntryFileUrlAllowed({
       url: file.url,
       authorId: entry.userId,
       userId,
       bountyEntryId: entry.id,
     });
+    await assertNotWeightsLockedElsewhere(file.url);
+  }
   return { entry, files };
 }
 
@@ -587,9 +645,8 @@ export const upsertModelVersionHandler = async ({
     // The form only offers hidden base models to moderators; this holds API clients to the same rule.
     // A version already on a hidden base model can still be edited.
     if (
-      !ctx.user.isModerator &&
       input.baseModel !== storedVersion?.baseModel &&
-      isHiddenBaseModel(input.baseModel)
+      !canUseBaseModel(input.baseModel, ctx.user.isModerator)
     ) {
       throw throwBadRequestError(`${input.baseModel} is not available for new models yet`);
     }
@@ -910,6 +967,7 @@ export const upsertModelVersionHandler = async ({
       tracker: ctx.track,
       actorUserId: userId,
       isModerator: ctx.user.isModerator,
+      impersonatedBy: ctx.impersonatedBy,
       licensingSourceCoercedReason,
     });
     if (!version) throw throwNotFoundError(`No model version with id ${input.id as number}`);
@@ -1167,6 +1225,8 @@ export const unpublishModelVersionHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const version = await getVersionById({ id, select: { meta: true, modelId: true } });
@@ -1609,6 +1669,7 @@ export async function publishPrivateModelVersionHandler({
         },
       },
       files: {
+        where: { deletedAt: null },
         select: {
           id: true,
           metadata: true,

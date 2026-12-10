@@ -68,7 +68,7 @@ export function ModelVersionWrittenReviews({
   const rating = getRatingSummary({ thumbsUp: thumbsUpCount, thumbsDown: thumbsDownCount });
 
   return (
-    <Container size="xl" mt="xl">
+    <Container size="xl" className="w-full">
       <section className="flex flex-col gap-4" data-testid="model-written-reviews">
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2.5">

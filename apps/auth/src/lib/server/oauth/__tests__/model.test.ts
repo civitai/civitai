@@ -286,6 +286,22 @@ describe('oauthModel — client_credentials (the client acting as itself)', () =
     expect(await oauthModel.validateScope(cc, ceiling, [String(AIServicesWrite)])).toBe(false);
   });
 
+  it('validateScope: no grant gets ModerationImageRating, even when the ceiling carries it', async () => {
+    const rating = 1n << 34n;
+    const withRating = { allowedScopes: UserRead | AIServicesWrite | rating } as any;
+    expect(await oauthModel.validateScope({ id: 9 } as any, withRating, [String(rating)])).toBe(
+      false
+    );
+    expect(
+      await oauthModel.validateScope({ id: 9, viaClientCredentials: true } as any, withRating, [
+        String(rating),
+      ])
+    ).toBe(false);
+    expect(
+      await oauthModel.validateScope({ id: 9 } as any, withRating, [String(AIServicesWrite)])
+    ).toEqual([String(AIServicesWrite | UserRead)]);
+  });
+
   it('validateScope: any other user never gets the catalog bit', async () => {
     expect(await oauthModel.validateScope({ id: 9 } as any, ceiling, [String(Catalog)])).toBe(
       false

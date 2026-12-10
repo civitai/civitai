@@ -59,7 +59,10 @@ import { ensureRegisterCsamArchiveMetrics } from '~/server/metrics/csam-archive.
 // Same reason: search_upload_embed_total stays at 0 until search-by-upload is used, and its
 // cap alert needs the series to exist.
 import { ensureRegisterSearchUploadMetrics } from '~/server/metrics/search-upload.metrics';
-// Same reason as the three neighbours above, for the App Blocks KV storage counters: two of
+// Same reason: the scan's minor-review inflow and reindex fan-out are compared across the
+// scan-age-verdict flip.
+import { ensureRegisterScanMinorMetrics } from '~/server/metrics/scan-minor.metrics';
+// Same reason as the neighbours above, for the App Blocks KV storage counters: two of
 // the four were absent in production purely because nothing had ever incremented them, and one
 // of those exists to be alerted on. Called from the handler rather than here because it must
 // await a read of the latency histogram's existing children before zeroing any of them.
@@ -80,6 +83,7 @@ import {
   seedAppBlockMediaMetrics,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { refreshDocStoreEnabled } from '~/server/services/apps/doc-store.instance';
+import { refreshReadHookRunnerConfigured } from '~/server/services/apps/doc-store-read-hook';
 import { seedAppBlockSourceMetrics } from '~/server/prom/app-block-source.metrics';
 // Seeds civitai_app_block_builds_total's reachable series at 0, so "no failed builds" reads
 // as zeros rather than as an absent series on every pod that has not received a callback.
@@ -103,6 +107,7 @@ seedGenerationValidationMetrics();
 ensureRegisterImageUploadRelayMetrics();
 ensureRegisterCsamArchiveMetrics();
 ensureRegisterSearchUploadMetrics();
+ensureRegisterScanMinorMetrics();
 ensureRegisterAppBlockBuildMetrics();
 ensureRegisterAppBlockBootCheckMetrics();
 ensureRegisterAppReviewAutodeployMetrics();
@@ -246,6 +251,7 @@ const handler = ProbeEndpoint(async (_, res: NextApiResponse) => {
   seedAppBlockMediaMetrics();
   seedAppBlockSourceMetrics();
   await refreshDocStoreEnabled();
+  refreshReadHookRunnerConfigured();
   await seedProviderDownloadMetrics();
 
   const metrics = await collectRegistryMetrics(client.register, 'default');

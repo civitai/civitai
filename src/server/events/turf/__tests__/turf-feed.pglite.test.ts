@@ -83,7 +83,8 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "postId" int, ingestion text DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false,
+      "needsReview" text, "blockedFor" text
     );
     CREATE TABLE "Collection" (id int PRIMARY KEY, mode text);
     CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
@@ -431,6 +432,14 @@ describe("reading the viewer's own hats", () => {
       await db.query(`UPDATE "User" SET settings = '{}' WHERE id = $1`, [OWNER]);
     }
     expect((await getTurfStock('e', VIEWER, later())).liveHats).toBe(1);
+  });
+
+  it('leaves out a hat on an image kept to its owner and moderators as an acceptable minor', async () => {
+    const [kept, minor] = [await newImage(), await newImage()];
+    await sticker(kept, VIEWER);
+    await sticker(minor, VIEWER);
+    await db.query(`UPDATE "Image" SET "acceptableMinor" = true WHERE id = $1`, [minor]);
+    expect(await readMine(10)).toEqual([kept]);
   });
 
   // Own hats share drawnStickers with getTurfStickersForImages: a hat the feed draws nowhere is not live.

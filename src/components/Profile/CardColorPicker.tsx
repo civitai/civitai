@@ -21,7 +21,7 @@ import {
   themePanel,
 } from '~/components/Profile/profile-card-color';
 import type { ProfilePageTheme, ProfileThemeMode } from '~/server/schema/user-profile.schema';
-import { profileCardOpacityDefault } from '~/server/schema/user-profile.schema';
+import { pageThemeOrNull, profileCardOpacityDefault } from '~/server/schema/user-profile.schema';
 
 type Mode = ProfileThemeMode;
 type HashedImage = { hash?: string | null } | null | undefined;
@@ -64,7 +64,7 @@ export function CardColorPicker({
   const setTheme = (next: ProfilePageTheme[Mode] | undefined) => {
     const theme = { ...value, [mode]: next };
     if (!theme[mode]) delete theme[mode];
-    onChange(theme.dark || theme.light || theme.sidebar ? theme : null);
+    onChange(pageThemeOrNull(theme));
   };
 
   const suggestions = [

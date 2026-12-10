@@ -12,7 +12,9 @@
 // [id].ts (with getModelsRaw, getModelsWithVersions, the shapers, the file naming, the edge URLs —
 // everything but I/O) and requires `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
 // model statement) to equal what that code produces; on a mismatch it prints the actual answer.
-// This script keeps an existing fixture's `expect` when it rewrites the file.
+// This script keeps an existing fixture's `expect` when it rewrites the file. Both Node handlers are
+// deleted now (DESIGN.md §20.6, §20.7), and that test with them: a new fixture has no Node answer to
+// take, so the existing ones are a frozen record.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +69,8 @@ function modelRow(id, o = {}) {
     poi: false,
     nsfw: false,
     nsfwLevel: 1,
+    // The model's own level (`m."nsfwLevel"`); nsfwLevel is the metric copy.
+    modelNsfwLevel: o.modelNsfwLevel ?? o.nsfwLevel ?? 1,
     status: 'Published',
     createdAt: date('2026-05-01T08:00:00.000Z'),
     lastVersionAt: date('2026-06-01T10:00:00.500Z'),
@@ -374,6 +378,34 @@ const list = (query, headers = {}) => ({
   });
 }
 
+// 2b. The metric copy of the level and the model's own differ: the metric row is mature only, the
+// model has a safe level. The face follows the model's own level (the .com face, hasSfwFace true)
+// while the response's nsfwLevel keeps the metric value.
+{
+  const w = baseWorld();
+  addModel(
+    w,
+    modelRow(5003, {
+      nsfw: true,
+      nsfwLevel: 28,
+      modelNsfwLevel: 31,
+      sfwName: 'Safe Face Model',
+      sfwDescription: '<p>Safe face</p>',
+      sfwCoverImageId: 8021,
+      coverImageId: 8022,
+      cursorId: '1|2|5003',
+    }),
+    [version(6021, { nsfwLevel: 31 })],
+    {
+      files: { 6021: [file(7021, 6021)] },
+      images: { 6021: [image(8021, 6021, { nsfwLevel: 1 }), image(8022, 6021, { nsfwLevel: 4 })] },
+    }
+  );
+  fx('list-face-reads-model-level', list('limit=5', { 'cf-ipcountry': 'GB' }), w, {
+    config: { regionRestricted: true },
+  });
+}
+
 // 3. A linked VAE (a file of another version: unpinned, discriminator URL), an owner who hides
 // downloads (on the model) and tips (by default) with a valid membership.
 {
@@ -423,30 +455,7 @@ const list = (query, headers = {}) => ({
   fx('detail-vae-hidden-metrics', detail(5003), w);
 }
 
-// 4. A fresh origin-cache entry: Node serves it as stored, without building.
-{
-  const w = baseWorld();
-  w.responseCache['packed:caches:public-model-response:v2:5004:31'] = {
-    data: {
-      id: 5004,
-      name: 'Cached Model',
-      type: 'Checkpoint',
-      creator: { username: 'artist_one', image: null },
-      tags: ['style'],
-      modelVersions: [
-        {
-          id: 6031,
-          name: 'v1',
-          publishedAt: date('2026-05-04T09:00:00.000Z'),
-          files: [{ id: 7031, name: 'cached.safetensors', type: 'Model', sizeKB: 1.5 }],
-          downloadUrl: 'https://site.example.test/api/download/models/6031',
-        },
-      ],
-    },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-origin-cache-hit', detail(5004), w);
-}
+// 4. (Removed: the origin-cache fixture. The Go service no longer reads that cache; DESIGN.md §20.7.)
 
 // 5. A minor model: its showcase held to its gallery level; a taken-down model in the list form is
 // separate (7).
@@ -518,57 +527,7 @@ fx('detail-training-data-red-host', detail(5006, { host: RED_HOST }), trainingDa
   fx('detail-training-data-all-refused', detail(5016), w);
 }
 
-// 6c. A cached `[id]` body goes through the listing too (the origin cache keys on neither the host
-// nor a restriction placed since); a cached body without versions gains `modelVersions: []`.
-{
-  const w = baseWorld();
-  w.trainingData.push(
-    {
-      id: 7072,
-      modelVersionId: 6071,
-      virusScanResult: 'Success',
-      nsfwLevel: 1,
-      fullyRated: true,
-      restricted: true,
-    },
-    {
-      id: 7073,
-      modelVersionId: 6071,
-      virusScanResult: 'Success',
-      nsfwLevel: 1,
-      fullyRated: true,
-      restricted: false,
-    }
-  );
-  w.responseCache['packed:caches:public-model-response:v2:5026:31'] = {
-    data: {
-      id: 5026,
-      name: 'Cached Dataset Model',
-      modelVersions: [
-        {
-          id: 6071,
-          name: 'v1',
-          files: [
-            { id: 7071, name: 'model.safetensors', type: 'Model', sizeKB: 1.5 },
-            { id: 7072, name: 'held.zip', type: 'Training Data', sizeKB: 2, metadata: {} },
-            { id: 7073, name: 'shared.zip', type: 'Training Data', sizeKB: 3, metadata: {} },
-          ],
-        },
-        { id: 6072, name: 'v2', images: [] },
-      ],
-    },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-training-data-cached', detail(5026), w);
-}
-{
-  const w = baseWorld();
-  w.responseCache['packed:caches:public-model-response:v2:5036:31'] = {
-    data: { id: 5036, name: 'Cached Without Versions' },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-origin-cache-no-versions', detail(5036), w);
-}
+// 6c. (Removed: the two cached-body fixtures, for the same reason as 4.)
 
 // 6c'. Not found: Node answers `res.status(404).json({ error })` (expect.status). With no row from
 // the model statement feed-go may answer that 404 itself (FEED_GO_V1_MODELS_ANSWER_NOT_FOUND); with
@@ -812,6 +771,38 @@ fx('detail-not-found', detail(5099), baseWorld());
   });
   fx('list-tag-blocked', list('tag=blocked%20THING&page=2&limit=5'), w);
 }
+// 14b. `tagname` (FEED_GO_V1_MODELS_SERVE_TAGNAME): modelFeedTagNames' `tagname !== undefined ?
+// [tagname] : tag` (src/shared/utils/model-feed-tags.ts), so a present `tagname` replaces `tag`, an
+// empty one included (its name is dropped as falsy: no filter at all). Each world is fixture 14's.
+for (const [name, query] of [
+  ['list-tagname-filter', 'tagname=character&limit=5'],
+  ['list-tagname-over-tag', 'tag=nosuch&tagname=character&limit=5'],
+  ['list-tagname-empty-over-tag', 'tagname=&tag=character&limit=5'],
+]) {
+  const w = baseWorld();
+  w.tagIdsByName = { character: 11 };
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+  fx(name, list(query), w);
+}
+{
+  const w = baseWorld();
+  w.tagIdsByName = { character: 11 };
+  addModel(w, modelRow(5811, { cursorId: '1|1|5811' }), [version(6811)], {
+    files: { 6811: [file(7811, 6811)] },
+  });
+  fx('list-tagname-unknown', list('tagname=nosuch&limit=5'), w);
+}
+{
+  const w = baseWorld();
+  w.tagIdsByName = { 'Blocked Thing': 14 };
+  w.blockedTags = [{ id: 14, name: 'Blocked Thing' }];
+  addModel(w, modelRow(5821, { cursorId: '1|1|5821' }), [version(6821)], {
+    files: { 6821: [file(7821, 6821)] },
+  });
+  fx('list-tagname-blocked', list('tagname=blocked%20THING&page=2&limit=5'), w);
+}
 
 // 15. Training Data files in the list: the listing reads every version listing one (a Private dataset
 // and an archived model's included), lists a clean one (no metadata, its download by discriminators),
@@ -1037,6 +1028,190 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
 
 // --- writing -------------------------------------------------------------------------------------
 
+// 17. The list filters served behind FEED_GO_V1_MODELS_SERVE_FILTERS, _SERVE_AVAILABILITY and
+// _SERVE_USER. Every model here is an existing fixture's, byte for byte (5401 of fixture 10, 5801 of
+// fixture 14), so the cache records it packs add nothing to the corpus the msgpack benchmarks decode.
+const userModel = (w) =>
+  addModel(
+    w,
+    modelRow(5401, { type: 'Checkpoint', userId: 1002, cursorId: '1|1|5401' }),
+    [version(6401), version(6402, { index: 1, availability: 'EarlyAccess' })],
+    {
+      files: {
+        6401: [
+          file(7401, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'full', fp: 'fp16' },
+          }),
+          file(7402, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'pruned', fp: 'fp16' },
+          }),
+        ],
+        6402: [file(7403, 6402)],
+      },
+    }
+  );
+const tagModel = (w) =>
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+// `user` (not slugified) with `hidePaid`: the user lookup of `username || user`, hidePrivateModels off
+// (the EarlyAccess version stays, and Hide Paid's free version is not held to Public), the gated
+// version left off the card (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds) and
+// the paid chip unset.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.paidAccessGates = [5401];
+  w.paidAccessGateVersions = { 5401: [6401] };
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-user-hide-paid', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
+}
+// `checkpointType` with other types (its OR of literal types), `onSale`, a repeated `fileFormats`
+// (interpolated), and a `rating` (parsed, never read by getModelsRaw).
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx(
+    'list-filter-checkpoint-onsale-formats',
+    list(
+      'checkpointType=Trained&types=Checkpoint&types=LORA&onSale=true&fileFormats=SafeTensor&fileFormats=GGUF&rating=3&limit=5'
+    ),
+    w
+  );
+}
+// `allowCommercialUse`: the stored array, overridden by a non-commercial base on the version the
+// card shows ([None] adds those models; any other value drops them).
+for (const [name, query] of [
+  ['list-filter-commercial-use', 'allowCommercialUse=Image&allowCommercialUse=Sell&limit=5'],
+  ['list-filter-commercial-use-none', 'allowCommercialUse=None&limit=5'],
+  // The version filters narrow which version's base counts.
+  [
+    'list-filter-commercial-use-versions',
+    'allowCommercialUse=Sell&baseModels=SDXL%201.0&baseModels=Pony&modelVersionIds=6402,6403&limit=5',
+  ],
+]) {
+  const w = baseWorld();
+  tagModel(w);
+  fx(name, list(query), w);
+}
+// `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
+// part is Number('') = 0); `user` keeps both versions visible otherwise.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.usernames['Artist Two'] = 1002;
+  fx(
+    'list-filter-model-version-ids',
+    list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'),
+    w
+  );
+}
+// `availability` other than Private: its clause in place of `!= 'Private'`.
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
+}
+
+// 18. Description images, the reader filter on (`model-description-media-raw` off). The
+// `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).
+// Kept: a linked, scanned PG image of the owner. Removed: a linked Pending image, one linked only to
+// the .com face (`ModelSfw`), another user's linked image, an unlinked one, an off-site `img`, a
+// report-listed one (`visible` false), and each state isServableBodyImage refuses (held for review,
+// blocked, a violation, minor and mature, rated Blocked). A site link to an unlinked image keeps its
+// text, not its href, on any site host (wasabi, the S3 bucket). An `img` inside an `iframe` (which a
+// save keeps), self-closed or not, is filtered too. Model 5992 (PG with a mature description image) is served at the
+// request's level: its PG image stays, its R one leaves. With nsfw=true, a minor model (5993) withholds its
+// R image and serves its PG one; the same R image on a non-minor model (5994) is served.
+{
+  const w = baseWorld();
+  const cdn = (n, rest = 'original=true') =>
+    `https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/${uuid(n)}/${rest}/${n}.jpeg`;
+  const description = [
+    '<p>Golden description</p>',
+    `<p><img src="${cdn(9901)}" alt="kept" /></p>`,
+    `<p><img src="${cdn(9902, 'width=450')}" /></p>`,
+    `<p><img src="${cdn(9903)}" /></p>`,
+    `<p><img src="${cdn(9904)}" /></p>`,
+    `<p><img src="${cdn(9905)}" /></p>`,
+    `<p><img src="${cdn(9906)}" /></p>`,
+    '<p><img src="https://elsewhere.example.test/picture.png" /></p>',
+    `<p><a target="_blank" rel="ugc" href="${cdn(
+      9907
+    )}">full size</a> and <a target="_blank" rel="ugc" href="https://elsewhere.example.test/page">elsewhere</a></p>`,
+    ...[9908, 9909, 9910, 9911, 9912].map((n) => `<p><img src="${cdn(n)}" /></p>`),
+    `<iframe><img src="${cdn(9902)}" /></iframe>`,
+    `<iframe/><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
+    `<iframe /><img src="${cdn(9902)}" /><img src="${cdn(9901)}" /></iframe>`,
+    `<p><a href="https://s3.us-east-1.wasabisys.com/bucket-a/${uuid(9914)}/x.jpeg">wasabi</a>`,
+    ` <a href="https://civitai-prod.s3.amazonaws.com/${uuid(9915)}/x.jpeg">s3</a></p>`,
+  ].join('');
+  addModel(w, modelRow(5991, { description, cursorId: '1|1|5991' }), [version(6991)], {
+    files: { 6991: [file(7991, 6991)] },
+  });
+  const mature = `<p><img src="${cdn(9921)}" /></p><p><img src="${cdn(9922)}" /></p>`;
+  addModel(
+    w,
+    modelRow(5992, { description: mature, nsfwLevel: 5, cursorId: '1|1|5992' }),
+    [version(6992)],
+    { files: { 6992: [file(7992, 6992)] } }
+  );
+  // Models 5993 and 5994: the statement answers 5993's rows with a minor model (`modelMinor`), whose
+  // flag counts as its images' own.
+  for (const id of [5993, 5994])
+    addModel(
+      w,
+      modelRow(id, {
+        description: `<p><img src="${cdn(id * 10 - 50000 + 1)}" /></p><p><img src="${cdn(
+          id * 10 - 50000 + 2
+        )}" /></p>`,
+        nsfwLevel: 5,
+        cursorId: `1|1|${id}`,
+      }),
+      [version(id + 1000)],
+      { files: { [id + 1000]: [file(id + 2000, id + 1000)] } }
+    );
+  const row = (id, o = {}) => ({
+    entityId: 5991,
+    entityType: 'Model',
+    id,
+    url: uuid(id),
+    userId: 1001,
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    needsReview: null,
+    blockedFor: null,
+    tosViolation: false,
+    modelRestricted: false,
+    minor: false,
+    visible: true,
+    ...o,
+  });
+  w.descriptionImages = [
+    row(9901),
+    row(9902, { ingestion: 'Pending', nsfwLevel: 0 }),
+    row(9903, { entityType: 'ModelSfw' }),
+    row(9904, { userId: 1002 }),
+    row(9906, { visible: false }),
+    row(9908, { needsReview: 'minor' }),
+    row(9909, { blockedFor: 'moderated' }),
+    row(9910, { tosViolation: true }),
+    row(9911, { nsfwLevel: 4, minor: true }),
+    row(9912, { nsfwLevel: 32 }),
+    row(9921, { entityId: 5992 }),
+    row(9922, { entityId: 5992, nsfwLevel: 4 }),
+    row(9931, { entityId: 5993, modelMinor: true }),
+    row(9932, { entityId: 5993, nsfwLevel: 4, modelMinor: true }),
+    row(9941, { entityId: 5994, modelMinor: false }),
+    row(9942, { entityId: 5994, nsfwLevel: 4, modelMinor: false }),
+  ];
+  fx('list-description-images', list('limit=5'), w);
+  // A mature reader (nsfw=true): 5993's R image is withheld, its PG one and 5994's R one are served.
+  fx('list-description-images-nsfw', list('limit=5&nsfw=true'), w);
+}
+
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {
   const out = {};
@@ -1063,7 +1238,7 @@ function redisEntries(w) {
   }
   for (const [id, v] of Object.entries(w.users)) record('packed:caches:basic-users', id, v);
   for (const [id, v] of Object.entries(w.profilePictures))
-    record('packed:caches:profile-pictures:v4', id, v);
+    record('packed:caches:profile-pictures:v5', id, v);
   for (const [id, v] of Object.entries(w.paidAccess))
     record('packed:caches:paid-access:ModelVersion', id, v);
   for (const [id, v] of Object.entries(w.images))

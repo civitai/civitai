@@ -24,6 +24,10 @@ const (
 	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
 	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ModelsIDInvalid: the 400 `/api/v1/models/{id}` answers a path segment its schema refuses
+	// (`{ error: z.prettifyError(err) }`, before the handler sets its Cache-Control).
+	// FEED_GO_V1_MODELS_ID_ANSWER_ID.
+	V1ModelsIDInvalid Kind = "v1-models-id-invalid"
 	// V1ImagesMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/images` (PublicEndpoint).
 	// FEED_GO_V1_IMAGES_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ImagesMethod Kind = "v1-images-method"
@@ -52,6 +56,20 @@ const (
 	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
 	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
 	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
+	// V1ModelsMalformed: the 400 `/api/v1/models` answers a query its schema refuses (`{ error: ZodError
+	// }`), written from the schema's projected issues when every issue the query raises is decided
+	// (v1models malformed.go): a key no query-string value passes, a repeated scalar, a number or enum
+	// value outside the schema. FEED_GO_V1_MODELS_ANSWER_MALFORMED.
+	V1ModelsMalformed Kind = "v1-models-malformed"
+	// V1ModelsCursorRefused: the 400 getModelsRaw's parseCursor throws for a cursor it certainly refuses
+	// (a token count other than the sort's, a numeric token that is NaN or out of range, a Date cursor),
+	// as handleEndpointError writes it (`{"message":…}` under noStore).
+	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
+	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
+	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
+	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
+	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
+	V1ModelsAvailabilityPrivate Kind = "v1-models-availability-private"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
@@ -66,6 +84,16 @@ const (
 	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
 	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
 	V1ImagesCursor Kind = "v1-images-cursor"
+	// V1ImagesUserNotFound: the 404 `/api/v1/images` answers on the legacy path for a `username` neither
+	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
+	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
+	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
+	// V1ImagesMetaRateLimited: the 429 `/api/v1/images` answers a `withMeta=true` request past its
+	// `images-meta` window while generationDataRequiresLogin is on for the caller
+	// (checkPublicApiRateLimit, sendRestRateLimited), with Retry-After (Answer.RetryAfter). Not decided
+	// by the request alone: the window is the cache's count, and the body's `retryAt` is the clock's.
+	// FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED.
+	V1ImagesMetaRateLimited Kind = "v1-images-meta-rate-limited"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -131,9 +159,31 @@ const (
 	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
 	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
 	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// GetAllUserNotFound: model.getAll's NOT_FOUND `User not found` to a creator name (`username ||
+	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
+	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
+	GetAllUserNotFound Kind = "getall-user-not-found"
+	// GetAllPublishedBoundRefused: model.getAll's 500 INTERNAL_SERVER_ERROR to a published range whose
+	// bound Postgres refuses as Node binds it (a gte in year 0, an lt in year 10000;
+	// modelfeed.publishedBoundRefused), written client-safe as errorFormatter writes it. Not decided by
+	// the request alone (an early empty page or a cursor's 400 answers first). No switch of its own: marked only with the published-range port on
+	// (modelfeed.Ports.PublishedRange, FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+	GetAllPublishedBoundRefused Kind = "getall-published-bound-refused"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
+	// InfiniteInputNull: image.getInfinite's BAD_REQUEST to an input holding a JSON null its schema
+	// refuses (every key but the coerced booleans; a level key only where nothing is capped), this
+	// service's message. FEED_GO_INFINITE_NULL_PARITY.
+	InfiniteInputNull Kind = "infinite-input-null"
+	// InfiniteKeyScope: image.getInfinite's 403 FORBIDDEN to an API key that holds neither TokenScope.Full
+	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
+	InfiniteKeyScope Kind = "infinite-key-scope"
+	// GetAllKeyScope: model.getAll's 403 FORBIDDEN to an API key that holds neither TokenScope.Full nor
+	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_GETALL_SERVE_CREDENTIAL.
+	GetAllKeyScope Kind = "getall-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -191,8 +241,15 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
-	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
+	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
+	BlockCORS bool
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's and
+	// V1ImagesMetaRateLimited's.
 	RetryAfter string
+	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
+	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).
+	Ports []string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.
@@ -208,6 +265,16 @@ func (e *Error) Unwrap() error { return e.Fallback }
 
 // Wrap marks fb with its Node answer a.
 func Wrap(fb error, a Answer) error { return &Error{Answer: a, Fallback: fb} }
+
+// WithBlockCORS marks the answer err carries, if any, as written to an allowed block-app origin
+// (Answer.BlockCORS); err is returned either way.
+func WithBlockCORS(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		e.Answer.BlockCORS = true
+	}
+	return err
+}
 
 // From returns the answer err carries, if any.
 func From(err error) (Answer, bool) {

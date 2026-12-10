@@ -18,6 +18,7 @@ import {
 import { DatePickerInput } from '@mantine/dates';
 import { IconDownload } from '@tabler/icons-react';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
+import { BankableCutoverNote, BankableMarkBadge } from '~/components/Buzz/BankableMarkBadge';
 import dayjs from '~/shared/utils/dayjs';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
@@ -26,7 +27,8 @@ import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
+import { buzzBankTypes, buzzSpendTypes } from '~/shared/constants/buzz.constants';
+import { BANKABLE_CUTOVER } from '~/shared/constants/creator-program.constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
@@ -109,6 +111,10 @@ export default function UserTransactions() {
       ),
     [data, typeChoice]
   );
+
+  const showsPreCutoverBankRows =
+    filters.start < BANKABLE_CUTOVER &&
+    filters.accountTypes.some((type) => buzzBankTypes.includes(type));
 
   const handleDateChange = (name: 'start' | 'end') => (value: Date | null) => {
     // Both bounds are required server-side, so a cleared date is a no-op.
@@ -258,6 +264,7 @@ export default function UserTransactions() {
           <Alert color="red">{error.message}</Alert>
         ) : transactions.length ? (
           <Stack gap="md">
+            {showsPreCutoverBankRows && <BankableCutoverNote />}
             {transactions.map((transaction, index) => {
               const { amount, date, fromUser, toUser, details, type, workflowRefund } = transaction;
               const isDebit = amount < 0;
@@ -286,6 +293,7 @@ export default function UserTransactions() {
                             {capitalize(accountType)}
                           </Badge>
                         )}
+                        {transaction.bankable && <BankableMarkBadge mark={transaction.bankable} />}
                       </Group>
                       <Text c={isDebit ? 'red' : undefined}>
                         <Group gap={4}>

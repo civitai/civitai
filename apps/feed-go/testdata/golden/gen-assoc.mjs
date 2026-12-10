@@ -71,6 +71,31 @@ const { Flags } = await repo('src/shared/utils/flags.ts');
 
 const explicitCoveredIds = [fluxUltraAir, ponyV7Air].map((air) => Number(air.split('@')[1]));
 const NOW = new Date('2026-06-15T12:00:00.000Z');
+
+/** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
+ *  description, and the .com face's blank version descriptions. */
+function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
+  const model = { ...rawModel, meta };
+  // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
+  const served = face.servedModelFace({ ...model, nsfwLevel: modelNsfwLevel }, site, {
+    kind: 'viewer',
+    showSfwFace,
+  });
+  const text = face.servedModelText(model, served);
+  const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
+  return {
+    served,
+    model: {
+      ...rest,
+      name: text.name,
+      ...('description' in rawModel ? { description: text.description } : {}),
+    },
+    versions: (vs) =>
+      served === 'own'
+        ? vs
+        : vs.map((v) => ({ ...v, description: '' })),
+  };
+}
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const day = (d) => new Date(Date.UTC(2026, 5, d, 10, 0, 0));
 
@@ -362,17 +387,16 @@ function getModelsRaw(world, input, user) {
   const showSfwFace = face.showsSfwFace(input.browsingLevel);
   const items = [];
   for (const m of rows) {
-    const { rank, meta, tagIds, hashes, versions, ...rawModel0 } = m;
+    const { rank, meta, tagIds, hashes, versions, modelNsfwLevel = m.nsfwLevel, ...rawModel0 } = m;
     const rawModel = { ...rawModel0, earlyAccessDeadline: null, hasActivePaidAccess: false };
+    // The fixtures record no host: getRequestBoardDomainColor's default, a .com site.
+    const shown = servedFace(rawModel, meta, versions, 'com', showSfwFace, modelNsfwLevel);
     const mdl = {
-      ...face.resolveModelFace(rawModel, showSfwFace),
-      hasSfwFace: face.hasCompleteSfwFace(rawModel),
+      ...shown.model,
+      hasSfwFace: face.hasCompleteSfwFace({ ...rawModel, nsfwLevel: modelNsfwLevel }),
     };
     const publicVersions = versions.map((v) => ({ ...v, flags: toPublicApiVersionFlags(v.flags) }));
-    let mvs =
-      showSfwFace && rawModel.sfwName != null
-        ? publicVersions.map((v) => ({ ...v, description: '' }))
-        : publicVersions;
+    let mvs = shown.versions(publicVersions);
     mvs = mvs.filter((v) => v.status === 'Published');
     mvs = mvs.filter(
       (v) =>
@@ -1020,6 +1044,7 @@ const rowOf = (m) => {
   const { tagIds, hashes, versions, ...row } = m;
   return {
     ...row,
+    modelNsfwLevel: row.modelNsfwLevel ?? row.nsfwLevel,
     createdAt: row.createdAt.toISOString(),
     lastVersionAt: row.lastVersionAt.toISOString(),
     publishedAt: row.publishedAt.toISOString(),

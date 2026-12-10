@@ -1,10 +1,12 @@
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
 import { isProd } from '~/env/other';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
+import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
@@ -48,7 +50,7 @@ export const config = {
 };
 
 export default AuthedEndpoint(
-  async (req, res: NextApiResponse, user) => {
+  async (req, res: NextApiResponse, user, session) => {
     // CSRF guard. This raw route takes the session cookie (or a full-access
     // personal key) and bypasses the tRPC pipeline, so it never gets
     // createContext's same-origin check; in prod a bearer caller without an
@@ -67,6 +69,10 @@ export default AuthedEndpoint(
     // A session, or a full-access personal key: never an OAuth-client token (App Assistant's own
     // tokens included), which only the CLI route judges, by its `AppBlocksSubmit` scope.
     if (!requireFullScopeSession(req, res)) return;
+    if (
+      refuseWhileImpersonating(session, res, "App versions can't be submitted while impersonating")
+    )
+      return;
 
     // Author gate — identical to the CLI route: a banned account never, else the
     // `app-blocks-author` capability (static fallback mod-only). Before the flag and the body,
@@ -136,6 +142,8 @@ export default AuthedEndpoint(
         // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
         // update (recorded for the moderator); absent, such a bundle is refused 409.
         allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
+        // The developer's "What's new"; optional, screened and stored by the service.
+        changelog: parsed.data.changelog,
         // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
         // for this submitter, so with the flag off it is never verified or stored.
         // (The verifier module is loaded only when a token was sent.)
@@ -160,11 +168,18 @@ export default AuthedEndpoint(
         ...(result.actionsRunSourceRecorded === undefined
           ? {}
           : { actionsRunSourceRecorded: result.actionsRunSourceRecorded }),
+        // The author's own version in review that this submission replaced, when there was one.
+        ...(result.replaced ? { replaced: result.replaced } : {}),
       });
     } catch (err) {
       // Service throws plain Errors with human-readable messages (bundle too
       // large, missing manifest, invalid blockId / version / name, etc).
       // Surface as 400 so the form can render them inline.
+      // The version this would replace is being approved right now: nothing changed; submit again.
+      if (err instanceof ReplaceDuringApproveError) {
+        res.status(409).json({ message: err.message, code: err.code });
+        return;
+      }
       if (err instanceof AppDeveloperTermsNotAcceptedError) {
         res.status(403).json({ message: err.message });
         return;

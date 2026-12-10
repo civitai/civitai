@@ -10,6 +10,8 @@ package trpc
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +38,9 @@ var ErrNoInput = errors.New("no tRPC input")
 // An absent or empty `input` is refused (ErrNoInput): tRPC reads it as an undefined input
 // (`if (queryInput)` in jsonContentTypeHandler), and every procedure this service serves has a
 // top-level z.object input schema, which rejects undefined with a 400.
-func ParseInput(r *http.Request) (map[string]any, error) {
+//
+// opt is DecodeEnvelope's.
+func ParseInput(r *http.Request, opt DecodeOptions) (map[string]any, error) {
 	q := r.URL.Query()
 	if q.Get("batch") != "" {
 		return nil, ErrBatched
@@ -45,7 +49,16 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 	if raw == "" {
 		return nil, ErrNoInput
 	}
-	return DecodeEnvelope([]byte(raw))
+	return DecodeEnvelope([]byte(raw), opt)
+}
+
+// DecodeOptions are DecodeEnvelope's switches. The zero value is every switch off.
+type DecodeOptions struct {
+	// HandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off). On, a nested
+	// superjson `undefined` annotation (`a.0`, `a.b`) over a value that is not null is refused (branch
+	// `annotation`, AppRefuses false: the route hands the request back), as the app reads undefined
+	// there. Off, a nested annotation is not applied: the value there is read as it is.
+	HandBackNestedUndefined bool
 }
 
 // DecodeEnvelope decodes a superjson `{json, meta}` input envelope into a plain map.
@@ -62,7 +75,10 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 //     as it is, and a z.object rejects it.
 //   - `meta` and its `values` are matched case-sensitively too (superjson reads `meta?.values`); a
 //     `meta` or `values` that is null or absent carries no annotation.
-//   - the only annotation applied is a top-level `undefined`. A `bigint` or `Date` is refused: the app
+//   - the only annotation applied is a top-level `undefined`. A nested one (`a.0`, `a.b`) is not
+//     applied: the value there is read as it is. With opt.HandBackNestedUndefined on, a nested one over
+//     a value that is not null is refused (the app reads undefined there); over the null superjson
+//     writes for it, it is read as before. A `bigint` or `Date` is refused: the app
 //     converts the value before its schema reads it (a BigInt or a Date, or a throw: 400), which a
 //     string here cannot stand for, and the parsers mean to fall back on one (feed `cursor`, modelfeed
 //     `model-cursor`). A path with a backslash is refused (superjson's parsePath throws on a stray
@@ -70,7 +86,7 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 //
 // Refusing is always parity-safe (the app answers the request itself); accepting is the only way to
 // diverge, so a shape this does not model is refused rather than guessed at.
-func DecodeEnvelope(raw []byte) (map[string]any, error) {
+func DecodeEnvelope(raw []byte, opt DecodeOptions) (map[string]any, error) {
 	var env map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
 		return nil, topLevelBranch(raw, fmt.Errorf("input is not a superjson envelope: %w", errNotObject(err)))
@@ -129,12 +145,53 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		// Only top-level keys are meaningful for this procedure's flat input.
 		switch name {
 		case "undefined":
+			// A nested path (superjson's parsePath splits on "."): the app sets that member to undefined.
+			// superjson writes the member as null, which the readers here read as the app reads its
+			// undefined (a required entry refused, an optional one absent); any other value there is not
+			// what the app reads. With HandBackNestedUndefined on, such an input is refused (handed to
+			// the app); off, the value is read as it is. The top-level delete below leaves a nested path
+			// untouched.
+			if opt.HandBackNestedUndefined {
+				if v, found := atPath(out, path); found && v != nil {
+					return nil, envErr("annotation", false, fmt.Errorf("superjson undefined annotation at %q over a value that is not null", path))
+				}
+			}
 			delete(out, path)
 		default:
 			return nil, envErr("annotation-type", false, fmt.Errorf("unsupported superjson annotation %q at %q", name, path))
 		}
 	}
 	return out, nil
+}
+
+// atPath is the value at a nested superjson path (two or more "."-separated segments: an object key, or
+// a list index) in out, and whether every segment resolved. A top-level path is not looked up (false):
+// DecodeEnvelope deletes that key itself.
+func atPath(out map[string]any, path string) (any, bool) {
+	segs := strings.Split(path, ".")
+	if len(segs) < 2 {
+		return nil, false
+	}
+	var cur any = out
+	for _, seg := range segs {
+		switch c := cur.(type) {
+		case map[string]any:
+			v, ok := c[seg]
+			if !ok {
+				return nil, false
+			}
+			cur = v
+		case []any:
+			i, err := strconv.Atoi(seg)
+			if err != nil || i < 0 || i >= len(c) {
+				return nil, false
+			}
+			cur = c[i]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
 }
 
 // metaValues is a superjson meta's `values` (read case-sensitively, as `meta?.values` is), nil when
@@ -206,14 +263,42 @@ func errorShape(path string, e *Error) superjson.Object {
 	}
 }
 
+// GenericServerErrorMessage is GENERIC_SERVER_ERROR_MESSAGE (src/server/utils/rest-error-envelope.ts).
+const GenericServerErrorMessage = "An unexpected error occurred"
+
+// newErrorRef is getClientSafeError's errorRef: `randomBytes(6).toString('hex')`.
+func newErrorRef() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// clientSafe is formatShape's rewrite of a 5xx other than 503 (src/server/trpc/error-formatter.ts):
+// `{ ...shape, message: "<generic> (ref: <ref>)", data: { ...shape.data, errorRef: <ref> } }`.
+func clientSafe(shape superjson.Object, ref string) superjson.Object {
+	out := make(superjson.Object, 0, len(shape))
+	for _, f := range shape {
+		switch f.Key {
+		case "message":
+			f.Val = GenericServerErrorMessage + " (ref: " + ref + ")"
+		case "data":
+			if d, ok := f.Val.(superjson.Object); ok {
+				f.Val = append(append(superjson.Object(nil), d...), superjson.Field{Key: "errorRef", Val: ref})
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // WriteAppError writes e as the main app's tRPC route answers one unbatched query whose procedure
 // threw it, in a production build:
 //
 //   - the status is e.HTTPStatus (getHTTPStatusCode of the one call);
 //   - the body is `{"error":<shape>}`, the shape errorShape's, through the app's errorFormatter
-//     (src/server/trpc/error-formatter.ts) unchanged — so only for an error it does not rewrite: a 4xx,
-//     or a 503 (getClientSafeError keeps a 503's message; every other 5xx gets a generic one with an
-//     errorRef), carrying no cause flag and no rate-limit meta;
+//     (src/server/trpc/error-formatter.ts): a 4xx or a 503 unchanged (getClientSafeError keeps a 503's
+//     message), every other 5xx client-safe (clientSafe: the generic message and a fresh errorRef, e's
+//     own message never sent); for an error carrying no cause flag and no rate-limit meta;
 //   - the shape is serialized by the response transformer (responseWriteSerialize): devalue when
 //     asDevalue (DevalueWrite: an error is never edge-cacheable, so never pinned to superjson), as a
 //     JSON string, superjson's `{"json":…}` otherwise, and superjson when devalue refuses the value
@@ -223,8 +308,14 @@ func errorShape(path string, e *Error) superjson.Object {
 //     devalue answer sets that same value).
 //
 // The route's per-caller and per-pod headers are not written, as on WriteResult (DESIGN.md §7).
-func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) {
+//
+// It returns the errorRef it wrote ("" for none), which the app's onError logs beside the error.
+func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) (errorRef string) {
 	shape := errorShape(path, e)
+	if e.HTTPStatus >= 500 && e.HTTPStatus != http.StatusServiceUnavailable {
+		errorRef = newErrorRef()
+		shape = clientSafe(shape, errorRef)
+	}
 	var (
 		enc []byte
 		err error
@@ -237,7 +328,7 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	}
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return ""
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
@@ -247,6 +338,7 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	_, _ = w.Write([]byte(`{"error":`))
 	_, _ = w.Write(enc)
 	_, _ = w.Write([]byte(`}`))
+	return errorRef
 }
 
 // WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).

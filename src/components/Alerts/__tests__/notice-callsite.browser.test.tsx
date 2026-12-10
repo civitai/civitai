@@ -146,8 +146,8 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
 // fails the whole file at COLLECTION — reported as "no tests", not as a red
 // test. (`importOriginal` is not the fix here; the real provider does not load
 // in browser mode.)
-vi.mock('~/providers/AppProvider', () => ({
-  useAppContext: () => ({
+vi.mock('~/providers/AppProvider', () => {
+  const appContext = {
     domain: { green: false, blue: true, red: false },
     serverDomains: {
       green: { primary: 'civitai.green', aliases: [] },
@@ -158,9 +158,13 @@ vi.mock('~/providers/AppProvider', () => ({
     seed: Date.now(),
     availableOAuthProviders: [],
     verifiedBot: null,
-  }),
-  useServerDomains: () => ({ green: 'civitai.com', red: 'civitai.red', blue: 'civitai.blue' }),
-}));
+  };
+  return {
+    useAppContext: () => appContext,
+    useMaybeAppContext: () => appContext,
+    useServerDomains: () => ({ green: 'civitai.com', red: 'civitai.red', blue: 'civitai.blue' }),
+  };
+});
 
 vi.mock('~/components/Payments/usePaymentProvider', () => ({
   usePaymentProvider: () => 'Paddle',

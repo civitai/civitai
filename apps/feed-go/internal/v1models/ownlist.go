@@ -27,8 +27,9 @@ import (
 // a write Node would make first (`v1-models-own-list-favorites-missing`), a bookmark collection Node
 // would pick among several (`-favorites-multiple`), a collection gone between the two reads
 // (`-favorites-gone`) or not the viewer's (`-favorites-permission`), a Recently Added favorites list
-// (`-favorites-recently-added`: its collection join and ordering are not ported) and an own list with no
-// viewer (`v1-models-own-list-signed-out`).
+// without Config.ServeOwnListRecent (`-favorites-recently-added`; with it, RawQuery's CollectionItem join
+// ordered by the item id, model.service.ts:1211-1215 and :1254) and an own list with no viewer
+// (`v1-models-own-list-signed-out`).
 
 // ErrFavoritesMissing is the reason of a favorites request whose Article or Model bookmark collection
 // does not exist yet: Node creates them before it answers (a write), so the request goes to Node.
@@ -70,7 +71,7 @@ func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (
 	}
 	o := ownLists{viewerID: v.ID}
 	if in.Favorites {
-		if in.Sort == SortRecentlyAdded {
+		if in.Sort == SortRecentlyAdded && !d.Config.ServeOwnListRecent {
 			return ownLists{}, fallback.New("v1-models-own-list-favorites-recently-added")
 		}
 		id, err := d.favoritesCollection(ctx, v.ID)

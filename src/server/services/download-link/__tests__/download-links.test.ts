@@ -3,7 +3,9 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { rejectCrossSlot } from '~/__tests__/cluster-slots';
 import { EntityAccessPermission } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -141,6 +143,7 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
       requireAuth: v.requireAuth,
       usageControl: v.usageControl,
       baseModel: 'SDXL 1.0',
+      flags: v.flags ?? 0,
     };
   },
 }));
@@ -584,18 +587,20 @@ function wireDb() {
     async ({ where }: { where: { id: string } }) => world.clients.get(where.id) ?? null
   );
   // hasEntityAccess's EntityAccess read: `(${permissions} & ea.permissions) != 0`, the ids, the
-  // entity type, the user.
+  // entity type, the user. It arrives as a tag call of the statement's flattened pieces
+  // (hot-reads-13.reads), so the values are read by where the text places them.
   dbMock.dbWrite.$queryRaw.mockImplementation(
-    async (
-      _strings: TemplateStringsArray,
-      permissionSql: { values?: unknown[] },
-      idsSql: { values: number[] },
-      _entityType: string,
-      userId: number
-    ) => {
-      const permissions = permissionSql?.values?.[0] as number | undefined;
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.reduce((acc, piece, i) => acc + (i ? `$${i - 1}` : '') + piece, '');
+      const at = (ref: string) => values[Number(ref.trim().slice(1))];
+      const permissionRef = /\((\$\d+) & ea\."permissions"\)/.exec(text)?.[1];
+      const permissions = permissionRef ? (at(permissionRef) as number) : undefined;
+      const ids = (/"accessToId" IN \(([^)]*)\)/.exec(text)?.[1] ?? '')
+        .split(',')
+        .map((ref) => at(ref) as number);
+      const userId = at(/"accessorId" = (\$\d+)/.exec(text)?.[1] ?? '$-1') as number;
       return world.grants
-        .filter((g) => g.userId === userId && idsSql.values.includes(g.versionId))
+        .filter((g) => g.userId === userId && ids.includes(g.versionId))
         .map((g) => ({
           entityId: g.versionId,
           hasAccess: permissions ? (permissions & g.permissions) !== 0 : true,
@@ -618,6 +623,9 @@ beforeEach(() => {
   world.reads = { version: 0, files: 0 };
   vi.clearAllMocks();
   wireDb();
+  // The weights-locked key set (none here) is read through the cache's packed codec.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   installFakeRedis();
   mockIsFlipt.mockResolvedValue(true);
   mockModelVersionEvent.mockResolvedValue(true);
@@ -1123,6 +1131,15 @@ describe('reuse', () => {
     expect(second.url).not.toBe(first.url);
   });
 
+  // Invariant guard: the provider floor (providerLinkMinReuseMs, at least 70 min) is for provider
+  // links only. A user link with 1h left is reused under a 10 min env floor, never re-minted.
+  it('reuses a user link down to DOWNLOAD_LINK_MIN_REUSE_SECONDS itself, under the provider floor', async () => {
+    setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: 600 });
+    const first = await mintOne(userItem(PUBLIC_VERSION, USER, { ttlSeconds: 3600 }));
+    const second = await mintOne(userItem(PUBLIC_VERSION));
+    expect(second).toMatchObject({ ok: true, reused: true, url: first.url, linkId: first.linkId });
+  });
+
   it('mints fresh after the secret rotates rather than returning a dead URL', async () => {
     const first = await mintOne(userItem(PUBLIC_VERSION));
     setEnv({ DOWNLOAD_LINK_SECRET: 'rotated-secret-abcdef0123456789abcdef' });
@@ -1176,7 +1193,12 @@ describe('mint limits', () => {
       userItem(GENERATION_ONLY),
       userItem(PUBLIC_VERSION),
     ]);
-    expect(res.body.items[2]).toEqual({ ok: false, status: 429, error: 'rate-limited' });
+    expect(res.body.items[2]).toEqual({
+      ok: false,
+      status: 429,
+      error: 'rate-limited',
+      rateLimit: { retryAfterSeconds: expect.any(Number), retryAt: expect.any(String) },
+    });
   });
 
   it('never grants past the per-user limit across concurrent calls', async () => {
@@ -1418,6 +1440,25 @@ describe('provider links', () => {
     }
   );
 
+  describe('to a weights-locked version', () => {
+    const LOCKED = 130;
+    beforeEach(() => version(LOCKED, { flags: ModelVersionFlag.WeightsLocked }));
+
+    it('are refused to a provider-list key that is not on the locked list', async () => {
+      expect(await mintFor(LOCKED)).toMatchObject({ ok: false });
+      expect(store.size).toBe(0);
+    });
+
+    it('serve the locked-list key, and die at use once it leaves that list', async () => {
+      setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: ['555'] });
+      const { url } = await minted(LOCKED);
+      expect((await fetchLink(url)).status).toBe(302);
+      setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+      clearGateReadCache();
+      expect((await fetchLink(url)).status).toBe(404);
+    });
+  });
+
   it('records at most one download however many times the link is fetched', async () => {
     const { url } = await minted(PRIVATE_VERSION);
     for (let i = 0; i < 3; i++) expect((await fetchLink(url)).status).toBe(302);
@@ -1458,28 +1499,28 @@ describe('provider links', () => {
     expect(await mintFor(UNPUBLISHED, now)).toMatchObject({ ok: false, error: 'rate-limited' });
   });
 
-  it('is minted fresh by a refresh at the X-Expires it was served with', async () => {
-    const now = Date.now();
-    const first = await minted(PUBLIC_VERSION, now);
-    const expires = (link: { expiresAt: string }, at: number) =>
-      miniResponseExpiresAt({
-        now: at,
-        moderation: false,
-        downloadLinkExpiresAt: Date.parse(link.expiresAt),
-      })!;
-    // Refresh at each X-Expires: every one is in the future, and a fresh link arrives before the
-    // first one expires.
-    let at = now;
-    let link = first;
-    while (link.url === first.url) {
-      const next = expires(link, at);
-      expect(next).toBeGreaterThan(at);
-      expect(next).toBeLessThan(Date.parse(first.expiresAt));
-      at = next;
-      link = await minted(PUBLIC_VERSION, at);
+  it.each([7200, 600, 0])(
+    'is minted fresh by a refresh at the X-Expires it was served with, an hour or more before it expires (DOWNLOAD_LINK_MIN_REUSE_SECONDS=%i)',
+    async (reuseSeconds) => {
+      setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: reuseSeconds });
+      const now = Date.now();
+      const first = await minted(PUBLIC_VERSION, now);
+      const expires = (link: { expiresAt: string }, at: number) =>
+        miniResponseExpiresAt({
+          now: at,
+          moderation: false,
+          downloadLinkExpiresAt: Date.parse(link.expiresAt),
+        })!;
+      // The first X-Expires is already the refresh point, and the refresh there is a fresh link,
+      // with time left on the old one for a refetch that is slow or fails for a while.
+      const at = expires(first, now);
+      expect(at).toBeGreaterThan(now + 60 * 60 * 1000);
+      expect(Date.parse(first.expiresAt) - at).toBeGreaterThanOrEqual(60 * 60 * 1000);
+      const link = await minted(PUBLIC_VERSION, at);
+      expect(link.url).not.toBe(first.url);
+      expect(expires(link, at)).toBeGreaterThan(at);
     }
-    expect(expires(link, at)).toBeGreaterThan(at);
-  });
+  );
 
   it('answers the mint route 503 and serves provider links when the flag is on for provider only', async () => {
     const apiLink = await mintOne(userItem(PUBLIC_VERSION));

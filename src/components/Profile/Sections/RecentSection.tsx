@@ -20,6 +20,7 @@ import { useSetProfileBackground } from '~/components/Profile/SetAsBackground';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
 import { getRecentTileLayout } from '~/components/Profile/Sections/recent-section.utils';
+import { PROFILE_IMAGE_MEDIA_TYPES } from '~/components/Profile/profile.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ArticleSort, ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -38,6 +39,7 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
       period: MetricTimeframe.AllTime,
       limit: 1,
       userId: user.id,
+      types: PROFILE_IMAGE_MEDIA_TYPES,
       withMeta: false,
       include: ['profilePictures', 'cosmetics'],
       browsingLevel,
@@ -65,13 +67,10 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
           <ProfileSectionPreview columnCount={3} />
         ) : (
           <ProfileSection title="Most recent" icon={<IconClock />}>
-            {/* Image and article share a top and bottom edge; their buttons share the row under them. */}
-            <div
-              className="grid grid-cols-1 gap-x-4 gap-y-2 @md:grid-cols-[var(--recent-columns)]"
-              style={{ '--recent-columns': layout?.columns ?? '2fr 1fr' } as React.CSSProperties}
-            >
-              {image && (
-                <div className="min-w-0 @md:col-start-1 @md:row-start-1">
+            <RecentTiles
+              columns={layout?.columns}
+              image={
+                image && (
                   <ImagesProvider images={[image]}>
                     <ImageCard
                       data={image}
@@ -80,24 +79,20 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
                       mediaWidth={layout?.mediaWidth}
                     />
                   </ImagesProvider>
-                </div>
-              )}
-              {image && isOwner && (
-                <div className="@md:col-start-1 @md:row-start-2">
-                  <OwnerImageActions image={image} />
-                </div>
-              )}
-              {article && (
-                <div className="min-w-0 @md:col-start-2 @md:row-start-1">
+                )
+              }
+              imageActions={image && isOwner && <OwnerImageActions image={image} />}
+              article={
+                article && (
                   <ArticleCard
                     data={article}
                     aspectRatio={layout?.articleRatio ?? 'landscape'}
                     label="Latest article"
                   />
-                </div>
-              )}
-              {article && (
-                <div className="@md:col-start-2 @md:row-start-2">
+                )
+              }
+              articleActions={
+                article && (
                   <Button
                     component={NextLink}
                     href={`/user/${user.username}/articles?sort=${ArticleSort.Newest}`}
@@ -108,14 +103,44 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
                   >
                     All articles
                   </Button>
-                </div>
-              )}
-            </div>
+                )
+              }
+            />
           </ProfileSection>
         ))}
     </div>
   );
 };
+
+/**
+ * Every cell switches to two columns at the same breakpoint, or a placed cell opens an implicit
+ * column. Capped so on a wide screen the article stays a feed card's width.
+ */
+export function RecentTiles({
+  columns = '2fr 1fr',
+  image,
+  imageActions,
+  article,
+  articleActions,
+}: {
+  columns?: string;
+  image?: React.ReactNode;
+  imageActions?: React.ReactNode;
+  article?: React.ReactNode;
+  articleActions?: React.ReactNode;
+}) {
+  return (
+    <div
+      className="grid max-w-[1080px] grid-cols-1 gap-x-4 gap-y-2 @sm:grid-cols-[var(--recent-columns)]"
+      style={{ '--recent-columns': columns } as React.CSSProperties}
+    >
+      {image && <div className="min-w-0 @sm:col-start-1 @sm:row-start-1">{image}</div>}
+      {imageActions && <div className="@sm:col-start-1 @sm:row-start-2">{imageActions}</div>}
+      {article && <div className="min-w-0 @sm:col-start-2 @sm:row-start-1">{article}</div>}
+      {articleActions && <div className="@sm:col-start-2 @sm:row-start-2">{articleActions}</div>}
+    </div>
+  );
+}
 
 function OwnerImageActions({ image }: { image: ImagesInfiniteModel }) {
   const { addToShowcase, disabled } = useAddToShowcaseAction({

@@ -38,8 +38,10 @@ describe('previewChipState — every lifecycle value, including the two not writ
       none: 'Preview: not started',
       queued: 'Preview: queued',
       building: 'Preview: building',
+      retrying: 'Preview: retrying build',
       live: 'Preview: live',
       failed: 'Preview: failed',
+      'build-failed': 'Preview: app build failed',
       expired: 'Preview: expired',
     });
   });

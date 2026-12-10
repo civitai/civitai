@@ -10,6 +10,9 @@
  * `storeFullResponse` is what makes the model's explanation come back. Without it `modelReason` is
  * an empty string with `finishReason: 'length'`, which reads like a bug and is really an opt-in.
  */
+
+import { serviceTokenFetch, type ServiceTokenSource } from '@civitai/auth';
+
 export type LabelPolicy = {
   label: string;
   policy: string;
@@ -49,16 +52,20 @@ type WorkflowResponse = {
   steps?: Array<{ $type?: string; output?: { results?: LabelResult[] } }>;
 };
 
-export type OrchestratorConfig = { endpoint: string; token: string };
+export type OrchestratorConfig = { endpoint: string; token: string | ServiceTokenSource };
 
-// SvelteKit reads env through `$env/dynamic/private`, not `process.env`, so a caller inside the app passes
-// its config in; the CLIs fall back to the environment.
+// An override is final: a credential the app left out (e.g. its service client targets another endpoint)
+// must not fall back to the classical key. Only the CLIs, passing none, read process.env.
 export function orchestratorConfig(override?: Partial<OrchestratorConfig>): OrchestratorConfig {
-  const endpoint = override?.endpoint ?? process.env.ORCHESTRATOR_ENDPOINT;
-  const token =
-    override?.token ?? process.env.ORCHESTRATOR_ACCESS_TOKEN ?? process.env.ORCHESTRATOR_TOKEN;
+  const endpoint = override ? override.endpoint : process.env.ORCHESTRATOR_ENDPOINT;
+  const token = override
+    ? override.token
+    : process.env.ORCHESTRATOR_ACCESS_TOKEN ?? process.env.ORCHESTRATOR_TOKEN;
   if (!endpoint) throw new Error('ORCHESTRATOR_ENDPOINT not set');
-  if (!token) throw new Error('ORCHESTRATOR_ACCESS_TOKEN not set');
+  if (!token)
+    throw new Error(
+      override ? 'Orchestrator is not configured.' : 'ORCHESTRATOR_ACCESS_TOKEN not set'
+    );
   return { endpoint: endpoint.replace(/\/$/, ''), token };
 }
 
@@ -109,11 +116,16 @@ export async function scan(args: {
     ],
   };
 
-  const res = await fetch(`${endpoint}/v2/consumer/workflows?wait=${wait}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body),
-  });
+  const source =
+    typeof token === 'string' ? { token: async () => token, invalidate: () => undefined } : token;
+  const res = await serviceTokenFetch(() => source)(
+    `${endpoint}/v2/consumer/workflows?wait=${wait}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }
+  );
   if (!res.ok) {
     throw new Error(`orchestrator HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   }

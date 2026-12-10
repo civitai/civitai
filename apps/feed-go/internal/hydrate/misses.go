@@ -1,6 +1,7 @@
 package hydrate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -523,20 +524,24 @@ func (s *Sources) fill(ctx context.Context, spec lookupSpec, ids []int, got map[
 	}
 	now := c.now()
 	var writes []packedWrite
+	// buf is one encoding buffer for every miss, grown once to the largest entry: each entry is
+	// decoded from a copy of it (string(buf)), and a write takes its own copy, so no entry's bytes
+	// are the buffer's.
+	var buf []byte
 	for _, id := range miss {
 		rec, found := records[id]
 		val, ttl := jspack.O(spec.idKey, id, "notFound", true, "cachedAt", now), spec.notFoundTTL
 		if found {
 			val, ttl = append(append(make(jspack.Obj, 0, len(rec)+1), rec...), jspack.KV{K: "cachedAt", V: now}), spec.ttl
 		}
-		b := jspack.Pack(val)
-		e, st := decodeValue(string(b), 0, now, optsFor(spec.key))
+		buf = jspack.Append(buf[:0], val)
+		e, st := decodeValue(string(buf), 0, now, optsFor(spec.key))
 		if st != stateEntry {
 			return fmt.Errorf("%s: a computed entry for %d does not decode", spec.cache, id)
 		}
 		got[id] = e
 		if p == nil && c.writes(spec.cache) && (writable[id] || replace[id]) && (found || writeNotFound) {
-			writes = append(writes, packedWrite{cache: spec.cache, id: id, key: s.Packed.key(spec.key, id), val: b, ttl: ttl,
+			writes = append(writes, packedWrite{cache: spec.cache, id: id, key: s.Packed.key(spec.key, id), val: bytes.Clone(buf), ttl: ttl,
 				overwrite: found && replace[id]})
 		}
 	}
@@ -907,6 +912,11 @@ const sqlImageTagRows = `SELECT "imageId", "source"::text AS "source", "tagId" F
 // alwaysIncludeTags is `[...styleTags, ...subjectTags]` (src/libs/tags.ts).
 var alwaysIncludeTags = map[string]bool{"anime": true, "cartoon": true, "comics": true, "manga": true,
 	"man": true, "woman": true, "men": true, "women": true}
+
+// AlwaysIncludeTag is `alwaysIncludeTags.includes(name)`: one list for every port that reads it (this
+// lookup and tag.getVotableTags' Rekognition filter, internal/votabletags; tag.service.ts and caches.ts
+// each build the same list from src/libs/tags.ts).
+func AlwaysIncludeTag(name string) bool { return alwaysIncludeTags[name] }
 
 // lookupTagIDs is tagIdsForImagesCache's lookupFn: per image with at least one enabled tag row,
 // `{imageId, tags}` with the tag ids in row order, each kept when tagCache knows the tag, and a

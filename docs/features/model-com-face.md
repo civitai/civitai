@@ -12,25 +12,35 @@ The editor presents the two faces as the model's civitai.red card and its civita
 
 The face follows the viewer's browsing level, not only the site:
 
-- A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
-  anyone signed out, and a civitai.red viewer who has mature content turned off.
+- A viewer whose browsing level has no mature levels sees the .com face where the model has one:
+  everyone on civitai.com, anyone signed out, and a civitai.red viewer who has mature content
+  turned off. A model with no .com title, or one the listing re-check took off .com, shows its own
+  title and description to everyone.
 - Everyone else sees the .red listing.
+- Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
+  .red listing, as built meta text only: the title and a description cut to 155 characters, never
+  the raw description, so a viewer whose own face is .com is never sent the .red HTML. A signed-out
+  page carries that preview pair for crawlers, which cannot be told apart from a signed-out visitor;
+  a signed-in viewer's page carries only their own face.
+- On civitai.com a mature model shows its .com face only while that face lists it there, and
+  otherwise its own title (`servedModelFace`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 
-`showsSfwFace(browsingLevel)` in `src/shared/utils/model-sfw-face.ts` is the rule. A server caller
+`servedModelFace` in `src/shared/utils/model-sfw-face.ts` is the rule, from the host, the viewer's
+`showsSfwFace(browsingLevel)` and whether it is an editor read or a link preview. A server caller
 with no viewer (no browsing level) keeps the .red face.
 
 ## Storage
 
 Four nullable columns on `Model`:
 
-| Column | Meaning |
-|---|---|
-| `sfwName` | The .com title. Set means the face is on; `NULL` means off. |
-| `sfwDescription` | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
-| `coverImageId` | The creator's pick for the .red cover. |
-| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13. |
+| Column            | Meaning                                                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `sfwName`         | The .com title. Set means the face is on; `NULL` means off.                                                                |
+| `sfwDescription`  | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
+| `coverImageId`    | The creator's pick for the .red cover.                                                                                     |
+| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13.                                                         |
 
 The `sfw*` names follow `UserProfile.sfwBio` / `sfwCoverImageId`. They are unrelated to
 `Model.sfwOnly`, which restricts what a resource may generate.
@@ -47,9 +57,14 @@ matches .com in the feed, both metric tables and search, with no filter changes.
 and its .red standing do not change.
 
 The cover only counts while it is a scanned, unflagged image on one of the creator's published
-posts on a published version of the model. The level is recomputed when the face or a cover is
+posts on a published version of the model. For a mature model, an image in its .com description that
+is unscanned, flagged, a TOS violation or rated outside .com's levels takes the model off .com, as an
+unqualifying cover does. A non-mature model's level is not changed by its .com description: an image
+that fails these checks is withheld from that description instead.
+The level is recomputed when the face or a cover is
 saved, when one of the creator's images or posts on the model is deleted, blocked or otherwise
-moderated, when a version is unpublished, and when an image's rating changes. When the cover stops
+moderated, when a version is unpublished, when a description image's scan or rating changes, and
+when an image's rating changes. When the cover stops
 qualifying, the model leaves .com again.
 
 The editor's .com tab says "Not listed on civitai.com" when a saved cover does not count, with what
@@ -127,7 +142,7 @@ When the owner saves the face, edits the .red title, description, version names 
 or adds a version to a model with a .com face, a job (`model-com-face-recheck.service.ts`) checks it again. The version names and
 trigger words, which .com shows unchanged, are rated as the .com title is; a mature rating takes the
 face off .com: the .com cover is cleared, the .com title and description stay, and
-`meta.comFaceRemoved` records it. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
+`meta.comFaceRemoved` records it. A viewer then gets the model's own title, on either site. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
 on .com, it says only that the .com cover was removed.
 
 The marker goes when the owner sets a .com cover again (through the save checks), turns the face

@@ -2,10 +2,9 @@ import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { isCivitaiMediaUrl } from '~/server/services/orchestrator/trusted-blob-url';
+import { RATER_V2 } from '~/server/services/rating-v2.constants';
 import { toOrchestratorError } from '~/server/services/training.service';
 
-/** The rater the scanner runs when an imageScanning step names it in `rater-model`. */
-export const RATER_V2 = 'radio-alpha';
 const IMAGE_PATH = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const SEXUAL_LEVEL = /^s([0-4])$/i;
 /** Under the Training Studio's 30s rating deadline and short enough for a post click; a step still

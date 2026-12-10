@@ -48,12 +48,17 @@ export const setFolderRowsInput = z.object({
 });
 export type SetFolderRowsInput = z.infer<typeof setFolderRowsInput>;
 
-export const getProfileFoldersInput = z.object({ userId: z.number().int().positive() });
+/** `browsingLevel`: the viewer's level, which the item counts and card items are held to. */
+export const getProfileFoldersInput = z.object({
+  userId: z.number().int().positive(),
+  browsingLevel: z.number().int().min(0).optional(),
+});
 export type GetProfileFoldersInput = z.infer<typeof getProfileFoldersInput>;
 
 export const getProfileFolderInput = z.object({
   userId: z.number().int().positive(),
   folderId: z.number().int().positive(),
+  browsingLevel: z.number().int().min(0).optional(),
 });
 export type GetProfileFolderInput = z.infer<typeof getProfileFolderInput>;
 
@@ -61,7 +66,7 @@ export const getFolderItemsInput = z.object({ folderId: z.number().int().positiv
 export type GetFolderItemsInput = z.infer<typeof getFolderItemsInput>;
 
 export const getFoldersForItemInput = z.object({
-  type: z.enum(['Image', 'Model', 'Article']),
+  type: z.enum(['Image', 'Model', 'Article', 'Post']),
   id: z.number().int().positive(),
 });
 export type GetFoldersForItemInput = z.infer<typeof getFoldersForItemInput>;

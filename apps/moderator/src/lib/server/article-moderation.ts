@@ -5,6 +5,7 @@ import { dbWrite } from './db';
 import { bustCachedObject } from './cache';
 import { getClickhouse } from './clickhouse';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
+import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { syncSearchIndex } from './search-index';
 import {
   ArticleStatus,
@@ -213,20 +214,7 @@ async function restoreArticle(id: number): Promise<void> {
     // republish; a moderator override still wins (the COALESCE).
     await sql`
       WITH level AS (
-        SELECT a.id, GREATEST(
-          COALESCE(max(cover."nsfwLevel"), 0),
-          COALESCE(max(banner."nsfwLevel"), 0),
-          COALESCE(max(content_imgs."nsfwLevel"), 0)
-        ) AS "nsfwLevel"
-        FROM "Article" a
-        LEFT JOIN "Image" cover
-          ON a."coverId" = cover.id AND cover."ingestion" IN ('Scanned', 'Blocked')
-        LEFT JOIN "Image" banner
-          ON a."bannerId" = banner.id AND banner."ingestion" IN ('Scanned', 'Blocked')
-        LEFT JOIN "ImageConnection" ic
-          ON ic."entityId" = a.id AND ic."entityType" = 'Article'
-        LEFT JOIN "Image" content_imgs
-          ON ic."imageId" = content_imgs.id AND content_imgs."ingestion" = 'Scanned'
+        ${sql.raw(articleImageLevelText())}
         WHERE a.id = ${id}
         GROUP BY a.id
       ),

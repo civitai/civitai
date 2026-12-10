@@ -66,8 +66,8 @@ function ModFlagBadge({ labels }: { labels: string[] }) {
   );
 }
 
-export const ModelCard = memo(function ModelCard({ data, linkVersionId }: Props) {
-  return <ModelCardContent data={data} linkVersionId={linkVersionId} />;
+export const ModelCard = memo(function ModelCard({ data, linkVersionId, compact }: Props) {
+  return <ModelCardContent data={data} linkVersionId={linkVersionId} compact={compact} />;
 });
 
 const accessChipStyles = { label: { display: 'flex', alignItems: 'center', gap: 4 } } as const;
@@ -140,7 +140,7 @@ function AccessChip({
   );
 }
 
-function ModelCardContent({ data, linkVersionId }: Props) {
+function ModelCardContent({ data, linkVersionId, compact }: Props) {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
 
@@ -351,7 +351,13 @@ function ModelCardContent({ data, linkVersionId }: Props) {
       footer={
         <div className="flex w-full flex-col items-start gap-1">
           <UserAvatarSimple {...data.user} />
-          <Text className={cardClasses.dropShadow} size="xl" fw={700} lineClamp={3} lh={1.2}>
+          <Text
+            className={cardClasses.dropShadow}
+            size={compact ? 'md' : 'xl'}
+            fw={700}
+            lineClamp={compact ? 2 : 3}
+            lh={1.2}
+          >
             {modelName}
           </Text>
           {coverCredit && (
@@ -359,7 +365,7 @@ function ModelCardContent({ data, linkVersionId }: Props) {
               Cover image by {coverCredit}
             </Text>
           )}
-          {data.rank && <ModelCardStats data={data} />}
+          {data.rank && <ModelCardStats data={data} compact={compact} />}
         </div>
       }
     />
@@ -372,7 +378,9 @@ function ModelCardContent({ data, linkVersionId }: Props) {
  * and pass `useLive` into Metrics. Only subscribes + renders live values when
  * the card is visible; matches the old `MetricSubscriptionProvider` gating.
  */
-function ModelCardStats({ data }: { data: Props['data'] }) {
+function ModelCardStats({ data, compact }: Pick<Props, 'data' | 'compact'>) {
+  const iconSize = compact ? 12 : 14;
+  const statFz = compact ? 11 : undefined;
   const inView = useElementInView();
   const tippedAmount = useBuzzTippingStore({ entityType: 'Model', entityId: data.id });
   const { isEngaged } = useEngagedModelMembership(data.id);
@@ -402,13 +410,13 @@ function ModelCardStats({ data }: { data: Props['data'] }) {
             {(!!m.downloadCount || !!m.collectedCount || !!m.tippedAmountCount) && (
               <Badge
                 className={clsx(cardClasses.statChip, cardClasses.chip)}
-                classNames={{ label: 'flex flex-nowrap gap-2' }}
+                classNames={{ label: clsx('flex flex-nowrap', compact ? 'gap-1.5' : 'gap-2') }}
                 variant="light"
                 radius="xl"
               >
                 <div className="flex items-center gap-0.5">
-                  <IconDownload size={14} strokeWidth={2.5} />
-                  <Text size="xs" lh={1} fw="bold">
+                  <IconDownload size={iconSize} strokeWidth={2.5} />
+                  <Text size="xs" fz={statFz} lh={1} fw="bold">
                     {hiddenMetrics?.downloads ? (
                       <HiddenMetricNotice size={12} />
                     ) : (
@@ -417,14 +425,14 @@ function ModelCardStats({ data }: { data: Props['data'] }) {
                   </Text>
                 </div>
                 <div className="flex items-center gap-0.5">
-                  <IconBookmark size={14} strokeWidth={2.5} />
-                  <Text size="xs" lh={1} fw="bold">
+                  <IconBookmark size={iconSize} strokeWidth={2.5} />
+                  <Text size="xs" fz={statFz} lh={1} fw="bold">
                     <AnimatedCount value={m.collectedCount} />
                   </Text>
                 </div>
                 <div className="flex items-center gap-0.5">
-                  <IconMessageCircle2 size={14} strokeWidth={2.5} />
-                  <Text size="xs" lh={1} fw="bold">
+                  <IconMessageCircle2 size={iconSize} strokeWidth={2.5} />
+                  <Text size="xs" fz={statFz} lh={1} fw="bold">
                     <AnimatedCount value={m.commentCount} />
                   </Text>
                 </div>
@@ -435,8 +443,8 @@ function ModelCardStats({ data }: { data: Props['data'] }) {
                     entityId={data.id}
                   >
                     <div className="flex items-center gap-0.5">
-                      <IconBolt size={14} strokeWidth={2.5} />
-                      <Text size="xs" lh={1} fw="bold">
+                      <IconBolt size={iconSize} strokeWidth={2.5} />
+                      <Text size="xs" fz={statFz} lh={1} fw="bold">
                         {hiddenMetrics?.buzz ? (
                           <HiddenMetricNotice size={12} />
                         ) : (
@@ -459,9 +467,9 @@ function ModelCardStats({ data }: { data: Props['data'] }) {
                 classNames={{ label: 'gap-2 flex items-center' }}
               >
                 <Text c={hasReview ? 'success.5' : 'yellow.8'} mt={2} lh={1} span>
-                  <ThumbsUpIcon size={20} filled={hasReview} strokeWidth={2.5} />
+                  <ThumbsUpIcon size={compact ? 16 : 20} filled={hasReview} strokeWidth={2.5} />
                 </Text>
-                <Text fz={16} fw={500} lh={1} span>
+                <Text fz={compact ? 14 : 16} fw={500} lh={1} span>
                   <AnimatedCount value={m.thumbsUpCount} />
                 </Text>
               </Badge>
@@ -478,4 +486,6 @@ type Props = {
   forceInView?: boolean;
   /** Links to this version instead of the model; set by article embeds of a version URL. */
   linkVersionId?: number;
+  /** A smaller title and stat row, for cards narrower than the feed's (the /models landing rows). */
+  compact?: boolean;
 };

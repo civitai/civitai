@@ -3,8 +3,8 @@ package v1models
 // Response-header goldens for GET /api/v1/models and /api/v1/models/[id]: each case under
 // testdata/golden/v1-models-headers (gen-v1-models-headers.mjs) names a body fixture of
 // testdata/golden/v1-models, adds request headers, and holds the headers Node's REAL route sets on
-// its 200 (src/server/__tests__/feed-go-v1-models.golden.test.ts runs the wrappers and handlers over
-// the case and requires them), its ETag Next's own over the fixture's body. Here Go computes the body
+// its 200 (src/server/__tests__/feed-go-v1-models.golden.test.ts ran the wrappers and handlers over
+// the case and required them, until both handlers were deleted, DESIGN.md §20.6 and §20.7), its ETag Next's own over the fixture's body. Here Go computes the body
 // over the same world and the headers from the same request, and must produce exactly those headers,
 // plus configheaders.json's (the router's, not the route's).
 
@@ -26,7 +26,7 @@ import (
 const (
 	headerGoldenDir = "../../testdata/golden/v1-models-headers"
 	// The cases gen-v1-models-headers.mjs writes: fewer found means the glob matched the wrong place.
-	headerGoldenMin = 10
+	headerGoldenMin = 9
 )
 
 type headerGolden struct {

@@ -1,6 +1,7 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
-import { getEdgeUrl } from '~/client-utils/edge-url';
+import { getEdgeUrl, videoStillEdgeOptions } from '~/client-utils/edge-url';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import {
   classifyGatedImageForViewer,
   isLevelWithinCeiling,
@@ -10,6 +11,7 @@ import {
   LISTING_ICON_WIDTH,
   LISTING_SCREENSHOT_WIDTH,
   listingCoverUrl,
+  listingCoverVideoUrl,
   listingIconUrl,
   listingMediaEdgeUrl,
 } from '~/server/services/blocks/listing-media-url';
@@ -84,6 +86,8 @@ import { isRestrictedImage } from '~/shared/utils/restricted-image';
  */
 export const listingMediaImageSelect = {
   url: true,
+  // `video` only for a cover (an MP4/WebM loop); decides still-vs-playable in `listing-media-url`.
+  type: true,
   nsfwLevel: true,
   ingestion: true,
   needsReview: true,
@@ -247,13 +251,35 @@ export function gatedListingCoverUrl(
   ceiling: number,
   fallbackCover?: ListingMediaImage | null
 ): string | null {
-  const coverUrl = visibleUrl(cover, ceiling) ?? visibleUrl(fallbackCover, ceiling);
-  if (coverUrl) return listingCoverUrl({ url: coverUrl }, null);
+  return gatedListingCover(cover, screenshots, ceiling, fallbackCover).coverUrl;
+}
+
+/** A cover as a surface renders it: a still `coverUrl`, plus `coverVideoUrl` when it plays. */
+export type ProjectedListingCover = { coverUrl: string | null; coverVideoUrl: string | null };
+
+/**
+ * {@link gatedListingCoverUrl}, with the playable rendition when the cover it chose is a video.
+ * The video URL is derived from the SAME gated choice as the still, so a cover the viewer may not
+ * see can never play either; a screenshot fallback never plays.
+ */
+export function gatedListingCover(
+  cover: ListingMediaImage | null | undefined,
+  screenshots: readonly ScreenshotRow[],
+  ceiling: number,
+  fallbackCover?: ListingMediaImage | null
+): ProjectedListingCover {
+  const chosen = [cover, fallbackCover].find(
+    (image): image is ListingMediaImage => !!visibleUrl(image, ceiling)
+  );
+  if (chosen) {
+    return { coverUrl: listingCoverUrl(chosen, null), coverVideoUrl: listingCoverVideoUrl(chosen) };
+  }
   for (const s of screenshots) {
     const url = visibleUrl(s.image, ceiling);
-    if (url) return listingMediaEdgeUrl(url, LISTING_COVER_WIDTH);
+    if (url)
+      return { coverUrl: listingMediaEdgeUrl(url, LISTING_COVER_WIDTH), coverVideoUrl: null };
   }
-  return null;
+  return { coverUrl: null, coverVideoUrl: null };
 }
 
 /** The media a listing row carries, as `listingHydrateSelect` reads it. */
@@ -310,6 +336,7 @@ export function projectListingMedia(
 ): {
   iconUrl: string | null;
   coverUrl: string | null;
+  coverVideoUrl: string | null;
   screenshots: { url: string; caption: string | null }[];
 } {
   const gallery = opts.gallery !== false;
@@ -331,6 +358,8 @@ export function projectListingMedia(
         row.cover,
         firstShot ? listingMediaEdgeUrl(firstShot, LISTING_COVER_WIDTH) : null
       ),
+      // The reviewer must be able to see the motion they are approving.
+      coverVideoUrl: listingCoverVideoUrl(row.cover),
       screenshots,
     };
   }
@@ -339,11 +368,12 @@ export function projectListingMedia(
   // listing's own media and falls back to it when hidden, so a red host shows an override only to
   // a viewer the store rule lets see it, and otherwise exactly what it showed without one.
   const red = view.audience.redCapable ? view.red ?? null : null;
+  const cover = red
+    ? gatedListingCover(red.cover, row.screenshots, ceiling, row.cover)
+    : gatedListingCover(row.cover, row.screenshots, ceiling);
   return {
     iconUrl: gatedListingIconUrl(red?.icon, ceiling) ?? gatedListingIconUrl(row.icon, ceiling),
-    coverUrl: red
-      ? gatedListingCoverUrl(red.cover, row.screenshots, ceiling, row.cover)
-      : gatedListingCoverUrl(row.cover, row.screenshots, ceiling),
+    ...cover,
     screenshots: gallery ? gatedListingScreenshots(row.screenshots, ceiling) : [],
   };
 }
@@ -389,7 +419,15 @@ export function listingSocialImage(
   const cover = pick([row.cover, ...row.screenshots.map((s) => s.image)]);
   if (cover) {
     return {
-      url: getEdgeUrl(cover.url, { width: LISTING_COVER_WIDTH }),
+      // A video cover unfurls as a STILL frame (`videoStillEdgeOptions`, still JPEG — no
+      // `optimized`): an `og:image` must be an image, and a scraper fetching the video key as one
+      // would get the MP4.
+      url: getEdgeUrl(
+        cover.url,
+        cover.type === MediaType.video
+          ? { ...videoStillEdgeOptions, width: LISTING_COVER_WIDTH }
+          : { width: LISTING_COVER_WIDTH }
+      ),
       nsfwLevel: cover.nsfwLevel,
     };
   }

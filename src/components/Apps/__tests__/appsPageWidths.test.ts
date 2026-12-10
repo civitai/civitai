@@ -55,9 +55,11 @@ const CHROME_EXEMPT_TAGS = new Set(['Meta', 'NotFound']);
 
 /**
  * Components a page may render INSTEAD of mounting the chrome itself, because they mount
- * it one level down. `/apps/submit`'s `?edit=<listingId>` branch is the only such case:
- * it returns `<AppsSubmitEditView …/>`, and that component owns its own `AppsPageLayout`
- * (nesting a second one inside it would double the chrome).
+ * it one level down. `/apps/submit`'s `?edit=<listingId>` branch returns
+ * `<AppsSubmitEditView …/>`, and that component owns its own `AppsPageLayout` (nesting a
+ * second one inside it would double the chrome). `/apps/build`'s `request` mode returns
+ * `<AppsBuildRequestLayout />`, its centred layout, so its geometry test renders exactly
+ * what the page does.
  *
  * 🔴 EVERY ENTRY IS VERIFIED, NOT TRUSTED. An allowlist is exactly where a real orphan
  * would hide — "it's fine, that component handles it" is the sentence that stops anyone
@@ -68,6 +70,10 @@ const CHROME_DELEGATES: Record<string, { file: string; exportName: string }> = {
   AppsSubmitEditView: {
     file: 'src/components/Apps/AppsSubmitEditView.tsx',
     exportName: 'AppsSubmitEditView',
+  },
+  AppsBuildRequestLayout: {
+    file: 'src/components/Apps/AppsBuildRequestLayout.tsx',
+    exportName: 'AppsBuildRequestLayout',
   },
 };
 
@@ -462,7 +468,7 @@ describe('APPS_PAGE_MEASURES — the decided CONTENT measure per route', () => {
     expect((1700 * 8) / 12).toBeGreaterThan(APPS_READABLE_MEASURE.min);
   });
 
-  test('the readable band is 1068 → 1368, and these six form/prose routes take it', () => {
+  test('the readable band is 1068 → 1368, and these seven form/prose routes take it', () => {
     expect(APPS_READABLE_MEASURE).toEqual({ min: 1068, max: 1368, grow: 55 });
     const takers = Object.entries(APPS_PAGE_MEASURES)
       .filter(([, m]) => m === APPS_READABLE_MEASURE)
@@ -478,6 +484,8 @@ describe('APPS_PAGE_MEASURES — the decided CONTENT measure per route', () => {
       '/apps/[appBlockId]/revenue',
       '/apps/invites',
       '/apps/listing/[appListingId]/edit',
+      // A published app's read-only source view: a file list and one file.
+      '/apps/source/[slug]',
       '/apps/submissions/[subjectId]',
       '/apps/submit',
     ]);
@@ -956,6 +964,8 @@ describe('every /apps page on disk is classified', () => {
         '/apps/revenue',
         '/apps/review',
         '/apps/review/[publishRequestId]',
+        // A published app's read-only source view.
+        '/apps/source/[slug]',
         // The store, moved here from `/apps` (which became the viewer's app home). A bare
         // prefix sorts before its longer sibling, so it precedes `store-preview`.
         '/apps/store',
@@ -965,7 +975,7 @@ describe('every /apps page on disk is classified', () => {
         '/apps/submissions/[subjectId]',
         '/apps/submit',
       ]);
-      expect(RENDERING_ROUTES).toHaveLength(14);
+      expect(RENDERING_ROUTES).toHaveLength(15);
     });
 
     test('every RETURN of every page renders the layout (AST, not text)', () => {

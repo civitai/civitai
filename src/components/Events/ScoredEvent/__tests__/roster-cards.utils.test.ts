@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  avatarHat,
   daysOnTeam,
   orderRoster,
   hatTier,
@@ -8,7 +9,6 @@ import {
   rosterPricePoints,
   rosterRanks,
   ROSTER_NEW_MS,
-  showcaseHat,
   slotPlan,
 } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 
@@ -160,18 +160,23 @@ describe('podiumHero', () => {
     expect(podiumHero([hat(4, true, null)]).hero).toBeUndefined();
   });
 
-  it('heroes a showcase pick over the worn hat while the showcase is live, and only then', () => {
+  // Pins #11213: the final standings keep the hat each player picked, after the event too.
+  it('heroes the pick over the worn hat, during the event and after it ends', () => {
     const hats = [hat(1, true), hat(2, false), { ...hat(3, false), picked: true }];
-    const live = podiumHero(hats, true);
-    expect(live.hero?.cosmeticId).toBe(3);
-    expect(live.label).toBe('showcase');
-    expect(live.rest.map((h) => h.cosmeticId)).toEqual([1, 2]);
-    // After the event the pick is kept but shown nowhere: the card goes back to the worn hat.
-    expect(podiumHero(hats, false).hero?.cosmeticId).toBe(1);
+    const result = podiumHero(hats);
+    expect(result.hero?.cosmeticId).toBe(3);
+    expect(result.label).toBe('showcase');
+    expect(result.rest.map((h) => h.cosmeticId)).toEqual([1, 2]);
+  });
+
+  it('falls back to shelf order when the pick has no art', () => {
+    expect(
+      podiumHero([hat(1, true), { ...hat(2, false, null), picked: true }]).hero?.cosmeticId
+    ).toBe(1);
   });
 });
 
-describe('showcaseHat', () => {
+describe('avatarHat', () => {
   const hat = (
     cosmeticId: number,
     worn: boolean,
@@ -185,11 +190,22 @@ describe('showcaseHat', () => {
     picked,
   });
 
-  it('is the pick, else the first hat in shelf order, the same default the server resolves', () => {
-    expect(showcaseHat([hat(1, true), hat(2, false, true)])?.cosmeticId).toBe(2);
-    expect(showcaseHat([hat(5, false), hat(6, false)])?.cosmeticId).toBe(5);
-    expect(showcaseHat([hat(7, false, true, null), hat(8, false)])?.cosmeticId).toBe(8);
-    expect(showcaseHat([])).toBeUndefined();
+  it('wears the pick, during the event and after it ends', () => {
+    const hats = [hat(1, true), hat(2, false, true)];
+    expect(avatarHat(hats, true)?.cosmeticId).toBe(2);
+    expect(avatarHat(hats, false)?.cosmeticId).toBe(2);
+  });
+
+  it('with no pick, wears the first in shelf order during the event, the server default', () => {
+    expect(avatarHat([hat(5, false), hat(6, false)], true)?.cosmeticId).toBe(5);
+    expect(avatarHat([hat(7, false, true, null), hat(8, false)], true)?.cosmeticId).toBe(8);
+    expect(avatarHat([], true)).toBeUndefined();
+  });
+
+  it('with no pick, or a pick with no art, wears the worn hat after the event, else none', () => {
+    expect(avatarHat([hat(5, false), hat(6, true)], false)?.cosmeticId).toBe(6);
+    expect(avatarHat([hat(7, false, true, null), hat(8, true)], false)?.cosmeticId).toBe(8);
+    expect(avatarHat([hat(5, false), hat(6, false)], false)).toBeUndefined();
   });
 });
 

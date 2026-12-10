@@ -33,7 +33,11 @@ import {
   applyShellPrivateHeaders,
   syncShellRouteCookie,
 } from '~/server/shell/shell-response';
-import { isCanonicalShellPath, shellBounceLocation } from '~/server/shell/shell-canonical';
+import {
+  hasCanonicalShellPath,
+  isCanonicalShellPath,
+  shellBounceLocation,
+} from '~/server/shell/shell-canonical';
 import { SHELL_RENDERED_REQ_KEY, SHELL_REQ_KEY } from '~/shared/constants/shell.constants';
 import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
@@ -42,6 +46,7 @@ import {
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
+import { traceSsrHelpers, withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import {
   isSsrPrefetchCohort,
   SSR_PREFETCH_COHORT_REQ_KEY,
@@ -117,6 +122,7 @@ export const getServerProxySSGHelpers = async (
       req: ctx.req as any,
       domain,
       signal: new AbortController().signal,
+      ssr: true,
       ...getRequestCredential(ctx.req),
     },
     // Phase 2 of the superjson → devalue migration: SSR runs server-side, so its
@@ -136,7 +142,8 @@ export const getServerProxySSGHelpers = async (
     // superjson without protecting anyone.
     transformer: capture ? capturingTransformer(unionTransformer, capture) : unionTransformer,
   });
-  return ssg;
+  // A span per fetch/prefetch (`ssr.prefetch <procedure>`), so page-data time is named in traces.
+  return traceSsrHelpers(ssg);
 };
 
 type SsgHelpers = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
@@ -235,7 +242,7 @@ export function createServerSideProps<P>({
     // reached it without the shell — refused, no valid original URL, a data request — is sent back
     // to the URL it came from with `?civ-shell=0`, before this reads a session or prefetches. `_app`
     // ran its full path first; the bounce headers drop any cookie or edge header it left.
-    if (shell && isCanonicalShellPath(shell, context.resolvedUrl)) {
+    if (shell && hasCanonicalShellPath(shell) && isCanonicalShellPath(shell, context.resolvedUrl)) {
       applyShellBounceHeaders(context.res);
       return {
         redirect: { destination: shellBounceLocation(shell, context.req), permanent: false },
@@ -250,7 +257,7 @@ export function createServerSideProps<P>({
     const session =
       (presentsHeader ? null : ((context.req as any)['session'] as Session | null)) ??
       (useSession || requireModerator || !isClient || presentsHeader
-        ? await getServerAuthSession(context)
+        ? await withSsrServiceSpan('getServerAuthSession', () => getServerAuthSession(context))
         : null);
 
     // Page-level moderator gate. Anon with no token → login; any other refusal →
@@ -280,10 +287,12 @@ export function createServerSideProps<P>({
       BOT_CACHE_REQ_KEY
     ];
     const viewer = withModeratorRightsFor(session?.user, getRequestCredential(context.req));
-    const features = await getFeatureFlagsAsync(
-      botCacheCandidate
-        ? { user: viewer, host: context.req.headers.host, req: undefined }
-        : { user: viewer, req: context.req }
+    const features = await withSsrServiceSpan('getFeatureFlagsAsync', () =>
+      getFeatureFlagsAsync(
+        botCacheCandidate
+          ? { user: viewer, host: context.req.headers.host, req: undefined }
+          : { user: viewer, req: context.req }
+      )
     );
     // This response is private, so it is where the viewer's shell rollout is read: the route cookie
     // follows the flag, and only a request carrying it is ever considered for the shell.
@@ -343,7 +352,13 @@ export function createServerSideProps<P>({
     const pageProps = {
       ...(props ?? {}),
       adsGated,
-      ...(ssg ? { trpcState: dehydrateSsgState(ssg, context.resolvedUrl) } : {}),
+      ...(ssg
+        ? {
+            trpcState: withSsrServiceSpan('dehydrateSsgState', () =>
+              dehydrateSsgState(ssg, context.resolvedUrl)
+            ),
+          }
+        : {}),
       session: jsonSafeSession(resolverSession),
     } as NonNullable<P>;
     attachSsrDehydratedState(pageProps, capture);

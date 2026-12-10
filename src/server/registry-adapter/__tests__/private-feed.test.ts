@@ -179,8 +179,12 @@ let reads: Array<'head' | 'versions' | 'documents'>;
 /** Run once, after the next `documents` read returns: a write that commits right after the keyset. */
 let afterDocumentsRead: (() => void) | null;
 
+/** Every `read_hooked` end the private feed reported, by feed. */
+let readHookedEnds: string[];
+
 function privateFeed(relays = parsePrivateRelays(RELAY)) {
   return createPrivateDocFeed({
+    onReadHooked: (feed) => void readHookedEnds.push(feed),
     relays,
     source: {
       head: async () => {
@@ -375,6 +379,7 @@ const upserts = (events: StreamEvent[]) =>
   events.flatMap((e) => (e.type === 'upsert' ? [e.entity.urn] : []));
 
 beforeEach(() => {
+  readHookedEnds = [];
   sourceRating = 'pg13';
   approvedManifests = [];
   now = Date.UTC(2026, 10, 19, 12);
@@ -1484,5 +1489,107 @@ describe('🔴 a namespace head that goes back (seqs restarted) expires the curs
     wake();
     expect(await run.done).toBeUndefined();
     expect(run.events.map((e) => e.type)).toEqual(['upsert', 'live', 'progress']);
+  });
+});
+
+/** `manifest` with a `readHook` declared on `collection`. */
+const withReadHook = (manifest: Record<string, unknown>, collection: string) => {
+  const storage = manifest.storage as { collections: Record<string, Record<string, unknown>> };
+  return {
+    ...manifest,
+    storage: {
+      ...storage,
+      collections: {
+        ...storage.collections,
+        [collection]: {
+          ...(storage.collections[collection] ?? { visibility: 'private' }),
+          readHook: { file: 'hooks/read-view.js', sha256: 'c4'.repeat(32) },
+        },
+      },
+    },
+  };
+};
+const hookSource = () => {
+  rows[0].manifest = withReadHook(sourceManifest(), 'journal');
+};
+
+describe('🔴 READ-HOOKED: a collection whose approved manifest declares a readHook is never streamed', () => {
+  const READ_HOOKED_END = { type: 'end', meta: { reason: 'read_hooked' } };
+
+  it("the owner's own stream: the snapshot is an end naming read_hooked, with no record", async () => {
+    hookSource();
+    const { events, err } = await snapshotOf('owner-own');
+    expect(err).toBeUndefined();
+    expect(events).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(events)).not.toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual(['private']);
+  });
+
+  it("an import stream reads the SOURCE app's manifest: a hooked source ends it read_hooked", async () => {
+    hookSource();
+    const { events } = await snapshotOf('owner-grantee');
+    expect(events).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(events)).not.toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual(['import']);
+  });
+
+  it("control: a readHook on the CONSUMER's own collection does not touch its import of an unhooked source", async () => {
+    rows[1].manifest = withReadHook(consumerManifest(), 'scratch');
+    const { events } = await snapshotOf('owner-grantee');
+    expect(upserts(events)).toEqual([OWNER_URN]);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('control: a readHook on ANOTHER collection of the same app leaves this one streamed', async () => {
+    rows[0].manifest = withReadHook(sourceManifest(), 'drafts');
+    const { events } = await snapshotOf('owner-own');
+    expect(upserts(events)).toEqual([OWNER_URN]);
+    expect(JSON.stringify(events)).toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('a refused subscriber is still told nothing: an empty stream, never the read_hooked end', async () => {
+    hookSource();
+    const { events } = await snapshotOf('other-grantee');
+    expect(events.map((e) => e.type)).toEqual(['live']);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('🔴 a LIVE stream ends read_hooked on the first poll after an approval adds a hook, and sends nothing after', async () => {
+    const run = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf('owner-own')
+    );
+    await settle(run);
+    expect(upserts(run.events)).toEqual([OWNER_URN]);
+    const mark = run.events.length;
+    // A record written in the same poll: it must not be sent either.
+    docs.get(docsKey(SOURCE_ID, 'journal', OWNER))?.push({
+      key: 'entry-2',
+      recordId: OWNER_RECORD_2,
+      version: 1,
+      seq: 98,
+      data: { t: OWNER_CANARY_2 },
+    });
+    head = 98;
+    hookSource();
+    wake();
+    expect(await run.done).toBeUndefined();
+    expect(run.events.slice(mark)).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(run.events)).not.toContain(OWNER_CANARY_2);
+    expect(readHookedEnds).toEqual(['private']);
+  });
+
+  it('a resume after a hook was approved: the end alone, before live', async () => {
+    const first = await snapshotOf('owner-own');
+    const cursor = (first.events.find((e) => e.type === 'live') as { cursor: string }).cursor;
+    hookSource();
+    const resumed = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf('owner-own'),
+      cursor
+    );
+    await resumed.done;
+    expect(resumed.events).toEqual([READ_HOOKED_END]);
   });
 });

@@ -19,6 +19,7 @@ import type {
 } from '~/shared/constants/block-scope.constants';
 import type { BlockWorkflowErrorCode } from '~/server/services/blocks/workflow-graph';
 import type { InlineComfyRefusedCode } from '~/server/services/blocks/inline-comfy.service';
+import type { WorkflowFailureErrorCode } from '~/server/services/blocks/workflow-failure';
 import { detectGraphFormat } from '~/components/AppBlocks/resourceFileParse';
 import {
   civitaiHostedImageUrlSchema,
@@ -1132,7 +1133,7 @@ export type BlockWorkflowSnapshot = {
      * not read as zero.
      *
      * 🔴 THE DISCLOSURE BOUNDARY — this is the one place it is explained. The
-     * cost an app sees is `{ total, authorFee? }` and nothing more: every other
+     * cost an app sees is `{ total, authorFee?, quoted? }` and nothing more: every other
      * component of `total` — the generation base, other creators' licensing and
      * lineage fees, the viewer's tips — stays folded into `total` and is NOT
      * itemised. Showing the author fee is a deliberate product decision: the app
@@ -1140,9 +1141,26 @@ export type BlockWorkflowSnapshot = {
      * an app (or a viewer) bound the generation base and so roughly infer how much
      * of `total` went to other parties; that consequence was accepted. Do NOT add
      * any further breakdown field (base, licensing, lineage, tip) to this wire
-     * shape without a new decision.
+     * shape without a new decision. (`quoted` below is not such a breakdown: it is
+     * the orchestrator's price for the generation as a whole, the same quantity
+     * `total` already shows whenever the reservation floor does not win.)
      */
     authorFee?: number;
+    /**
+     * The orchestrator's quote for the GENERATION, in whole Buzz — un-floored and
+     * without `authorFee` — beside `total`, which is the reservation. They differ
+     * when a declared amount floors the reservation above the quote (a pass-through
+     * `step`'s `maxBuzz`, a registered `step`'s billing-mode floor): an app showing
+     * the price reads `quoted` (+ `authorFee`), not `total`.
+     *
+     * Present ONLY on the `estimate` reply of a pass-through `step`, a registered
+     * `step` and a `kind: 'workflow'` body (single and batch). `null` there when no
+     * quote could be had (pass-through only: the token mint failed or the
+     * orchestrator rejected, failed or gave no price); the other two kinds refuse an unquoted
+     * estimate. ABSENT on every other snapshot — other kinds, submit, poll, cancel
+     * and every refusal — and from an older host; absent is not `null`.
+     */
+    quoted?: number | null;
   };
   /**
    * The available media, as urls, in production order — with every RESTRICTED output
@@ -1218,6 +1236,13 @@ export type BlockWorkflowSnapshot = {
    * 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk`.
    */
   ratingPending?: true;
+  /**
+   * Why the request was refused, or why the workflow did not succeed. On a workflow
+   * whose orchestrator status is `failed` or `expired` (submit reply and every poll),
+   * it is the failing step's own message when that is plain prose, otherwise
+   * `'The generation failed on Civitai (no reason was given)'`; see `errorCode`.
+   * Absent on a canceled workflow.
+   */
   error?: string;
   /**
    * A stable, machine-readable companion to `error`, for a block to branch on.
@@ -1257,6 +1282,13 @@ export type BlockWorkflowSnapshot = {
    *
    * `'prompt-policy-refused'` / `'prompt-check-unavailable'` — the site's prompt check refused the
    * prompt, or could not run. Submit only, before anything is reserved.
+   *
+   * On a workflow that `failed` or `expired` in the orchestrator, every kind:
+   * `'no_provider'` — no worker could take the job (capacity, or a resource or setting no
+   * worker supports right now); retrying later can succeed. `'content_refused'` — the
+   * provider refused the content. `'timed_out'` — the workflow or its step ran out of
+   * time. `'step_failed'` — any other failure. A `kind:'workflow'` snapshot also keeps
+   * each failed step's own `steps[].error`.
    */
   errorCode?:
     | TrainingQuoteErrorCode
@@ -1268,7 +1300,8 @@ export type BlockWorkflowSnapshot = {
     | typeof CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE
     | typeof SOURCE_SCAN_PENDING_ERROR_CODE
     | typeof PROMPT_POLICY_REFUSED_ERROR_CODE
-    | typeof PROMPT_CHECK_UNAVAILABLE_ERROR_CODE;
+    | typeof PROMPT_CHECK_UNAVAILABLE_ERROR_CODE
+    | WorkflowFailureErrorCode;
   // The buzz account that primarily funded this generation (the accountType of
   // the largest realized debit). OPTIONAL + additive: existing consumers that
   // don't read it are unaffected. Only the account TYPE is surfaced — nothing
@@ -1719,6 +1752,8 @@ export type BlockWorkflowOutput =
        * `GET_WORKFLOW_MEDIA`; opaque.
        */
       mediaRef?: string;
+      /** `AppWorkflow.outputs` only: the media kind, when the orchestrator declared one. */
+      kind?: 'image' | 'video';
     }
   /**
    * `'unrated'`: no rating will ever arrive, and one could restrict it (fail closed).

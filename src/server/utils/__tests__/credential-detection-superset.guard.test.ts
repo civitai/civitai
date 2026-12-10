@@ -83,6 +83,12 @@ const NON_CREDENTIAL_MODULES: Record<string, string> = {
   'env/server.ts': 'environment config; reads nothing off the request',
   'server/auth/session-metrics.ts':
     'counts a session by the cookie slot the entry point already read; takes no request',
+  'server/auth/preview-access.ts':
+    'decides the preview gate from a path string and a session already resolved, plus process.env; takes no request',
+  'server/auth/page-render-auth-context.ts':
+    'checks whether req.context is a context object it built; takes no request and reads no credential',
+  'server/auth/api-key-client-signals.ts':
+    'detection signals run after a session is resolved, from that session; reads only the edge-attested client address off the request, never a credential',
   'server/auth/session-scope.ts':
     'narrows a session already resolved, from the credential the entry point recorded on req.context; reads req.url only to name the route in a log',
 };

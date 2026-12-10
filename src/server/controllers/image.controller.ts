@@ -4,6 +4,8 @@ import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
+import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -29,18 +31,17 @@ import {
 } from '~/server/services/collection.service';
 import {
   addBlockedImage,
-  bulkRemoveBlockedImages,
   deleteImagesWithOutcome,
   imagesPendingDeletion,
   getAllImagesIndex,
   getImagesForModelVersionCache,
   getPostDetailByImageId,
-  invalidateManyImageExistence,
   queueImageSearchIndexUpdate,
   setVideoThumbnail,
   updateImageAcceptableMinor,
   raiseOwnImageNsfwLevel,
   updateImageNsfwLevel,
+  rerateLiftedSongs,
   getOpenImageReportIds,
   updateImageReportStatusByReason,
   logCsamBlocklistNoHash,
@@ -60,25 +61,27 @@ import {
   keepPendingAppealFlags,
 } from '~/server/services/image-appeal-flag';
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
-import { getRequestBrowsingLevel, requestServableLevels } from '~/server/utils/browsing-level';
+import {
+  getRequestBrowsingLevel,
+  requestServableLevels,
+  modelFaceReader,
+} from '~/server/utils/browsing-level';
 import { shownReviewImageLevelsFor } from '~/server/utils/review-image-levels';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { withServedResourceNames } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
 import {
-  getGallerySettingsByModelId,
   getHeldGalleryLevel,
   getGalleryPostIds,
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
 } from '~/server/services/model.service';
-import { getSponsoredGalleryPost } from '~/server/services/promotion.service';
-import { sponsoredBrowsingLevel, sponsoredSlotIndex } from '~/shared/utils/promotion';
 import {
   canConfirmReRemoval,
   heldRemovalSummary,
@@ -107,6 +110,7 @@ import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
   canViewImageMedia,
+  credentialViewer,
   keepCrawlerAnswerOutOfEdgeCache,
   viewerCanSeeImageMedia,
   withoutMedia,
@@ -144,29 +148,22 @@ import type {
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
 import { requiresImageDbPath } from './../schema/image.schema';
-import { FEED_MAX_LIMIT } from '~/server/services/feed-shadow.service';
 import {
   getAllImages,
   getEntityCoverImage,
   getImage,
   getImageContestCollectionDetails,
   getImageResources,
+  getImageStats,
   getReportViolationDetailsForImages,
   getResourceIdsForImages,
-  filterPinnedImagesToVersion,
   getTagNamesForImages,
-  getPostImageCounts,
 } from './../services/image.service';
-import { Limiter } from '~/server/utils/concurrency-helpers';
-import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
-import { buildPostImagesWire } from '~/server/utils/images-as-posts-wire';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
-import { constants, POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { ModeratorClientError } from '@civitai/moderation';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
-import { visibleReviewWhere } from '~/server/services/resourceReview.visibility';
 import { seesReportListed } from '~/server/utils/report-listed-viewer';
 
 export const moderateImageHandler = async ({
@@ -178,9 +175,9 @@ export const moderateImageHandler = async ({
 }) => {
   try {
     // Delegated to the moderator spoke, which owns image moderation now: block/unblock + every side effect
-    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, feed-existence/gallery/comic
-    // invalidation). We stay the thin authed proxy because the client callers (NeedsReviewBadge,
-    // UnblockImage) can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
+    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, gallery/comic invalidation).
+    // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
+    // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
     await moderatorApp.imageModerate({
       ids: input.ids,
@@ -192,6 +189,13 @@ export const moderateImageHandler = async ({
         canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
       }),
     });
+    // The spoke, called with the service token, has no moderator session to ask for a lifted song's
+    // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
+    // landed, so a failure only logs.
+    if (input.reviewAction === 'unblock')
+      await rerateLiftedSongs(input.ids).catch((e: Error) =>
+        logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
+      );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the
@@ -361,7 +365,6 @@ export const setTosViolationHandler = async ({
 
     await clearReviewFlagsOnBlock([id]);
     await keepPendingAppealFlags([id]);
-    await invalidateManyImageExistence([id]);
     await refreshProfilePicturesForImages([id]);
 
     // A moderator block outranks an account-deletion grace block; leaving the grace breadcrumbs on
@@ -550,7 +553,7 @@ async function withoutHeldFromViewer<T extends { postId?: number | null; nsfwLev
 }
 
 export const getInfiniteImagesHandler = async ({
-  input,
+  input: requested,
   ctx,
 }: {
   input: GetInfiniteImagesOutput;
@@ -558,6 +561,9 @@ export const getInfiniteImagesHandler = async ({
 }) => {
   const { user, features, signal } = ctx;
   const eventViewer = eventViewerOf(ctx);
+  // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
+  // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
+  const input = withHotSortGate(imageFeedInputForViewer(requested, ctx), features);
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
@@ -635,6 +641,10 @@ export const getInfiniteImagesHandler = async ({
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
   }
+  // getAllImages has no Hot order, so a DB-path page asked for Hot is served as Most Reactions and
+  // says so, as a feed-service refusal does: the menu reads `servedSort` whatever the query shape.
+  const hotRefused = !useIndex && scopedInput.sort === ImageSort.Hot;
+  if (hotRefused) scopedInput = withoutHotSort(scopedInput);
 
   try {
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
@@ -766,6 +776,7 @@ export const getInfiniteImagesHandler = async ({
         ...result,
         items: byId ? await withoutHeldFromViewer(ctx, result.items) : result.items,
         source: 'db' as const,
+        ...(hotRefused ? { servedSort: ImageSort.MostReactions } : {}),
       };
     }
   }
@@ -789,470 +800,36 @@ const isScopedImageFeed = (input: GetInfiniteImagesOutput) =>
     input.remixOfId
   );
 
-const getReactionTotals = (post: ImagesAsPostModel) => {
-  const stats = post.images[0]?.stats;
-  if (!stats) return 0;
-
-  return (
-    stats.likeCountAllTime +
-    stats.laughCountAllTime +
-    stats.heartCountAllTime +
-    stats.cryCountAllTime -
-    stats.dislikeCountAllTime
-  );
-};
-
-export type ImagesAsPostModel = AsyncReturnType<typeof getImagesAsPostsInfiniteHandler>['items'][0];
-type ImageResultSearchIndex = AsyncReturnType<typeof getAllImagesIndex>['items'][number];
-type ImageResultDB = AsyncReturnType<typeof getAllImages>['items'][number];
-// One completion fetch stays inside the search index's hit window (posts) and the feed service's
-// page (rows): a fetch the feed can't answer whole goes to the search index instead.
-const COMPLETION_POSTS_PER_FETCH = 25;
-const COMPLETION_ROWS_PER_FETCH = FEED_MAX_LIMIT;
-
 /**
- * Groups posts into completion fetches of at most `COMPLETION_POSTS_PER_FETCH` posts and
- * `COMPLETION_ROWS_PER_FETCH` rows, in order. A post larger than one fetch goes alone.
+ * The wire shape of `image.getImagesAsPostsInfinite` (the Gallery). The Go feed service computes it
+ * now; the procedure only forwards (image.router.ts). Written out rather than inferred because the
+ * Node implementation it was inferred from is deleted: these are the fields that implementation
+ * answered, and the Go service's answer decodes to the same shape.
  */
-export function packPostCompletions(postIds: number[], rowsOf: (postId: number) => number) {
-  const batches: number[][] = [];
-  let batch: number[] = [];
-  let rows = 0;
-  for (const postId of postIds) {
-    const r = rowsOf(postId);
-    const full = batch.length >= COMPLETION_POSTS_PER_FETCH || rows + r > COMPLETION_ROWS_PER_FETCH;
-    if (batch.length && full) {
-      batches.push(batch);
-      batch = [];
-      rows = 0;
-    }
-    batch.push(postId);
-    rows += r;
-  }
-  if (batch.length) batches.push(batch);
-  return batches;
-}
-export const getImagesAsPostsInfiniteHandler = async ({
-  input: { limit, cursor, hidden, ...input },
-  ctx,
-}: {
-  input: GetInfiniteImagesOutput;
-  ctx: Context;
-}) => {
-  try {
-    const { user, features } = ctx;
-    const eventViewer = eventViewerOf(ctx);
-    // Every fetch below names `eventViewer` as the event decoration viewer. Safe because only a
-    // signed-out response is edge-cached here (createContext), and a signed-out viewer has no id.
-
-    const useIndex = features.imageIndexFeed;
-
-    const fetchFn = useIndex ? getAllImagesIndex : getAllImages;
-    type ResultType = typeof features.imageIndexFeed extends true
-      ? ImageResultSearchIndex
-      : ImageResultDB;
-
-    const posts: Record<number, ResultType[]> = {};
-    const pinned: Record<number, ResultType[]> = {};
-    let remaining = limit;
-    const fetchHidden = hidden && input.modelId;
-    // Only the model's owner and moderators may list the images it hides from its gallery.
-    if (hidden && input.modelId && !actsAsModerator(ctx)) {
-      const ownerId = galleryOwnerId(ctx);
-      const model = await dbRead.model.findUnique({
-        where: { id: input.modelId },
-        select: { userId: true },
-      });
-      if (!ownerId || model?.userId !== ownerId) return { nextCursor: undefined, items: [] };
-    }
-    // A minor or SFW-only model's gallery serves only its held level, whatever level is asked for:
-    // the page, the pinned posts and the sponsored post alike. Moderators see it whole.
-    // A taken-down model's gallery is its owner's alone.
-    const [modelGallerySettings, heldLevel, gallery] = await Promise.all([
-      input.modelId ? getGallerySettingsByModelId({ id: input.modelId }) : null,
-      actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(input),
-      galleryPostIdsFor(ctx, input),
-    ]);
-    if (!gallery) return { nextCursor: undefined, items: [] };
-    input = { ...input, postIds: gallery.postIds ?? undefined };
-    if (heldLevel !== undefined) {
-      const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
-      // The fetches below read 0 as their default level, not as none, so an empty intersection is an
-      // empty gallery.
-      if (!browsingLevel) return { nextCursor: undefined, items: [] };
-      input = {
-        ...input,
-        browsingLevel,
-        preCapBrowsingLevel: Flags.intersection(
-          input.preCapBrowsingLevel ?? input.browsingLevel,
-          heldLevel
-        ),
-      };
-    }
-    const hiddenImages = modelGallerySettings?.hiddenImages ?? {};
-    const versionHiddenImages = input.modelVersionId
-      ? hiddenImages[input.modelVersionId] ?? []
-      : [];
-    const pinnedPosts = modelGallerySettings?.pinnedPosts ?? {};
-    const versionPinnedPosts = input.modelVersionId ? pinnedPosts[input.modelVersionId] ?? [] : [];
-
-    if (versionPinnedPosts.length && !cursor) {
-      // Pinned posts: always use the DB path (getAllImages). postId queries are
-      // ~2ms in Postgres on a covered index.
-      const { items: pinnedPostsImages } = await getAllImages({
-        ...input,
-        domain: getRequestBoardDomainColor(ctx.req),
-        ...credentialViews(ctx),
-        // Fetch the posts whole and narrow them with filterPinnedImagesToVersion
-        // below. The ImageResourceNew join that modelVersionId triggers is an
-        // inner join, so filtering it here drops media with no resource-detection
-        // entries, which is what made pinned posts with videos disappear.
-        modelVersionId: undefined,
-        modelId: undefined,
-        reviewId: undefined,
-        // Max pinned posts (20) Ã— max images per post (20) = 400
-        limit: constants.modelGallery.maxPinnedPosts * POST_IMAGE_LIMIT,
-        followed: false,
-        postIds: versionPinnedPosts,
-        user,
-        eventDecorationViewer: eventViewer,
-        headers: { src: 'getImagesAsPostsInfiniteHandler' },
-        include: [...input.include, 'tagIds', 'profilePictures'],
-        dbTarget: 'datapacket',
-      });
-
-      const versionPinnedImages = input.modelVersionId
-        ? await filterPinnedImagesToVersion(pinnedPostsImages, input.modelVersionId)
-        : pinnedPostsImages;
-
-      for (const image of versionPinnedImages) {
-        if (!image?.postId) continue;
-        if (!pinned[image.postId]) pinned[image.postId] = [];
-        pinned[image.postId].push(image);
-      }
-    }
-
-    // A paid, host-accepted promotion, shown after the pinned posts on the first
-    // page only. Fetched like a pinned post so the viewer's own level and filters
-    // still apply to it.
-    const sponsored: ResultType[] = [];
-    const sponsoredPost =
-      !cursor && input.modelId && input.modelVersionId
-        ? await getSponsoredGalleryPost({
-            modelId: input.modelId,
-            modelVersionId: input.modelVersionId,
-            features,
-          }).catch(() => undefined)
-        : undefined;
-    const sponsoredLevel = sponsoredPost
-      ? sponsoredBrowsingLevel({
-          browsingLevel: input.browsingLevel,
-          preCapBrowsingLevel: input.preCapBrowsingLevel,
-          servingLevel: sponsoredPost.servingLevel,
-        })
-      : 0;
-    if (sponsoredPost && sponsoredLevel && !versionPinnedPosts.includes(sponsoredPost.postId)) {
-      const { items: sponsoredImages } = await getAllImages({
-        ...input,
-        domain: getRequestBoardDomainColor(ctx.req),
-        ...credentialViews(ctx),
-        modelVersionId: undefined,
-        modelId: undefined,
-        reviewId: undefined,
-        browsingLevel: sponsoredLevel,
-        limit: POST_IMAGE_LIMIT,
-        followed: false,
-        postIds: [sponsoredPost.postId],
-        user,
-        eventDecorationViewer: eventViewer,
-        headers: { src: 'getImagesAsPostsInfiniteHandler' },
-        include: [...input.include, 'tagIds', 'profilePictures'],
-        dbTarget: 'datapacket',
-      });
-      const approved = new Set(sponsoredPost.imageIds);
-      sponsored.push(
-        ...(sponsoredImages as ResultType[]).filter((image) => approved.has(image.id))
-      );
-    }
-    const sponsoredPostId = sponsored.length ? sponsoredPost?.postId : undefined;
-
-    const actor = buildSearchActor({
-      userId: user?.id,
-      ip: ctx.ip,
-      userAgent: ctx.req.headers['user-agent'],
-    });
-
-    // TODO handle/remove all these (headers, include, ids)
-    const pageFetchArgs = {
-      ...input,
-      followed: false,
-      domain: getRequestBoardDomainColor(ctx.req),
-      ids: fetchHidden ? versionHiddenImages : undefined,
-      user,
-      ...credentialViews(ctx),
-      eventDecorationViewer: eventViewer,
-      headers: { src: 'getImagesAsPostsInfiniteHandler' },
-      include: [...input.include, 'tagIds' as const, 'profilePictures' as const],
-      dbTarget: features.datapacketRead ? ('datapacket' as const) : ('read' as const),
-      actor,
-    };
-
-    while (true) {
-      const { nextCursor, items } = await fetchFn({
-        ...pageFetchArgs,
-        cursor,
-        limit: Math.ceil(limit * 2), // Overscan so that I can merge by postId
-      });
-
-      // Merge images by postId
-      for (const image of items) {
-        // Skip images that aren't part of a post or are pinned
-        if (
-          !image?.postId ||
-          versionPinnedPosts.includes(image.postId) ||
-          image.postId === sponsoredPostId
-        )
-          continue;
-        if (!posts[image.postId]) posts[image.postId] = [];
-        posts[image.postId].push(image);
-      }
-
-      // If there are no more images, stop
-      cursor = nextCursor;
-      if (!cursor) break;
-
-      // If there are enough posts, stop
-      if (Object.keys(posts).length >= limit) break;
-      remaining = limit - Object.keys(posts).length;
-    }
-
-    // Pages are cut by image, so an image-level sort leaves a post holding only the images that
-    // ranked onto this page. Completing it here keeps its card, and the `imageCount` the lazy
-    // carousel loads the tail from, the same on every page. A post whose row count is already on
-    // the page cannot be incomplete, so only the others are fetched again. It runs only with lazy
-    // post images on, so turning that flag off restores the page as the query returned it.
-    if (features.galleryLazyPostImages) {
-      const pagePostIds = Object.keys(posts).map(Number);
-      const rowCounts = await getPostImageCounts({
-        postIds: pagePostIds,
-        dbTarget: pageFetchArgs.dbTarget,
-      }).catch((error: Error) => {
-        // Without counts, complete every post rather than leave one short.
-        logToAxiom({ type: 'error', name: 'gallery-post-counts-failed', message: error.message });
-        return undefined;
-      });
-      const rowCountOf = (postId: number) => rowCounts?.get(postId) ?? POST_IMAGE_LIMIT;
-      const partialPostIds = pagePostIds.filter(
-        (postId) => rowCountOf(postId) > posts[postId].length
-      );
-      const completions = await Promise.all(
-        packPostCompletions(partialPostIds, rowCountOf).map((postIds) =>
-          fetchFn({
-            ...pageFetchArgs,
-            cursor: undefined,
-            postIds,
-            postIdsInRequestedSort: true,
-            // The rows a filtered fetch returns are a subset of the posts' rows.
-            limit: postIds.reduce((sum, postId) => sum + rowCountOf(postId), 0),
-          })
-        )
-      );
-      for (const { items: wholePosts } of completions) {
-        for (const image of wholePosts) {
-          const post = image?.postId ? posts[image.postId] : undefined;
-          if (post && !post.some((x) => x.id === image.id)) post.push(image);
-        }
-      }
-    }
-
-    const mergedPosts = Object.values({ ...pinned, ...posts });
-
-    // Verify pinned posts survived the merge
-    if (versionPinnedPosts.length && !cursor) {
-      const pinnedPostIdsInResult = Object.keys(pinned).map(Number);
-      const mergedPostIds = mergedPosts.map(([img]) => img.postId).filter(isDefined);
-      const droppedInMerge = pinnedPostIdsInResult.filter((id) => !mergedPostIds.includes(id));
-      if (droppedInMerge.length) {
-        logToAxiom({
-          type: 'error',
-          name: 'pinned-posts-dropped-in-merge',
-          message: `Pinned posts present after fetch but missing after merge`,
-          modelId: input.modelId,
-          modelVersionId: input.modelVersionId,
-          pinnedPostIdsInResult,
-          droppedInMerge,
-          pinnedKeys: Object.keys(pinned),
-          postsKeys: Object.keys(posts),
-        });
-      }
-    }
-
-    // Get reviews from the users who created the posts.
-    // Resource reviews are model-scoped; skip the fetch entirely when this is
-    // a non-model gallery (e.g. Model3D) so we don't run an unfiltered review
-    // query for unrelated models.
-    const userIds = [...new Set(mergedPosts.map(([post]) => post.user.id).filter(isDefined))];
-    const reviews =
-      input.modelId || input.modelVersionId
-        ? await dbRead.resourceReview.findMany({
-            where: {
-              userId: { in: userIds },
-              modelId: input.modelId,
-              modelVersionId: input.modelVersionId,
-              ...visibleReviewWhere(user?.id),
-            },
-            select: {
-              userId: true,
-              rating: true,
-              details: true,
-              id: true,
-              modelVersionId: true,
-              recommended: true,
-            },
-            orderBy: { rating: 'desc' },
-          })
-        : [];
-
-    // Prepare the results
-    const results = mergedPosts.map((images) => {
-      const [image] = images;
-      const user = image.user;
-      const review = reviews.find((review) => review.userId === user.id);
-      // TODO meili has sortAt as a string, not a date
-      const createdAt = images.map((image) => new Date(image.sortAt)).sort()[0];
-
-      if (input.sort === ImageSort.Newest)
-        images.sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
-      const imageNsfwLevels = images.map((x) => x.nsfwLevel);
-      let nsfwLevel = 0;
-      for (const imageNsfwLevel of imageNsfwLevels) {
-        nsfwLevel = Flags.addFlag(nsfwLevel, imageNsfwLevel);
-      }
-
-      return {
-        postId: image.postId as number,
-        // postTitle: image.postTitle,
-        pinned: !!(image.postId && pinned[image.postId]),
-        sponsored: false,
-        nsfwLevel,
-        modelVersionId: image.modelVersionId,
-        publishedAt: image.publishedAt,
-        sortAt: image.sortAt,
-        createdAt,
-        user,
-        // Serialize-cost reduction (this endpoint is the #2 oversized-tRPC-response
-        // producer). Two levers:
-        //  (1) LAZY per-post image slice — when the DARK `galleryLazyPostImages`
-        //      flag is on, return only the first `GALLERY_POST_IMAGE_SLICE` images
-        //      plus the TRUE `imageCount` (computed from the FULL `images` array
-        //      BELOW, before the slice, so "1 of N" is accurate). The card carousel
-        //      lazy-loads the tail via `trpc.image.getInfinite({ postId })` — the UX
-        //      is NOT truncated, only the initial payload shrinks. OFF ⇒ all images
-        //      inline AND no `imageCount` field (byte-identical to today).
-        //  (2) always strip per-image fields no consumer reads (zero-UX).
-        // Both run AFTER the per-post `index` sort above and after the post-level
-        // fields are read off `image`/`images[0]`, so nothing server-side needs the
-        // dropped/sliced data. `imageCount` reflects the count AFTER the server-side
-        // browsing-level/poi/minor filtering `getAllImages` already applied and
-        // BEFORE the slice — matching what a full `getInfinite({ postId })` tail
-        // fetch (same browsingLevel/version filters) returns, so the carousel never
-        // dead-ends. (`buildPostImagesWire` is unit-tested in isolation.)
-        ...buildPostImagesWire(images, { lazy: features.galleryLazyPostImages }),
-        review: review
-          ? {
-              rating: review.rating,
-              details: review.details,
-              recommended: review.recommended,
-              id: review.id,
-            }
-          : undefined,
-      };
-    });
-
-    if (input.sort === ImageSort.Newest)
-      results.sort((a, b) => {
-        // sort by createdAt, but if it pinned, sort by pinned first respecting createdAt
-        const aCreatedAt = a.createdAt.getTime();
-        const bCreatedAt = b.createdAt.getTime();
-
-        if (a.pinned && b.pinned) return bCreatedAt - aCreatedAt;
-        if (a.pinned) return -1;
-        if (b.pinned) return 1;
-        return bCreatedAt - aCreatedAt;
-      });
-    else if (input.sort === ImageSort.MostReactions)
-      results.sort((a, b) => {
-        const aReactions = getReactionTotals(a);
-        const bReactions = getReactionTotals(b);
-
-        if (a.pinned && b.pinned) return bReactions - aReactions;
-        if (a.pinned) return -1;
-        if (b.pinned) return 1;
-        return bReactions - aReactions;
-      });
-    else if (input.sort === ImageSort.MostComments)
-      results.sort((a, b) => {
-        const aComments = a.images[0].stats?.commentCountAllTime ?? 0;
-        const bComments = b.images[0].stats?.commentCountAllTime ?? 0;
-
-        if (a.pinned && b.pinned) return bComments - aComments;
-        if (a.pinned) return -1;
-        if (b.pinned) return 1;
-        return bComments - aComments;
-      });
-    else if (input.sort === ImageSort.MostCollected)
-      results.sort((a, b) => {
-        const aCollections = a.images[0].stats?.collectedCountAllTime ?? 0;
-        const bCollections = b.images[0].stats?.collectedCountAllTime ?? 0;
-
-        if (a.pinned && b.pinned) return bCollections - aCollections;
-        if (a.pinned) return -1;
-        if (b.pinned) return 1;
-        return bCollections - aCollections;
-      });
-    else if (input.sort === ImageSort.Oldest)
-      results.sort((a, b) => {
-        const aCreatedAt = a.createdAt.getTime();
-        const bCreatedAt = b.createdAt.getTime();
-
-        if (a.pinned && b.pinned) return aCreatedAt - bCreatedAt;
-        if (a.pinned) return -1;
-        if (b.pinned) return 1;
-        return aCreatedAt - bCreatedAt;
-      });
-
-    if (sponsoredPostId) {
-      const [first] = sponsored;
-      const createdAt = sponsored.map((image) => new Date(image.sortAt)).sort()[0];
-      let nsfwLevel = 0;
-      for (const image of sponsored) nsfwLevel = Flags.addFlag(nsfwLevel, image.nsfwLevel);
-      const pinnedCount = results.filter((result) => result.pinned).length;
-      results.splice(sponsoredSlotIndex(pinnedCount, results.length), 0, {
-        postId: sponsoredPostId,
-        pinned: false,
-        sponsored: true,
-        nsfwLevel,
-        modelVersionId: first.modelVersionId,
-        publishedAt: first.publishedAt,
-        sortAt: first.sortAt,
-        createdAt,
-        user: first.user,
-        ...buildPostImagesWire(sponsored, { lazy: features.galleryLazyPostImages }),
-        review: undefined,
-      });
-    }
-
-    // One `user` object per creator on the wire (`image-feed-shared-users`, dark): the decoded
-    // response is unchanged, devalue writes each creator once. See `feed-shared-users.ts`.
-    return withSharedFeedUsers({
-      nextCursor: cursor,
-      items: results,
-    });
-  } catch (error) {
-    console.log({ error });
-    if (error instanceof TRPCError) throw error;
-    else throw throwDbError(error);
-  }
+type ImagesAsPostsSourceImage = AsyncReturnType<typeof getAllImages>['items'][number];
+/** One image of a post: a feed image without the fields no Gallery consumer reads. */
+export type ImagesAsPostImage = Omit<
+  ImagesAsPostsSourceImage,
+  'meta' | 'availability' | 'acceptableMinor' | 'baseModel' | 'judgeScore'
+>;
+export type ImagesAsPostModel = {
+  postId: number;
+  pinned: boolean;
+  sponsored: boolean;
+  nsfwLevel: number;
+  modelVersionId: ImagesAsPostsSourceImage['modelVersionId'];
+  publishedAt: ImagesAsPostsSourceImage['publishedAt'];
+  sortAt: ImagesAsPostsSourceImage['sortAt'];
+  createdAt: Date;
+  user: ImagesAsPostsSourceImage['user'];
+  images: ImagesAsPostImage[];
+  /** The post's whole image count, present only with lazy post images on (`images` is a slice). */
+  imageCount?: number;
+  review: { rating: number; details: string | null; recommended: boolean; id: number } | undefined;
+};
+export type ImagesAsPostsInfiniteOutput = {
+  nextCursor: string | undefined;
+  items: ImagesAsPostModel[];
 };
 
 export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ctx: Context }) => {
@@ -1264,12 +841,17 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       getImage({
         ...input,
         userId: ownerViewerId,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
         music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
+        metricsGuard: {
+          mode: ctx.ssr ? 'ssr' : 'fill',
+          anonymous: !ctx.user,
+          pageClientRead: !ctx.ssr,
+        },
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.
@@ -1297,7 +879,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       deleteAfterReview,
     };
 
-    if (ctx.user && !ctx.user.isModerator) {
+    if (ctx.user && !actsAsModerator(ctx)) {
       const blocked = await amIBlockedByUser({ userId: ctx.user.id, targetUserId: result.user.id });
       if (blocked) throw throwNotFoundError();
     }
@@ -1381,6 +963,32 @@ export const getImagePublishedWithAppHandler = async ({
     viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
   });
 
+/** An image's counts, for the image page to fill in when its own read could not answer them. */
+export const getImageStatsHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetByIdInput;
+  ctx: Context;
+}) => {
+  try {
+    const { stats, visibleSignedOut } = await getImageStats({
+      ...input,
+      viewer: credentialViewer(ctx) ?? undefined,
+      ownerView: credentialViews(ctx).asOwner,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      features: ctx.features,
+    });
+    // The edge replays this body to every caller of the URL: keep out an image a signed-out
+    // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.
+    if (ctx.cache && (!visibleSignedOut || stats.statsUnknown)) ctx.cache.skip = true;
+    return stats;
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
+
 export type ImageResourceModel = AsyncReturnType<typeof getImageResourcesHandler>[0];
 export const getImageResourcesHandler = async ({
   input,
@@ -1390,25 +998,39 @@ export const getImageResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    const { resources, visibleSignedOut } = await getImageResources({
+    const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      features: ctx.features,
     });
     // The edge cache replays this body to every caller of the URL, signed in or not, so an image
-    // only its owner or a moderator may open stays out of it. So does a .com face, which makes the
-    // name depend on the viewer.
-    if (ctx.cache && (!visibleSignedOut || resources.some((resource) => resource.sfwName != null)))
+    // only its owner or a moderator may open stays out of it. So does a .com face or a mature
+    // model, whose served name depends on the viewer, and any answer while
+    // `generationDataRequiresLogin` is on, which a signed-out caller is refused.
+    if (
+      ctx.cache &&
+      (!visibleSignedOut ||
+        variesBySignIn ||
+        resources.some((resource) => resource.sfwName != null || resource.modelNsfw))
+    )
       ctx.cache.skip = true;
-    const showSfwFace = showsSfwFace(getRequestBrowsingLevel(ctx));
-    return resources.map(({ sfwName, modelName, ...resource }) => ({
-      ...resource,
-      modelName:
-        modelName == null
-          ? modelName
-          : resolveModelFace({ name: modelName, sfwName }, showSfwFace).name,
-    }));
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const served = await getServedModelNames(
+      resources.map((resource) => resource.modelId as number),
+      site,
+      showSfwFace
+    );
+    return withServedResourceNames(
+      // The join on Model makes both non-null.
+      resources.map(({ sfwName, modelNsfw, modelId, modelName, ...resource }) => ({
+        ...resource,
+        modelId: modelId as number,
+        modelName: modelName as string,
+      })),
+      served
+    );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -1456,7 +1078,7 @@ export const getImageContestCollectionDetailsHandler = async ({
   try {
     // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
     const userId = ownerOrModeratorViewer(ctx)?.id;
-    const isModerator = ctx.user?.isModerator;
+    const isModerator = actsAsModerator(ctx);
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({
       id: input.id,

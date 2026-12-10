@@ -147,10 +147,12 @@ import {
 } from '~/server/services/bounty.service';
 import { deleteImages } from '~/server/services/image.service';
 import { FEEDBACK_CAPTURE_OWNER_ID } from '@civitai/shared/feedback-capture';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { refundBidsForVersions } from '~/server/services/auction.service';
 import { purgeUserAppStorageForAccountWipe } from '~/server/services/apps/user-storage-purge.service';
 import deleteUserImages from '~/server/api-routes/mod/delete-user-images';
 import removeAllContentWebhook from '~/server/api-routes/mod/remove-all-content';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const CLEAN = 1;
 const REPORTED = 2; // named on a pending report
@@ -264,7 +266,8 @@ beforeAll(async () => {
     );
     ALTER TABLE "Model" ADD COLUMN status text NOT NULL DEFAULT 'Published', ADD COLUMN meta jsonb;
     CREATE TABLE "ModelVersion" (
-      id serial PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL DEFAULT 'Published'
+      id serial PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL DEFAULT 'Published',
+      flags int NOT NULL DEFAULT 0
     );
   `);
   await holder.db.exec(`
@@ -277,6 +280,7 @@ beforeAll(async () => {
     );
   `);
   await holder.db.exec(imageUseTablesSql);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   await holder.db.exec(
     readFileSync(
       path.resolve(
@@ -314,7 +318,7 @@ beforeEach(async () => {
   notYetOnReplica = [];
   session.user = { id: 9, isModerator: true, bannedAt: null };
   await holder.db.exec(`
-    TRUNCATE "CsamReport", "Image", "PostText", "BountyBenefactor", "Collection", "ModelVersion",
+    TRUNCATE "CsamReport", "CsamReportListedImage", "Image", "PostText", "BountyBenefactor", "Collection", "ModelVersion",
       "CommentV3", "CommentV3Report", "CommentV3Reaction", "CommentTopic",
       "ModActivity", "BountyUnpaidAward",
       ${[...SEEDED_TABLES, ...QA_DATA].map((t) => `"${t}"`).join(', ')} RESTART IDENTITY;
@@ -511,6 +515,20 @@ describe('removeAllContent', () => {
     expect(await remaining(REPORTED)).toEqual(all(0));
     expect(await remaining(BYSTANDER)).toEqual(all(1));
     expect(deleteImages).toHaveBeenNthCalledWith(1, [REPORTED * 100], expect.anything());
+  });
+
+  // A moderator's ToS remedy: the weights lock never blocks one.
+  it('wipes a model whose version has its weights locked', async () => {
+    await holder.db.query(`INSERT INTO "ModelVersion" (id, "modelId", flags) VALUES ($1, $2, $3)`, [
+      MODEL_VERSION(MODEL),
+      MODEL,
+      ModelVersionFlag.WeightsLocked,
+    ]);
+
+    await removeAllContent({ id: CLEAN });
+
+    const left = await holder.db.query(`SELECT id FROM "Model" WHERE id = ${MODEL}`);
+    expect(left.rows).toHaveLength(0);
   });
 
   it('wipes an account banned with a note naming CSAM or NCMEC', async () => {
@@ -899,11 +917,11 @@ describe('/api/mod/remove-all-content', () => {
 });
 
 describe('/api/mod/delete-user-images', () => {
-  const call = async (userId: number, extra: Record<string, string> = {}) => {
+  const call = async (userId: number, extra: Record<string, string> = {}, method = 'POST') => {
     const res = fakeRes();
     await deleteUserImages(
       {
-        method: 'GET',
+        method,
         query: { userId: String(userId), ...extra },
         headers: {},
         cookies: {},
@@ -912,6 +930,12 @@ describe('/api/mod/delete-user-images', () => {
     );
     return res;
   };
+
+  it('refuses GET, deleting nothing', async () => {
+    const res = await call(CLEAN, {}, 'GET');
+    expect(res.statusCode).toBe(405);
+    expect(await remaining(CLEAN)).toEqual(seeded(CLEAN));
+  });
 
   it('deletes the account’s images', async () => {
     const res = await call(CLEAN);

@@ -12,7 +12,12 @@ import { SHELL_BYPASS_PARAM, SHELL_BYPASS_VALUE } from '~/shared/constants/shell
 import { isSessionCookieName } from '~/shared/utils/session-cookie';
 import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import {
+  hasCanonicalShellPath,
   isCanonicalShellPath,
+  MODEL_SHELL_PAGE_PATH,
+  SHELL_CANONICAL_ROUTES,
+  SHELL_COLOR_SCHEME_COOKIE,
+  shellColorScheme,
   requestPath,
   SHELL_ORIGINAL_URL_HEADER,
   shellOriginalUrl,
@@ -37,8 +42,35 @@ export const SHELL_ROUTES = {
     cookie: 'civ-shell-images',
     /** The per-user rollout behind the cookie. */
     flag: 'shellImages',
+    /** A kill switch for this route alone, read with no user; `shellMaster` covers it. */
+    killSwitch: null,
+    /** The page paths eligible for the shell; `null` = every path of the route. */
+    pagePath: null,
   },
-} as const satisfies Record<string, { name: string; cookie: string; flag: FeatureFlagKey }>;
+  // The signed-in model page.
+  '/models/[id]/[[...slug]]': {
+    name: 'models',
+    cookie: 'civ-shell-models',
+    flag: 'shellModels',
+    // Its own switch, so the model shell can be stopped without stopping the image shell.
+    killSwitch: 'shellModelsMaster',
+    // Only an id plus ONE lowercase `[a-z0-9-]` segment (`MODEL_SHELL_PAGE_PATH`, the shape
+    // `slugit` produces). A bare id redirects to the slug URL whenever the name has a slug, so a
+    // shell there would cost a page-data request and then a full render; it, and any other shape,
+    // gets the full render directly. A stale slug of the right shape still passes and still
+    // redirects (after the shell).
+    pagePath: MODEL_SHELL_PAGE_PATH,
+  },
+} as const satisfies Record<
+  string,
+  {
+    name: string;
+    cookie: string;
+    flag: FeatureFlagKey;
+    killSwitch: FeatureFlagKey | null;
+    pagePath: RegExp | null;
+  }
+>;
 
 export type ShellRoutePattern = keyof typeof SHELL_ROUTES;
 export type ShellRouteName = (typeof SHELL_ROUTES)[ShellRoutePattern]['name'];
@@ -52,6 +84,7 @@ export function shellRouteByName(name: ShellRouteName): ShellRoute {
 export type ShellRefusal =
   | 'method'
   | 'route'
+  | 'page-path'
   | 'original-url'
   | 'data-request'
   | 'bypass'
@@ -60,9 +93,11 @@ export type ShellRefusal =
   | 'query-token'
   | 'no-session-cookie'
   | 'no-route-cookie'
+  | 'color-scheme'
   | 'region'
   | 'auth-guard'
-  | 'kill-switch';
+  | 'kill-switch'
+  | 'route-kill-switch';
 
 type ShellRequest = IncomingMessage & {
   query?: Record<string, string | string[] | undefined>;
@@ -81,8 +116,9 @@ function queryParam(url: string, name: string): string | null {
  */
 function judgedUrls(req: ShellRequest, route: ShellRoute): string[] | null {
   const own = req.url ?? '';
-  if (!isCanonicalShellPath(route.name, own)) return [own];
-  const original = shellOriginalUrl(route.name, req.headers[SHELL_ORIGINAL_URL_HEADER]);
+  const name = route.name;
+  if (!hasCanonicalShellPath(name) || !isCanonicalShellPath(name, own)) return [own];
+  const original = shellOriginalUrl(name, req.headers[SHELL_ORIGINAL_URL_HEADER]);
   return original ? [own, original] : null;
 }
 
@@ -104,6 +140,10 @@ export async function shellRefusal(
   // On the canonical path the URL that matters is the one the browser asked for.
   const urls = judgedUrls(req, route);
   if (!urls) return 'original-url';
+  // The page's URL: the original on the canonical path, else the request's own (the last one).
+  if (route.pagePath && !route.pagePath.test(requestPath(urls[urls.length - 1]))) {
+    return 'page-path';
+  }
   // A client-side navigation's data request is answered by getServerSideProps alone: no HTML.
   if (isNextDataRequest(req as never)) return 'data-request';
   if (urls.some((url) => queryParam(url, SHELL_BYPASS_PARAM) === SHELL_BYPASS_VALUE)) {
@@ -124,6 +164,12 @@ export async function shellRefusal(
   const names = Object.keys(siteCookieJar(cookies, req.headers.host) ?? {});
   if (!names.some(isSessionCookieName)) return 'no-session-cookie';
   if (cookies[route.cookie] !== '1') return 'no-route-cookie';
+  // See `colorSchemeParam` (`~/server/shell/shell-canonical`).
+  if (urls.length > 1 && hasCanonicalShellPath(route.name)) {
+    const param = SHELL_CANONICAL_ROUTES[route.name].colorSchemeParam;
+    const scheme = shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]);
+    if (param && queryParam(urls[0]!, param) !== scheme) return 'color-scheme';
+  }
 
   // The proxy redirects these first; refused here too so the shell never depends on that order.
   const region = getRegion(req);
@@ -136,6 +182,7 @@ export async function shellRefusal(
   const host = req.headers.host;
   const flags = await getFeatureFlagsAsync({ host });
   if (!flags.shellMaster) return 'kill-switch';
+  if (route.killSwitch && !flags[route.killSwitch]) return 'route-kill-switch';
   return null;
 }
 

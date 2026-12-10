@@ -5,9 +5,10 @@ the client, `ctx.features.music` on the server). With the flag off, songs are no
 surfaces below change anything.
 
 Without the flag a viewer gets no song from a generic image read either, except their own (moderators
-see them all): the image feeds (every feed route loads its rows through `getAllImagesUncaptured`, so
-`image.getInfinite`, `image.getImagesAsPostsInfinite`, `/api/v1/images`, collection, profile and model
-galleries), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
+see them all): the image feeds (every feed route the app computes loads its rows through
+`getAllImagesUncaptured`, so `image.getInfinite`, `/api/v1/images`, collection, profile and model
+galleries; `image.getImagesAsPostsInfinite` is computed by the Go feed service, which applies the same
+clause, `CanSeeSongs` in `apps/feed-go/internal/feed/query.go`), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
 detail, contest details, and a song's comment section and reactions, read or written), entity and
 collection covers, post image lists (`getImagesForPosts`) and model-version showcases. The clause is `songsHiddenSql` (`song-visibility-sql.ts`).
 `assertImageVisibleToViewer` applies it unless the caller passes the viewer's flag (`music`). The shared
@@ -28,7 +29,7 @@ moderators and `music` flag holders. feed-go reads the
   while it ran, keeps them untimed. The text is unchanged, so its scan stands.
   A song with no lyrics of its own (Sonilo, a post without a generation workflow, a failed save)
   takes the song scan's transcript once its audio is clean: one line per sentence, `source:
-  transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending until they have
+transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending until they have
   a verdict, and are then aligned the same way. A later rescan that reports no audio for that song
   fails it as it does any song with lyrics (`songVerdict`).
 - **Visibility:** a song shows only once it is reviewed (`songReviewedSql` / `imageReviewedSql` in
@@ -39,16 +40,20 @@ moderators and `music` flag holders. feed-go reads the
 The surfaces where people find songs, all hidden with the flag off (`/music` and `/user/<name>/music`
 are not found, and no music nav entry, chip or tab shows).
 
-| Surface                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/music` (`MusicFeedPage`) | Title, genre chips, Recently played, Rising this week, then the "All music" feed: the image feed (`ImagesInfinite`) with `types: ['audio']`, with the images feed's sort, period and Filters panel, saved apart from `/images` (`music-filters` in localStorage), so neither feed's choices narrow the other. Linked from the header's content nav.                                                                                                                                                                                                                                                                                            |
-| Genre chips                | "All" plus each genre of `SONG_GENRES` that has its mirrored tag (`songGenreTagName`); a genre no song was published under has no tag yet and gets no chip. Single-select, writing `?tags=<tag id>` (ids from `image.getSongGenreTags`); "All" clears it. A `?tags=` link that is not one genre lights no chip and "All" still clears it.                                                                                                                                                                                                                                                                                                      |
-| Recently played            | The last 12 different songs this browser started in the player, newest first, kept in the player's saved preferences (per browser, not per account) and shown as Song Cards in one sideways-scrolling row. The row keeps the order it had when the page opened, so playing from it does not reorder it; new plays show on the next visit. Hidden when there are none.                                                                                                                                                                                                                                                                          |
-| Rising this week           | The songs with the most plays today and the 6 days before, ties newest first, owners' and moderators' plays included; one list for everyone (`image.getRisingSongs`, refreshed every 10 minutes), narrowed on the server to the songs the viewer may open. The top 7 show as one large tile and up to six (on a phone, below `md`, the top 4: the large tile, two square ones and a wide one), laid out with no empty cell when there are fewer, and a lone song is one large tile; without a genre chip only the top 25 ids are read, with one picked every id is, and that genre's songs show. Hidden when no song has a play in the window. |
-| Card / list view           | A grid / list switch beside the sort, kept per browser. Card: the Song Card. List: a Song Row per song (index, cover, title, "creator · genre", length, menu).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Song Card (`SongCard`)     | Any song in an image feed renders as one: cover, play button, length, title, creator, genre, plays, likes and comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Surface                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/music` (`MusicFeedPage`) | Title, Featured, Recently played, Rising this week, then the genre chips and the "All music" feed: the image feed (`ImagesInfinite`) with `types: ['audio']`, with the images feed's sort, period and Filters panel, saved apart from `/images` (`music-filters` in localStorage), so neither feed's choices narrow the other. Linked from the header's content nav.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Genre chips                | "All" plus each genre of `SONG_GENRES` that has its mirrored tag (`songGenreTagName`); a genre no song was published under has no tag yet and gets no chip. Single-select, writing `?tags=<tag id>` (ids from `image.getSongGenreTags`); "All" clears it. A `?tags=` link that is not one genre lights no chip and "All" still clears it. They sit just above "All music" (or the search results) and filter only that list.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Featured                   | The moderators' picks (`MusicSpotlight`), described under Featured below. No heading. Hidden when nothing is live.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Recently played            | The last 12 different songs this browser started in the player, newest first, kept in the player's saved preferences (per browser, not per account) and shown as Song Cards in one sideways-scrolling row. The row keeps the order it had when the page opened, so playing from it does not reorder it; new plays show on the next visit. Hidden when there are none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Rising this week           | The songs with the most plays today and the 6 days before, ties newest first, owners' and moderators' plays included; one list for everyone (`image.getRisingSongs`, refreshed every 10 minutes), narrowed on the server to the songs the viewer may open. The top 7 show as one large tile and up to six (on a phone, below `md`, the top 4: the large tile, two square ones and a wide one), laid out with no empty cell when there are fewer, and a lone song is one large tile; only the top 25 ids are read. The genre chips don't filter it. Hidden when no song has a play in the window.                                                                                                                                                                                                                                        |
+| Card / list view           | A grid / list switch beside the sort, kept per browser. Card: the Song Card. List: a Song Row per song (index, cover, title, "creator · genre", length, menu).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Song Card (`SongCard`)     | Any song in an image feed renders as one: square cover (every surface shows a song's cover square, like album art), play button, length, title, creator, genre, plays, reactions (the total of every reaction type) and comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `/music?query=`            | "Results for “…”" replaces Recently played, Rising this week and All music: `image.searchSongs` in rank order (close text matches first, then semantic matches for `semantic-song-search` holders), paged with "Load more" up to 200 songs, hydrated through the image feed so a song the viewer may not see drops out. Cards or rows as the view switch says; the genre chips still filter; sort and period don't apply and are hidden. A query the server refuses shows the search policy message.                                                                                                                                                                                                                                                                                                                                                                                  |
+| Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs, and neither the section nor its editor row shows without the `music` flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Top search bar             | "Songs" in the header search's category picker, offered only with the `music` flag. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -66,19 +71,53 @@ then uses the Civitai primary, so Shuffle and Repeat read as on.
 | Played from                                        | Up next name                       |
 | -------------------------------------------------- | ---------------------------------- |
 | `/music`                                           | "All music", or the selected genre |
-| A profile's music tab                              | The creator's username             |
+| A profile's music tab or Music section             | The creator's username             |
+| Featured                                           | "Featured"                         |
 | Rising this week                                   | "Rising this week"                 |
 | Recently played                                    | "Recently played"                  |
 | A collection                                       | The collection's name              |
 | Any other image feed (Audio picked in its filters) | "Images"                           |
 
-Recently played and Rising read their song ids through the image feed, the same read the feed
+Featured, Recently played and Rising read their song ids through the image feed, the same read the feed
 uses, so a song the viewer may not see (removed, blocked, held, outside their browsing level, by a
 hidden user or with a hidden tag) drops out.
+
+### Featured
+
+Hand-picked songs at the top of `/music`, from the `LandingSpotlight` table the /models hero also
+reads (rows on `surface` Music, `entityType` Image; see `models-landing.md`, Spotlight). A row is any
+creator's song, published, open to a signed-out viewer with `music` on, rated PG and not removed or
+blocked, with a moderator's title and optional hook; there is no custom cover, the tile shows the
+song's own. The same check runs on create, update and enable, and again on every read, so a song
+that later turns private, unpublished, removed or above PG drops out and `list` shows why
+(`skipReason`). Moderators and their agents manage rows through `/api/mod/landing-spotlight/*` (the
+mod-actions skill's `spotlight.mjs --surface Music`); enabling and ordering need a signed-in session,
+on the main app's `/moderator/spotlight?surface=Music` page. There a row is added by pasting the
+song's link (`/images/<id>`, any domain): `/api/mod/landing-spotlight/resolve` shows the song's name,
+status, owner and cover, and whether it can be featured with the reasons it cannot (the same song
+check); Add stays off until it can. A Music row has no cover, version or article field.
+
+`image.getSpotlightSongs` returns the first 7 live rows as `{ id, title, hook, songId }`, one cached
+list per domain (`CacheTTL.sm`, busted by every write; not edge-cached), and `[]` without reading
+anything when `music` is off. The client reads the songs through the image feed, so the viewer's own
+visibility and hidden preferences drop a pick, and keeps the rows' order. The layout is the /models
+hero's: at `md` and up a big tile beside the rest, two per column (a 3x2 grid at 7, fewer columns for fewer picks), below `md` a hero tile and a thumbnail strip that
+advances every 6 s until touched (never under `prefers-reduced-motion`). Each tile has the cover,
+title, hook and a play button that plays from the hero's songs; the tile opens the song.
 
 Play counts (`image.getSongPlays`) are the songs' counted plays (see `entity-metrics.md`), only for
 songs the viewer can open. A count cached before plays were read shows no number until the
 count is next refreshed.
+
+### Customize this page
+
+- On `/music`, signed in, the sub-navigation gear opens a menu: "Customize this page" and
+  "Customize navigation". The page modal turns Featured, Recently played and Rising this week on or
+  off, one by one or all together, and saves them to `settings.musicLanding.hidden`, apart from the
+  /models choice (`models-landing.md`, Customizing; both use `LandingSectionsSettingsModal`).
+- A hidden section is not rendered, so its songs are not read; before the settings load no section
+  shows. Hiding Recently played also stops recording plays into it, on every page, while hidden.
+- Signed out, every section shows. Search results (`?query=`) are unchanged.
 
 ## Song detail view
 
@@ -132,12 +171,12 @@ characters. Section items carry `timestampSec` (null on an untimed comment).
 Below the `sm` breakpoint the player is a mini bar with two sheets over it
 (`src/components/MusicPlayer/`, Pencil frame "09 Mobile").
 
-| Part                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mini bar (`MusicPlayerBar`)                | Cover, title and creator, a comments button (opens the song's detail view) and play/pause, over the cover's colours. Tapping the song opens the now-playing sheet. No timed comments and no close button: closing the player is in the sheet.                                                                                                                                                                                                                                                                                      |
-| Now-playing sheet (`MusicNowPlayingSheet`) | Full height: "Playing from <list>", the cover, title, creator and like, the lyric line before the playhead, the current one (larger, full white, accent marker) and the next one (synced lyrics only), the waveform with the song's timed comments (the only place a phone shows them), the transport, and the comment count, Up next and Remix (when the song allows it). The same store, transport and timeline as the desktop bar. Closes by its chevron, a downward drag of its top, Escape and Back; its ✕ closes the player. |
-| Up next sheet (`MusicUpNextSheet`)         | Opened from the now-playing sheet: the desktop panel's list (`MusicUpNextList`) in a bottom sheet, with the same sections (Queued by you, Next from <list>, Repeating), reorder by the grip, remove (always shown, as there is no hover), Clear, shuffle and repeat. Dark in both schemes, like the sheet under it. Closes by Escape, a downward drag of its top, Back and the scrim.                                                                                                                                              |
-| Song detail (`SongDetailStage`)            | Below the `md` container width, a song with lyrics shows the cover or the lyrics in the same spot, with a Cover / Lyrics toggle under it; in the lyrics view a play/pause button sits beside the toggle. No lyrics, no toggle. From `md` up the two sit side by side as before.                                                                                                                                                                                                                                                    |
+| Part                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mini bar (`MusicPlayerBar`)                | Cover, title and creator, a comments button (opens the song's detail view), the Liked Songs heart and play/pause, over the cover's colours. Tapping the song opens the now-playing sheet. No timed comments and no close button: closing the player is in the sheet.                                                                                                                                                                                                                                                                                                         |
+| Now-playing sheet (`MusicNowPlayingSheet`) | Full height: "Playing from <list>", the cover, title, creator and the Liked Songs heart (a save, not a reaction), the lyric line before the playhead, the current one (larger, full white, accent marker) and the next one (synced lyrics only), the waveform with the song's timed comments (the only place a phone shows them), the transport, and the comment count, Up next and Remix (when the song allows it). The same store, transport and timeline as the desktop bar. Closes by its chevron, a downward drag of its top, Escape and Back; its ✕ closes the player. |
+| Up next sheet (`MusicUpNextSheet`)         | Opened from the now-playing sheet: the desktop panel's list (`MusicUpNextList`) in a bottom sheet, with the same sections (Queued by you, Next from <list>, Repeating), reorder by the grip, remove (always shown, as there is no hover), Clear, shuffle and repeat. Dark in both schemes, like the sheet under it. Closes by Escape, a downward drag of its top, Back and the scrim.                                                                                                                                                                                        |
+| Song detail (`SongDetailStage`)            | Below the `md` container width, a song with lyrics shows the cover or the lyrics in the same spot, with a Cover / Lyrics toggle under it; in the lyrics view a play/pause button sits beside the toggle. No lyrics, no toggle. From `md` up the two sit side by side as before.                                                                                                                                                                                                                                                                                              |
 
 ## A generated song's cover
 
@@ -177,6 +216,16 @@ share) opens "Add to Playlist". A playlist's page is the image collection page, 
 Song Cards and play as a list. Playlists cannot be contests and have no review queue, judging or
 collected-content reward. Songs saved to image collections before playlists existed stay there.
 
+### Liked Songs
+
+Each user who may use music (the `music` flag, or a moderator) has one Liked Songs collection
+(`CollectionMode.Bookmark`, type `Music`), created on the first save or when the user menu loads
+(`ensureBookmarkCollection` in `user.service.ts`, which names each bookmark collection by its type).
+The heart (`SaveSongToggle`: the player bar, the now-playing sheet and the song ⋯ menu) toggles a song
+through `user.toggleBookmarkedSong`; `user.getBookmarkedSongs` lists the saved ids. It is a one-tap
+save, not a reaction, and opens no "Add to Playlist". The user menu links it as "Liked Songs", and the
+entity-moderation job skips it as it skips the other bookmark collections.
+
 The `Music` type is offered in the create form and the type filter only with the `music` flag. Launch
 order: deploy, apply the enum migration (`20271120150000_collection_type_music`) by hand, then turn
 the flag on, so no playlist row exists before every reader can decode the value.
@@ -185,9 +234,16 @@ the flag on, so no playlist row exists before every reader can decode the value.
 
 - **Post page card** (`PostSongTile`, Pencil `WgLlp`): the cover and title open the song's detail
   view; the length and play count (one read for the post's songs) sit under the title, with the play
-  button beside it. Its waveform is the global player's (`SongWaveform`, the same decoded peaks),
+  button beside it. Its waveform is the global player's (`SongWaveform`, the same peaks),
   shows the player's progress while the song is the one loaded, and seeks it; clicking along a song
   that is not loaded starts it from there.
+- **Waveform peaks** (`useStoredSongPeaks`): the post page card, the player bar and the editor's
+  song player read them from `Track.peaks` (`image.getSongPeaks`), reduced to the bars each draws. A
+  song with none is measured by the orchestrator's `audioPeaks` step the first time a viewer asks
+  (one viewer at a time per song), and the peaks are stored. A measurement still running is read by
+  later requests rather than started again, and one that fails is not retried for a while
+  (`FAILED_TTL_SECONDS`). Until a song has peaks, the browser downloads and decodes the audio, as
+  the player bar does only after a second of listening.
 - **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model
   (the resource, else the ecosystem's name) and the seed. Lyrics show in the player; the generator's
   `duration` is a cap rather than the song's length, so neither is listed.
@@ -203,7 +259,7 @@ A song's ⋯ menu (`SongContextMenu`, Pencil `rUDmm`) is its own, not the image 
 feed card, the song row, the post page and the song detail view, and offers:
 
 - Play now, Add to up next and Play next, for the list the song is shown in.
-- Save to playlist (a published song), Share (the system share sheet, or the link copied) and Open song.
+- Save to playlist (a published song), Add to / Remove from Liked Songs, Share (the system share sheet, or the link copied) and Open song.
 - For listeners: Report song, Hide this song, and hide or block the creator.
 - For the owner: Dispute rating, with the `ratingDispute` flag, once the song's own scans have
   reviewed it (see "Rating disputes" below).
@@ -327,11 +383,11 @@ keys decide, and a decided song dims and the next one opens. Desktop widths only
   - **Song flagged:** the song itself carries one of those flags (a moderation rule's Hold can set
     `modRule` on a song). 1 Approve song clears it the same way, then 2 Remove song, 3 Remove cover
     and 4 Set rating as on the Reported tab.
-  A song under a lyrics hold is listed only as that hold, and a flagged song only once, even when its
-  cover is flagged too (the cover row appears once the song's flag is decided). A flagged cover or
-  song withheld from the moderator (`withheldImageIds`) carries only its id and kind, and takes no
-  decision. Every decision needs `image.moderate`. The sidebar badge counts the flagged songs and
-  covers decided here, not lyrics holds, which CSAM holds counts; the tab's own count includes them.
+    A song under a lyrics hold is listed only as that hold, and a flagged song only once, even when its
+    cover is flagged too (the cover row appears once the song's flag is decided). A flagged cover or
+    song withheld from the moderator (`withheldImageIds`) carries only its id and kind, and takes no
+    decision. Every decision needs `image.moderate`. The sidebar badge counts the flagged songs and
+    covers decided here, not lyrics holds, which CSAM holds counts; the tab's own count includes them.
 - **Disputes** lists owners' rating disputes on songs (`RatingReview` entity type `Song`, see
   "Rating disputes" below), one row per dispute: the level the owner saw and the level they ask
   for, "Repeat ×n" from the second dispute on the same song, and the owner with whether they
@@ -480,8 +536,3 @@ steps run after commit, a failing one not skipping the rest): it sets and locks 
 song's review, it is refused, with nothing written, while the song's scans are running or due a retry,
 which the write re-checks. A song that can never be reviewed (removed, its file gone, or its scan past
 its retry ceiling) closes its dispute as a deleted entity's closes: nothing applied, no notification. The owner's notification names the song ("your song "<title>"") and links its page.
-
-## After launch
-
-- **A music section on the profile overview.** The profile's Music tab lists a creator's songs; a
-  section creators can place on their overview waits until after launch (decided 2026-11-20).

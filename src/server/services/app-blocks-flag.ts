@@ -178,14 +178,14 @@ export const APP_BLOCKS_RUNTIME_FLAG = 'app-blocks-runtime-enabled';
  *     context. Governs the UI mount, the tRPC gates, token ISSUANCE (mint), and
  *     listForModel. (This function — `isAppBlocksEnabled`.)
  *   - `app-blocks-pipeline-enabled` — BUILD/PUBLISH PIPELINE (Decision 1, #2536).
- *     Global flag for the machine webhooks (`build-callback`, `git-push`,
- *     `workflow-completed`). (`isAppBlocksPipelineEnabled`.)
+ *     Global flag for the machine webhooks (`build-callback`, `git-push`).
+ *     (`isAppBlocksPipelineEnabled`.)
  *   - `app-blocks-runtime-enabled` — RUNTIME TOKEN VERIFICATION (Decision 4).
  *     Global flag for verifying ALREADY-MINTED block JWTs for deployed blocks:
  *     the JWKS endpoint and the `withBlockScope` middleware.
  *     (`isAppBlocksRuntimeEnabled`.)
  *
- * The UI mount, the workflow-completed callback, every write endpoint, every
+ * The UI mount, every write endpoint, every
  * token-issuance path, and listForModel all gate on this flag. When the flag
  * is off:
  *   - BlockSlot renders nothing (handled in `useFeatureFlags()` path).
@@ -217,8 +217,8 @@ export const APP_BLOCKS_RUNTIME_FLAG = 'app-blocks-runtime-enabled';
  *   empty context), which can never match the `moderators` segment. They split
  *   into two groups:
  *
- *   1. The build/publish **PIPELINE** webhooks (`build-callback`, `git-push`,
- *      `workflow-completed`) gate on the dedicated global
+ *   1. The build/publish **PIPELINE** webhooks (`build-callback`, `git-push`)
+ *      gate on the dedicated global
  *      `app-blocks-pipeline-enabled` flag via `isAppBlocksPipelineEnabled()`
  *      (Decision 1). This decouples "can the pipeline run" from the
  *      mod-segmented user flag, so a mod-approved block can actually build and
@@ -1135,6 +1135,32 @@ export async function isAppBlocksForkEnabled(opts: {
   if (!user) return false;
   try {
     return (await isFlipt(APP_BLOCKS_FORK_FLAG, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * "WORK ON THIS APP" rollout flag. Gates the entry points that open an app's own code in App
+ * Assistant for its owner and accepted editors (`appListings.getWorkTarget`, the work seed), and,
+ * on the client, the "Work on this app" buttons and the `?work=` arrival.
+ *
+ * Mirrors `appBlocksWorkOnApp` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_WORK_FLAG = 'app-blocks-work-on-app';
+
+/**
+ * Whether "Work on this app" is on for `user`. Same posture as {@link isAppBlocksForkEnabled}:
+ * fail-closed for everyone, moderators included (an absent flag or an unreachable Flipt is
+ * `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksWorkEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (await isFlipt(APP_BLOCKS_WORK_FLAG, String(user.id), buildFliptContext(user))) === true;
   } catch {
     return false;
   }

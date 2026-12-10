@@ -1,5 +1,8 @@
 import { useTreeFarmMine } from '~/components/Events/TreeFarm/tree-farm.data';
-import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
+import {
+  useIsTreeFarmImage,
+  useTreeFarmImagesStore,
+} from '~/components/Events/TreeFarm/tree-farm.store';
 import { ornamentTray } from '~/components/Events/TreeFarm/tree-farm.utils';
 import {
   Button,
@@ -184,7 +187,13 @@ export function StickerPlacementTray({
   // The creator's ceiling, not just the global one. Read before the early return
   // below, because the pickup gesture is a hook and cannot be conditional.
   const maxScale = stickerMaxScale(space?.settings as Record<string, unknown> | undefined);
-  const { grab, dragging, shelfRef } = useStickerDragOut(maxScale);
+  // A tree ornament starts at the line's size, as it does when hung from the ornament list.
+  const treeDefaultScale = useTreeFarmImagesStore((s) => s.ornamentScale.default);
+  const { grab, dragging, shelfRef } = useStickerDragOut(
+    maxScale,
+    isTree ? treeDefaultScale : undefined,
+    isTree
+  );
 
   /**
    * What the tray actually draws: the collection filtered by what was typed, in

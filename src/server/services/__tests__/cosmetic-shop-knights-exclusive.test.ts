@@ -139,6 +139,20 @@ describe('listing a cosmetic in the main shop', () => {
     expect(create).toHaveBeenCalled();
   });
 
+  // The card credits `cosmetic.creator ?? addedBy` only for packs; an official listing that recorded
+  // the moderator also joined that moderator's own creator shop.
+  it('records no lister on an official cosmetic, so it credits nobody', async () => {
+    await list(ORDINARY);
+    const [[arg]] = create.mock.calls as unknown as [[{ data: { addedById: number | null } }]];
+    expect(arg.data.addedById).toBeNull();
+  });
+
+  it("keeps today's lister on a creator's cosmetic listed here", async () => {
+    await list(KNIGHTS_CREATOR);
+    const [[arg]] = create.mock.calls as unknown as [[{ data: { addedById: number | null } }]];
+    expect(arg.data.addedById).toBe(99);
+  });
+
   it('refuses a Trophy cosmetic', async () => {
     await expect(list(TROPHY)).rejects.toThrow(/Knights of New Order/);
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();

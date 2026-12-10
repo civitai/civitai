@@ -2,8 +2,9 @@ package v1models
 
 // Golden tests for GET /api/v1/models and /api/v1/models/[id]: each fixture under
 // testdata/golden/v1-models is one request, the synthetic world it reads, and the answer the REAL
-// Node handler gives over that world (src/server/__tests__/feed-go-v1-models.golden.test.ts holds the
-// fixture to the Node code). Here the Go port reads the same world — the packed cache values under
+// Node handler gave over that world (src/server/__tests__/feed-go-v1-models.golden.test.ts held the
+// fixture to the Node code until both handlers were deleted, DESIGN.md §20.6 and §20.7: the fixtures
+// are now a frozen record of Node's answers). Here the Go port reads the same world — the packed cache values under
 // their real keys, the replica rows — and must produce the same bytes, and build the same model
 // statement.
 
@@ -38,7 +39,7 @@ import (
 const (
 	goldenDir = "../../testdata/golden/v1-models"
 	// The fixture count gen-v1-models.mjs writes: fewer found means the glob matched the wrong place.
-	goldenMin = 42
+	goldenMin = 49
 )
 
 type goldenEntry struct {
@@ -272,7 +273,7 @@ func filterRows(maps []map[string]any, col string, ids map[int]bool) []map[strin
 var modelColumns = []string{
 	"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "description", "sfwDescription",
 	"allowNoCredit", "allowCommercialUse", "allowDerivatives", "allowDifferentLicense", "type", "minor",
-	"sfwOnly", "poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
+	"sfwOnly", "poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
 	"meta", "mode", "availability", "rank", "userId", "cursorId",
 }
 
@@ -308,6 +309,10 @@ type goldenEnv struct {
 // trainingDataColumns are the training data statement's columns.
 var trainingDataColumns = []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
 
+// descriptionImageColumns are descriptionImagesSQL's columns, in its order.
+var descriptionImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",
+	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible", "modelMinor"}
+
 func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	t.Helper()
 	now, err := time.Parse(time.RFC3339Nano, fx.Now)
@@ -328,6 +333,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	models := fx.rows(t, "models")
 	var gates []int
 	fx.world(t, "paidAccessGates", &gates)
+	var gateVersions map[string][]int
+	if _, ok := fx.World["paidAccessGateVersions"]; ok {
+		fx.world(t, "paidAccessGateVersions", &gateVersions)
+	}
 	var stats map[string][]any
 	fx.world(t, "stats", &stats)
 	statRows := func(k string) []map[string]any {
@@ -347,6 +356,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	}
 	var tagIDs map[string]int
 	fx.world(t, "tagIdsByName", &tagIDs)
+	var descriptionImages []map[string]any
+	if _, ok := fx.World["descriptionImages"]; ok {
+		descriptionImages = fx.rows(t, "descriptionImages")
+	}
 
 	env.db = &testkit.DB{Routes: []testkit.Route{
 		{Match: `as "cursorId"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
@@ -387,10 +400,14 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			var rows []map[string]any
 			for _, id := range gates {
 				if ids[id] {
-					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil})
+					versions := []any{}
+					for _, v := range gateVersions[strconv.Itoa(id)] {
+						versions = append(versions, float64(v))
+					}
+					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil, "versionIds": versions})
 				}
 			}
-			return toRows([]string{"modelId", "deadline"}, rows), nil
+			return toRows([]string{"modelId", "deadline", "versionIds"}, rows), nil
 		}},
 		{Match: `FROM "RecommendedResource"`, Rows: func(args []any) (*testkit.Rows, error) {
 			return toRows([]string{"sourceId", "resourceId", "settings"}, filterRows(statRows("vaeLinked"), "sourceId", argIDs(args))), nil
@@ -440,6 +457,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			}
 			return toRows([]string{"id"}, nil), nil
 		}},
+		// The description filter's statement (Node: servedModelDescriptions over the same rows).
+		{Match: `FROM "ImageConnection" ic`, Rows: func(args []any) (*testkit.Rows, error) {
+			return toRows(descriptionImageColumns, filterRows(descriptionImages, "entityId", argIDs(args))), nil
+		}},
 	}}
 
 	if fx.Config.ServeDataMiss {
@@ -467,8 +488,7 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			BaseModelFeedMetrics: fx.Config.BaseModelFeedMetrics,
 			ServeDataMiss:        fx.Config.ServeDataMiss,
 			// ServeDataMiss needs ComputeMisses (ValidateMisses).
-			ComputeMisses:    fx.Config.ServeDataMiss,
-			ResponseCacheTTL: 180 * time.Second,
+			ComputeMisses: fx.Config.ServeDataMiss,
 			// The Node golden test runs the non-production build (isProd false): localhost origins.
 			Production: false,
 			// isRedCapableHost's list from the env the Node golden test sets (config.Hosts["red"] order).

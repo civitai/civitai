@@ -78,6 +78,7 @@ const writes = () =>
 const writeArgs = () => writes().map(([, ...args]) => args);
 
 let textHash: string;
+const redisStore = new Map<string, string>();
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -88,7 +89,14 @@ beforeEach(async () => {
   em.upsert.mockResolvedValue({} as any);
   em.updateMany.mockResolvedValue({ count: 1 });
   vi.mocked(submitWorkflow).mockResolvedValue({ data: { id: 'wf-1' } } as any);
-  redisMock.redis.set.mockResolvedValue('OK');
+  redisStore.clear();
+  redisMock.redis.set.mockImplementation((async (key: string, value: string) => {
+    redisStore.set(key, value);
+    return 'OK';
+  }) as never);
+  redisMock.redis.get.mockImplementation(
+    (async (key: string) => redisStore.get(key) ?? null) as never
+  );
   textHash = textScanTextHash((await getTextScanProfile('Article')!.load([5])).get(5)!);
   void loggingMock;
 });
@@ -108,6 +116,35 @@ describe('scanEntity: the article category call', () => {
     expect(step.input.messages[0].content).not.toContain('announcement');
     expect(body.callbacks![0].url).toContain('pass=category');
     expect(body.callbacks![0].url).toContain('token=test-webhook-token');
+  });
+
+  it('tells the category call where the article had media, and leaves the scan text as it was', async () => {
+    dbMock.dbWrite.article.findMany.mockResolvedValue([
+      {
+        ...ARTICLE,
+        title: 'Macro',
+        content:
+          '<edge-media url="0b1c" type="image" filename="a.jpg"></edge-media><p>Shot on my phone.</p>' +
+          '<edge-media url="2d3e" type="video"></edge-media>',
+      },
+    ] as any);
+    const subject = (await getTextScanProfile('Article')!.load([5])).get(5)!;
+    // The scan, its content hash and every hold compare read these fields: they must not move.
+    expect(subject.fields).toEqual([
+      { heading: 'Title', text: 'Macro' },
+      { heading: 'Content', text: 'Shot on my phone.' },
+    ]);
+
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+
+    const [category] = categoryCalls();
+    expect((category.steps![0] as any).input.messages[1].content).toMatch(
+      /\[image\] Shot on my phone\. \[video\]/
+    );
+    const scanBodies = submitted().filter((b) => !b.tags?.includes('text-category'));
+    expect(scanBodies.length).toBeGreaterThan(0);
+    expect(JSON.stringify(scanBodies)).toContain('Shot on my phone.');
+    expect(JSON.stringify(scanBodies)).not.toMatch(/\[(image|video)\]/);
   });
 
   const isCategoryBody = (arg: unknown) =>
@@ -168,9 +205,27 @@ describe('scanEntity: the article category call', () => {
     expect(await submit()).toBe('submitted');
     vi.mocked(submitWorkflow).mockResolvedValueOnce({ error: 'bad request' } as any);
     expect(await submit()).toBe('failed');
-    expect(await submit({ fields: [] })).toBe('empty');
+    expect(await submit({ fields: [], categoryFields: [] })).toBe('empty');
     vi.mocked(getCategoryTags).mockResolvedValueOnce([]);
     expect(await submit()).toBe('no-categories');
+  });
+
+  it('marks a re-ask in the workflow metadata, and never a live call', async () => {
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    const profile = getTextScanProfile('Article')!;
+    await submitTextCategoryScan({
+      entityType: 'Article',
+      entityId: 5,
+      subject: (await profile.load([5])).get(5)!,
+      hook: profile.category!,
+      model: 'm',
+      maxInputChars: 4000,
+      scanCallbackUrl: 'https://example.com/cb?token=t',
+      keepOnNoAnswer: true,
+    });
+    const [live, reask] = categoryCalls();
+    expect(live.metadata).not.toHaveProperty('keepOnNoAnswer');
+    expect(reask.metadata).toMatchObject({ keepOnNoAnswer: true });
   });
 
   it('clears the category, and sends no call, when the text is now empty', async () => {
@@ -231,6 +286,104 @@ describe('scanEntity: the article category call', () => {
   });
 });
 
+describe('scanEntity: an edit that only changes the article media', () => {
+  const WITH_MEDIA = {
+    ...ARTICLE,
+    content: `<edge-media url="0b1c" type="image"></edge-media>${ARTICLE.content}`,
+  };
+  const scanBodies = () => submitted().filter((b) => !b.tags?.includes('text-category'));
+  // The first save scans and asks; the article then gains an image without any text change.
+  async function saveThenAddImage(scan: 'Succeeded' | 'Pending' = 'Succeeded') {
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    const hash = vi.mocked(em.upsert).mock.calls[0][0].create.contentHash;
+    const [first] = categoryCalls();
+    vi.mocked(submitWorkflow).mockClear();
+    em.findUnique.mockResolvedValue({
+      status: scan,
+      contentHash: hash,
+      workflowId: 'wf-1',
+      retryCount: 0,
+      updatedAt: new Date(),
+    } as any);
+    dbMock.dbWrite.article.findMany.mockResolvedValue([WITH_MEDIA] as any);
+    return { first, result: await scanEntity({ entityType: 'Article', entityId: 5 }) };
+  }
+
+  it('sends a category call for the marked text, and no scan', async () => {
+    const { first, result } = await saveThenAddImage();
+    expect(result).toEqual({ status: 'skipped', reason: 'unchanged' });
+    expect(scanBodies()).toHaveLength(0);
+    expect(categoryCalls()).toHaveLength(1);
+    const [sent] = categoryCalls();
+    expect((sent.steps![0] as any).input.messages[1].content).toMatch(/\[image\] Step one/);
+    expect(sent.metadata!.textHash).not.toBe(first.metadata!.textHash);
+    expect(sent.metadata).toMatchObject({ keepOnNoAnswer: true });
+  });
+
+  it('sends one while the scan is still in flight, and the new answer is written', async () => {
+    const { first, result } = await saveThenAddImage('Pending');
+    expect(result).toEqual({ status: 'skipped', reason: 'in-flight' });
+    expect(scanBodies()).toHaveLength(0);
+    const [sent] = categoryCalls();
+    // The answer to the call sent before the edit is about the old text: not written.
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow('{"category":"story"}', { metadata: first.metadata })
+    );
+    await callback();
+    expect(writeArgs()).toEqual([]);
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow('{"category":"guide"}', { metadata: sent.metadata })
+    );
+    await callback();
+    expect(writeArgs()).toEqual([[11, 5]]);
+  });
+
+  it('sends nothing on the next unchanged save', async () => {
+    await saveThenAddImage();
+    vi.mocked(submitWorkflow).mockClear();
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    expect(submitted()).toHaveLength(0);
+  });
+
+  it('asks once for an article whose last call left no record', async () => {
+    await saveThenAddImage();
+    redisStore.clear();
+    vi.mocked(submitWorkflow).mockClear();
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    expect(categoryCalls()).toHaveLength(1);
+    expect(scanBodies()).toHaveLength(0);
+  });
+
+  it('records only a call that went out, so a failed one is asked again', async () => {
+    vi.mocked(submitWorkflow).mockImplementation(async (arg) =>
+      (arg as { body?: { tags?: string[] } }).body?.tags?.includes('text-category')
+        ? ({ error: 'bad request' } as any)
+        : ({ data: { id: 'wf-1' } } as any)
+    );
+    const { result } = await saveThenAddImage();
+    expect(result).toEqual({ status: 'skipped', reason: 'unchanged' });
+    expect([...redisStore.keys()].filter((k) => k.includes('category-sent'))).toEqual([]);
+    vi.mocked(submitWorkflow).mockReset();
+    vi.mocked(submitWorkflow).mockResolvedValue({ data: { id: 'wf-2' } } as any);
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    expect(categoryCalls()).toHaveLength(1);
+    expect(scanBodies()).toHaveLength(0);
+  });
+
+  it('sends nothing when the record cannot be read', async () => {
+    redisMock.redis.get.mockRejectedValue(new Error('redis down'));
+    const { result } = await saveThenAddImage();
+    expect(result).toEqual({ status: 'skipped', reason: 'unchanged' });
+    expect(submitted()).toHaveLength(0);
+    expect(
+      vi
+        .mocked(loggingMock.logToAxiom)
+        .mock.calls.map(([arg]) => arg)
+        .find((arg) => arg.message === 'category record unreadable; no re-ask')
+    ).toMatchObject({ name: 'text-category', type: 'error', entityId: 5 });
+  });
+});
+
 function categoryWorkflow(content: string, over: Record<string, unknown> = {}) {
   return {
     data: {
@@ -255,6 +408,19 @@ describe('handleTextCategoryCallback', () => {
     expect(sql).not.toContain('TagsOnArticle');
   });
 
+  it('writes the answer for an article with media, whose call read the marked text', async () => {
+    dbMock.dbWrite.article.findMany.mockResolvedValue([
+      { ...ARTICLE, content: '<edge-media url="0b1c" type="image"></edge-media><p>A note.</p>' },
+    ] as any);
+    await scanEntity({ entityType: 'Article', entityId: 5 });
+    const [sent] = categoryCalls();
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow('{"category":"guide"}', { metadata: sent.metadata })
+    );
+    await callback();
+    expect(writeArgs()).toEqual([[11, 5]]);
+  });
+
   it.each([
     ['malformed JSON', 'not json'],
     ['a name it was not offered', '{"category":"announcement"}'],
@@ -276,6 +442,25 @@ describe('handleTextCategoryCallback', () => {
     vi.mocked(getWorkflow).mockResolvedValue(categoryWorkflow('{"category":"story"}'));
     await callback('failed');
     expect(writeArgs()).toEqual([[null, 5]]);
+  });
+
+  it.each([
+    ['a failed workflow', 'failed', '{"category":"story"}'],
+    ['unusable output', 'succeeded', 'not json'],
+  ])('keeps the category for %s when the call was a re-ask', async (_, status, content) => {
+    vi.mocked(getWorkflow).mockResolvedValue(
+      categoryWorkflow(content, {
+        metadata: {
+          entityType: 'Article',
+          entityId: 5,
+          textHash,
+          categories: ['guide', 'story'],
+          keepOnNoAnswer: true,
+        },
+      })
+    );
+    await callback(status);
+    expect(writeArgs()).toEqual([]);
   });
 
   const categoryLog = (message: string) =>

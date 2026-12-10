@@ -319,9 +319,9 @@ describe('AppAssistantChat', () => {
     );
     await vi.waitFor(() => expect(chatEl().app).toBeDefined());
     const queue = () => ({ text: '', release: () => undefined, cancel: () => undefined });
-    const send = (text: string) => {
+    const send = (text: string, edit?: boolean) => {
       const event = new CustomEvent('before-send', {
-        detail: { text, queue },
+        detail: { text, queue, ...(edit !== undefined ? { edit } : {}) },
         cancelable: true,
         bubbles: true,
         composed: true,
@@ -334,8 +334,12 @@ describe('AppAssistantChat', () => {
       expect(hold).toHaveBeenCalled();
     });
     // The page gets the message and the chat's own queue(), and never keeps a message out itself.
-    expect(hold.mock.calls.at(-1)).toEqual(['Add a dark mode', queue]);
+    // …and whether it is an edit of the latest message (a new one here).
+    expect(hold.mock.calls.at(-1)).toEqual(['Add a dark mode', queue, false]);
     expect(send('Add a dark mode')).toBe(false);
+    // An edit (Edit, then Save) says so: the page tells its reply again what the message's reply was told.
+    send('Add a dark mode, please', true);
+    expect(hold.mock.calls.at(-1)).toEqual(['Add a dark mode, please', queue, true]);
   });
 
   test('an ask for a failed reply the page holds back is kept from the chat; any other goes on', async () => {

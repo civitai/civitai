@@ -10,6 +10,12 @@ import { NsfwLevel } from '~/server/common/enums';
  */
 
 const { mockIsRegionRestricted } = vi.hoisted(() => ({ mockIsRegionRestricted: vi.fn() }));
+// As in production: civitai.red is both the blue and the red domain.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
 
 vi.mock('~/server/services/orchestrator/refreshBlobs', () => ({ refreshBlobsService: vi.fn() }));
 vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
@@ -47,6 +53,22 @@ const { PG, PG13, R, X } = NsfwLevel;
 const VERSION_ID = 555;
 const SERVICE_TOKEN = 'test-service-token-0123456789abcdef';
 const NO_STORE = 'private, no-store';
+
+const REMOVED = { comFaceRemoved: true };
+/** Model 77 as the face read sees it: mature, titled for .com, with no .com cover. */
+function faceRow(over: Record<string, unknown>) {
+  return {
+    id: 77,
+    name: 'Red Name',
+    type: 'Checkpoint',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: 'Com Name',
+    sfwCoverImageId: null,
+    meta: null,
+    ...over,
+  };
+}
 
 function versionRow(nsfwLevel: number, sfwName: string | null = null) {
   return {
@@ -101,7 +123,12 @@ const FILE = {
 };
 
 /** One request through the REAL `MixedAuthEndpoint`, from a restricted region or not. */
-async function call(row: object, restricted: boolean, authorization?: string) {
+async function call(
+  row: object,
+  restricted: boolean,
+  authorization?: string,
+  host = 'civitai.com'
+) {
   mockIsRegionRestricted.mockReturnValue(restricted);
   dbMock.dbWrite.$queryRaw.mockReset();
   dbMock.dbWrite.$queryRaw
@@ -110,7 +137,7 @@ async function call(row: object, restricted: boolean, authorization?: string) {
   const { req, res, header } = createRealApiPair({
     url: `/api/v1/model-versions/mini/${VERSION_ID}`,
     query: { id: String(VERSION_ID) },
-    headers: { host: 'civitai.com', ...(authorization ? { authorization } : {}) },
+    headers: { host, ...(authorization ? { authorization } : {}) },
   });
   let body: Record<string, unknown> | undefined;
   const json = res.json.bind(res);
@@ -159,11 +186,47 @@ describe('mini/[id] by region', () => {
   });
 
   it('serves the civitai.com name in a restricted region, and caches neither name', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({ nsfw: false })] as never);
     const elsewhere = await call(versionRow(PG, 'Com Name'), false);
     const restricted = await call(versionRow(PG, 'Com Name'), true);
     expect(elsewhere.body?.modelName).toBe('Red Name');
     expect(restricted.body?.modelName).toBe('Com Name');
     for (const { cacheControl } of [elsewhere, restricted]) expect(cacheControl).toBe(NO_STORE);
+  });
+
+  // A restricted region gets .com's rules: the .com title only while it lists a mature model there,
+  // else the model's own title.
+  it.each([
+    ['with no complete civitai.com face', {}],
+    ['whose civitai.com face was removed', { nsfwLevel: 29, sfwCoverImageId: 5, meta: REMOVED }],
+  ])('names a mature model %s by its own title in a restricted region', async (_, face) => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow(face)] as never);
+    const restricted = await call(versionRow(PG, 'Com Name'), true);
+    expect(restricted.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
+  });
+
+  it('control: outside a restricted region a mature model keeps its stored names', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
+    const elsewhere = await call(versionRow(PG, 'Com Name'), false);
+    expect(elsewhere.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
+  });
+
+  it('names the file by its stored names on civitai.com and civitai.red alike for a model with no .com face', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: VERSION_ID, modelId: 77 },
+    ] as never);
+    const com = await call(versionRow(PG, 'Com Name'), false);
+    const red = await call(versionRow(PG, 'Com Name'), false, undefined, 'civitai.red');
+    expect(com.body).toMatchObject({ modelName: 'Red Name', fileName: 'redName_v1.safetensors' });
+    expect(red.body).toMatchObject({ modelName: 'Red Name', fileName: 'redName_v1.safetensors' });
+  });
+
+  // Until the version's level is restamped after the model is marked mature.
+  it('never shared-caches an SFW version on a mature model with no civitai.com name', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({ sfwName: null })] as never);
+    const { cacheControl } = await call({ ...versionRow(PG | PG13), modelNsfw: true }, false);
+    expect(cacheControl).toBe(NO_STORE);
   });
 
   it('control: an SFW version with no civitai.com name keeps the public cache in both regions', async () => {

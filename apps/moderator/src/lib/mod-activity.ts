@@ -1,8 +1,24 @@
 import { SERVED_ACTIVITY as HELD_SERVED_ACTIVITY } from '@civitai/shared/held-media';
+import {
+  MINOR_RULED_ACTIVITIES,
+  MINOR_TAGS_DISABLED_ACTIVITY,
+} from '@civitai/shared/minor-review-activity';
 import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
+import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
 
-/** Written beside a `review` row, never alone, so a count of actions taken skips them. */
-export const COMPANION_ACTIVITIES = ['clearMinor', 'minorQueueAccept'];
+/** A rating dispute item sent minor-flagged media: a preview, cover or rating-input url. */
+export const MINOR_FLAGGED_SENT_ACTIVITY = 'minorFlaggedMedia:sent';
+
+/** Written beside another action's row, by a backfill, or when media is served, never as a
+ *  moderator's own action, so a count of actions taken skips them. */
+export const COMPANION_ACTIVITIES: string[] = [
+  ...MINOR_RULED_ACTIVITIES,
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  HELD_SERVED_ACTIVITY,
+  RETRACTED_SERVED_ACTIVITY,
+  MINOR_FLAGGED_SENT_ACTIVITY,
+];
 
 // Filtered out of the default view, not dropped — one toggle brings them back.
 //
@@ -62,6 +78,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   [PURGE_UNCONFIRMED_ACTIVITY]: 'Purge sent, not confirmed',
   [RETRACTED_SERVED_ACTIVITY]: 'Viewed retracted media',
   [HELD_SERVED_ACTIVITY]: 'Viewed held media',
+  [MINOR_FLAGGED_SENT_ACTIVITY]: 'Sent minor-flagged media',
 };
 
 /** Camel-cased enum values read as identifiers in a list a moderator scans. */

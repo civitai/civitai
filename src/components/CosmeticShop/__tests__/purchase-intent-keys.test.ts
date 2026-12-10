@@ -183,6 +183,18 @@ describe('purchase intent keys', () => {
     expect(keySent(1)).not.toBe(keySent(0));
   });
 
+  // The server files an all-Blue box purchase under its own charge id, so a shared key would let the
+  // Blue press take over a paid press that may have charged, leaving that one unresumable.
+  it("keys an all-Blue purchase apart from the item's paid one", async () => {
+    const purchase = mountPurchaser();
+    send.mockRejectedValue(httpError(503));
+    await expect(buy(purchase)).rejects.toThrow();
+    await expect(purchase({ shopItemId: SHOP_ITEM_ID, payWith: 'blue' })).rejects.toThrow();
+    await expect(buy(purchase)).rejects.toThrow();
+    expect(keySent(1)).not.toBe(keySent(0));
+    expect(keySent(2)).toBe(keySent(0));
+  });
+
   // A late answer for an older intent must not end a newer one: the newer
   // purchase may have charged, and its retry needs its own key.
   it('a late answer under an old key leaves the newer intent its key', async () => {

@@ -62,6 +62,8 @@ import {
   createModel3DReviewReport,
 } from '~/server/services/model3d-report.service';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 // All model3d procedures are gated by the `model3dFeed` flag. The feed flag
 // controls viewing + commenting + reviewing the Model3D entity itself; the
@@ -75,10 +77,20 @@ const reviewsRouter = router({
   getInfinite: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewsSchema)
-    .query(({ input, ctx }) => getModel3DReviews({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DReviews({
+        input,
+        user: ctx.user,
+        browsingLevel: relatedPostsBrowsingLevel(ctx, undefined),
+        asModerator: actsAsModerator(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+      })
+    ),
   getSummary: publicProcedure
     .input(getModel3DReviewSummarySchema)
-    .query(({ input }) => getModel3DReviewSummary({ input })),
+    .query(({ input, ctx }) =>
+      getModel3DReviewSummary({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   delete: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(deleteModel3DReviewSchema)
@@ -90,13 +102,19 @@ const reviewsRouter = router({
 const moderationRouter = router({
   setNsfwLevel: moderatorProcedure
     .input(setModel3DNsfwLevelSchema)
-    .mutation(({ input, ctx }) => setModel3DNsfwLevel({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      setModel3DNsfwLevel({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   toggleFlag: moderatorProcedure
     .input(toggleModel3DFlagSchema)
-    .mutation(({ input, ctx }) => toggleModel3DFlag({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      toggleModel3DFlag({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   restore: moderatorProcedure
     .input(restoreModel3DSchema)
-    .mutation(({ input, ctx }) => restoreModel3D({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      restoreModel3D({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
 });
 
 const reportsRouter = router({
@@ -117,7 +135,14 @@ export const model3dRouter = router({
   getById: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByIdSchema)
-    .query(({ input, ctx }) => getModel3DById({ ...input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DById({
+        ...input,
+        user: ctx.user,
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   // Look up a Model3D by orchestrator workflowId — used by the queue-card
   // "Post from Generation" flow. Requires login + ownership (or mod); the
   // service returns null instead of throwing when the draft hasn't landed yet
@@ -125,7 +150,9 @@ export const model3dRouter = router({
   getByWorkflowId: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByWorkflowIdSchema)
-    .query(({ input, ctx }) => getModel3DByWorkflowId({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DByWorkflowId({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   // Public lookup used by the image viewers' "Posted to 3D Model" chip.
   // Returns the linked Model3D's card payload (id, name, thumbnail) or null
   // when the post isn't tied to one — the chip stays hidden on null.
@@ -136,7 +163,9 @@ export const model3dRouter = router({
       getModel3DByPostId({
         ...input,
         userId: ctx.user?.id,
-        isModerator: !!ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   // Lazy materialization for the "Post from Generation" CTA. The webhook
@@ -159,19 +188,32 @@ export const model3dRouter = router({
   getInfinite: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DsInfiniteSchema)
-    .query(({ input, ctx }) => getModel3DsInfinite({ ...input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DsInfinite({
+        ...input,
+        user: ctx.user,
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   upsert: guardedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(upsertModel3DSchema)
-    .mutation(({ input, ctx }) => upsertModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      upsertModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   publish: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(publishModel3DSchema)
-    .mutation(({ input, ctx }) => publishModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      publishModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   unpublish: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(unpublishModel3DSchema)
-    .mutation(({ input, ctx }) => unpublishModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      unpublishModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   delete: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(deleteModel3DSchema)
@@ -179,7 +221,9 @@ export const model3dRouter = router({
   getFiles: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DFilesSchema)
-    .query(({ input, ctx }) => getModel3DFiles({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DFiles({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   // Fire-and-forget download tracking. Writes a ClickHouse `files` Download
   // event (entityType 'Model3D') the same way the AI-model download path does,
   // so the metrics job can roll it up into Model3DMetric.downloadCount and the
@@ -198,6 +242,8 @@ export const model3dRouter = router({
         input,
         user: ctx.user,
         browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
 
@@ -210,7 +256,9 @@ export const model3dRouter = router({
   getGallerySettings: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByIdSchema)
-    .query(({ input }) => getModel3DGallerySettings({ id: input.id })),
+    .query(({ input, ctx }) =>
+      getModel3DGallerySettings({ id: input.id, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   updateGallerySettings: guardedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(updateModel3DGallerySettingsSchema)

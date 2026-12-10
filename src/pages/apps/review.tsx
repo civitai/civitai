@@ -1,4 +1,4 @@
-import { Badge, Divider, Tabs, Text } from '@mantine/core';
+import { Badge, Box, Divider, Tabs, Text } from '@mantine/core';
 import { keepPreviousData } from '@tanstack/react-query';
 import {
   IconCheck,
@@ -16,6 +16,7 @@ import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { ActivePreviewsPanel } from '~/components/Apps/ActivePreviewsPanel';
+import { UnverifiedSubmissionsPanel } from '~/components/Apps/UnverifiedSubmissionsPanel';
 import { AppDocStoreReportsQueue } from '~/components/Apps/AppDocStoreReportsQueue';
 import { AppFeedbackModQueue } from '~/components/Apps/AppFeedbackModQueue';
 import { AppListingsModerationTable } from '~/components/Apps/AppListingsModerationTable';
@@ -281,6 +282,19 @@ export function ReviewQueuePendingBadge() {
   );
 }
 
+/** The Pending tab's collapsed list of submissions the build gate keeps out of the queue. */
+function UnverifiedPendingSection() {
+  const { data } = trpc.blocks.countReviewQueue.useQuery(undefined, {
+    refetchInterval: APPS_REVIEW_POLL_MS,
+    retry: false,
+  });
+  return (
+    <Box mt="md">
+      <UnverifiedSubmissionsPanel count={data?.onsiteUnverified ?? 0} />
+    </Box>
+  );
+}
+
 /** Reports a developer flagged that no moderator has hidden yet, shown on the tab label. */
 export function AppFeedbackFlaggedBadge() {
   const { data } = trpc.appFeedback.modCountFlagged.useQuery(undefined, {
@@ -542,6 +556,9 @@ export default function ReviewQueuePage() {
               openCombinedReview={openCombinedReview}
               openVersionHistory={openVersionHistory}
             />
+            {/* The build gate keeps unverified submissions out of the queue above; a moderator
+                can still look at them here, deliberately. Approve stays refused for them. */}
+            <UnverifiedPendingSection />
           </Tabs.Panel>
 
           <Tabs.Panel value="approved" pt="md">

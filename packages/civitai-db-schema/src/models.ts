@@ -186,7 +186,7 @@ export type PurchasableRewardUsage = "SingleUse" | "MultiUse";
 
 export type EntityType = "Image" | "Post" | "Article" | "Bounty" | "BountyEntry" | "ModelVersion" | "Model" | "Collection" | "Comment" | "CommentV2" | "CommentV3" | "User" | "UserProfile" | "ResourceReview" | "ChatMessage" | "Model3D" | "Storyline";
 
-export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete";
+export type JobQueueType = "CleanUp" | "UpdateMetrics" | "UpdateNsfwLevel" | "UpdateSearchIndex" | "CleanIfEmpty" | "ModerationRequest" | "BlockedImageDelete" | "ImageScan" | "ReplacedImageDelete" | "ImageStorageDelete" | "ImageDelete" | "CdnAccessSync" | "ImageCdnPersistRetry" | "CsamArchive" | "PendingDelete" | "UpdateArticleImages";
 
 export type VaultItemStatus = "Pending" | "Stored" | "Failed";
 
@@ -305,6 +305,8 @@ export type CrucibleIngestionStatus = "Pending" | "Scanned" | "Blocked" | "Error
 export type CrucibleEngagementType = "Notify";
 
 export type PrizeSourceType = "Crucible" | "Challenge";
+
+export type LandingSpotlightSurface = "Models" | "Music";
 
 export interface Account {
   id: number;
@@ -530,6 +532,7 @@ export interface CryptoTransaction {
 
 export interface User {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   name: string | null;
   username: string | null;
   email: string | null;
@@ -1158,6 +1161,7 @@ export interface ModelVersionMonetization {
 
 export interface ModelVersion {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   index: number | null;
   name: string;
   description: string | null;
@@ -1293,9 +1297,11 @@ export interface ModelFile {
   hashes?: ModelFileHash[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
+  tensorSummary: JsonValue | null;
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;
+  deletedAt: Date | null;
 }
 
 export interface File {
@@ -1709,6 +1715,7 @@ export interface PostMetric {
 
 export interface Image {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -1807,6 +1814,7 @@ export interface Image {
   trackLyrics?: TrackLyrics | null;
   track?: Track | null;
   trackCover?: Track | null;
+  generatedOutput?: GeneratedImageSource | null;
 }
 
 export interface ImageTagForReview {
@@ -2183,6 +2191,14 @@ export interface KeyValue {
   value: JsonValue;
 }
 
+export interface SearchUploadAlert {
+  id: number;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Date;
+}
+
 export interface Feedback {
   id: number;
   area: string;
@@ -2436,6 +2452,7 @@ export interface AppBlockPublishRequest {
   reviewedAt: Date | null;
   rejectionReason: string | null;
   approvalNotes: string | null;
+  agentReviewOverrideReason: string | null;
   forgejoCommitSha: string | null;
   sourceCommit: string | null;
   sourceDirty: boolean | null;
@@ -2623,6 +2640,20 @@ export interface AppListingMetric {
   visitCount: number;
   tippedCount: number;
   tippedAmountCount: number;
+  updatedAt: Date;
+}
+
+export interface AppReleaseNote {
+  publishRequestId: string;
+  requestKind: string;
+  slug: string;
+  submittedByUserId: number | null;
+  developerNotes: string | null;
+  generatedNotes: string | null;
+  generatedAt: Date | null;
+  editedByUserId: number | null;
+  editedAt: Date | null;
+  createdAt: Date;
   updatedAt: Date;
 }
 
@@ -3252,10 +3283,19 @@ export interface FeaturePageCommentMirror {
   liftGrantedAt: Date | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Date | null;
   leaseUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FeaturePageAuthorErasure {
+  userId: number;
+  erasedAt: Date;
+  signedAt: Date;
+  kid: string;
+  priorStates: JsonValue;
 }
 
 export interface CommentTopic {
@@ -3914,6 +3954,7 @@ export interface BuzzClaim {
 
 export interface Article {
   id: number;
+  landingSpotlights?: LandingSpotlight[];
   createdAt: Date | null;
   updatedAt: Date | null;
   nsfw: boolean;
@@ -4784,6 +4825,15 @@ export interface ImageCdnModeratorDelete {
   deletedAt: Date;
 }
 
+export interface ImageCdnHardDelete {
+  imageId: number;
+  url: string;
+  deletedAt: Date;
+  retractedAt: Date | null;
+  nextAttemptAt: Date;
+  attempts: number;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;
@@ -5029,6 +5079,35 @@ export interface AppealTrainingObjectDeletion {
   createdAt: Date;
 }
 
+export interface ReviewVector {
+  imageId: number;
+  userId: number;
+  lane: string;
+  enqueuedAt: Date;
+  embeddedAt: Date | null;
+  expiresAt: Date | null;
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Date | null;
+}
+
+export interface ReviewVectorBlobDeletion {
+  key: string;
+  createdAt: Date;
+  state: string;
+  checkedAt: Date | null;
+}
+
+export interface ReviewVectorDay {
+  day: Date;
+  counts: JsonValue;
+  lastEventAt: Date | null;
+  topicOffset: bigint | null;
+  sweepCompletedAt: Date | null;
+  proofAt: Date | null;
+  proofFailures: string[];
+}
+
 export interface ImageRemovalConfirmation {
   id: number;
   imageId: number;
@@ -5105,12 +5184,21 @@ export interface TrackLyrics {
   updatedAt: Date;
 }
 
+export interface GeneratedImageSource {
+  imageId: number;
+  image?: Image;
+  workflowId: string;
+  blobId: string;
+  createdAt: Date;
+}
+
 export interface Track {
   imageId: number;
   image?: Image;
   coverImageId: number | null;
   coverImage?: Image | null;
   genre: string | null;
+  peaks: number[];
 }
 
 export interface ScanLabelVote {
@@ -5130,6 +5218,7 @@ export interface ScanLabelClaim {
   expiresAt: Date;
   token: string | null;
   releasedAt: Date | null;
+  releaseReason: string | null;
 }
 
 export interface ScanLabelCopyObject {
@@ -5649,9 +5738,21 @@ export interface Challenge {
   reports?: ChallengeReport[];
   engagements?: ChallengeEngagement[];
   standings?: ChallengeEntryStanding[];
+  entryFees?: ChallengeEntryFee[];
   comparisons?: ChallengeEntryComparison[];
   eventId: number | null;
   event?: ChallengeEvent | null;
+}
+
+export interface ChallengeEntryFee {
+  challengeId: number;
+  challenge?: Challenge;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Date;
+  entryRemovedAt: Date | null;
+  backfilled: boolean;
 }
 
 export interface ChallengeEntryStanding {
@@ -7739,6 +7840,20 @@ export interface CrucibleEntry {
   referenceDetail: JsonValue | null;
 }
 
+export interface CrucibleEntryRemoval {
+  id: number;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: boolean;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: number;
+  createdAt: Date;
+}
+
 export interface Prize {
   id: number;
   userId: number;
@@ -7836,6 +7951,35 @@ export interface KnightsShopPurchase {
   createdAt: Date;
   lastAttemptAt: Date | null;
   grantedAt: Date | null;
+}
+
+export interface RecipeRunSeq {
+  urn: string;
+  seq: Decimal;
+  rev: string;
+  updatedAt: Date;
+}
+
+export interface LandingSpotlight {
+  id: number;
+  surface: LandingSpotlightSurface;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  coverImage?: Image | null;
+  entityType: EntityType;
+  entityId: number;
+  modelVersionId: number | null;
+  modelVersion?: ModelVersion | null;
+  articleId: number | null;
+  article?: Article | null;
+  isLaunch: boolean;
+  enabled: boolean;
+  createdById: number | null;
+  createdBy?: User | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 type JsonValue = string | number | boolean | { [key in string]?: JsonValue } | Array<JsonValue> | null;

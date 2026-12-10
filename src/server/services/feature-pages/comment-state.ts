@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { FpVisibilityRow } from '@civitai/db-queries/feature-page-comments';
 import type { CommentGoneCause } from '~/server/services/commentv3/write.service';
 
 /**
@@ -38,6 +39,19 @@ export function fpCommentState(f: FpCommentFacts): FpCommentState {
   if (f.comment.hidden || f.comment.tosViolation) return 'mod-hidden';
   return 'visible';
 }
+
+/** `fpCommentState` of a row from `readFpMirrorFacts` or `readFpVisibility`. */
+export const fpRowState = (row: FpVisibilityRow) =>
+  fpCommentState({
+    goneCause: row.goneCause,
+    pushedState: row.pushedState,
+    comment: row.commentExists
+      ? { hidden: !!row.hidden, tosViolation: !!row.tosViolation, deletedAt: row.deletedAt }
+      : null,
+    author: row.authorExists ? { deletedAt: row.authorDeletedAt } : null,
+    csamHeld: row.csamHeld,
+    removeWanted: !!row.removeWantedAt,
+  });
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 

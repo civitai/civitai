@@ -47,8 +47,7 @@ export default ModEndpoint(
     if (!!modelVersionIds?.length) branches.push({ modelVersionId: { in: modelVersionIds } });
     if (!!modelIds?.length) branches.push({ modelVersion: { modelId: { in: modelIds } } });
 
-    // Bulk selection (`after`, or `all` alone) takes what scanFilesFallbackJob would: still Pending,
-    // not tombstoned, and not submitted in the last day (a successful submit stamps
+    // Bulk selection (`after`, or `all` alone) takes files still Pending, not tombstoned, and not submitted in the last day (a successful submit stamps
     // scanRequestedAt, so those are in flight).
     if (!!after || (all && branches.length === 0)) {
       branches.push({

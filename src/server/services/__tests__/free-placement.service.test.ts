@@ -570,6 +570,9 @@ describe('the advisory locks have exactly one call site', () => {
    * which files it was happy with.
    */
   const ADVISORY_LOCK = /pg_advisory/;
+  // content-images takes one per content image url (classed two-arg form, 71003), all in sorted
+  // order inside the linking transaction before its Image lookup: Image.url is not unique, so this is
+  // what stops a save and a backfill making two rows for one url.
   // creator-announcement takes one to serialise a creator's announcement-allowance spend:
   // the cap is a count-then-insert, so without it two concurrent saves both see the same
   // free slot. Classed two-arg form (0x414e0001), so it cannot collide with the bare
@@ -631,6 +634,9 @@ describe('the advisory locks have exactly one call site', () => {
   // app-hibernation/hibernation.repo takes one per user (0x48424e54) as the first statement of its
   // commit transaction, around the record, usage and User FOR SHARE reads, the decision and the upsert.
   // The only advisory lock in its transaction, never nested inside another lock.
+  // collection-submission-limit hashes a namespaced collection/user key around the active-entry
+  // count and membership write. Multiple collection locks are acquired by ascending collection id;
+  // there are no other advisory locks in those transactions.
   // storyline takes one per (user, spark image) (0x53544c31, hashtext of both) as the first
   // statement of createStoryline's spark start, around the unwritten-storyline lookup and the reuse
   // or insert. The only advisory lock in its transaction.
@@ -641,6 +647,9 @@ describe('the advisory locks have exactly one call site', () => {
   // first statement of every transaction that reads or writes its watermark or backfill progress:
   // the hourly count, recount, pause and each backfill step. The only advisory lock in those
   // transactions; it then takes ModelVersionMetric row locks in ascending id order.
+  // image-owner-minor takes one per owner (0x4f4d0001) as the first statement of an owner's minor
+  // flag write, around the daily budget read and the Image update; the only advisory lock in its
+  // transaction.
   const ALLOWED = [
     // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
     'events/tree-farm/line.service.ts',
@@ -653,6 +662,8 @@ describe('the advisory locks have exactly one call site', () => {
     'services/blocks/publish-request-holds.service.ts',
     'services/blocks/review-autodeploy.service.ts',
     'services/buzz-charge-lock.ts',
+    'services/collection-submission-limit.ts',
+    'services/content-images.service.ts',
     'services/creator-announcement.service.ts',
     'services/creator-gallery-hidden-users.service.ts',
     'services/creator-mystery-pack.service.ts',
@@ -660,6 +671,7 @@ describe('the advisory locks have exactly one call site', () => {
     'services/creator-service-deal-review-publish.ts',
     'services/free-placement.service.ts',
     'services/game-frame-report.service.ts',
+    'services/image-owner-minor.service.ts',
     'services/item-holder-lock.ts',
     'services/membership-gift-comp.service.ts',
     'services/model-version-gift.service.ts',

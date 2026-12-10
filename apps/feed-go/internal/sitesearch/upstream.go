@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptrace"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/searchkey"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
@@ -36,8 +36,8 @@ type Response struct {
 }
 
 // Upstream answers one search call: a POST of body to path (`/multi-search`,
-// `/indexes/<uid>/search`, `/indexes/<uid>/facet-search`). The shadow answers it from the response
-// Node recorded for the same request (Recorded); the public route from the search backend (Client).
+// `/indexes/<uid>/search`, `/indexes/<uid>/facet-search`): the search backend (Client) on the public
+// route, a test's fake elsewhere.
 type Upstream interface {
 	Post(ctx context.Context, path string, body []byte) (*Response, error)
 }
@@ -47,9 +47,11 @@ type Upstream interface {
 // (v1models.MeiliClient) Node puts no circuit or limiter on this backend, and neither is one here: the
 // serve slots bound the calls in flight.
 type Client struct {
-	host   string
-	apiKey string
-	http   *http.Client
+	host string
+	// keys is the bearer key, with its next value while the backend's keys are rotated
+	// (SetNextAPIKey).
+	keys *searchkey.Pair
+	http *http.Client
 	// acceptEncoding is the Accept-Encoding this client asks and decodes itself ("": net/http asks
 	// `gzip` and decodes it).
 	acceptEncoding string
@@ -89,7 +91,7 @@ func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Cl
 		return nil, errors.New("sitesearch: no search host")
 	}
 	tr.MaxIdleConnsPerHost = 16
-	c := &Client{host: host, apiKey: apiKey}
+	c := &Client{host: host, keys: searchkey.New("site-search", apiKey, "", nil)}
 	switch {
 	case opts.AcceptBrotli:
 		c.acceptEncoding = acceptBrotliGzip
@@ -119,6 +121,14 @@ func newClient(host, apiKey string, opts ClientOptions, tr *http.Transport) (*Cl
 	return c, nil
 }
 
+// SetNextAPIKey sets the value the client's key takes once the backend's master key is rotated ("" =
+// none). Set, a call the backend refuses with `invalid_api_key` is resent once with the other key, and
+// the client keeps the key the backend accepts (searchkey.Pair), logging each switch to log. Call it
+// before the client is used.
+func (c *Client) SetNextAPIKey(next string, log *slog.Logger) {
+	c.keys = searchkey.New("site-search", c.keys.Key(), next, log)
+}
+
 // Upstream span attributes (the `search upstream` phase).
 var (
 	attrStatus      = attribute.Key("http.response.status_code")
@@ -135,6 +145,21 @@ var (
 // is the `search upstream` phase (the time to the first response byte, the connection's reuse, the
 // protocol and encoding on its span), with the body's transfer and decode its `search read body` child.
 func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response, error) {
+	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
+		res, err := c.post(ctx, path, body, key)
+		if err != nil {
+			return 0, nil, err
+		}
+		return res.Status, res.Body, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{Status: status, Body: raw}, nil
+}
+
+// post is one call of Post's, with apiKey as its bearer key.
+func (c *Client) post(ctx context.Context, path string, body []byte, apiKey string) (*Response, error) {
 	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchUpstream)
 	defer phase.End()
 	var ct *callTrace
@@ -147,8 +172,8 @@ func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response,
 		return nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if apiKey != "" {
+		hr.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	if c.acceptEncoding != "" {
 		hr.Header.Set("Accept-Encoding", c.acceptEncoding)
@@ -169,62 +194,6 @@ func (c *Client) Post(ctx context.Context, path string, body []byte) (*Response,
 	}
 	phase.SetInt(tracing.AttrResponseBytes, len(raw))
 	return &Response{Status: res.StatusCode, Body: raw}, nil
-}
-
-// IndexStamper reads a search index's last-update instant (the serve-side parity replay's churn
-// check, FEED_GO_SEARCH_PARITY_FACET_COUNTS). Client is one.
-type IndexStamper interface {
-	IndexUpdatedAt(ctx context.Context, uid string) (string, error)
-}
-
-// ErrIndexForbidden is IndexUpdatedAt's error for a 401 or 403: the key may not read the index's
-// metadata (the backend's `indexes.get` action), as opposed to a failed or malformed read.
-var ErrIndexForbidden = errors.New("sitesearch: index info refused for the key")
-
-// maxIndexInfoBody caps the bytes read from an index's metadata (`GET /indexes/<uid>`: its uid, primary
-// key and two instants).
-const maxIndexInfoBody = 64 << 10
-
-// IndexUpdatedAt is the backend's `GET /indexes/<uid>` with the client's own host and bearer key: the
-// index's `updatedAt`, as the backend writes it. A status other than 200, a body that is not an object
-// with a non-empty string `updatedAt`, or a failed call is an error. No Accept-Encoding is asked, so
-// the body comes as it is.
-func (c *Client) IndexUpdatedAt(ctx context.Context, uid string) (string, error) {
-	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, c.host+"/indexes/"+url.PathEscape(uid), nil)
-	if err != nil {
-		return "", err
-	}
-	if c.apiKey != "" {
-		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	res, err := c.http.Do(hr) //nolint:gosec // G704: the configured search host, not a request-derived URL
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxIndexInfoBody+1))
-	if err != nil {
-		return "", err
-	}
-	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("%w (status %d)", ErrIndexForbidden, res.StatusCode)
-	}
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("sitesearch: index info status %d", res.StatusCode)
-	}
-	if len(raw) > maxIndexInfoBody {
-		return "", fmt.Errorf("sitesearch: index info past %d bytes", maxIndexInfoBody)
-	}
-	var info struct {
-		UpdatedAt *string `json:"updatedAt"`
-	}
-	if err := json.Unmarshal(raw, &info); err != nil {
-		return "", err
-	}
-	if info.UpdatedAt == nil || *info.UpdatedAt == "" {
-		return "", errors.New("sitesearch: index info without updatedAt")
-	}
-	return *info.UpdatedAt, nil
 }
 
 // responseEncoding is the encoding the body came in: the Content-Encoding header, or `gzip` when
@@ -366,16 +335,4 @@ func (t *callTrace) attrs() []attribute.KeyValue {
 		kv = append(kv, attrTLS.Float64(ms(t.tlsDone.Sub(t.tlsStart))))
 	}
 	return kv
-}
-
-// Recorded is the search response Node recorded for a sampled request: the shadow reshapes it instead
-// of asking the backend again, so the comparison is deterministic and costs the backend nothing.
-type Recorded struct {
-	Body []byte
-}
-
-// Post answers every call with the recorded 200 (Node posts only the samples it answered 200, which
-// needed a 200 from the backend).
-func (r Recorded) Post(context.Context, string, []byte) (*Response, error) {
-	return &Response{Status: http.StatusOK, Body: r.Body}, nil
 }

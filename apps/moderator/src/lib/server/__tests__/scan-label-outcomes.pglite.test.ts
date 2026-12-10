@@ -8,6 +8,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { BLOCK_REASONS, quotaStatus } from '$lib/scan-labels';
+import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import type { BlockDeps, BlockImageArgs } from '../scan-label.service';
 
 /** The majority-block sweep, the quota report and the label view, against the real migrations. */
@@ -36,7 +37,9 @@ const { ACTION_CLAIM_MS, applyCsamHolds, applyMajorityBlocks, castVote, claimNex
   '../scan-label.service'
 );
 const { isModerationBlocked } = await import('../image-moderation.service');
-const { voidBlockedElsewhere } = await import('../scan-label-void');
+const { preCutoffScope, reopenAfterVoid, voidBlockedElsewhere } = await import(
+  '../scan-label-void'
+);
 
 const noop = () => vi.fn(async (_args: BlockImageArgs) => undefined);
 const deps = (block: BlockDeps['block'] = noop()): BlockDeps => ({ block, isModerationBlocked });
@@ -80,6 +83,7 @@ beforeEach(async () => {
   await pg.exec(migration('20261230140000_scan_label_csam_hold'));
   await pg.exec(migration('20261231170000_scan_label_school_nsfw_reason'));
   await pg.exec(migration('20271208120000_scan_label_claim_released'));
+  await pg.exec(migration('20271231210600_scan_label_claim_release_reason'));
   await pg.exec(migration('20260626120000_add_user_roles_and_oauth_access'));
   await pg.exec(migration('20260630140000_add_role_table'));
   await pg.exec(`INSERT INTO "Role" ("id") VALUES ('moderator:scan-labels')`);
@@ -423,6 +427,21 @@ describe('csam-realistic votes', () => {
     expect(await castAs(it1, 12, MINOR_SEXUAL)).toEqual({ ok: false, reason: 'not-open' });
   });
 
+  // A skip is counted from the claim it released: a hold must not erase another moderator's skip.
+  it('keeps another moderator’s released claim, so their skip still counts', async () => {
+    const it1 = await seedItem(IMAGE);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt", "releasedAt", "releaseReason")
+       VALUES ($1, 11, $2, NULL, NULL), ($1, 12, $2, NULL, NULL), ($1, 13, $3, $3, 'skip')`,
+      [it1, at('2026-10-13T11:00:00Z'), at('2026-10-13T09:00:00Z')]
+    );
+    await castAs(it1, 11, CSAM);
+    const { rows } = await pg.query<{ userId: number; releaseReason: string | null }>(
+      `SELECT "userId", "releaseReason" FROM "ScanLabelClaim" ORDER BY "userId"`
+    );
+    expect(rows).toEqual([{ userId: 13, releaseReason: 'skip' }]);
+  });
+
   it('records a failed hold and retries it on the next sweep', async () => {
     const it1 = await seedItem(IMAGE);
     await castAs(it1, 11, CSAM);
@@ -619,6 +638,100 @@ describe('votes on an item whose image is blocked elsewhere', () => {
     expect(await voidBlockedElsewhere(db())).toEqual([]);
     expect(await castAs(id, KEEP)).toMatchObject({ ok: true, votes: 1 });
     expect(await item(id)).toMatchObject({ status: 'open' });
+  });
+});
+
+// The pre-cutoff void writes status and reason only; the vote path reads nothing else of it.
+describe('votes on an item the pre-cutoff void dismissed', () => {
+  const IMAGE = 920;
+  const VOTER = 11;
+  const castAs = (itemId: number, choice: typeof CSAM | typeof MINOR_SEXUAL | typeof KEEP) =>
+    castVote({ itemId, userId: VOTER, choice, msOnItem: 1 }, at('2026-10-13T10:10:00Z'));
+  /** An item `VOTER` was served, its lease lapsed, then dismissed with `reason`. */
+  async function dismissed(reason: string, claimant = VOTER) {
+    const id = await seedItem(IMAGE);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt") VALUES ($1, $2, now() - interval '5 minutes')`,
+      [id, claimant]
+    );
+    await pg.query(`UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $2 WHERE id = $1`, [
+      id,
+      reason,
+    ]);
+    return id;
+  }
+
+  it('a CSAM vote after the lease lapsed still holds the image', async () => {
+    const id = await dismissed(PRE_CUTOFF_VOID_REASON);
+    expect(await castAs(id, CSAM)).toMatchObject({ ok: true });
+    expect(await item(id)).toMatchObject({ status: 'void', voidReason: 'csam-hold' });
+    const held = vi.fn(async (_imageId: number, _voterId: number | undefined) => undefined);
+    expect(await applyCsamHolds({}, { hold: held })).toEqual({ held: [id], failed: [] });
+    expect(held).toHaveBeenCalledExactlyOnceWith(IMAGE, VOTER);
+  });
+
+  it.each([
+    ['a keep', KEEP],
+    ['another block reason', MINOR_SEXUAL],
+  ])('refuses %s without recording it', async (_label, choice) => {
+    const id = await dismissed(PRE_CUTOFF_VOID_REASON);
+    expect(await castAs(id, choice)).toEqual({ ok: false, reason: 'dismissed' });
+    expect(
+      (await pg.query(`SELECT 1 FROM "ScanLabelVote" WHERE "itemId" = $1`, [id])).rows
+    ).toEqual([]);
+  });
+
+  it('a card served mid-run takes a minor vote once the post-commit pass reopens it', async () => {
+    const runStart = new Date(Date.now() - 60_000).toISOString();
+    const id = await seedItem(IMAGE);
+    await pg.query(`UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $2 WHERE id = $1`, [
+      id,
+      PRE_CUTOFF_VOID_REASON,
+    ]);
+    await pg.query(
+      `INSERT INTO "ScanLabelClaim" ("itemId", "userId", "expiresAt") VALUES ($1, $2, now() + interval '5 minutes')`,
+      [id, VOTER]
+    );
+    expect(await castAs(id, MINOR_SEXUAL)).toEqual({ ok: false, reason: 'dismissed' });
+    // Only the served leg: this schema has none of the image keeps' columns.
+    const scope = { ...preCutoffScope(new Date('2026-12-01T19:54:00Z')), reopenKeeps: {} };
+    expect(
+      await reopenAfterVoid(dbHandle.current as Kysely<DB>, scope, [id], runStart)
+    ).toMatchObject({ reopenedServed: 1, reopenedIds: [id] });
+    expect(await castAs(id, MINOR_SEXUAL)).toMatchObject({ ok: true });
+  });
+
+  it('refuses a CSAM vote from a moderator the item was never served to', async () => {
+    const id = await dismissed(PRE_CUTOFF_VOID_REASON, VOTER + 1);
+    expect(await castAs(id, CSAM)).toEqual({ ok: false, reason: 'dismissed' });
+    expect(await item(id)).toMatchObject({ status: 'void', voidReason: PRE_CUTOFF_VOID_REASON });
+  });
+
+  it('a reopened item keeps its votes: the next single vote decides it, an earlier voter cannot vote again', async () => {
+    const vote = (userId: number, choice: typeof MINOR_SEXUAL | typeof KEEP) =>
+      castVote({ itemId: id, userId, choice, msOnItem: 1 }, at('2026-10-13T10:10:00Z'));
+    const id = await seedItem(IMAGE);
+    expect(await vote(21, MINOR_SEXUAL)).toMatchObject({ ok: true });
+    expect(await vote(22, KEEP)).toMatchObject({ ok: true, votes: 2, blockVotes: 1 });
+    // Dismissed, then reopened by a new flag (its status and reason; castVote never reads firstFlaggedAt).
+    await pg.query(`UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $2 WHERE id = $1`, [
+      id,
+      PRE_CUTOFF_VOID_REASON,
+    ]);
+    await pg.query(
+      `UPDATE "ScanLabelItem" SET status = 'open', "voidReason" = NULL WHERE id = $1`,
+      [id]
+    );
+
+    expect(await vote(21, KEEP)).toEqual({ ok: false, reason: 'already-voted' });
+    expect(await vote(23, KEEP)).toMatchObject({ ok: true, votes: 3, decided: true });
+    expect(await item(id)).toMatchObject({ status: 'decided', outcome: 'clear' });
+  });
+
+  // Control: a void with any other reason gets no pass.
+  it('refuses a CSAM vote on an item void for another reason', async () => {
+    const id = await dismissed('some-other-void');
+    expect(await castAs(id, CSAM)).toEqual({ ok: false, reason: 'not-open' });
   });
 });
 

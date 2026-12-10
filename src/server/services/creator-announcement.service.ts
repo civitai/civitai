@@ -26,8 +26,17 @@ import { createKeyedTtlMemo } from '~/server/utils/ttl-memoize';
 import { isDefined } from '~/utils/type-guards';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
-import { isImageShownAtLevels, isUploaderId } from '~/server/common/image-visibility';
+import {
+  isImageShownAtLevels,
+  isClearOfReviewHold,
+  isUploaderId,
+  servableView,
+  withReviewForViewer,
+  type ServableOptions,
+} from '~/server/common/image-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { blockLeavesMedia } from '~/server/common/image-block-marker';
+import { seesBannedUserText } from '~/shared/utils/banned-profile';
 
 // Two-arg classed form, as free-placement uses: the one-arg form shares an int4 keyspace
 // with `article.service.ts`, which locks on a bare articleId, so a hashed key could collide
@@ -65,6 +74,7 @@ const creatorAnnouncementSelect = {
       modelRestricted: true,
       ingestion: true,
       blockedFor: true,
+      needsReview: true,
     },
   },
   user: { select: { id: true, username: true, image: true, deletedAt: true } },
@@ -81,6 +91,7 @@ type RawCreatorAnnouncement = {
     modelRestricted: boolean;
     ingestion: string;
     blockedFor: string | null;
+    needsReview: string | null;
   } | null;
 };
 
@@ -91,15 +102,21 @@ type RawCreatorAnnouncement = {
 function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
   cover: C | null,
   viewerId: number | undefined,
-  servableLevels: number
+  servableLevels: number,
+  view: ServableOptions
 ) {
   if (!cover) return null;
   if (
-    !isImageShownAtLevels(cover, viewerId, servableLevels) ||
+    !isImageShownAtLevels(cover, viewerId, servableLevels, view) ||
     !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
   )
     return null;
-  const { ingestion: _ingestion, blockedFor: _blockedFor, ...rest } = cover;
+  const {
+    ingestion: _ingestion,
+    blockedFor: _blockedFor,
+    needsReview: _needsReview,
+    ...rest
+  } = cover;
   return rest;
 }
 
@@ -109,9 +126,9 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
  * number and cannot forget the cover, which is the only thing that can be mature.
  */
 const toCreatorAnnouncementDTO =
-  (viewerId: number | undefined, servableLevels: number) =>
+  (viewerId: number | undefined, servableLevels: number, view: ServableOptions) =>
   <T extends RawCreatorAnnouncement>(announcement: T) => {
-    const cover = servableCover(announcement.cover, viewerId, servableLevels);
+    const cover = servableCover(announcement.cover, viewerId, servableLevels, view);
     return {
       ...announcement,
       cover,
@@ -164,6 +181,8 @@ export async function getCreatorAnnouncements({
   domain,
   viewerId,
   servableLevels,
+  asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   limit?: number;
@@ -172,6 +191,10 @@ export async function getCreatorAnnouncements({
   viewerId?: number;
   /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
   servableLevels: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
 }) {
   const now = new Date();
 
@@ -192,6 +215,9 @@ export async function getCreatorAnnouncements({
       // other one. Without this the profile shows both, which is a browsing-boundary
       // leak rather than a double-render.
       ...(domain ? { domain: { hasSome: [DomainColor.all, domain] } } : {}),
+      ...(seesBannedUserText({ isOwner: viewerId === userId, isModerator: asModerator })
+        ? {}
+        : { user: { bannedAt: null } }),
       AND: includeHidden ? [] : [activeAnnouncementWhere(now)],
     },
     select: creatorAnnouncementSelect,
@@ -204,9 +230,14 @@ export async function getCreatorAnnouncements({
   // fan-outs and several KB per row, duplicated across rows that all share one author, for
   // fields nothing reads. The FIELDS are still present so both queries have one DTO shape.
   // If a byline is ever added to the profile, flip this — do not remove the argument.
-  return withAuthorIdentity(announcements.map(toCreatorAnnouncementDTO(viewerId, servableLevels)), {
-    hydrate: false,
-  });
+  return withAuthorIdentity(
+    announcements.map(
+      toCreatorAnnouncementDTO(viewerId, servableLevels, servableView({ asOwner, asModerator }))
+    ),
+    {
+      hydrate: false,
+    }
+  );
 }
 
 /*
@@ -355,6 +386,7 @@ function followedAnnouncementsWhere({
     profileOnly: false,
     userId: authorIds ? { in: authorIds } : { not: null },
     user: {
+      bannedAt: null,
       // engagedUsers = rows where this author is the TARGET, i.e. their followers.
       // engagingUsers is the other direction (follows the author made) and would
       // return a plausible, wrong feed.
@@ -405,6 +437,8 @@ export async function getFollowedAnnouncements({
   cursor,
   domain,
   servableLevels,
+  asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   limit?: number;
@@ -412,6 +446,10 @@ export async function getFollowedAnnouncements({
   domain?: DomainColor;
   /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
   servableLevels: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
 }) {
   const now = new Date();
 
@@ -427,7 +465,11 @@ export async function getFollowedAnnouncements({
   });
 
   const items = await withAuthorIdentity(
-    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId, servableLevels)),
+    announcements
+      .slice(0, limit)
+      .map(
+        toCreatorAnnouncementDTO(userId, servableLevels, servableView({ asOwner, asModerator }))
+      ),
     { hydrate: true }
   );
 
@@ -561,7 +603,27 @@ export function clampAnnouncementWindow({
   return { startsAt: start, endsAt: end };
 }
 
-export async function upsertCreatorAnnouncement({
+/** The saved announcement for its author: the cover as the read DTO gives it, past its review hold. */
+export async function upsertCreatorAnnouncement(
+  input: Parameters<typeof upsertCreatorAnnouncementRow>[0] & {
+    asOwner?: boolean;
+    asModerator?: boolean;
+  }
+) {
+  const { asOwner = false, asModerator = false, ...args } = input;
+  const row = await upsertCreatorAnnouncementRow(args);
+  const shown =
+    row.cover &&
+    isClearOfReviewHold(row.cover, args.userId, servableView({ asOwner, asModerator }));
+  return {
+    ...row,
+    cover: shown
+      ? withReviewForViewer(imageForViewer(row.cover!, asModerator), args.userId, asModerator)
+      : null,
+  };
+}
+
+async function upsertCreatorAnnouncementRow({
   userId,
   isModerator = false,
   isMember = false,
@@ -607,6 +669,22 @@ export async function upsertCreatorAnnouncement({
           if (imageId === existing?.coverId) return;
           const owner = await isImageOwner({ userId, isModerator, imageId });
           if (!owner) throw throwAuthorizationError('Invalid cover image');
+          // A moderator may set another user's image, but not one a review hold keeps from them.
+          if (isModerator) {
+            const image = await dbRead.image.findUnique({
+              where: { id: imageId },
+              select: { userId: true, needsReview: true },
+            });
+            if (
+              image &&
+              !isClearOfReviewHold(
+                image,
+                userId,
+                servableView({ asOwner: true, asModerator: true })
+              )
+            )
+              throw throwAuthorizationError('Invalid cover image');
+          }
         },
       })
     : undefined;

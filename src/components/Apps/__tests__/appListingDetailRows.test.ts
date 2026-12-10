@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { getListingBadge } from '~/components/Apps/appListingCardView';
-import { buildListingDetailRows } from '~/components/Apps/appListingDetailRows';
+import { buildListingDetailRows, sourceRowHref } from '~/components/Apps/appListingDetailRows';
 import {
   LISTING_FACET_LABELS,
   LISTING_REVIEWS_ANCHOR_ID,
@@ -681,5 +681,17 @@ describe('🔴 buildListingDetailRows — the usage row is Plays on-site, Instal
       formatDate: fmt,
     });
     expect(usageRows(preview)).toEqual([]);
+  });
+});
+
+describe('the Source row’s href', () => {
+  // The app's own published source view opens on the host the store is read on (an R/X app is
+  // visible on one host only); a forge link stays absolute.
+  it('keeps only the path for the site’s source view, and a forge link as it is', () => {
+    expect(sourceRowHref('https://site.example.test/apps/source/pixel-garden')).toBe(
+      '/apps/source/pixel-garden'
+    );
+    expect(sourceRowHref('https://github.com/apps/source')).toBe('https://github.com/apps/source');
+    expect(sourceRowHref('https://github.com/o/r')).toBe('https://github.com/o/r');
   });
 });

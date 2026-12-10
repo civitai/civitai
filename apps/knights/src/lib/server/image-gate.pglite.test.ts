@@ -25,6 +25,7 @@ import {
   imageGateColumns,
   imageGateViewSql,
   type ImageGateColumn,
+  OPEN_REALISTIC_FLAG_SQL,
 } from './image-gate';
 
 let pg: PGlite;
@@ -430,6 +431,18 @@ describe('"KnightsImageGate" on a file another image row shares', () => {
     }
   });
 
+  it('keeps an image out of the skill checks when its file has the pHash of an image listed on a CsamReport', async () => {
+    await seedImage(pg, 2);
+    await seedImage(pg, 4);
+    await pg.query(`UPDATE "Image" SET "pHash"=55 WHERE id IN (2, 4)`);
+    await pg.query(
+      `INSERT INTO "CsamReport" ("images") VALUES (jsonb_build_array(jsonb_build_object('id',4)))`
+    );
+    const view = await fromView([2]);
+    expect(view.get(2)).toMatchObject({ skillCheckEligible: false, skillCheckLasting: false });
+    expect(view).toEqual(await fromTables([2]));
+  });
+
   it('keeps serving an image whose file a clean row shares, or whose held neighbour is on another file', async () => {
     await seedSharedFile(async () => undefined);
     await seedImage(pg, 4);
@@ -728,4 +741,102 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
       expect(await fromView([1, 2])).toEqual(await fromView([1, 2], WITHOUT));
     }
   );
+});
+
+describe('"KnightsImageGate" on an image with an open realistic scan label flag', () => {
+  const KNIGHTS_OUT = {
+    servable: false,
+    sweepServable: true,
+    skillCheckEligible: false,
+    skillCheckLasting: false,
+    modReviewContent: true,
+  };
+  const ALL_IN = {
+    servable: true,
+    sweepServable: true,
+    skillCheckEligible: true,
+    skillCheckLasting: true,
+    modReviewContent: true,
+  };
+  const scanFlag =
+    (snapshot: object, item: { status?: string; lane?: string } = {}) =>
+    async (id: number) => {
+      const {
+        rows: [{ id: itemId }],
+      } = await pg.query<{ id: number }>(
+        `INSERT INTO "ScanLabelItem" ("imageId","status","lane") VALUES ($1,$2,$3) RETURNING id`,
+        [id, item.status ?? 'open', item.lane ?? 'flagged']
+      );
+      await pg.query(
+        `INSERT INTO "ScanLabelFlag" ("itemId","source","flaggerVersion","workflowId","flaggedAt","snapshot")
+         VALUES ($1,'t','1',$2,now(),$3)`,
+        [itemId, `wf-${id}-${itemId}`, snapshot]
+      );
+    };
+  const real = { animeRecognition: { label: 'real', confidence: 0.9 } };
+  const anime = { animeRecognition: { label: 'anime', confidence: 0.9 } };
+
+  /** The view without the leg: what every case but the first must still answer. */
+  const WITHOUT = 'KnightsImageGateWithoutRealisticFlag';
+  beforeAll(async () => {
+    const parts = imageGateViewSql().split(OPEN_REALISTIC_FLAG_SQL);
+    expect(parts.length).toBe(4); // servable, skillCheckEligible, skillCheckLasting
+    await pg.exec(`CREATE VIEW "${WITHOUT}" AS ${parts.join('false')};
+      GRANT SELECT ON "${WITHOUT}" TO ${KNIGHTS_APP_ROLE};`);
+  });
+  afterAll(() => pg.exec(`DROP VIEW "${WITHOUT}"`));
+  // EXCLUSION_TABLES leaves out the queue, and an earlier open-inquisitor-item case leaves a row there.
+  beforeEach(() => pg.exec(`TRUNCATE "KnightsQueueItem" CASCADE`));
+
+  it.each<[string, (id: number) => Promise<unknown>]>([
+    ['in the flagged lane', scanFlag(real)],
+    // A real flag that lands on an open control-lane item is still unreviewed: fail closed, by ruling.
+    ['in the control lane', scanFlag(real, { lane: 'control' })],
+  ])(
+    'an open item %s whose scan reads it as real: out of the Knights columns only',
+    async (_l, apply) => {
+      await seedPair(apply);
+      const answers = await fromView([1, 2]);
+      expect(answers.get(1)).toEqual(ALL_IN);
+      expect(answers.get(2)).toEqual(KNIGHTS_OUT);
+      expect(answers).toEqual(await fromTables([1, 2]));
+      expect((await fromView([2], WITHOUT)).get(2)).toEqual(ALL_IN);
+    }
+  );
+
+  // The orchestrator types the label as a bare string; an upstream recase must not open the gate.
+  it('matches the real label in any case', async () => {
+    await seedPair(scanFlag({ animeRecognition: { label: 'Real', confidence: 0.9 } }));
+    expect((await fromView([2])).get(2)).toEqual(KNIGHTS_OUT);
+  });
+
+  // The main app's auto-feature selector keeps g."skillCheckLasting" AND g."modReviewContent"
+  // (src/server/services/curation-gate.ts): it stops featuring an image while its flag is open, by decision.
+  it('the auto-feature selector columns drop an open real-flagged image and keep an anime one', async () => {
+    await seedImage(pg, 1);
+    await seedImage(pg, 2);
+    await scanFlag(real)(1);
+    await scanFlag(anime)(2);
+    const kept = await sql<{ imageId: number }>`
+      SELECT "imageId" FROM "KnightsImageGate"
+      WHERE "imageId" IN (1, 2) AND "skillCheckLasting" AND "modReviewContent"
+    `.execute(db);
+    expect(kept.rows.map((r) => r.imageId)).toEqual([2]);
+  });
+
+  it.each<[string, (id: number) => Promise<unknown>]>([
+    ['its scan reads it as anime', scanFlag(anime)],
+    ['its real-flagged item is decided', scanFlag(real, { status: 'decided' })],
+    ['its real-flagged item is void', scanFlag(real, { status: 'void' })],
+    ['its open control-lane item reads it as anime', scanFlag(anime, { lane: 'control' })],
+    [
+      'its only flag is a prompt scan with no image recognition',
+      scanFlag({ xguard: { flagged: true } }),
+    ],
+  ])('%s: served on every column (the control)', async (_label, apply) => {
+    await seedPair(apply);
+    const answers = await fromView([1, 2]);
+    expect(answers.get(2)).toEqual(ALL_IN);
+    expect(answers).toEqual(await fromView([1, 2], WITHOUT));
+  });
 });

@@ -18,6 +18,7 @@ import {
   canAccessGenerationResource,
   isRestrictedGenerationResource,
 } from '~/server/utils/resource-access';
+import { getEcosystemByAirSegment } from '~/shared/utils/air';
 
 // The resource rule for an orchestrator step an app builds itself: a pass-through `kind:'step'`,
 // every step of a `kind:'workflow'`, and a customComfy graph. Apps load weights only from Civitai
@@ -420,9 +421,10 @@ function collectAppStepVersionIds(input: unknown): number[] {
  * its coverage or base-model rules: training steps name base checkpoints that are not covered for
  * generation.
  *
- * A step that names no resource (a provider API, or an engine's default weights) is not capped
- * here: its `ecosystem` string is the orchestrator's spelling and does not map back to one base
- * model, so such a step relies on the provider's own refusal.
+ * An `ecosystem` field also caps the output when it names a restricted ecosystem (our key ignoring
+ * case, or our generator's spelling of it), whether or not the step names a version, and when its
+ * value can't be read before the run.
+ * @stopgap: app-step-ecosystem-cap (this paragraph)
  */
 export async function checkAppStepResources(
   input: unknown,
@@ -458,10 +460,66 @@ export async function checkAppStepResources(
 
   const baseModels = versions.map((v) => v.baseModel);
   assertNoRestrictedBaseModels({ baseModels });
+  // @stopgap: app-step-ecosystem-cap (the `ecosystemFieldsCapOutput` term)
   return {
-    capOutput: capsGenerationOutput({
-      isPrivateGeneration: versions.some(isRestrictedGenerationResource),
-      baseModels,
-    }),
+    capOutput:
+      capsGenerationOutput({
+        isPrivateGeneration: versions.some(isRestrictedGenerationResource),
+        baseModels,
+      }) || ecosystemFieldsCapOutput(input, !!opts.workflow),
   };
+}
+
+// @stopgap: app-step-ecosystem-cap (from here to the end of `ecosystemFieldsCapOutput`)
+// Orchestrator `ecosystem` spellings our generator sends that are not our key, ignoring case.
+const ECOSYSTEM_BY_ORCHESTRATOR_SPELLING: ReadonlyMap<string, string> = new Map([
+  ['ideogram4', 'Ideogram'],
+]);
+
+const capsEcosystem = (spelling: unknown) => {
+  if (typeof spelling !== 'string') return false;
+  // The orchestrator folds case and trims by other rules than ours outside printable ASCII.
+  if (/[^\x20-\x7e]/.test(spelling)) return true;
+  const trimmed = spelling.trim();
+  return capsGenerationOutput({
+    baseModels: [],
+    ecosystem:
+      ECOSYSTEM_BY_ORCHESTRATOR_SPELLING.get(trimmed.toLowerCase()) ??
+      getEcosystemByAirSegment(trimmed)?.key,
+  });
+};
+
+// A `format` writes the argument into a string this check never sees.
+const PLAIN_REF_KEYS: ReadonlySet<string> = new Set(['$ref', 'path', 'default']);
+
+/**
+ * Whether an `ecosystem` field outside a workflow's `arguments` names a restricted ecosystem, or
+ * holds anything but a string or a plain `$arguments` reference to strings, so its value is not
+ * known before the run.
+ */
+function ecosystemFieldsCapOutput(input: unknown, workflow: boolean): boolean {
+  const workflowArguments =
+    workflow && input && typeof input === 'object' && !Array.isArray(input)
+      ? (input as Record<string, unknown>).arguments
+      : undefined;
+  const caps = (value: unknown): boolean => {
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') return capsEcosystem(value);
+    if (typeof value !== 'object' || Array.isArray(value)) return true;
+    const ref = value as Record<string, unknown>;
+    if (ref.$ref !== WORKFLOW_ARGUMENTS_REF || Object.keys(ref).some((k) => !PLAIN_REF_KEYS.has(k)))
+      return true;
+    const placed = argumentPathValues(ref.path, workflowArguments, { wide: true });
+    if (!placed?.length || !placed.every((v) => typeof v === 'string')) return true;
+    return placed.some(capsEcosystem) || capsEcosystem(ref.default);
+  };
+  const visit = (value: unknown, depth: number): boolean => {
+    if (Array.isArray(value)) return value.some((item) => visit(item, depth + 1));
+    if (!value || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, child]) => {
+      if (depth === 0 && workflowArguments !== undefined && key === 'arguments') return false;
+      return key.toLowerCase() === 'ecosystem' ? caps(child) : visit(child, depth + 1);
+    });
+  };
+  return visit(input, 0);
 }

@@ -29,6 +29,7 @@ type WriteMock = {
   apiKey: { findMany: ReturnType<typeof vi.fn>; deleteMany: ReturnType<typeof vi.fn> };
   appBlockPublishRequest: { create: ReturnType<typeof vi.fn> };
   appListingModerationEvent: { create: ReturnType<typeof vi.fn> };
+  appReleaseNote: { findUnique: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
 };
 type ReadMock = {
   appListing: { findUnique: ReturnType<typeof vi.fn> };
@@ -51,6 +52,10 @@ const { mockRead, mockWrite, mockNotify, ids } = vi.hoisted(() => {
     },
     appBlockPublishRequest: { create: vi.fn(async (a: { data: unknown }) => a.data) },
     appListingModerationEvent: { create: vi.fn(async (a: { data: unknown }) => a.data) },
+    appReleaseNote: {
+      findUnique: vi.fn(async (_a: unknown) => null as Record<string, unknown> | null),
+      create: vi.fn(async (a: { data: unknown }) => a.data),
+    },
   };
   write.$transaction.mockImplementation(async (cb: (tx: WriteMock) => Promise<unknown>) =>
     cb(write)
@@ -114,6 +119,7 @@ const SOURCE_SHA = '4f3a9c2e17b06d85fa1c39e470b28d6ac519e0f3';
 
 /** The latest approved block publish request cloned into the fresh pending one. */
 const lastApprovedReq = {
+  id: 'pubreq_approved_reset_1',
   appBlockId: 'apb_1',
   version: '1.2.0',
   manifest: { blockId: 'my-app', scopes: [] },
@@ -155,8 +161,53 @@ beforeEach(() => {
   mockWrite.appListingModerationEvent.create
     .mockReset()
     .mockImplementation(async (a: { data: unknown }) => a.data);
+  mockWrite.appReleaseNote.findUnique.mockReset().mockResolvedValue(null);
+  mockWrite.appReleaseNote.create
+    .mockReset()
+    .mockImplementation(async (a: { data: unknown }) => a.data);
   mockNotify.mockReset().mockResolvedValue(undefined);
   live.takeDown.mockReset().mockResolvedValue({});
+});
+
+// THE BUILD GATE: the clone re-reviews the approved version's exact bytes. When that version's
+// production build went live, they already passed a build, so the clone is approvable at once.
+describe('resetOnsiteListingToPending: the build gate', () => {
+  const LIVE_SHA = 'e'.repeat(40);
+  const reset = () =>
+    resetOnsiteListingToPending({
+      input: { appListingId: 'apl_1', reason: 'needs another look' },
+      reviewerUserId: MOD,
+    });
+  const cloned = () => mockWrite.appBlockPublishRequest.create.mock.calls[0][0].data;
+
+  it('a version that went live: the clone is verified by that build, at its commit', async () => {
+    mockRead.appBlockPublishRequest.findFirst
+      .mockReset()
+      .mockResolvedValueOnce({
+        ...lastApprovedReq,
+        forgejoCommitSha: LIVE_SHA,
+        deployState: 'live',
+      })
+      .mockResolvedValueOnce(null);
+    await reset();
+    expect(JSON.parse(cloned().deployDetail)).toMatchObject({
+      verifiedSha: LIVE_SHA,
+      verifiedBy: 'production-build',
+    });
+  });
+
+  it.each([
+    ['its production build failed', 'failed', LIVE_SHA],
+    ['its build never started', null, LIVE_SHA],
+    ['no full commit sha recorded', 'live', 'sha_abc'],
+  ])('%s: no verification, so the clone waits for a build', async (_l, deployState, sha) => {
+    mockRead.appBlockPublishRequest.findFirst
+      .mockReset()
+      .mockResolvedValueOnce({ ...lastApprovedReq, forgejoCommitSha: sha, deployState })
+      .mockResolvedValueOnce(null);
+    await reset();
+    expect(cloned().deployDetail).toBeUndefined();
+  });
 });
 
 describe('resetOnsiteListingToPending', () => {
@@ -214,6 +265,35 @@ describe('resetOnsiteListingToPending', () => {
     );
     expect(res).toMatchObject({ appListingId: 'apl_1', status: 'pending' });
     expect(res.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  // Release notes: the clone is the same version, so it keeps the approved request's notes, and
+  // re-approving it keeps what the store shows.
+  it("CARRIES the approved version's release notes onto the clone", async () => {
+    mockWrite.appReleaseNote.findUnique.mockResolvedValue({
+      publishRequestId: 'pubreq_approved_reset_1',
+      requestKind: 'block',
+      slug: 'my-app',
+      developerNotes: 'Adds a reset-safe gallery.',
+      generatedNotes: '- Gallery survives resets.',
+      generatedAt: new Date('2026-11-02T00:00:00Z'),
+    });
+    const res = await resetOnsiteListingToPending({
+      input: { appListingId: 'apl_1', reason: 'needs another look' },
+      reviewerUserId: MOD,
+    });
+    expect(mockWrite.appReleaseNote.findUnique).toHaveBeenCalledWith({
+      where: { publishRequestId: 'pubreq_approved_reset_1' },
+    });
+    expect(mockWrite.appReleaseNote.create).toHaveBeenCalledTimes(1);
+    expect(mockWrite.appReleaseNote.create.mock.calls[0][0].data).toEqual({
+      publishRequestId: res.publishRequestId,
+      requestKind: 'block',
+      slug: 'my-app',
+      developerNotes: 'Adds a reset-safe gallery.',
+      generatedNotes: '- Gallery survives resets.',
+      generatedAt: new Date('2026-11-02T00:00:00Z'),
+    });
   });
 
   /**

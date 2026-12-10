@@ -49,6 +49,7 @@ export type Judgment = {
   close: boolean;
   /** A failed skill check that cost the player a smite. */
   smite: boolean;
+  shielded: boolean;
   status: JudgmentStatus;
   xp: number;
   gold: number;
@@ -136,6 +137,7 @@ async function listJudgmentsIn(
         'v.createdAt',
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'close'`.as('close'),
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'smite'`.as('smite'),
+        sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'shielded'`.as('shielded'),
         'pl.startAt',
         'q.prompt',
         'it.prompt as itemPrompt',
@@ -173,6 +175,7 @@ async function listJudgmentsIn(
         'a.createdAt',
         sql<boolean>`false`.as('close'),
         sql<boolean>`false`.as('smite'),
+        sql<boolean>`false`.as('shielded'),
         sql<Date | null>`NULL`.as('startAt'),
         'q.prompt',
         ownPairPrompt.as('itemPrompt'),
@@ -219,6 +222,7 @@ async function listJudgmentsIn(
         verdictLabel: (status === 'wrong' || r.close) && r.resolved ? labelOf(r.resolved) : null,
         close: r.close,
         smite: r.smite,
+        shielded: r.shielded,
         status: forfeited ? 'forfeited' : status,
         xp: r.xp,
         gold: forfeited ? 0 : r.gold,

@@ -1,3 +1,5 @@
+import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
@@ -34,7 +36,7 @@ import { findOrCreateTagsByName } from '~/server/services/tag.service';
 import { getToolByDomain } from '~/server/services/tool.service';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 import { ratingAllowedOnHost } from '~/server/utils/server-domain';
 import { constants } from '~/server/common/constants';
 import { effectiveSubListingRating } from '~/shared/constants/app-sub-listing.constants';
@@ -48,7 +50,6 @@ import {
 
 const APPROVED = 'approved';
 
-export const POST_INTENT_USER_STAGE_LIMIT = { max: 20, windowSeconds: 60 * 60 };
 export const POST_INTENT_APP_STAGE_LIMIT = { max: 2000, windowSeconds: 60 * 60 };
 const STAGE_LOCK_SECONDS = 30 * 60;
 const SWEEP_BUDGET_MS = 4 * 60 * 1000;
@@ -155,17 +156,38 @@ export async function resolveIntentItem(
   }
 }
 
-async function checkStageRateLimit(key: string, limit: { max: number; windowSeconds: number }) {
+/**
+ * A fixed window per `key`, from its first staging. Fails closed: an unreadable counter refuses.
+ * `id` names a per-user registry entry, whose meta then carries the id and counts.
+ */
+async function checkStageRateLimit(
+  key: string,
+  limit: { max: number; windowSeconds: number },
+  id?: 'post-intents.hourly'
+) {
   const redisKey = `${REDIS_KEYS.POST_INTENT.RATE_LIMIT}:${key}` as never;
   let count: number;
+  let ttl = -1;
   try {
     count = await redis.incrBy(redisKey, 1);
     if (count === 1) await redis.expire(redisKey, limit.windowSeconds);
+    if (count > limit.max) ttl = await redis.ttl(redisKey);
   } catch {
     count = Infinity;
   }
-  if (count > limit.max)
+  if (count <= limit.max) return;
+  // An unreadable counter refuses without meta: it says nothing about the caller's quota.
+  if (!Number.isFinite(count))
     throw new PostIntentRefusal('rate-limited', 'Too many shares right now. Try again later.');
+  const retryAfterSeconds = ttl > 0 ? ttl : limit.windowSeconds;
+  const meta = id
+    ? usageLimitMeta(id, retryAfterSeconds, {
+        limit: limit.max,
+        used: count - 1,
+        windowSeconds: limit.windowSeconds,
+      })
+    : rateLimitMetaFor(retryAfterSeconds);
+  throw new PostIntentRefusal('rate-limited', 'Too many shares right now. Try again later.', meta);
 }
 
 /** Holds `key` for one staging at a time; returns a release function, or null if it is held. */
@@ -357,7 +379,13 @@ export async function stageIntent({
   try {
     if (!releaseUrl)
       throw new PostIntentRefusal('busy', 'This share is still loading. Try again in a moment.');
-    await checkStageRateLimit(`user:${userId}`, POST_INTENT_USER_STAGE_LIMIT);
+    const { limit, def } = await resolveUsageLimit('post-intents.hourly', undefined);
+    const windowSeconds = def.window.type === 'rolling' ? def.window.seconds : 60 * 60;
+    await checkStageRateLimit(
+      `user:${userId}`,
+      { max: limit, windowSeconds },
+      'post-intents.hourly'
+    );
     return await fetchAndStage({ manifestUrl, record, userId, requestHost, now });
   } finally {
     await releaseUser();

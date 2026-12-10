@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -422,6 +423,11 @@ export type AppBlockPublishRequest = {
   reviewed_at: Timestamp | null;
   rejection_reason: string | null;
   approval_notes: string | null;
+  /**
+   * Moderator-only: why the version was approved while its newest agentic review had not
+   * completed. Never shown to the developer (`approvalNotes` is).
+   */
+  agent_review_override_reason: string | null;
   forgejo_commit_sha: string | null;
   source_commit: string | null;
   source_dirty: boolean | null;
@@ -784,6 +790,19 @@ export type AppPublishRequestTrace = {
   signals_version: number;
   snapshot_error: string | null;
   created_at: Generated<Timestamp>;
+};
+export type AppReleaseNote = {
+  publish_request_id: string;
+  request_kind: string;
+  slug: string;
+  submitted_by_user_id: number | null;
+  developer_notes: string | null;
+  generated_notes: string | null;
+  generated_at: Timestamp | null;
+  edited_by_user_id: number | null;
+  edited_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
 };
 export type AppReviewAgentReport = {
   id: string;
@@ -2274,6 +2293,15 @@ export type ChallengeEntryComparison = {
   buzzCost: Generated<number>;
   createdAt: Generated<Timestamp>;
 };
+export type ChallengeEntryFee = {
+  challengeId: number;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Generated<Timestamp>;
+  entryRemovedAt: Timestamp | null;
+  backfilled: Generated<boolean>;
+};
 export type ChallengeEntryStanding = {
   challengeId: number;
   imageId: number;
@@ -3042,6 +3070,19 @@ export type CrucibleEntry = {
   referenceCheckedAt: Timestamp | null;
   referenceDetail: unknown | null;
 };
+export type CrucibleEntryRemoval = {
+  id: Generated<number>;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: Generated<boolean>;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: Generated<number>;
+  createdAt: Generated<Timestamp>;
+};
 export type CrucibleReport = {
   crucibleId: number;
   reportId: number;
@@ -3404,6 +3445,13 @@ export type FeaturedModelVersion = {
   validTo: Timestamp;
   position: number;
 };
+export type FeaturePageAuthorErasure = {
+  userId: number;
+  erasedAt: Generated<Timestamp>;
+  signedAt: Timestamp;
+  kid: string;
+  priorStates: Generated<unknown>;
+};
 export type FeaturePageCommentMirror = {
   commentId: number;
   userId: number;
@@ -3434,6 +3482,7 @@ export type FeaturePageCommentMirror = {
   liftGrantedAt: Timestamp | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Timestamp | null;
   leaseUntil: Timestamp | null;
   createdAt: Generated<Timestamp>;
@@ -3538,6 +3587,12 @@ export type GameFrameGameReport = {
 export type GameFrameReportReceipt = {
   gfReportId: string;
   reportId: number;
+  createdAt: Generated<Timestamp>;
+};
+export type GeneratedImageSource = {
+  imageId: number;
+  workflowId: string;
+  blobId: string;
   createdAt: Generated<Timestamp>;
 };
 export type GenerationBaseModel = {
@@ -3734,6 +3789,14 @@ export type ImageCdnAccessClaim = {
   url: string;
   token: string;
   claimedUntil: Timestamp;
+};
+export type ImageCdnHardDelete = {
+  imageId: number;
+  url: string;
+  deletedAt: Generated<Timestamp>;
+  retractedAt: Timestamp | null;
+  nextAttemptAt: Generated<Timestamp>;
+  attempts: Generated<number>;
 };
 export type ImageCdnModeratorDelete = {
   imageId: number;
@@ -4293,6 +4356,30 @@ export type KnightsYesNoReference = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type Leaderboard = {
   id: string;
   index: number;
@@ -4615,9 +4702,14 @@ export type ModelFile = {
   rawScanResult: unknown | null;
   metadata: unknown | null;
   headerData: unknown | null;
+  tensorSummary: unknown | null;
   visibility: Generated<ModelFileVisibility>;
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
+  /**
+   * Set when the owner deletes a Training Data file; NULL means live.
+   */
+  deletedAt: Timestamp | null;
 };
 export type ModelFileHash = {
   fileId: number;
@@ -5624,6 +5716,12 @@ export type RatingReview = {
   resolvedTextHash: string | null;
   createdAt: Generated<Timestamp>;
 };
+export type RecipeRunSeq = {
+  urn: string;
+  seq: string;
+  rev: string;
+  updatedAt: Generated<Timestamp>;
+};
 export type RecommendedResource = {
   id: Generated<number>;
   resourceId: number;
@@ -5822,6 +5920,44 @@ export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
 };
+export type ReviewVector = {
+  imageId: number;
+  userId: number;
+  /**
+   * 'open' or 'blocked'. A blocked row never holds a vector.
+   */
+  lane: string;
+  enqueuedAt: Generated<Timestamp>;
+  embeddedAt: Timestamp | null;
+  expiresAt: Timestamp | null;
+  /**
+   * The orchestrator's stored copy of the vector; moved to ReviewVectorBlobDeletion when the row goes.
+   */
+  orchBlobKey: string | null;
+  skipReason: string | null;
+  skippedAt: Timestamp | null;
+};
+export type ReviewVectorBlobDeletion = {
+  key: string;
+  createdAt: Generated<Timestamp>;
+  /**
+   * 'pending' or 'never-visible' (re-read weekly). A confirmed key is deleted from the table.
+   */
+  state: Generated<string>;
+  checkedAt: Timestamp | null;
+};
+export type ReviewVectorDay = {
+  day: Timestamp;
+  counts: Generated<unknown>;
+  lastEventAt: Timestamp | null;
+  /**
+   * The Image topic's summed high-water offset at the day's proof, to tell a quiet topic from a stalled consumer.
+   */
+  topicOffset: string | null;
+  sweepCompletedAt: Timestamp | null;
+  proofAt: Timestamp | null;
+  proofFailures: Generated<string[]>;
+};
 export type RewardsBonusEvent = {
   id: Generated<number>;
   name: string;
@@ -5867,6 +6003,11 @@ export type ScanLabelClaim = {
    * Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
    */
   releasedAt: Timestamp | null;
+  /**
+   * Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+   * server). Null on claims released before the column existed.
+   */
+  releaseReason: string | null;
 };
 export type ScanLabelCopyObject = {
   key: string;
@@ -5943,6 +6084,13 @@ export type ScannerLabelReview = {
   reviewedAt: Generated<Timestamp>;
   verdict: ReviewVerdict;
   note: string | null;
+};
+export type SearchUploadAlert = {
+  id: Generated<number>;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Generated<Timestamp>;
 };
 export type ServiceDeal = {
   id: Generated<number>;
@@ -6810,6 +6958,11 @@ export type Track = {
    * One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
    */
   genre: string | null;
+  /**
+   * The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+   * audioPeaks step. Empty until a viewer's request has measured them.
+   */
+  peaks: Generated<number[]>;
 };
 export type TrackLyrics = {
   imageId: number;
@@ -7317,6 +7470,7 @@ export type DB = {
   app_ownership_transfers: AppOwnershipTransfer;
   app_post_intents: AppPostIntent;
   app_publish_request_traces: AppPublishRequestTrace;
+  app_release_notes: AppReleaseNote;
   app_review_agent_report_checks: AppReviewAgentReportCheck;
   app_review_agent_reports: AppReviewAgentReport;
   app_review_messages: AppReviewMessage;
@@ -7386,6 +7540,7 @@ export type DB = {
   ChallengeCategory: ChallengeCategory;
   ChallengeEngagement: ChallengeEngagement;
   ChallengeEntryComparison: ChallengeEntryComparison;
+  ChallengeEntryFee: ChallengeEntryFee;
   ChallengeEntryStanding: ChallengeEntryStanding;
   ChallengeEvent: ChallengeEvent;
   ChallengeJudge: ChallengeJudge;
@@ -7451,6 +7606,7 @@ export type DB = {
   Crucible: Crucible;
   CrucibleEngagement: CrucibleEngagement;
   CrucibleEntry: CrucibleEntry;
+  CrucibleEntryRemoval: CrucibleEntryRemoval;
   CrucibleReport: CrucibleReport;
   CryptoDeposit: CryptoDeposit;
   CryptoTransaction: CryptoTransaction;
@@ -7479,6 +7635,7 @@ export type DB = {
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
   FeaturedModelVersion: FeaturedModelVersion;
+  FeaturePageAuthorErasure: FeaturePageAuthorErasure;
   FeaturePageCommentMirror: FeaturePageCommentMirror;
   FeaturePageTopic: FeaturePageTopic;
   Feedback: Feedback;
@@ -7487,6 +7644,7 @@ export type DB = {
   GameFrameGame: GameFrameGame;
   GameFrameGameReport: GameFrameGameReport;
   GameFrameReportReceipt: GameFrameReportReceipt;
+  GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
   GenerationPreset: GenerationPreset;
@@ -7499,6 +7657,7 @@ export type DB = {
   ImageCaption: ImageCaption;
   ImageCdnAccess: ImageCdnAccess;
   ImageCdnAccessClaim: ImageCdnAccessClaim;
+  ImageCdnHardDelete: ImageCdnHardDelete;
   ImageCdnModeratorDelete: ImageCdnModeratorDelete;
   ImageCdnShopTakedown: ImageCdnShopTakedown;
   ImageConnection: ImageConnection;
@@ -7544,6 +7703,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;
@@ -7632,6 +7792,7 @@ export type DB = {
   QuestionRank: QuestionRank;
   QuestionReaction: QuestionReaction;
   RatingReview: RatingReview;
+  RecipeRunSeq: RecipeRunSeq;
   RecommendedResource: RecommendedResource;
   RedeemableCode: RedeemableCode;
   ReferralAttribution: ReferralAttribution;
@@ -7650,6 +7811,9 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  ReviewVector: ReviewVector;
+  ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
+  ReviewVectorDay: ReviewVectorDay;
   RewardsBonusEvent: RewardsBonusEvent;
   Role: Role;
   RunStrategy: RunStrategy;
@@ -7662,6 +7826,7 @@ export type DB = {
   ScanLabelVote: ScanLabelVote;
   ScannerContentSnapshot: ScannerContentSnapshot;
   ScannerLabelReview: ScannerLabelReview;
+  SearchUploadAlert: SearchUploadAlert;
   ServiceDeal: ServiceDeal;
   ServiceDealEvent: ServiceDealEvent;
   ServiceDealFile: ServiceDealFile;

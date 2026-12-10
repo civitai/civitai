@@ -56,14 +56,17 @@ const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"Crucibl
 
 /**
  * Entries no enforce starting-image check holds: the crucible is not enforcing, or the entry passed,
- * or it could not be checked after its last try. One it failed is removed before the verdict is
- * written, so it never gets here. The verdict half of
- * `pendingStartingImageCheckWhere` decides which entries still owe a check; an entry in neither set
- * (no verdict, out of tries) is stranded and reported. Keep the two in step.
+ * its judges disputed it (a moderator or the owner decides it), or it could not be checked after its
+ * last try. One it failed is removed before the verdict is written, so it never gets here. The verdict
+ * half of `pendingStartingImageCheckWhere` decides which entries still owe a check; an entry in neither
+ * set (no verdict, out of tries) is stranded and reported, or flagged to the owner's review queue,
+ * where a Keep on its starting-image flag accepts it. Keep the two in step.
  */
-const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
-  OR ce."referenceVerdict" = 'pass'
-  OR (ce."referenceVerdict" = 'unscored' AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS}))`;
+export const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
+  OR ce."referenceVerdict" IN ('pass', 'disputed')
+  OR (ce."referenceVerdict" = 'unscored' AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS})
+  OR (ce."referenceVerdict" IS NULL AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS}
+    AND ce."referenceDetail" -> 'flag' -> 'review' ->> 'decision' = 'keep'))`;
 
 /** Read from the primary, so a withdraw or removal that just committed is seen. */
 async function isStillAcceptable(entryId: number) {

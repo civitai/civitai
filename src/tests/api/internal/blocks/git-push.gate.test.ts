@@ -326,7 +326,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('autodeploy flag ON: a parked unreviewed push posts only the new-submission alert, never the failure alarm', async () => {
+  // THE BUILD GATE: the new-submission alert fires when the push's build passes (it is not
+  // reviewable before), so parking the push posts nothing: no alert, and never the failure alarm.
+  it('autodeploy flag ON: a parked unreviewed push posts no alert (not the new-submission one, never the failure alarm)', async () => {
     state.autodeployEnabled = true;
     // The per-submitter alert throttle reads a counter on the cache cluster: first alert of the
     // hour. The automatic build's budget counter (system Redis) is left unreadable, so no preview
@@ -359,26 +361,13 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     const res = makeRes();
     await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
     expect(res._status).toBe(202);
-    // The alert is fire-and-forget after the response. Wait for both halves of this push's
-    // announcement to reach their last step: the alert's post, and the automatic preview's budget
-    // take on system Redis (the read this test leaves unreadable, so no preview is queued).
-    await vi.waitFor(
-      () => {
-        expect(mockFetch).toHaveBeenCalled();
-        expect(redisMock.sysRedis.multi).toHaveBeenCalled();
-      },
-      { timeout: 15_000 }
-    );
-    const titles = mockFetch.mock.calls.map(
-      (c) =>
-        (
-          JSON.parse((c as unknown as [string, { body: string }])[1].body) as {
-            embeds: Array<{ title: string }>;
-          }
-        ).embeds[0].title
-    );
-    expect(titles).toHaveLength(1);
-    expect(titles[0]).toMatch(/^New app submission: /);
+    // The announcement is fire-and-forget after the response: wait for its last step, the
+    // automatic build's budget take on system Redis (left unreadable, so the build is deferred).
+    await vi.waitFor(() => expect(redisMock.sysRedis.multi).toHaveBeenCalled(), {
+      timeout: 15_000,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('a re-delivery of the same parked sha does NOT ping the mod-alerts webhook at all', async () => {
@@ -716,7 +705,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'failure', context: 'civitai/manifest-validation' })
@@ -758,7 +749,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockPubReqCreate).not.toHaveBeenCalled();
   });

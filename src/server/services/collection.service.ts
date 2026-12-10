@@ -1,16 +1,25 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import {
   assertMayLoosenImages,
   assertMayLoosenImagesAs,
   withheldImageIds,
+  withheldWriteRefusedError,
 } from '~/server/services/moderator-withheld.service';
 import { Prisma } from '@prisma/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
 import { queueNeverScannedRescan } from '~/server/services/judge-collection-rescan.service';
-import { reviewQueueVisibleTargetSql } from '~/server/services/collection-review.sql';
+import {
+  resolveReviewQueueExclusions,
+  reviewQueueVisibleTargetSql,
+} from '~/server/services/collection-review.sql';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
 import { assertFolderWriteAllowed } from '~/server/services/profile-folder-guard';
+import { canRemoveAnyCollectionItem } from '~/shared/utils/collection-item-removal';
 import type { CreateFolderInput } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
@@ -34,6 +43,11 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
+import { sql, type Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import {
   bustContestCollectionItemsCache,
@@ -44,6 +58,7 @@ import {
   isParticipationBanned,
 } from '~/server/services/participation-ban';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
+import { withCollectionSubmissionLimits } from '~/server/services/collection-submission-limit';
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
 import { UserHubSourceType } from '~/shared/utils/prisma/enums';
@@ -115,7 +130,7 @@ import {
 } from '~/server/services/image-url-ownership';
 import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
-import { getPostsInfinite } from '~/server/services/post.service';
+import { getPostsInfinite, scanSongTitlesOfPosts } from '~/server/services/post.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import {
   collectionBecameVisible,
@@ -124,6 +139,7 @@ import {
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import {
+  handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
@@ -146,6 +162,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import {
   ArticleStatus,
   ChallengeSource,
+  ChallengeStatus,
   CollectionContributorPermission,
   Availability,
   CollectionInviteStatus,
@@ -186,7 +203,10 @@ import {
   JUDGE_RATING_METADATA_KEY,
   stripBlockProvenanceMetadata,
 } from '~/shared/utils/block-provenance-metadata';
-import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
+import {
+  assertCollectionItemsVisibleToViewer,
+  type CollectionItemKey,
+} from '~/server/services/collection-item-visibility';
 import {
   collectionSupportsCollaborators,
   freeGrantBaseline,
@@ -264,9 +284,47 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
 }) => {
   if (privacy && !user?.isModerator) privacy = [CollectionReadConfiguration.Public];
 
-  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }];
+  // `id` is the unique tiebreaker: `createdAt` alone leaves rows that share a timestamp in no
+  // defined order, so a page boundary between two of them could repeat or skip one.
+  const orderBy: Prisma.CollectionFindManyArgs['orderBy'] = [{ createdAt: 'desc' }, { id: 'desc' }];
   if (sort === CollectionSort.MostContributors)
     orderBy.unshift({ contributors: { _count: 'desc' } });
+
+  // 🔴 The newest-first cursor is a hand-written keyset, NOT Prisma's `cursor` argument.
+  // `Collection.createdAt` is nullable, and Prisma (6.x engine, `QueryArguments::
+  // requires_inmemory_processing`) treats any `cursor` combined with an orderBy on a nullable
+  // field — or with an orderBy that is not unique — as needing in-memory pagination: it drops
+  // LIMIT/OFFSET from the SQL, reads every row from the cursor to the end of the table, and
+  // applies `take` in the engine, so a page-2 call reads the whole tail of the table. The keyset
+  // below keeps the same inclusive semantics in SQL (the cursor row first, then everything after
+  // it in `createdAt DESC NULLS FIRST, id DESC` order), so LIMIT stays in the query.
+  //
+  // MostContributors still uses Prisma's cursor, so it is still paginated in memory: a relation
+  // `_count` cannot be keyset in a Prisma `where`.
+  let keyset: Prisma.CollectionWhereInput | undefined;
+  let useKeyset = false;
+  if (cursor && sort !== CollectionSort.MostContributors) {
+    useKeyset = true;
+    // The anchor is read without the listing's filters, as Prisma's cursor subquery was.
+    const anchor = await dbRead.collection.findUnique({
+      where: { id: cursor },
+      select: { createdAt: true },
+    });
+    // Postgres sorts NULLs FIRST under DESC, so a null-createdAt anchor is followed by the
+    // remaining null rows (lower ids) and then every dated row; a dated anchor by its own
+    // timestamp's lower ids and then every strictly older row (a NULL is never `lt`).
+    // A cursor id that matches no row returns an empty page, as Prisma's cursor did.
+    keyset = !anchor
+      ? { id: { in: [] } }
+      : anchor.createdAt === null
+        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+        : {
+            OR: [
+              { createdAt: anchor.createdAt, id: { lte: cursor } },
+              { createdAt: { lt: anchor.createdAt } },
+            ],
+          };
+  }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
   // pre-existing caller, so `undefined` leaves the where clause byte-identical).
@@ -276,13 +334,15 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   // songs include them. A NULL type is an untyped collection, so it is matched explicitly.
   const showsPlaylists = canSeeSongs(user) || (!!user && userId === user.id);
 
+  const and: Prisma.CollectionWhereInput[] = [];
+  if (!showsPlaylists) and.push({ OR: [{ type: null }, { type: { not: CollectionType.Music } }] });
+  if (keyset) and.push(keyset);
+
   const collections = await dbRead.collection.findMany({
     take: limit,
-    cursor: cursor ? { id: cursor } : undefined,
+    cursor: cursor && !useKeyset ? { id: cursor } : undefined,
     where: {
-      AND: showsPlaylists
-        ? undefined
-        : [{ OR: [{ type: null }, { type: { not: CollectionType.Music } }] }],
+      AND: and.length > 0 ? and : undefined,
       id: ids && ids.length > 0 ? { in: ids } : undefined,
       read: privacy && privacy.length > 0 ? { in: privacy } : CollectionReadConfiguration.Public,
       type: types && types.length > 0 ? { in: types } : undefined,
@@ -866,14 +926,29 @@ export const getCollectionById = async ({
   };
 };
 
+/** The reviewer the counts are for, as the review listing reads them: `credentialViews(ctx)`. */
+export type ReviewCountViewer = { id: number; asOwner: boolean; asModerator: boolean };
+
+const reviewCountExclusions = (levels: number, viewer: ReviewCountViewer) =>
+  resolveReviewQueueExclusions({
+    levels,
+    viewerId: viewer.asOwner ? viewer.id : undefined,
+    isModerator: viewer.asModerator,
+  });
+
 /** `levels`: what the requesting domain can serve, `domainServableLevels(ctx)`. */
-export async function getPendingReviewCount(collectionId: number, levels: number) {
+export async function getPendingReviewCount(
+  collectionId: number,
+  levels: number,
+  viewer: ReviewCountViewer
+) {
+  const exclusions = await reviewCountExclusions(levels, viewer);
   const [row] = await dbRead.$queryRaw<{ pending: number }[]>`
     SELECT count(*)::int AS pending
     FROM "CollectionItem" ci
     WHERE ci."collectionId" = ${collectionId}
       AND ci."status" = ${CollectionItemStatus.REVIEW}::"CollectionItemStatus"
-      AND ${reviewQueueVisibleTargetSql(levels)}
+      AND ${reviewQueueVisibleTargetSql(levels, exclusions)}
   `;
   return Number(row?.pending ?? 0);
 }
@@ -910,11 +985,15 @@ export async function getPendingReviewCount(collectionId: number, levels: number
 export async function getPendingCollectionReviewCounts({
   userId,
   levels,
+  views,
 }: {
   userId: number;
   /** What the requesting domain can serve, `domainServableLevels(ctx)`. */
   levels: number;
+  /** `credentialViews(ctx)`. */
+  views: { asOwner: boolean; asModerator: boolean };
 }) {
+  const exclusions = await reviewCountExclusions(levels, { id: userId, ...views });
   const rows = await dbRead.$queryRaw<{ collectionId: number; pending: number }[]>`
     SELECT ci."collectionId", count(*)::int AS pending
     FROM "CollectionItem" ci
@@ -927,7 +1006,7 @@ export async function getPendingCollectionReviewCounts({
            AND ${CollectionContributorPermission.MANAGE}::"CollectionContributorPermission"
                = ANY(cc."permissions")
       )
-      AND ${reviewQueueVisibleTargetSql(levels)}
+      AND ${reviewQueueVisibleTargetSql(levels, exclusions)}
     GROUP BY ci."collectionId"
   `;
 
@@ -983,13 +1062,13 @@ const inputToCollectionType = {
 } as const;
 
 /** The collection type an image item belongs in: a song only in a playlist, a picture or video not. */
-async function imageCollectionType(imageId: number) {
+export async function imageCollectionType(imageId: number) {
   const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { type: true } });
   return image?.type === MediaType.audio ? CollectionType.Music : CollectionType.Image;
 }
 
 /** Playlists and the songs in them are for `music` flag holders and moderators only. */
-function assertCanUseMusicCollections(
+export function assertCanUseMusicCollections(
   canUseMusic: boolean | undefined,
   isModerator: boolean | undefined
 ) {
@@ -1143,6 +1222,144 @@ async function notifyCollectionSubmissionReceived({
   }
 }
 
+/**
+ * Adds or re-tags collection entries. With `withheld`, an ACCEPTED image entry is inserted only if
+ * the image is not withheld from that moderator, read in the write itself; an entry already there
+ * for such an image is only re-tagged. Returns the collections whose entry that check left out
+ * (`withheld`), the entries this statement inserted (`inserted`, with the row id), and those that
+ * were already there (`present`). A collection in none of them has no entry: the write dropped it.
+ */
+export function upsertCollectionItemsQuery(
+  {
+    itemKey,
+    data,
+    managedCollectionIds,
+    withheld,
+  }: {
+    itemKey: CollectionItemKey;
+    data: object[];
+    managedCollectionIds: number[];
+    withheld?: { csamReview: boolean };
+  },
+  db: Pick<Prisma.TransactionClient, '$queryRaw'> = dbWrite
+) {
+  const key = Prisma.raw(`"${itemKey}"`);
+  const isCategoryTag = (collectionId: Prisma.Sql, tagId: Prisma.Sql) => Prisma.sql`EXISTS (
+    SELECT 1 FROM "TagsOnCollection" tc
+    WHERE tc."collectionId" = ${collectionId} AND tc."tagId" = ${tagId} AND NOT tc."filterableOnly"
+  )`;
+  // Who may change an existing entry's tag, and only off no tag or a category tag.
+  const mayRetag = (item: string, row: string) => {
+    const [i, r] = [Prisma.raw(item), Prisma.raw(row)];
+    return Prisma.sql`(
+      ${i}."addedById" = ${r}."addedById"
+      OR ${i}."collectionId" = ANY(${managedCollectionIds}::int[])
+    ) AND (${i}."tagId" IS NULL OR ${isCategoryTag(
+      Prisma.sql`${i}."collectionId"`,
+      Prisma.sql`${i}."tagId"`
+    )})`;
+  };
+  // Only no tag or one of the collection's category tags is written from here. Any other tag (a
+  // system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
+  // entry's stored tag sent back, which the re-tag keeps anyway, so dropping the row writes the
+  // same; on a stale read it stops that tag landing on a new or since-cleared entry.
+  const writableTag = Prisma.sql`(v."tagId" IS NULL OR ${isCategoryTag(
+    Prisma.sql`v."collectionId"`,
+    Prisma.sql`v."tagId"`
+  )})`;
+
+  return db.$queryRaw<UpsertedCollectionItem[]>`
+    WITH v AS MATERIALIZED (
+      SELECT r.*, ${
+        withheld
+          ? Prisma.raw(
+              `(r."status" <> 'ACCEPTED' OR ${notWithheldImageSql('r."imageId"', withheld)})`
+            )
+          : Prisma.raw('true')
+      } AS "allowed"
+      FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS r(
+        "collectionId" INTEGER,
+        "addedById" INTEGER,
+        "status" "CollectionItemStatus",
+        ${key} INTEGER,
+        "tagId" INTEGER
+      )
+    ), written AS (
+      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", ${key}, "tagId")
+      SELECT v."collectionId", v."addedById", v."status", v.${key}, v."tagId"
+      FROM v
+      WHERE v."allowed" AND ${writableTag}
+      ON CONFLICT ("collectionId", ${key})
+        WHERE ${key} IS NOT NULL
+        DO UPDATE SET "tagId" = EXCLUDED."tagId"
+        WHERE ${mayRetag('"CollectionItem"', 'EXCLUDED')}
+      -- xmax is 0 only on a row this INSERT created, not on one its ON CONFLICT updated.
+      RETURNING "id", "collectionId", ("xmax" = 0) AS "inserted"
+    ), retagged AS (
+      -- An UPDATE, never an INSERT: an entry gone since the snapshot is not written back.
+      UPDATE "CollectionItem" ci SET "tagId" = v."tagId"
+      FROM v
+      WHERE NOT v."allowed"
+        AND ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+        AND ${writableTag}
+        AND ${mayRetag('ci', 'v')}
+    )
+    SELECT v."collectionId", NULL::int AS "id", 'withheld' AS "outcome" FROM v
+    WHERE NOT v."allowed" AND NOT EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    )
+    UNION ALL
+    SELECT w."collectionId", w."id", 'inserted' FROM written w WHERE w."inserted"
+    UNION ALL
+    -- An entry already there, or one a concurrent save inserted that ON CONFLICT updated. Matches
+    -- written rows on collectionId alone, which holds only while a save writes one item per collection.
+    SELECT v."collectionId", NULL::int, 'present' FROM v
+    WHERE EXISTS (
+      SELECT 1 FROM "CollectionItem" ci
+      WHERE ci."collectionId" = v."collectionId" AND ci.${key} = v.${key}
+    ) OR EXISTS (
+      SELECT 1 FROM written w WHERE w."collectionId" = v."collectionId" AND NOT w."inserted"
+    );
+  `;
+}
+
+export type UpsertedCollectionItem =
+  | { collectionId: number; id: null; outcome: 'withheld' | 'present' }
+  | { collectionId: number; id: number; outcome: 'inserted' };
+
+/**
+ * Adds ACCEPTED image entries for a moderator, each only if the image is not withheld from them,
+ * read in the write itself. Returns the images it added.
+ */
+export async function insertAcceptedImageItemsNotWithheld(
+  {
+    collectionId,
+    userId,
+    tagId,
+    imageIds,
+    csamReview,
+  }: {
+    collectionId: number;
+    userId: number;
+    tagId?: number | null;
+    imageIds: number[];
+    csamReview: boolean;
+  },
+  db: Kysely<DB> = kyselyWrite
+) {
+  const { rows } = await sql<{ imageId: number }>`
+    INSERT INTO "CollectionItem"
+      ("collectionId", "addedById", "status", "reviewedAt", "reviewedById", "tagId", "imageId")
+    SELECT ${collectionId}, ${userId}, 'ACCEPTED', now(), ${userId}, ${tagId ?? null}, v."imageId"
+    FROM unnest(${imageIds}::int[]) AS v("imageId")
+    WHERE ${sql.raw(notWithheldImageSql('v."imageId"', { csamReview }))}
+    ON CONFLICT DO NOTHING
+    RETURNING "imageId"
+  `.execute(db);
+  return rows.map((r) => r.imageId);
+}
+
 export const saveItemInCollections = async ({
   input: {
     collections: upsertCollectionItems,
@@ -1155,6 +1372,7 @@ export const saveItemInCollections = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
     ...input
   },
 }: {
@@ -1165,6 +1383,7 @@ export const saveItemInCollections = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
     ownerView: boolean;
   };
@@ -1322,7 +1541,9 @@ export const saveItemInCollections = async ({
         userId,
         isModerator,
         canAccessUserChallenges,
+        impersonatedBy,
         [`${itemKey}s`]: [input[itemKey]],
+        deferEntryFeeCharge: true,
       });
     }
   }
@@ -1442,57 +1663,24 @@ export const saveItemInCollections = async ({
     )
   ).filter(isDefined);
 
-  const transactions: Prisma.PrismaPromise<Prisma.BatchPayload | number>[] = [];
+  const transactions: ((
+    tx: Prisma.TransactionClient
+  ) => Prisma.PrismaPromise<Prisma.BatchPayload | UpsertedCollectionItem[]>)[] = [];
   let removedCount = 0;
 
   if (data.length > 0) {
-    const managedCollectionIds = data
-      .filter((d) => permissionsMap.get(d.collectionId)?.manage)
-      .map((d) => d.collectionId);
-    transactions.push(
-      dbWrite.$executeRaw`
-      INSERT INTO "CollectionItem" ("collectionId", "addedById", "status", "${Prisma.raw(
-        itemKey
-      )}", "tagId")
-      SELECT
-        v."collectionId",
-        v."addedById",
-        v."status",
-        v."${Prisma.raw(itemKey)}",
-        v."tagId"
-      FROM jsonb_to_recordset(${JSON.stringify(data)}::jsonb) AS v(
-        "collectionId" INTEGER,
-        "addedById" INTEGER,
-        "status" "CollectionItemStatus",
-        "${Prisma.raw(itemKey)}" INTEGER,
-        "tagId" INTEGER
+    transactions.push((tx) =>
+      upsertCollectionItemsQuery(
+        {
+          itemKey,
+          data,
+          managedCollectionIds: data
+            .filter((d) => permissionsMap.get(d.collectionId)?.manage)
+            .map((d) => d.collectionId),
+          withheld: isModerator && itemKey === 'imageId' ? { csamReview } : undefined,
+        },
+        tx
       )
-      -- Only no tag or one of the collection's category tags is written from here. Any other tag (a
-      -- system tag, on the collection as filterableOnly or not on it at all) only reaches this as an
-      -- entry's stored tag sent back, which the update below keeps anyway, so dropping the row writes
-      -- the same; on a stale read it stops that tag landing on a new or since-cleared entry.
-      WHERE v."tagId" IS NULL OR EXISTS (
-        SELECT 1 FROM "TagsOnCollection" tc
-        WHERE tc."collectionId" = v."collectionId"
-          AND tc."tagId" = v."tagId"
-          AND NOT tc."filterableOnly"
-      )
-      ON CONFLICT ("collectionId", "${Prisma.raw(itemKey)}")
-        WHERE "${Prisma.raw(itemKey)}" IS NOT NULL
-        DO UPDATE SET "tagId" = EXCLUDED."tagId"
-        WHERE (
-          "CollectionItem"."addedById" = EXCLUDED."addedById"
-          OR "CollectionItem"."collectionId" = ANY(${managedCollectionIds}::int[])
-        ) AND (
-          "CollectionItem"."tagId" IS NULL
-          OR EXISTS (
-            SELECT 1 FROM "TagsOnCollection" tc
-            WHERE tc."collectionId" = "CollectionItem"."collectionId"
-              AND tc."tagId" = "CollectionItem"."tagId"
-              AND NOT tc."filterableOnly"
-          )
-        );
-    `
     );
   }
 
@@ -1528,8 +1716,8 @@ export const saveItemInCollections = async ({
     removedCount = removeAllowedCollectionItemIds.length;
 
     if (autoFeaturedIds.length > 0) {
-      transactions.push(
-        dbWrite.collectionItem.updateMany({
+      transactions.push((tx) =>
+        tx.collectionItem.updateMany({
           where: { id: { in: autoFeaturedIds } },
           data: {
             status: CollectionItemStatus.REJECTED,
@@ -1542,8 +1730,8 @@ export const saveItemInCollections = async ({
 
     // if we have items to remove, add a deleteMany mutation to the transaction
     if (deletableIds.length > 0) {
-      transactions.push(
-        dbWrite.collectionItem.deleteMany({
+      transactions.push((tx) =>
+        tx.collectionItem.deleteMany({
           where: { id: { in: deletableIds } },
         })
       );
@@ -1559,7 +1747,45 @@ export const saveItemInCollections = async ({
     );
   }
 
-  await dbWrite.$transaction(transactions);
+  const limitedCollections = collections
+    .filter((c) => c.mode !== CollectionMode.Contest)
+    .map((c) => ({ id: c.id, metadata: c.metadata as CollectionMetadataSchema | null }))
+    .filter((c) => c.metadata?.maxItemsPerUser && data.some((item) => item.collectionId === c.id));
+  const [upserted] =
+    limitedCollections.length && !isModerator
+      ? await withCollectionSubmissionLimits(
+          { userId, collections: limitedCollections, items: data },
+          async (tx) => {
+            const results = [];
+            for (const transaction of transactions) results.push(await transaction(tx));
+            return results;
+          }
+        )
+      : await dbWrite.$transaction(transactions.map((transaction) => transaction(dbWrite)));
+  const upsertedRows = data.length > 0 ? (upserted as UpsertedCollectionItem[]) : [];
+  const withheldCollectionIds = upsertedRows
+    .filter((r) => r.outcome === 'withheld')
+    .map((r) => r.collectionId);
+  const feeCharge =
+    itemKey === 'imageId' && input.imageId
+      ? await chargeSavedContestEntries({
+          collectionIds: contestCollections
+            .map((c) => c.id)
+            .filter((id) =>
+              upsertedRows.some((r) => r.collectionId === id && r.outcome !== 'withheld')
+            ),
+          insertedItemIds: new Map(
+            upsertedRows.flatMap((r) => (r.outcome === 'inserted' ? [[r.collectionId, r.id]] : []))
+          ),
+          imageId: input.imageId,
+          userId,
+        })
+      : { unpaidCollectionIds: [], error: undefined };
+  const written = data.filter(
+    (d) =>
+      !withheldCollectionIds.includes(d.collectionId) &&
+      !feeCharge.unpaidCollectionIds.includes(d.collectionId)
+  );
   // The save has landed; a flag that cannot be written only leaves the next read on the replica.
   await Promise.all(
     touchedCollectionIds.map((id) =>
@@ -1574,10 +1800,10 @@ export const saveItemInCollections = async ({
     )
   );
   if (itemKey === 'imageId') await bustContestCollectionItemsCache([input.imageId]);
-
-  if (followCollectionIds.length > 0) {
+  const followIds = followCollectionIds.filter((id) => written.some((d) => d.collectionId === id));
+  if (followIds.length > 0) {
     await Promise.all(
-      followCollectionIds.map((collectionId) =>
+      followIds.map((collectionId) =>
         addContributorToCollection({
           targetUserId: userId,
           userId,
@@ -1590,7 +1816,7 @@ export const saveItemInCollections = async ({
 
   if (itemKey === 'imageId' && input.imageId) {
     const imageId = input.imageId;
-    for (const { collectionId } of data) {
+    for (const { collectionId } of written) {
       const collection = collections.find((c) => c.id === collectionId);
       await applyCollectionAutoTag(collection?.metadata as CollectionMetadataSchema | null, [
         imageId,
@@ -1601,7 +1827,7 @@ export const saveItemInCollections = async ({
   // Only a new entry is a submission: a re-save of one already there (same tag, or a tag change)
   // must not read as a second one.
   const reviewCollectionIds = uniq(
-    data
+    written
       .filter((d) => d.status === CollectionItemStatus.REVIEW)
       .map((d) => d.collectionId)
       .filter((id) => !existingItemsByCollection.has(id))
@@ -1651,8 +1877,102 @@ export const saveItemInCollections = async ({
     );
   }
 
+  // Withheld between the check above and the write.
+  if (withheldCollectionIds.length > 0) throw withheldWriteRefusedError([input.imageId as number]);
+  if (feeCharge.error) throw feeCharge.error;
+  if (feeCharge.unpaidCollectionIds.length > 0)
+    throw throwInsufficientFundsError(
+      'You do not have enough Buzz to pay the entry fee for every submitted image.'
+    );
   return data.length > 0 ? 'added' : removedCount > 0 ? 'removed' : null;
 };
+
+// Charged after the write, so an entry the write left out is never charged. An entry this save's
+// statement inserted is removed by its row id when the charge refuses or throws, unless a
+// concurrent save has paid for it; a row another save inserted, or one already there, stays.
+async function chargeSavedContestEntries({
+  collectionIds,
+  insertedItemIds,
+  imageId,
+  userId,
+}: {
+  collectionIds: number[];
+  insertedItemIds: Map<number, number>;
+  imageId: number;
+  userId: number;
+}) {
+  const unpaidCollectionIds: number[] = [];
+  let error: unknown;
+  for (const collectionId of collectionIds) {
+    let challengeId: number | null = null;
+    try {
+      const feeChallenge = await findFeeChallenge(collectionId);
+      challengeId = feeChallenge?.id ?? null;
+      const result = await chargeContestEntryFeesForCollection({
+        collectionId,
+        userId,
+        imageIds: [imageId],
+        feeChallenge,
+      });
+      if (result && result.unpaidImageIds.length > 0) unpaidCollectionIds.push(collectionId);
+      else if (
+        !insertedItemIds.has(collectionId) &&
+        !(await contestEntryExists(collectionId, imageId))
+      ) {
+        // Found here by the write, then removed by a concurrent save's rollback before this one
+        // recorded its payment. The fee is on the ledger, so a retry re-adds it without a charge.
+        error ??= throwConflictError('Your entry was not saved. Please submit it again.');
+        unpaidCollectionIds.push(collectionId);
+      }
+    } catch (e) {
+      // Buzz may still commit the legs. The entry goes, and a retry re-inserts it and sends only
+      // the legs the ledger lacks; a kept entry would never be charged again (the retry skips it).
+      void logToAxiom({
+        type: 'error',
+        name: 'contest-entry-fee-unverified',
+        message: e instanceof Error ? e.message : String(e),
+        payload: {
+          challengeId,
+          collectionId,
+          imageId,
+          userId,
+          collectionItemId: insertedItemIds.get(collectionId) ?? null,
+          errorClass: e instanceof Error ? e.constructor.name : typeof e,
+        },
+      });
+      error ??= e;
+      unpaidCollectionIds.push(collectionId);
+    }
+  }
+  const rollbackCollectionIds = unpaidCollectionIds.filter((id) => insertedItemIds.has(id));
+  if (rollbackCollectionIds.length > 0) {
+    await deleteUnpaidContestEntries(kyselyWrite, {
+      ids: rollbackCollectionIds.map((id) => insertedItemIds.get(id) as number),
+    }).catch((rollbackError) => {
+      for (const collectionId of rollbackCollectionIds)
+        void logToAxiom({
+          type: 'error',
+          name: 'contest-entry-fee-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          collectionId,
+          userId,
+          imageIds: [imageId],
+          payload: { collectionItemId: insertedItemIds.get(collectionId) ?? null },
+        });
+    });
+  }
+  return { unpaidCollectionIds, error };
+}
+
+async function contestEntryExists(collectionId: number, imageId: number) {
+  const row = await kyselyWrite
+    .selectFrom('CollectionItem')
+    .select('id')
+    .where('collectionId', '=', collectionId)
+    .where('imageId', '=', imageId)
+    .executeTakeFirst();
+  return row != null;
+}
 
 function withStoredModeratorMetadata(
   sent: CollectionMetadataSchema | undefined,
@@ -1681,6 +2001,7 @@ export const upsertCollection = async ({
     asModerator?: boolean;
     /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
     ownerView: boolean;
+    csamReview?: boolean;
   };
   /** Who the editor's read showed the cover to, as for getCollectionById; the editor by default. */
   coverViewer?: { id?: number; isModerator?: boolean };
@@ -1705,6 +2026,7 @@ export const upsertCollection = async ({
     tags,
     asFolder,
     ownerView,
+    csamReview = false,
     ...collectionItem
   } = input;
   const coverOwnerId = ownerViewerId(userId, ownerView);
@@ -2001,6 +2323,8 @@ export const upsertCollection = async ({
         postIds: restored.map((post) => post.id),
         onReviews: (reviews) => refreshHasReceivedReviews(reviews),
       });
+      // Restore bypasses afterPostsPublish.
+      await scanSongTitlesOfPosts(restored.map((post) => post.id)).catch(handleLogError);
     } else if (!updated.mode && updated.read !== CollectionReadConfiguration.Public) {
       // otherwise set publishedAt to null when no mode is setup. Already-unpublished posts are
       // left alone so their own stamps survive.
@@ -2184,82 +2508,87 @@ export const upsertCollection = async ({
       await assertClientKeysIssuedToCaller({ urls: [image.url], userId, site: 'collection-cover' });
   }
 
-  const collection = await dbWrite.collection.create({
-    select: {
-      id: true,
-      image: { select: { id: true, url: true, ingestion: true, type: true } },
-      name: true,
-      description: true,
-      read: true,
-      write: true,
-      availability: true,
-      userId: true,
-      mode: true,
-    },
-    data: {
-      name,
-      description,
-      nsfw,
-      read,
-      write: createWrite,
-      // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
-      user: { connect: { id: userId } },
-      ...(asFolder
-        ? {
-            type: null,
-            mode: CollectionMode.Folder,
-            // Keeps folders out of every collection search index without a clause in each.
-            availability: Availability.Unsearchable,
-          }
-        : { type, mode }),
-      metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
-      image: !image
-        ? undefined
-        : existingCover
-        ? { connect: { id: existingCover.id } }
-        : {
-            create: {
-              ...pickClientStillImageColumns(image),
-              meta:
-                (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
-                  | Prisma.JsonObject
-                  | undefined) ?? Prisma.JsonNull,
-              metadata: stripBlockProvenanceMetadata(image.metadata),
-              userId,
-              resources: undefined,
-              id: undefined,
-            },
-          },
-      contributors: {
-        create: {
-          userId,
-          permissions: [
-            CollectionContributorPermission.MANAGE,
-            CollectionContributorPermission.ADD,
-            CollectionContributorPermission.VIEW,
-          ],
-        },
+  const collection = await dbWrite.$transaction(async (tx) => {
+    const created = await tx.collection.create({
+      select: {
+        id: true,
+        image: { select: { id: true, url: true, ingestion: true, type: true } },
+        name: true,
+        description: true,
+        read: true,
+        write: true,
+        availability: true,
+        userId: true,
+        mode: true,
       },
-      // Only with an entity: an item-less row would count toward itemCount and the per-user cap.
-      ...(hasInitialItem && {
-        items: { create: { ...collectionItem, imageId, addedById: userId } },
-      }),
-      tags: tags
-        ? {
-            create: tags.map((tag) => {
-              const name = tag.name.toLowerCase().trim();
-              return {
-                tag: {
-                  connectOrCreate: {
-                    where: { name },
-                    create: { name, target: [TagTarget.Collection] },
+      data: {
+        name,
+        description,
+        nsfw,
+        read,
+        write: createWrite,
+        // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
+        user: { connect: { id: userId } },
+        ...(asFolder
+          ? {
+              type: null,
+              mode: CollectionMode.Folder,
+              // Keeps folders out of every collection search index without a clause in each.
+              availability: Availability.Unsearchable,
+            }
+          : { type, mode }),
+        metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
+        image: !image
+          ? undefined
+          : existingCover
+          ? { connect: { id: existingCover.id } }
+          : {
+              create: {
+                ...pickClientStillImageColumns(image),
+                meta:
+                  (sanitizeProvenance(image.meta as Record<string, unknown> | null | undefined) as
+                    | Prisma.JsonObject
+                    | undefined) ?? Prisma.JsonNull,
+                metadata: stripBlockProvenanceMetadata(image.metadata),
+                userId,
+                resources: undefined,
+                id: undefined,
+              },
+            },
+        contributors: {
+          create: {
+            userId,
+            permissions: [
+              CollectionContributorPermission.MANAGE,
+              CollectionContributorPermission.ADD,
+              CollectionContributorPermission.VIEW,
+            ],
+          },
+        },
+        // Only with an entity: an item-less row would count toward itemCount and the per-user cap.
+        ...(hasInitialItem && {
+          items: { create: { ...collectionItem, imageId, addedById: userId } },
+        }),
+        tags: tags
+          ? {
+              create: tags.map((tag) => {
+                const name = tag.name.toLowerCase().trim();
+                return {
+                  tag: {
+                    connectOrCreate: {
+                      where: { name },
+                      create: { name, target: [TagTarget.Collection] },
+                    },
                   },
-                },
-              };
-            }),
-          }
-        : undefined,
-    },
+                };
+              }),
+            }
+          : undefined,
+      },
+    });
+    // The first item is ACCEPTED; read after the insert, so a withhold committed before this read rolls it back.
+    if (isModerator && imageId) await assertMayLoosenImages([imageId], { csamReview });
+    return created;
   });
 
   await userCollectionCountCache.refresh(userId);
@@ -2345,8 +2674,8 @@ export const updateCollectionCoverImage = async ({
   await assertImageVisibleToViewer({
     id: imageId,
     userId: ownerViewerId(userId, ownerView),
-    isModerator,
-    music: !!canUseMusic || !!isModerator,
+    isModerator: asModerator,
+    music: !!canUseMusic || asModerator,
     confirmBlockOnPrimary: true,
   });
   await assertCollectionCoverAllowed(imageId, asModerator);
@@ -2628,9 +2957,15 @@ export const getCollectionItemsByCollectionId = async ({
     // rendering as an empty queue, and keeps the queue reading the same predicate as the counts.
     // The level is the request's, already held to the domain cap; masked so a client-sent Blocked
     // bit cannot let Blocked targets through.
+    const reviewLevels = (input.browsingLevel ?? allBrowsingLevelsFlag) & allBrowsingLevelsFlag;
     const reviewVisibleCondition = forReview
       ? Prisma.sql`AND ${reviewQueueVisibleTargetSql(
-          (input.browsingLevel ?? allBrowsingLevelsFlag) & allBrowsingLevelsFlag
+          reviewLevels,
+          await resolveReviewQueueExclusions({
+            levels: reviewLevels,
+            viewerId: asOwner ? user?.id : undefined,
+            isModerator,
+          })
         )}`
       : Prisma.sql``;
 
@@ -3296,6 +3631,7 @@ export const updateCollectionItemsStatus = async ({
   }
 
   // Ahead of every write, the rescan an approval queues included.
+  let imageItemIds: number[] = [];
   if (status === CollectionItemStatus.ACCEPTED && collectionItemIds.length > 0) {
     const imageItems = await dbWrite.$queryRaw<{ id: number; imageId: number }[]>`
       SELECT id, "imageId" FROM "CollectionItem"
@@ -3303,6 +3639,7 @@ export const updateCollectionItemsStatus = async ({
         AND "imageId" IS NOT NULL
     `;
     const imageIds = imageItems.map((item) => item.imageId);
+    imageItemIds = imageItems.map((item) => item.id);
     if (!isSystem) await assertMayLoosenImagesAs(imageIds, { isModerator, csamReview });
     else {
       // The AI review accepts the rest and leaves a withheld entry as it is.
@@ -3411,8 +3748,19 @@ export const updateCollectionItemsStatus = async ({
         })
       : [];
 
+  let written = priorItems;
+  let withheldItemIds: number[] = [];
   if (collectionItemIds.length > 0) {
-    await dbWrite.$executeRaw`
+    const fence =
+      status === CollectionItemStatus.ACCEPTED
+        ? Prisma.raw(
+            `AND ${notWithheldImageSql(
+              '"CollectionItem"."imageId"',
+              isModerator && !isSystem ? { csamReview } : { csamReview: false }
+            )}`
+          )
+        : Prisma.empty;
+    const updated = await dbWrite.$queryRaw<{ id: number }[]>`
       UPDATE "CollectionItem"
       SET "reviewedById" = ${userId},
       "reviewedAt" = ${new Date()},
@@ -3421,18 +3769,26 @@ export const updateCollectionItemsStatus = async ({
       "rejectionReason" = ${persistedReason}::"CollectionItemRejectionReason",
       "rejectionDetail" = ${persistedDetail}
       WHERE "collectionId" = ${collectionId} AND "id" IN (${Prisma.join(collectionItemIds)})
+        ${fence}
+      RETURNING id
     `;
-    await bustContestCollectionItemsCacheForItems(collectionItemIds);
+    const updatedIds = new Set(updated.map((r) => r.id));
+    written = priorItems.filter((item) => updatedIds.has(item.id));
+    // An image entry the UPDATE skipped was withheld meanwhile or deleted meanwhile.
+    withheldItemIds = imageItemIds.filter(
+      (id) => collectionItemIds.includes(id) && !updatedIds.has(id)
+    );
+    await bustContestCollectionItemsCacheForItems([...updatedIds]);
   }
 
-  if (priorItems.length > 0) {
+  if (written.length > 0) {
     const notificationType =
       status === CollectionItemStatus.ACCEPTED
         ? 'collection-item-accepted'
         : 'collection-item-rejected';
 
     await Promise.all(
-      priorItems.map(async (item) => {
+      written.map(async (item) => {
         // A re-reject rewrites the stored reason, so "same status" alone is not a no-op: without
         // the copy comparison the row would end up disagreeing with the sentence the submitter read.
         const isNoop =
@@ -3465,8 +3821,9 @@ export const updateCollectionItemsStatus = async ({
     );
   }
 
-  // Send back the collection to update/invalidate state accordingly
-  return collection;
+  // Send back the collection to update/invalidate state accordingly, and, to a moderator or the AI
+  // review only, the entries left in place. A manager is not told which entries are withheld.
+  return { ...collection, withheldItemIds: isModerator || isSystem ? withheldItemIds : [] };
 };
 
 /**
@@ -3561,6 +3918,22 @@ export function getContributorCount({ collectionIds: ids }: { collectionIds: num
 // not come from a replica that can lag the challenge's creation or a status change.
 const challengeGateDb = dbWrite;
 
+// The challenge an entry fee on this collection is charged against. Shared by the charge and the
+// impersonation refusal so both look up the same challenge.
+const feeChallengeWhere = (collectionId: number) => ({
+  collectionId,
+  source: ChallengeSource.User,
+  status: ChallengeStatus.Active,
+});
+
+// The active source=User challenge for the collection. No entryFee > 0 filter: free-entry
+// challenges are counted too (chargeEntryFees returns every image as paid).
+const findFeeChallenge = (collectionId: number) =>
+  challengeGateDb.challenge.findFirst({
+    where: feeChallengeWhere(collectionId),
+    select: { id: true, entryFee: true, buzzType: true },
+  });
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -3574,26 +3947,23 @@ const chargeContestEntryFeesForCollection = async ({
   collectionId,
   userId,
   imageIds,
+  feeChallenge: knownFeeChallenge,
 }: {
   collectionId: number;
   userId: number;
   imageIds: number[];
+  /** Already looked up by the caller (null: none). */
+  feeChallenge?: Awaited<ReturnType<typeof findFeeChallenge>>;
 }) => {
   if (imageIds.length === 0) return undefined;
-  // Look up the active source=User challenge for this collection WITHOUT the old `entryFee > 0`
-  // filter, so free-entry User challenges are counted too (chargeEntryFees no-ops on entryFee<=0,
-  // returning every image as paid — so behavior is unchanged for the caller, which still commits
-  // when unpaidImageIds is empty). System/Mod (daily) + community-contest collections have no
-  // source=User row → null → undefined (unchanged, no metric).
-  const feeChallenge = await challengeGateDb.challenge.findFirst({
-    where: { collectionId, source: 'User', status: 'Active' },
-    select: { id: true, entryFee: true, buzzType: true },
-  });
+  const feeChallenge =
+    knownFeeChallenge !== undefined ? knownFeeChallenge : await findFeeChallenge(collectionId);
   if (!feeChallenge) return undefined;
   const { chargeEntryFees } = await import('~/server/games/daily-challenge/challenge-funding');
   const buzzType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
   const result = await chargeEntryFees({
     challengeId: feeChallenge.id,
+    collectionId,
     userId,
     imageIds,
     entryFee: feeChallenge.entryFee,
@@ -3620,12 +3990,13 @@ export const validateContestCollectionEntry = async ({
   modelIds = [],
   imageIds = [],
   postIds = [],
-  // bulkSaveItems defers the entry-fee charge until AFTER the CollectionItem write (so a failed
-  // save can't leave a paid-but-missing entry); every other caller charges here, before its write.
+  // A caller that writes the entry itself defers the entry-fee charge until AFTER the CollectionItem
+  // write (so a failed save can't leave a paid-but-missing entry).
   deferEntryFeeCharge = false,
   // `userChallenges` for the submitting user. Defaults to denied: entries arrive through the
   // generic collection mutations, so a caller that forgets to thread the flag must fail closed.
   canAccessUserChallenges = false,
+  impersonatedBy,
 }: {
   collectionId: number;
   userId: number;
@@ -3637,8 +4008,20 @@ export const validateContestCollectionEntry = async ({
   postIds?: number[];
   deferEntryFeeCharge?: boolean;
   canAccessUserChallenges?: boolean;
+  impersonatedBy: number | null | undefined;
 }) => {
   if (await isParticipationBanned(userId)) throw throwBadRequestError(PARTICIPATION_BANNED_MESSAGE);
+
+  // An entry fee spends the user's Buzz, so an impersonated session may not pay one. Checked before
+  // any caller writes, against the challenge the fee would be charged on, and only when it has a fee.
+  if (impersonatedBy != null && imageIds.length > 0) {
+    const feeChallenge = await challengeGateDb.challenge.findFirst({
+      where: { ...feeChallengeWhere(collectionId), entryFee: { gt: 0 } },
+      select: { id: true },
+    });
+    if (feeChallenge)
+      assertNotImpersonating({ impersonatedBy }, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+  }
 
   // The source=User challenge (if any) that owns this collection. One lookup, reused by the flag
   // gate, the block gate, and the accepting-entries timing gate below — System/Mod (daily) and
@@ -4007,7 +4390,8 @@ export const validateContestCollectionEntry = async ({
 
   // Entry fee: for user-created challenges, charge the participant once per submitted image
   // (idempotent per challenge+image). Runs only after all other validation has passed. Callers
-  // that defer (bulkSaveItems) charge after their write instead, to avoid a paid-but-missing entry.
+  // that defer (saveItemInCollections, bulkSaveItems) charge after their write instead, to avoid a
+  // paid-but-missing entry.
   if (!deferEntryFeeCharge) {
     const chargeResult = await chargeContestEntryFeesForCollection({
       collectionId,
@@ -4095,6 +4479,7 @@ export const bulkSaveItems = async ({
     canUseMusic,
     folderAccess,
     ownerView,
+    impersonatedBy,
   },
   permissions,
 }: {
@@ -4105,11 +4490,16 @@ export const bulkSaveItems = async ({
     canAccessUserChallenges?: boolean;
     canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
+    impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
     ownerView: boolean;
   };
   permissions: CollectionContributorPermissionFlags;
 }) => {
+  articleIds = uniq(articleIds);
+  modelIds = uniq(modelIds);
+  imageIds = uniq(imageIds);
+  postIds = uniq(postIds);
   const collection = await dbRead.collection.findUnique({
     where: { id: collectionId },
     select: collectionWithoutImageSelect,
@@ -4118,7 +4508,6 @@ export const bulkSaveItems = async ({
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
   if (collection.type === CollectionType.Music)
     assertCanUseMusicCollections(canUseMusic, isModerator);
-  // Post is listed though folders take no posts, so bulk-adding one to a folder is refused here.
   for (const [type, ids] of [
     [CollectionType.Model, modelIds],
     [CollectionType.Image, imageIds],
@@ -4190,6 +4579,7 @@ export const bulkSaveItems = async ({
       userId,
       isModerator,
       canAccessUserChallenges,
+      impersonatedBy,
       articleIds,
       modelIds,
       imageIds,
@@ -4319,8 +4709,28 @@ export const bulkSaveItems = async ({
     throw throwBadRequestError('The tag provided is not allowed in this collection');
   }
 
-  const { count } = await dbWrite.collectionItem.createMany({ data });
-  const savedImageIds = data.map((d) => d.imageId).filter(isDefined);
+  let count: number;
+  let savedImageIds: number[];
+  if (isModerator && status === CollectionItemStatus.ACCEPTED && data.some((d) => d.imageId)) {
+    savedImageIds = await insertAcceptedImageItemsNotWithheld({
+      collectionId,
+      userId,
+      tagId,
+      imageIds: data.map((d) => d.imageId).filter(isDefined),
+      csamReview,
+    });
+    count = savedImageIds.length;
+  } else {
+    const createItems = (tx: Prisma.TransactionClient) => tx.collectionItem.createMany({ data });
+    ({ count } =
+      collection.mode === CollectionMode.Contest
+        ? await createItems(dbWrite)
+        : await withCollectionSubmissionLimits(
+            { userId, isModerator, collections: [{ id: collectionId, metadata }], items: data },
+            createItems
+          ));
+    savedImageIds = data.map((d) => d.imageId).filter(isDefined);
+  }
   await bustContestCollectionItemsCache(savedImageIds);
 
   // Entry fee (user challenges): charge AFTER the entries are written so a failed save never
@@ -4330,24 +4740,24 @@ export const bulkSaveItems = async ({
   if (collection.mode === CollectionMode.Contest) {
     const chargeImageIds = savedImageIds;
     const rollbackItems = async (imageIds: number[], originalError: unknown) => {
-      await dbWrite.collectionItem
-        .deleteMany({
-          where: { collectionId, addedById: userId, imageId: { in: imageIds } },
-        })
-        .catch((rollbackError) => {
-          // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
-          // the original error so the user sees the real failure.
-          logToAxiom({
-            type: 'error',
-            name: 'contest-entry-fee-rollback-failed',
-            message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-            stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
-            originalError: originalError instanceof Error ? originalError.message : undefined,
-            collectionId,
-            userId,
-            imageIds,
-          });
+      await deleteUnpaidContestEntries(kyselyWrite, {
+        collectionId,
+        addedById: userId,
+        imageIds,
+      }).catch((rollbackError) => {
+        // Rollback failed → unpaid entries persist. Surface loudly; the caller still throws
+        // the original error so the user sees the real failure.
+        logToAxiom({
+          type: 'error',
+          name: 'contest-entry-fee-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          stack: rollbackError instanceof Error ? rollbackError.stack : undefined,
+          originalError: originalError instanceof Error ? originalError.message : undefined,
+          collectionId,
+          userId,
+          imageIds,
         });
+      });
       await bustContestCollectionItemsCache(imageIds);
     };
 
@@ -4413,10 +4823,7 @@ export const bulkSaveItems = async ({
   }
 
   // return imageIds for use in controller updateEntityMetrics
-  return {
-    count,
-    imageIds: data.map((d) => d.imageId).filter(isDefined),
-  };
+  return { count, imageIds: savedImageIds };
 };
 
 type ImageProps = {
@@ -4589,7 +4996,7 @@ function canRemoveCollectionItem({
   isModerator?: boolean;
 }) {
   const addedByCaller = rows.length > 0 && rows.every((row) => row.addedById === userId);
-  return ownsItem || addedByCaller || !!permissions.manage || !!isModerator;
+  return ownsItem || addedByCaller || canRemoveAnyCollectionItem(permissions, isModerator);
 }
 
 export const removeCollectionItem = async ({

@@ -6,8 +6,8 @@ import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useS3Upload } from '~/hooks/useS3Upload';
 import { UploadType } from '~/server/common/enums';
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
-import { calculateSizeInMegabytes } from '~/utils/json-helpers';
 import type { PreprocessFileReturnType } from '~/utils/media-preprocessors';
 import { preprocessFile } from '~/utils/media-preprocessors';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
@@ -28,6 +28,7 @@ type ProcessingFile = PreprocessFileReturnType & {
   blockedFor?: string;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
 };
 
 type MediaUploadDataProps = PreprocessFileReturnType & {
@@ -35,6 +36,7 @@ type MediaUploadDataProps = PreprocessFileReturnType & {
   index: number;
   /** Set when the file came straight from the generator, so the server can look up provenance. */
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
 };
 
 export type MediaUploadOnCompleteProps = {
@@ -47,6 +49,7 @@ export type MediaUploadFile = {
   file: File;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** The file is a generated song, posted as audio even in a video container. Needs the music flag. */
   mediaType?: 'audio';
   audioMetadata?: SongDetails;
@@ -274,7 +277,14 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
       const mapped = (
         await Promise.all(
           sliced.map(
-            async ({ file, meta: fileMeta, generationWorkflowId, mediaType, audioMetadata }) => {
+            async ({
+              file,
+              meta: fileMeta,
+              generationWorkflowId,
+              generatedOutput,
+              mediaType,
+              audioMetadata,
+            }) => {
               const asAudio = musicEnabled && mediaType === 'audio';
               let data: PreprocessFileReturnType | null;
               try {
@@ -330,6 +340,7 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
               const processing = {
                 ...data,
                 generationWorkflowId,
+                generatedOutput,
                 meta: {
                   ...fileMeta,
                   ...embeddedMeta,
@@ -346,12 +357,8 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
                 if (audit.blockedFor.length) processing.blockedFor = audit.blockedFor.join(',');
               }
 
-              if (data.type === 'image') {
-                if (meta?.comfy && calculateSizeInMegabytes(meta.comfy) > 1)
-                  throw new Error(
-                    'Comfy metadata is too large. Please consider updating your workflow'
-                  );
-              } else if (data.type === 'video') {
+              // An oversized image comfy graph was already dropped by preprocessImage.
+              if (data.type === 'video') {
                 const { metadata } = data;
                 if (metadata.duration && metadata.duration > uploadSettings.maxVideoDuration)
                   throw new Error(

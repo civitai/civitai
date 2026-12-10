@@ -55,7 +55,7 @@ const getAccountTypeDescription = (accountType: BuzzSpendType): string => {
     case 'yellow':
       return 'Yellow Buzz can be used for NSFW content and all other site features.';
     case 'blue':
-      return 'Free Buzz earned from viewing ads or completing daily challenges.';
+      return 'Free Buzz earned from daily rewards, challenges and other site activity.';
     case 'green':
       return 'Green Buzz purchased with credit cards. Can only be used for safe-for-work content.';
     // case 'red': // temporarily disabled
@@ -138,7 +138,7 @@ export const BuzzDashboardOverview = ({
 
   const options = React.useMemo(() => {
     return {
-      aspectRatio: mobile ? 1 : 1.4,
+      maintainAspectRatio: false,
       responsive: true,
       plugins: {
         title: { display: false },
@@ -394,6 +394,9 @@ export const BuzzDashboardOverview = ({
                     overflow: 'hidden',
                     width: '100%',
                     minHeight: 300,
+                    // Height from CSS, not the canvas: Chart.js aspectRatio against an auto-height
+                    // wrapper only ever shrinks on resize/zoom.
+                    aspectRatio: mobile ? 1 : 1.4,
                   }}
                 >
                   <Text

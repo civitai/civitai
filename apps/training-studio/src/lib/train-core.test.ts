@@ -39,9 +39,9 @@ vi.mock('@civitai/orchestration-client', () => ({
   Air: {
     isAir: () => false,
     parseSafe: (air: string) => {
-      const match = /^urn:air:([^:]+):([^:]+):([^:]+):(.+)$/.exec(air);
+      const match = /^urn:air:([^:]+):([^:]+):([^:]+):([^@]+)(?:@(.+))?$/.exec(air);
       return match
-        ? { ecosystem: match[1], type: match[2], source: match[3], id: match[4] }
+        ? { ecosystem: match[1], type: match[2], source: match[3], id: match[4], version: match[5] }
         : undefined;
     },
     stringify: (p: Record<string, string>) =>
@@ -465,6 +465,92 @@ describe('keep-training base model pin', () => {
   });
 });
 
+describe('ACE-Step sample prompts', () => {
+  const tagged =
+    'koronba, <CAPTION>\nA fast chiptune track.\n</CAPTION>\n<LYRICS>\n[Verse]\nla la\n</LYRICS>\n<DURATION>\n86\n</DURATION>\n<LANGUAGE>\nja\n</LANGUAGE>';
+  const run = (ecosystem: string, prompts: string[]) => ({
+    ...baseRun(),
+    ecosystem,
+    modelVariant: ecosystem === 'ace_step_15_xl' ? 'base' : undefined,
+    trigger: 'koronba',
+    prompts,
+  });
+
+  it('sends the caption as the prompt and the other tags as overrides, on every ACE-Step model', async () => {
+    for (const ecosystem of ['ace_step_15', 'ace_step_15_xl']) {
+      submitWorkflow.mockResolvedValueOnce({ data: { id: `wf-${ecosystem}` } });
+      await submitTraining(client, run(ecosystem, [tagged, 'koronba, ambient drone']));
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples.prompts).toEqual([
+        'koronba, A fast chiptune track.',
+        'koronba, ambient drone',
+      ]);
+      expect(input.samplesOverrides).toEqual([
+        { lyrics: '[Verse]\nla la', duration: 86, language: 'ja' },
+        {},
+      ]);
+    }
+  });
+
+  it('sends no overrides when no prompt is tagged, and leaves other audio models alone', async () => {
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-plain' } });
+    await submitTraining(client, run('ace_step_15_xl', ['koronba, ambient drone']));
+    expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input).not.toHaveProperty(
+      'samplesOverrides'
+    );
+
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-yue2' } });
+    await submitTraining(client, run('yue2', [tagged]));
+    const yue2 = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+    expect(yue2).not.toHaveProperty('samplesOverrides');
+    expect(yue2.samples.prompts).toEqual(['A fast chiptune track.\n[Lyrics]\n[Verse]\nla la']);
+  });
+
+  describe('keep training', () => {
+    const source = (input: Record<string, unknown>) => ({
+      data: {
+        steps: [
+          {
+            $type: 'training',
+            input: {
+              engine: 'ai-toolkit',
+              ecosystem: 'ace_step_15_xl',
+              modelVariant: 'base',
+              epochs: 10,
+              steps: 2000,
+              ...input,
+            },
+            output: { epochs: [{ epochNumber: 10, model: { id: 'blob-10', available: true } }] },
+          },
+        ],
+      },
+    });
+    const opts = { workflowId: 'wf-src', fromEpoch: 10, addEpochs: 5 };
+
+    it('splits the tags out of a source run that sent them in the prompt', async () => {
+      getWorkflow.mockResolvedValue(source({ samples: { prompts: [tagged] } }));
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(client, opts, { checkText });
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples).toEqual({ prompts: ['koronba, A fast chiptune track.'] });
+      expect(input.samplesOverrides).toEqual([
+        { lyrics: '[Verse]\nla la', duration: 86, language: 'ja' },
+      ]);
+    });
+
+    it("keeps a source run's own overrides", async () => {
+      const samples = { prompts: ['koronba, A fast chiptune track.'] };
+      const samplesOverrides = [{ lyrics: 'hey', duration: 30 }];
+      getWorkflow.mockResolvedValue(source({ samples, samplesOverrides }));
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(client, opts, { checkText });
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples).toEqual(samples);
+      expect(input.samplesOverrides).toEqual(samplesOverrides);
+    });
+  });
+});
+
 describe('keep-training a published run', () => {
   it("starts unpublished, with no link to the source run's model", async () => {
     getWorkflow.mockResolvedValue({
@@ -543,6 +629,22 @@ describe('custom base model', () => {
     expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.model).toBe(custom);
   });
 
+  it('refuses a base the site removed before charging, asking about the version it resolved to', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    getResource.mockResolvedValueOnce({
+      data: { air: 'urn:air:sdxl:checkpoint:civitai:1@2', fileFormat: 'SafeTensor' },
+    });
+    const customModelTrainable = vi.fn().mockResolvedValue(false);
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), customModel: custom }], {
+        checkText,
+        customModelTrainable,
+      })
+    ).rejects.toThrow(/runs\[0\]\.customModel: custom model could not be found/i);
+    expect(customModelTrainable).toHaveBeenCalledWith(2);
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
   it('refuses a custom base on an ecosystem that would train on its official base instead', async () => {
     const calls = submitWorkflow.mock.calls.length;
     getResource.mockClear();
@@ -558,6 +660,45 @@ describe('custom base model', () => {
     ).rejects.toThrow(/runs\[1\]\.customModel/);
     expect(getResource).not.toHaveBeenCalled();
     expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it.each([
+    {
+      case: 'a version of another model',
+      // The orchestrator resolves the version alone: 782602 is a Flux.1 LoRA of model 699409.
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:flux1:lora:civitai:699409@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'no version at all',
+      resource: { status: 404 },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'a LoRA',
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:sdxl:lora:civitai:133005@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model is not a checkpoint.',
+    },
+  ])('refuses a custom base that names $case before charging', async ({ resource, message }) => {
+    getResource.mockResolvedValueOnce({
+      data: resource.data,
+      response: { status: resource.status },
+    });
+    submitWorkflow.mockClear();
+    await expect(
+      submitTrainingBatch(
+        client,
+        [{ ...baseRun(), customModel: 'urn:air:sdxl:checkpoint:civitai:133005@782602' }],
+        { checkText }
+      )
+    ).rejects.toThrow(message);
+    expect(submitWorkflow).not.toHaveBeenCalled();
   });
 });
 
@@ -993,16 +1134,20 @@ describe('mature charge: Blue first, never Green', () => {
         { air: 'urn:air:other:blob:civitai:blob@safe-1', caption: 'a' },
         { air: 'urn:air:other:blob:civitai:blob@spicy-2', caption: 'b' },
       ];
-      await expect(
-        submitTrainingBatch(
-          client,
-          [
-            { ...baseRun(), items, currencies: ['blue', 'green'] },
-            { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
-          ],
-          { checkText }
-        )
-      ).rejects.toBeInstanceOf(MatureRepriceError);
+      const err = await submitTrainingBatch(
+        client,
+        [
+          { ...baseRun(), items, currencies: ['blue', 'green'] },
+          { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
+        ],
+        { checkText }
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MatureRepriceError);
+      // So the Data step can mark the image the server counted, whatever its tile said.
+      expect((err as MatureRepriceError).ratings).toEqual({
+        verdicts: {},
+        levels: { [items[0].air]: 'PG', [items[1].air]: 'R' },
+      });
       expect(submitWorkflow.mock.calls.length).toBe(before);
       expect(headBlob).toHaveBeenCalledTimes(2);
       for (const [args] of headBlob.mock.calls) expect(args.query?.workflowId).toBeUndefined();
@@ -2485,6 +2630,47 @@ describe('per-image repeats', () => {
     ]);
   });
 
+  it("stages a repeat under its blob's extension, not the file name's", async () => {
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-jpeg-rep' } });
+    await submitTraining(client, {
+      ...baseRun(),
+      items: [
+        {
+          air: 'urn:air:other:other:orchestrator:blob@K.jpg',
+          caption: '',
+          repeats: 2,
+          ext: 'jpeg',
+        },
+      ],
+    });
+    expect(wireItems().map((i: { path?: string }) => i.path)).toEqual([
+      'repeat_0001_1.jpg',
+      'repeat_0001_2.jpg',
+    ]);
+  });
+
+  it('refuses a file type the orchestrator would refuse, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    const blob = (name: string) => `urn:air:other:other:orchestrator:blob@${name}`;
+    await expect(
+      submitTrainingBatch(
+        client,
+        [
+          {
+            ...baseRun(),
+            items: [
+              { air: blob('a.gif'), caption: '' },
+              { air: blob('b.GIF'), caption: '' },
+              { air: blob('c.png'), caption: '' },
+            ],
+          },
+        ],
+        { checkText }
+      )
+    ).rejects.toThrow("2 files are .gif, which training can't use. Remove them to start.");
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
   it.each([
     [
       'a client-sent path on a plain run',
@@ -2585,12 +2771,59 @@ describe('the size of one Start', () => {
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
 
-  it('control: five runs of 2,000 items each are submitted', async () => {
+  it('refuses more items than the orchestrator takes, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: items(1001) }], { checkText })
+    ).rejects.toThrow('A dataset can hold at most 1,000 files. Remove 1 to start.');
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it('counts every repeat copy toward the orchestrator limit', async () => {
+    const repeated = items(501).map((item) => ({ ...item, repeats: 2, ext: 'png' }));
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: repeated }], { checkText })
+    ).rejects.toThrow(/at most 1,000 files, counting each repeat\. Remove 2 /);
+  });
+
+  it('counts a blob named twice once, as the submit sends it', async () => {
+    const run = { ...baseRun(), items: [...items(1000), ...items(1)] };
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-dup-1000' } });
+    await submitTrainingBatch(client, [run], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
+  });
+
+  it('counts both images of an edit pair toward the orchestrator limit', async () => {
+    const pairs = (n: number) =>
+      Array.from({ length: n }, (_, i) => [
+        { air: `blob-start-${i}`, caption: '', path: `control_1/pair_${i}.png` },
+        { air: `blob-result-${i}`, caption: 'add a hat', path: `main/pair_${i}.png` },
+      ]).flat();
+    const editRun = (n: number): TrainingRunInput => ({
+      ...baseRun(),
+      ecosystem: 'flux2klein',
+      modelVariant: '9b',
+      editTraining: true,
+      items: pairs(n),
+    });
+    await expect(submitTrainingBatch(client, [editRun(501)], { checkText })).rejects.toThrow(
+      'An edit dataset can hold at most 500 pairs. Remove 1 to start.'
+    );
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-500-pairs' } });
+    await submitTrainingBatch(client, [editRun(500)], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
+  });
+
+  it('control: five runs of 1,000 items each are submitted', async () => {
     submitWorkflow.mockResolvedValue({ data: { id: 'wf-full', cost: { total: 0 } } });
     try {
       const batch = await submitTrainingBatch(
         client,
-        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(2000) })),
+        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(1000) })),
         { checkText }
       );
       expect(batch.workflowIds).toHaveLength(5);

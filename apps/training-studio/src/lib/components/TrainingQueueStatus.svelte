@@ -16,7 +16,9 @@
       <p>{line}</p>
     {/each}
     <p class="text-dark-2">
-      It starts on its own — you can leave this page. The live feed appears once a trainer picks it up.
+      It starts on its own — you can leave this page. The live feed appears once {queue.preparing
+        ? 'the base model is ready'
+        : 'a trainer picks it up'}.
     </p>
   </div>
 </div>
