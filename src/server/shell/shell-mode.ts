@@ -38,15 +38,33 @@ export const SHELL_ROUTES = {
     cookie: 'civ-shell-images',
     /** The per-user rollout behind the cookie. */
     flag: 'shellImages',
+    /** A kill switch for this route alone, read with no user; `shellMaster` covers it. */
+    killSwitch: null,
+    /** The page paths eligible for the shell; `null` = every path of the route. */
+    pagePath: null,
   },
-  // Dark prototype: the signed-in model page. No canonical path yet
-  // (`~/server/shell/shell-canonical`), so an edge cache can only share a shell per URL.
+  // The signed-in model page (dark: `shellModels` and `shellModelsMaster` are off).
   '/models/[id]/[[...slug]]': {
     name: 'models',
     cookie: 'civ-shell-models',
     flag: 'shellModels',
+    // Its own switch, so the model shell can be stopped without stopping the image shell.
+    killSwitch: 'shellModelsMaster',
+    // Only an id plus ONE slug segment, the canonical form (`slugit`: lowercase `[a-z0-9-]`). A
+    // bare id redirects to it whenever the name has a slug, so a shell there would cost a
+    // page-data request and then a full render; any other shape gets the full render directly.
+    pagePath: /^\/models\/[0-9]{1,16}\/[a-z0-9-]{1,300}$/,
   },
-} as const satisfies Record<string, { name: string; cookie: string; flag: FeatureFlagKey }>;
+} as const satisfies Record<
+  string,
+  {
+    name: string;
+    cookie: string;
+    flag: FeatureFlagKey;
+    killSwitch: FeatureFlagKey | null;
+    pagePath: RegExp | null;
+  }
+>;
 
 export type ShellRoutePattern = keyof typeof SHELL_ROUTES;
 export type ShellRouteName = (typeof SHELL_ROUTES)[ShellRoutePattern]['name'];
@@ -60,6 +78,7 @@ export function shellRouteByName(name: ShellRouteName): ShellRoute {
 export type ShellRefusal =
   | 'method'
   | 'route'
+  | 'page-path'
   | 'original-url'
   | 'data-request'
   | 'bypass'
@@ -70,7 +89,8 @@ export type ShellRefusal =
   | 'no-route-cookie'
   | 'region'
   | 'auth-guard'
-  | 'kill-switch';
+  | 'kill-switch'
+  | 'route-kill-switch';
 
 type ShellRequest = IncomingMessage & {
   query?: Record<string, string | string[] | undefined>;
@@ -113,6 +133,10 @@ export async function shellRefusal(
   // On the canonical path the URL that matters is the one the browser asked for.
   const urls = judgedUrls(req, route);
   if (!urls) return 'original-url';
+  // The page's URL: the original on the canonical path, else the request's own (the last one).
+  if (route.pagePath && !route.pagePath.test(requestPath(urls[urls.length - 1]))) {
+    return 'page-path';
+  }
   // A client-side navigation's data request is answered by getServerSideProps alone: no HTML.
   if (isNextDataRequest(req as never)) return 'data-request';
   if (urls.some((url) => queryParam(url, SHELL_BYPASS_PARAM) === SHELL_BYPASS_VALUE)) {
@@ -145,6 +169,7 @@ export async function shellRefusal(
   const host = req.headers.host;
   const flags = await getFeatureFlagsAsync({ host });
   if (!flags.shellMaster) return 'kill-switch';
+  if (route.killSwitch && !flags[route.killSwitch]) return 'route-kill-switch';
   return null;
 }
 
