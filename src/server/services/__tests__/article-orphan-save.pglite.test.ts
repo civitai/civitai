@@ -38,7 +38,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 1,
       "blockedFor" text, "needsReview" text, url text NOT NULL,
       "userId" int NOT NULL DEFAULT ${OWNER}, "tosViolation" boolean NOT NULL DEFAULT false,
-      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
+      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false, "sourceKey" text
     );
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TYPE "JobQueueType" AS ENUM ('PendingDelete', 'ImageStorageDelete', 'UpdateNsfwLevel', 'CdnAccessSync');

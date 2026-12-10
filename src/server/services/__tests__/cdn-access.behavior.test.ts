@@ -3213,6 +3213,24 @@ describe('retractions per run', () => {
     ]);
   });
 
+  it("the reconciler sees a copied row's source key the drain has queued", async () => {
+    setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+    const K = u(900);
+    await image(1);
+    await image(2);
+    await sql`UPDATE "Image" SET "sourceKey" = ${K} WHERE id = 2`;
+    await moderatorBlock(1);
+    await moderatorBlock(2);
+    await syncCdnAccess();
+    expect(await stateOf(K)).toBe('Denied');
+    await sql`INSERT INTO "ImageCdnModeratorDelete" ("imageId", url, "userId", "csamReview")
+      VALUES (2, ${K}, ${OWNER}, false)`;
+    calls.length = 0;
+
+    await reconcileCdnAccess();
+    expect(callsFor(K)).toEqual([]);
+  });
+
   it('the reconciler sees a url the drain has queued through its post', async () => {
     setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
     await publishedPost(5);

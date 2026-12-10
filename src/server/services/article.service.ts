@@ -2883,15 +2883,17 @@ export async function linkArticleContentImages({
     if (!cleanupOnly) {
       // Batch query: Get all existing images in one query
       const rowsByUrl = await tx.image.findMany({
-        where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true, userId: true },
+        where: { OR: [{ url: { in: imageUrls } }, { sourceKey: { in: imageUrls } }] },
+        select: { id: true, url: true, ingestion: true, userId: true, sourceKey: true },
       });
       // Only the owner's rows link; a url whose rows are all someone else's gets neither a link
-      // nor a new row.
+      // nor a new row. Nor does an upload key a copy was made from: its row serves the copy.
       const existingImages = rowsByUrl
         .filter((img) => img.userId === ownerId)
-        .map(({ userId: _userId, ...img }) => img);
-      const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
+        .map(({ userId: _userId, sourceKey: _sourceKey, ...img }) => img);
+      const urlsWithRows = new Set(
+        rowsByUrl.flatMap((img) => (img.sourceKey ? [img.url, img.sourceKey] : [img.url]))
+      );
 
       const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
       // Still content, so never an orphan, but no connection: it serves its deal or review only.

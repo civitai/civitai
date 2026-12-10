@@ -202,13 +202,14 @@ async function objectExistsInUploads(key: string): Promise<boolean | null> {
   }
 }
 
-async function findKeysWithImageRow(keys: string[]) {
+/** The keys an Image row names, as its url or as the upload key its copy was made from. */
+export async function findKeysWithImageRow(keys: string[]) {
   const rows = await dbRead.image.findMany({
-    where: { url: { in: keys } },
-    select: { url: true },
-    distinct: ['url'],
+    where: { OR: [{ url: { in: keys } }, { sourceKey: { in: keys } }] },
+    select: { url: true, sourceKey: true },
   });
-  return rows.map((r) => r.url);
+  const named = new Set(rows.flatMap((r) => [r.url, r.sourceKey]));
+  return keys.filter((key) => named.has(key));
 }
 
 const RENDER_PROBE_TIMEOUT_MS = 10_000;

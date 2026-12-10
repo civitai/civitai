@@ -69,6 +69,13 @@ export const imageStorageDeletes = createJob(
     let skipped = 0;
     let attempted = 0;
 
+    // One lookup for the run: each arm of the holders query scans its table.
+    const sourceKeys = rows.flatMap(({ data }) => {
+      const parsed = imageStorageDeletePayloadSchema.safeParse(data);
+      return parsed.success && parsed.data.sourceKey ? [parsed.data.sourceKey] : [];
+    });
+    const heldKeys = new Set((await uploadSourceKeyHolders([...new Set(sourceKeys)])).keys());
+
     for (const batch of chunk(rows, CONCURRENCY)) {
       if (Date.now() - startedAt > RUN_BUDGET_MS) break;
       attempted += batch.length;
@@ -95,7 +102,7 @@ export const imageStorageDeletes = createJob(
           // After the url, so a retry of this row deletes both.
           const sourceOutcome =
             outcome !== 'failed' && sourceKey
-              ? await deleteSourceKey(id, sourceKey, !attempted, deadline).catch(
+              ? await deleteSourceKey(id, sourceKey, heldKeys, !attempted, deadline).catch(
                   () => 'failed' as const
                 )
               : undefined;
@@ -150,10 +157,11 @@ export const imageStorageDeletes = createJob(
 async function deleteSourceKey(
   id: number,
   key: string,
+  heldKeys: Set<string>,
   purgeOnFailure: boolean,
   abortSignal: AbortSignal
 ): Promise<'deleted' | 'skipped' | 'failed'> {
-  if ((await uploadSourceKeyHolders([key])).size) return 'skipped';
+  if (heldKeys.has(key)) return 'skipped';
   // A block hold outranks every delete that queues the key, an owner's own erasure included.
   const [held] = await dbWrite.$queryRaw<unknown[]>`
     SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1

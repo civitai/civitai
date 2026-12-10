@@ -245,8 +245,10 @@ export async function assertClientImageUrlsUsable({
   // Bounds the lookup; no real image url carries more than a couple of keys.
   if (keys.length > MAX_KEYS) throw imageUrlUnavailableError();
   if (!shopArtwork) {
+    // A copied save keeps the upload key as `sourceKey`, so another user's copy still claims it.
     const owned = await db.$queryRaw<unknown[]>`
-      SELECT 1 FROM "Image" WHERE url = ANY(${keys}::text[])
+      SELECT 1 FROM "Image"
+      WHERE (url = ANY(${keys}::text[]) OR "sourceKey" = ANY(${keys}::text[]))
         AND ("userId" <> ${userId} OR ${serverCopySql('Image')}) LIMIT 1
     `;
     if (owned.length) throw imageUrlUnavailableError();
@@ -275,6 +277,9 @@ async function keysOnOtherRows({
   const rows = await db.$queryRaw<{ key: string }[]>`
     SELECT url AS key FROM "Image" WHERE url = ANY(${keys}::text[])
       AND (${shopRow !== undefined} OR "userId" <> ${userId} OR ${serverCopySql('Image')})
+    UNION ALL
+    SELECT "sourceKey" FROM "Image" WHERE "sourceKey" = ANY(${keys}::text[])
+      AND (${shopRow !== undefined} OR "userId" <> ${userId})
     UNION ALL
     SELECT ${keyIn(`"data"->>'url'`)} FROM "Cosmetic" WHERE ${keyIn(
     `"data"->>'url'`

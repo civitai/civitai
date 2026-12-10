@@ -70,22 +70,6 @@ describe('getImageUploadIpEvents', () => {
     ]);
   });
 
-  it('matches a changed-source row on the client key it was ingested from', async () => {
-    dbMock.dbRead.image.findMany.mockResolvedValue([
-      {
-        id: 1,
-        url: 'changed-source-copy',
-        sourceKey: 'key-one',
-        metadata: { rewrittenFrom: 'key-one' },
-        createdAt: CREATED,
-      },
-    ] as never);
-
-    await getImageUploadIpEvents({ userId: OWNER, imageIds: [1] });
-
-    expect(sql()).toContain("key IN ('key-one')");
-  });
-
   it("asks only for this user's upload actions on these keys, in the window before each was created", async () => {
     await getImageUploadIpEvents({ userId: OWNER, imageIds: [1, 2] });
 

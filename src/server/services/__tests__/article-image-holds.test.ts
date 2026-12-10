@@ -3,10 +3,19 @@ import { getBodyUrlsWithRows, MAX_BODY_KEY_LOOKUPS } from '~/server/services/art
 
 const key = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 
-/** The image table by url, filtered as Prisma would. */
-function imageDb(urls: string[]) {
-  const findMany = vi.fn(async ({ where }: { where: { url: { in: string[] } } }) =>
-    urls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))
+type Where = { OR: [{ url: { in: string[] } }, { sourceKey: { in: string[] } }] };
+/** The image table, filtered as Prisma would; `copies` maps a copy's url to its upload key. */
+function imageDb(urls: string[], copies: Record<string, string> = {}) {
+  const rows = [
+    ...urls.map((url) => ({ url, sourceKey: null as string | null })),
+    ...Object.entries(copies).map(([url, sourceKey]) => ({ url, sourceKey })),
+  ];
+  const findMany = vi.fn(async ({ where }: { where: Where }) =>
+    rows.filter(
+      (row) =>
+        where.OR[0].url.in.includes(row.url) ||
+        (!!row.sourceKey && where.OR[1].sourceKey.in.includes(row.sourceKey))
+    )
   );
   return { db: { image: { findMany } } as never, findMany };
 }
@@ -21,6 +30,13 @@ describe('getBodyUrlsWithRows', () => {
       `<img src="https://image.civitai.com/x/${key(4)}/a.jpeg">`;
 
     expect(await getBodyUrlsWithRows([body], [key(3)], db)).toEqual(new Set([key(1), key(2)]));
+  });
+
+  it('withholds the upload key a copied save was made from', async () => {
+    const { db } = imageDb([], { 'copy-1': key(5) });
+    const body = `<img src="https://image.civitai.com/x/${key(5)}/a.jpeg">`;
+
+    expect(await getBodyUrlsWithRows([body], [], db)).toEqual(new Set([key(5)]));
   });
 
   it('🔴 withholds every unlinked key of a body naming too many, without a lookup', async () => {
@@ -47,6 +63,6 @@ describe('getBodyUrlsWithRows', () => {
 
     expect(withheld.size).toBe(keys.length);
     for (const [{ where }] of findMany.mock.calls)
-      expect(where.url.in.length).toBeLessThanOrEqual(MAX_BODY_KEY_LOOKUPS);
+      expect(where.OR[0].url.in.length).toBeLessThanOrEqual(MAX_BODY_KEY_LOOKUPS);
   });
 });

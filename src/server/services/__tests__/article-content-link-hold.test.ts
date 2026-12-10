@@ -155,12 +155,22 @@ const tx = {
     findMany: async ({
       where,
     }: {
-      where: { url?: { in: string[] }; userId?: number; id?: unknown };
+      where: {
+        url?: { in: string[] };
+        OR?: [{ url: { in: string[] } }, { sourceKey: { in: string[] } }];
+        userId?: number;
+        id?: unknown;
+      };
     }) =>
-      where.url
+      where.url || where.OR
         ? q(
-            `SELECT id, url, ingestion, "userId" FROM "Image" WHERE url = ANY($1) AND ($2::int IS NULL OR "userId" = $2)`,
-            [where.url.in, where.userId ?? null]
+            `SELECT id, url, ingestion, "userId", "sourceKey" FROM "Image"
+             WHERE (url = ANY($1) OR "sourceKey" = ANY($2)) AND ($3::int IS NULL OR "userId" = $3)`,
+            [
+              where.url?.in ?? where.OR?.[0].url.in ?? [],
+              where.OR?.[1].sourceKey.in ?? [],
+              where.userId ?? null,
+            ]
           )
         : [],
     findUnique: async () => null,
@@ -226,7 +236,8 @@ beforeAll(async () => {
       "moderatorNsfwLevel" int);
     ${serverCopyTablesSql};
     CREATE TABLE "Image" (id serial PRIMARY KEY, url text NOT NULL UNIQUE, "userId" int NOT NULL,
-      ingestion text NOT NULL DEFAULT 'Pending', "needsReview" text, "blockedFor" text, metadata jsonb);
+      ingestion text NOT NULL DEFAULT 'Pending', "needsReview" text, "blockedFor" text, metadata jsonb,
+      "sourceKey" text);
     CREATE TABLE "CsamQueueSetAside" ("imageId" int, outcome text);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, PRIMARY KEY ("imageId", "entityId"));
   `);
@@ -378,6 +389,16 @@ describe('linking a url whose key cannot be proved', () => {
     await link();
     expect(await rows()).toEqual([KEY]);
     expect(await hold()).toBeNull();
+  });
+
+  it("🔴 makes no row for the owner's upload key a copy was made from", async () => {
+    await recordUploadKeyOwner(KEY, AUTHOR);
+    await q(`INSERT INTO "Image" (url, "userId", "sourceKey") VALUES ('copy-key', $1, $2)`, [
+      AUTHOR,
+      KEY,
+    ]);
+    await link();
+    expect(await rows()).toEqual(['copy-key']);
   });
 
   it('🔴 with the lookups up, links no row for a key with no issue record and holds nothing', async () => {

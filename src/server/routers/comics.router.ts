@@ -948,7 +948,9 @@ async function refusedImageKeys(values: string[], ctx: ViewerCtx, isGreen: boole
   if (!values.length) return new Set<string>();
   const rows = await primarySourceRows(values);
   return new Set(
-    rows.filter((row) => !isRowShownToViewer(row, ctx, isGreen)).map((row) => row.url)
+    values.filter((value) =>
+      rowsNaming(rows, value).some((row) => !isRowShownToViewer(row, ctx, isGreen))
+    )
   );
 }
 
@@ -1001,9 +1003,14 @@ async function shownImageIds(ids: number[], ctx: ViewerCtx, isGreen: boolean) {
 async function primarySourceRows(urls: string[]) {
   // primary: a block or re-rating must show up on the next read, not after replica lag.
   return dbWrite.image.findMany({
-    where: { url: { in: urls } },
-    select: { url: true, ...imageRestrictionSelect, ...coverBlockSelect },
+    where: { OR: [{ url: { in: urls } }, { sourceKey: { in: urls } }] },
+    select: { url: true, sourceKey: true, ...imageRestrictionSelect, ...coverBlockSelect },
   });
+}
+
+/** The rows that serve `value`: by url, or as the upload key a copy was made from. */
+function rowsNaming<R extends { url: string; sourceKey: string | null }>(rows: R[], value: string) {
+  return rows.filter((row) => row.url === value || row.sourceKey === value);
 }
 
 // Shared helper: resolve a reference's images for generation
@@ -1661,7 +1668,7 @@ export const comicsRouter = router({
       ];
       const sourceRows = sources.length ? await primarySourceRows(sources) : [];
       const keepSourceImage = (value: string) => {
-        const rows = sourceRows.filter((row) => row.url === value);
+        const rows = rowsNaming(sourceRows, value);
         return (
           rows.length > 0 &&
           rows.every((row) => isRowShownToViewer(row, ctx, !!ctx.features.isGreen))

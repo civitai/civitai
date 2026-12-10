@@ -26,7 +26,7 @@ export const UPLOAD_SOURCE_CHANGED_CAP_PER_DAY = 3;
 export const UPLOAD_SOURCE_MAX_ATTEMPTS = 5;
 const BATCH_SIZE = 1000;
 const CONCURRENCY = 16;
-/** Kept under the job's lock. */
+/** No page of entries starts past this; the job's lock outlives it by 5 minutes. */
 export const UPLOAD_SOURCE_RUN_BUDGET_MS = 40 * 60 * 1000;
 
 export type UploadSourceSweepMode = 'off' | 'dry-run' | 'on';
@@ -160,8 +160,11 @@ async function dropEntries(db: Prisma.TransactionClient, entityIds: number[]) {
   `;
 }
 
-async function inBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
-  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(run));
+/** Batches, not `limitConcurrency`: that helper keeps starting the rest after one rejects, and
+ *  nothing here may delete after the run has failed. */
+async function inBatches<T>(items: T[], run: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += CONCURRENCY)
+    await Promise.all(items.slice(i, i + CONCURRENCY).map(run));
 }
 
 function mediaType(contentType: string | null): 'image' | 'video' | 'audio' {
@@ -174,6 +177,7 @@ type EntryOutcome =
   | 'deleted'
   | 'would_delete'
   | 'held'
+  | 'block_held'
   | 'gone'
   | 'source_changed'
   | 'source_ingested'
@@ -226,7 +230,7 @@ export async function sweepUploadSources(
     const deletable: UploadSourceEntry[] = [];
 
     // Change detection first: nothing a changed key holds is deleted before it is scanned.
-    await inBatches(entries, CONCURRENCY, async (entry) => {
+    await inBatches(entries, async (entry) => {
       if (entry.data.orphan) return void deletable.push(entry);
       const outcome = await checkSource(deps, store, mode, entry, changed);
       if (outcome) outcomes.set(entry.entityId, outcome);
@@ -237,10 +241,22 @@ export async function sweepUploadSources(
       deletable.map((e) => e.data.key),
       deps.db
     );
+    // A blocked row's hold keeps its key as evidence; the entry stays, to go once the hold lifts.
+    const blockHeld = new Set(
+      deletable.length
+        ? (
+            await deps.db.$queryRaw<{ key: string }[]>`
+              SELECT DISTINCT key FROM "UploadSourceBlockHold"
+              WHERE key = ANY(${deletable.map((e) => e.data.key)}::text[])
+            `
+          ).map((row) => row.key)
+        : []
+    );
     const toDelete: UploadSourceEntry[] = [];
     for (const entry of deletable) {
       const stores = holders.get(entry.data.key);
-      if (stores?.length) {
+      if (blockHeld.has(entry.data.key)) outcomes.set(entry.entityId, 'block_held');
+      else if (stores?.length) {
         outcomes.set(entry.entityId, 'held');
         for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;
       } else toDelete.push(entry);
@@ -254,7 +270,7 @@ export async function sweepUploadSources(
         WHERE ${QUEUE} AND "entityId" = ANY(${entries.map((e) => e.entityId)}::integer[])
       `;
     } else {
-      await inBatches(toDelete, CONCURRENCY, async (entry) => {
+      await inBatches(toDelete, async (entry) => {
         try {
           await store.s3.send(
             new DeleteObjectCommand({ Bucket: store.bucket, Key: entry.data.key })

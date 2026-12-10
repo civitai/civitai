@@ -120,6 +120,8 @@ const IMG_R = '11111111-2222-4333-8444-555555555555';
 const IMG_UNSCANNED = '66666666-7777-4888-9999-aaaaaaaaaaaa';
 const IMG_NO_ROW = '12345678-90ab-4cde-8f01-234567890abc';
 const IMG_FLAGGED = 'abcdef01-2345-4678-89ab-cdef01234567';
+// An upload key whose bytes were copied to a server key: its row's url is the copy's.
+const IMG_COPIED = 'fedcba98-7654-4321-8fed-cba987654321';
 const imageUrl = (key: string) => `https://image.example/abc/${key}/width=450/${key}.jpeg`;
 // Image ids, as an app stores them under an image-id key. Each is distinct from every level bit
 // and from the other ids, so a level can only come from the row the id names.
@@ -134,6 +136,7 @@ const ID_NO_ROW = 7399;
 const JUNK_IDS = [0, -ID_X, ID_X + 0.5, 2_147_483_648, 1000];
 type ImageWhere = {
   url?: { in: string[] };
+  sourceKey?: { in: string[] };
   id?: { in: number[] };
   OR?: ImageWhere[];
   AND?: ImageWhere[];
@@ -141,6 +144,7 @@ type ImageWhere = {
 type ImageRowFixture = {
   id: number;
   url: string;
+  sourceKey?: string;
   nsfwLevel: number;
   ingestion: string;
   needsReview?: string;
@@ -154,7 +158,8 @@ function matchesWhere(row: ImageRowFixture, where: ImageWhere): boolean {
   return Object.entries(where).every(([field, cond]) => {
     if (field === 'OR') return (cond as ImageWhere[]).some((w) => matchesWhere(row, w));
     if (field === 'AND') return (cond as ImageWhere[]).every((w) => matchesWhere(row, w));
-    if (field !== 'url' && field !== 'id') throw new Error(`unexpected image where: ${field}`);
+    if (field !== 'url' && field !== 'id' && field !== 'sourceKey')
+      throw new Error(`unexpected image where: ${field}`);
     const ops = Object.keys(cond as object);
     if (ops.length !== 1 || ops[0] !== 'in') throw new Error(`unexpected ${field} filter`);
     return (cond as { in: unknown[] }).in.includes(row[field]);
@@ -168,6 +173,7 @@ const IMAGE_ROWS: ImageRowFixture[] = [
   { id: ID_X, url: 'key-of-x', nsfwLevel: 8, ingestion: 'Scanned' },
   { id: ID_BLOCKED, url: 'key-of-blocked', nsfwLevel: 0, ingestion: 'Blocked' },
   { id: ID_PG13, url: 'key-of-pg13', nsfwLevel: 2, ingestion: 'Scanned' },
+  { id: 7307, url: 'key-of-copy', sourceKey: IMG_COPIED, nsfwLevel: 4, ingestion: 'Scanned' },
   // Rated X, at ids only a wrong reading of a value could produce: if any is ever read, the
   // document rates X rather than its text's level.
   ...JUNK_IDS.map((id) => ({ id, url: `key-of-junk-${id}`, nsfwLevel: 8, ingestion: 'Scanned' })),
@@ -442,6 +448,12 @@ describe('🔴 the callback rates the document', () => {
     expect(await callback(inUrl, 1)).toEqual({ status: 'media-pending' });
     const bare = await submitted(app, 'u2', { id: IMG_NO_ROW });
     expect(await callback(bare, 2)).toEqual({ status: 'rated', level: 2 });
+  });
+
+  it("🔴 a copied upload's key rates as its copy's row", async () => {
+    const app = freshApp('RSVCOPY');
+    const id = await submitted(app, 'c1', { pic: imageUrl(IMG_COPIED) });
+    expect(await callback(id, 1)).toEqual({ status: 'rated', level: 4 });
   });
 
   it('🔴 an image carrying a moderation flag leaves it pending, whatever the image’s level', async () => {

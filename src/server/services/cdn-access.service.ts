@@ -2218,16 +2218,18 @@ async function syncQueued(url: string) {
       EXISTS (
         SELECT 1 FROM "JobQueue" q JOIN "Image" i ON i.id = q."entityId"
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-          AND q."entityType" = ${EntityType.Image}::"EntityType" AND i.url = ${url}
+          AND q."entityType" = ${EntityType.Image}::"EntityType"
+          AND (i.url = ${url} OR i."sourceKey" = ${url})
       ) OR EXISTS (
         SELECT 1 FROM "JobQueue" q JOIN "Image" i ON i."postId" = q."entityId"
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-          AND q."entityType" = ${EntityType.Post}::"EntityType" AND i.url = ${url}
+          AND q."entityType" = ${EntityType.Post}::"EntityType"
+          AND (i.url = ${url} OR i."sourceKey" = ${url})
       ) OR EXISTS (
         SELECT 1 FROM "JobQueue" q
         WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
           AND q."entityType" = ${EntityType.Image}::"EntityType"
-          AND (q.data->>'url' = ${url} OR q.data->'urls' ? ${url})
+          AND (q.data->>'url' = ${url} OR q.data->>'sourceKey' = ${url} OR q.data->'urls' ? ${url})
       ) AS queued
   `;
   return !!row?.queued;

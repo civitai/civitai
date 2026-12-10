@@ -6929,10 +6929,7 @@ async function insertEntityImageRows(
       ...pickClientImageColumns(image),
       url: copy?.url ?? image.url,
       sourceKey: copy?.sourceKey,
-      // Same strip as `createImage`: nothing that reaches an Image row keeps a
-      // provenance claim it didn't prove. These rows have no post, so they can't
-      // reach a remix gallery today — but the invariant is "no unproven claim on
-      // any row", not "on the rows that currently matter".
+      // Same strip as `createImage`: no Image row keeps a provenance claim it didn't prove.
       meta:
         (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
           | Prisma.JsonObject

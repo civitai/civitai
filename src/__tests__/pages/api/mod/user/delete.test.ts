@@ -9,7 +9,8 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 
 /**
- * `/api/mod/user/delete` — the moderator path to a data-subject erasure request.
+ * `/api/mod/user/delete` — the moderator path to delete an account, for moderation or an erasure
+ * request.
  *
  * Where a refusal could pass for the wrong reason, it is paired with a control: the same call where
  * it must succeed. Without that arm it passes for any reason at all, including no route. The

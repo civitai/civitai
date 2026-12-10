@@ -38,6 +38,7 @@ const SCHEMA = `
   CREATE TABLE "ItemDefinition" (id serial PRIMARY KEY, "imageUrl" text);
   CREATE TABLE "ImageCdnShopTakedown" (url text);
   CREATE TABLE "UploadSourceHeld" (key text PRIMARY KEY, "uploaderId" int NOT NULL);
+  CREATE TABLE "UploadSourceBlockHold" (key text NOT NULL, "imageId" int NOT NULL, PRIMARY KEY (key, "imageId"));
   CREATE TABLE "CdnSyncQueued" ("entityId" int, payload jsonb);
   -- Stands in for the cdn-access migration's function: records what the sweep queued.
   CREATE FUNCTION queue_cdn_access_sync(entity_id integer, entity_type text, payload jsonb)
@@ -49,6 +50,7 @@ const SCHEMA = `
 `;
 const TABLES = [
   'JobQueue',
+  'UploadSourceBlockHold',
   'Image',
   'ComicPanel',
   'Feedback',
@@ -268,6 +270,18 @@ describe('sweepUploadSources', () => {
     expect(objects.has(key)).toBe(true);
     expect(result.heldBy).toEqual({ [store]: 1 });
     expect(await entry(1)).toBeUndefined();
+  });
+
+  it('keeps a key a blocked row holds, and its entry, then deletes it once the hold lifts', async () => {
+    const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+    expect(await entry(1)).toBeDefined();
+
+    await prisma.$executeRaw`DELETE FROM "UploadSourceBlockHold"`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(false);
   });
 
   it("does not count another row's sourceKey as a holder", async () => {

@@ -212,12 +212,13 @@ export async function resolveDocMediaLevel(
   const rows = await dbRead.image.findMany({
     where: {
       OR: [
-        ...(keys.length ? [{ url: { in: [...keys] } }] : []),
+        ...(keys.length ? [{ url: { in: [...keys] } }, { sourceKey: { in: [...keys] } }] : []),
         ...(ids.length ? [{ id: { in: [...ids] } }] : []),
       ],
     },
     select: {
       url: true,
+      sourceKey: true,
       nsfwLevel: true,
       ingestion: true,
       needsReview: true,
@@ -228,7 +229,8 @@ export async function resolveDocMediaLevel(
       blockedFor: true,
     },
   });
-  const foundUrls = new Set(rows.map((r) => r.url));
+  // A copied upload's key names its copy's row.
+  const foundUrls = new Set(rows.flatMap((r) => (r.sourceKey ? [r.url, r.sourceKey] : [r.url])));
   // An id that names no row adds no level (see the module header), so only url keys are checked.
   if (urlKeys.some((key) => !foundUrls.has(key))) return { status: 'pending' };
   let level: NsfwLevel = NsfwLevel.PG;

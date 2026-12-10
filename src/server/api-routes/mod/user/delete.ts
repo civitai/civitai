@@ -15,7 +15,8 @@ import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/modera
 import { userId } from '~/server/schema/moderator/user';
 
 export default defineModeratorEndpoint('user.delete', {
-  summary: "Delete an account on its owner's behalf, for a data-subject erasure request.",
+  summary:
+    "Delete an account, as a moderation action or on its owner's erasure request (`reason`).",
   returns: '{ deleted: true, userId, auditRecorded }',
   notes: [
     'Calls the same `deleteUser` service the self-serve path uses — one definition of deletion.',

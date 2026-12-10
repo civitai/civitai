@@ -129,7 +129,8 @@ export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
 
 /**
  * Marks a row the upload-source sweep ingested from a client upload key whose bytes changed after
- * the copy; readers hide those rows. Written only through `createImage`'s `changedSourceKey`.
+ * the copy; such rows are to be hidden by every reader (`CHANGED_SOURCE_ROWS_HIDDEN_IN_ALL_READERS`
+ * records whether they are yet). Written only through `createImage`'s `changedSourceKey`.
  */
 export const CHANGED_SOURCE_METADATA_KEY = 'rewrittenFrom' as const;
 
