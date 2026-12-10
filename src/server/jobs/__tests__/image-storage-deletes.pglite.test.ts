@@ -10,7 +10,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const { mockDeleteImageFromS3, probe } = vi.hoisted(() => ({
   mockDeleteImageFromS3: vi.fn(),
   // The client upload as storage reports it now: its etag, absent, or a failed request.
-  probe: { etag: '"v1"' as string | 'absent' | 'error' },
+  probe: {
+    etag: '"v1"' as string | 'absent' | 'error',
+    /** Runs at the HEAD, after the run read its holders and before the delete. */
+    onHead: undefined as undefined | (() => Promise<unknown>),
+  },
 }));
 
 // Hand-listed rather than spread from the real module, which builds module-scope caches on import.
@@ -21,6 +25,7 @@ vi.mock('~/utils/s3-utils', () => ({
     bucket: 'b',
     s3: {
       send: async () => {
+        await probe.onHead?.();
         if (probe.etag === 'absent') throw Object.assign(new Error('nf'), { name: 'NotFound' });
         if (probe.etag === 'error') throw new Error('timeout');
         return { ETag: probe.etag, ContentLength: 1 };
@@ -76,6 +81,7 @@ afterAll(() => db.close());
 beforeEach(async () => {
   vi.clearAllMocks();
   probe.etag = '"v1"';
+  probe.onHead = undefined;
   setEnv({ DATABASE_IS_PROD: true });
   const raw = pgliteRaw(db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
@@ -252,6 +258,13 @@ describe('image-storage-deletes against Postgres', () => {
       await runJob();
       expect(sourceDeletes()).toEqual([]);
       expect(await storageRow(DELETED_ID)).toBeUndefined();
+    });
+
+    it('🔴 keeps it when an image row names it after the run read its holders', async () => {
+      await queueSource();
+      probe.onHead = () => db.exec(`INSERT INTO "Image" (id, url) VALUES (99, '${SOURCE}')`);
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
     });
 
     // The queued shape is the same whoever deleted the row, so this is also the erasure case.

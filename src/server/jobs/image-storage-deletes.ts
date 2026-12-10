@@ -69,7 +69,7 @@ export const imageStorageDeletes = createJob(
     let skipped = 0;
     let attempted = 0;
 
-    // One lookup for the run: each arm of the holders query scans its table.
+    // One lookup for the run skips held keys cheaply; a key about to go is checked again.
     const sourceKeys = rows.flatMap(({ data }) => {
       const parsed = imageStorageDeletePayloadSchema.safeParse(data);
       return parsed.success && parsed.data.sourceKey ? [parsed.data.sourceKey] : [];
@@ -179,6 +179,8 @@ async function deleteSourceKey(
   const head = await headWithin(s3, bucket, key);
   if (head.status === 'unknown') return 'failed';
   if (head.status === 'absent' || head.etag !== entry.sourceEtag) return 'skipped';
+  // The run's holder read can be minutes old: a save since may name the key.
+  if ((await uploadSourceKeyHolders([key])).size) return 'skipped';
   return deleteImageFromS3({ id, url: key, purgeOnFailure, queueOnFailure: false, abortSignal });
 }
 

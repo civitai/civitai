@@ -274,6 +274,7 @@ describe('sweepUploadSources', () => {
 
   it('keeps a key a blocked row holds, and its entry, then deletes it once the hold lifts', async () => {
     const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "Image" (id, url, "userId", "sourceKey") VALUES (1, 'copy', 1, ${key})`;
     await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
     await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(true);
@@ -282,6 +283,14 @@ describe('sweepUploadSources', () => {
     await prisma.$executeRaw`DELETE FROM "UploadSourceBlockHold"`;
     await sweepUploadSources(deps('on'));
     expect(objects.has(key)).toBe(false);
+  });
+
+  it('keeps a key a deleted row holds, and ends its entry: nothing lifts that hold', async () => {
+    const key = await queued({ imageId: 1 });
+    await prisma.$executeRaw`INSERT INTO "UploadSourceBlockHold" (key, "imageId") VALUES (${key}, 1)`;
+    await sweepUploadSources(deps('on'));
+    expect(objects.has(key)).toBe(true);
+    expect(await entry(1)).toBeUndefined();
   });
 
   it("does not count another row's sourceKey as a holder", async () => {

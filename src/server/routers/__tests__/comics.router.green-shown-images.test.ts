@@ -117,8 +117,9 @@ describe('the images a comics read shows its owner on the green site', () => {
     expect(await shownSourceKeys(true)).toEqual([OWN_UNRATED.url, null, null, SAFE.url]);
   });
 
-  // ALL as copies: each row's url a server key, its upload key in sourceKey.
-  it('as a panel source image named by the upload key its copy was made from', async () => {
+  // ALL as copies: each row's url a server key, its upload key in sourceKey. A copy's scan is
+  // not of what its upload key serves now.
+  it('never as a panel source image named by the upload key its copy was made from', async () => {
     const uploadKey = (img: { id: number }) => `upload-${img.id}`;
     for (const img of ALL) Object.assign(img, { sourceKey: uploadKey(img) });
     try {
@@ -127,7 +128,7 @@ describe('the images a comics read shows its owner on the green site', () => {
           true,
           ALL.map((img) => ({ url: uploadKey(img) }))
         )
-      ).toEqual([uploadKey(OWN_UNRATED), null, null, uploadKey(SAFE)]);
+      ).toEqual([null, null, null, null]);
     } finally {
       for (const img of ALL) Object.assign(img, { sourceKey: null });
     }

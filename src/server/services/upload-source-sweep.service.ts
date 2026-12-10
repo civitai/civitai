@@ -241,21 +241,27 @@ export async function sweepUploadSources(
       deletable.map((e) => e.data.key),
       deps.db
     );
-    // A blocked row's hold keeps its key as evidence; the entry stays, to go once the hold lifts.
-    const blockHeld = new Set(
+    // A hold keeps its key as evidence. While its row exists an unblock can lift it, so the entry
+    // stays to delete the key then; a hold whose row is gone (a takedown) is never lifted, so the
+    // entry ends as held.
+    const blockHolds = new Map(
       deletable.length
         ? (
-            await deps.db.$queryRaw<{ key: string }[]>`
-              SELECT DISTINCT key FROM "UploadSourceBlockHold"
-              WHERE key = ANY(${deletable.map((e) => e.data.key)}::text[])
+            await deps.db.$queryRaw<{ key: string; liftable: boolean }[]>`
+              SELECT h.key, bool_or(i.id IS NOT NULL) AS liftable
+              FROM "UploadSourceBlockHold" h
+              LEFT JOIN "Image" i ON i.id = h."imageId"
+              WHERE h.key = ANY(${deletable.map((e) => e.data.key)}::text[])
+              GROUP BY h.key
             `
-          ).map((row) => row.key)
+          ).map((row) => [row.key, row.liftable])
         : []
     );
     const toDelete: UploadSourceEntry[] = [];
     for (const entry of deletable) {
       const stores = holders.get(entry.data.key);
-      if (blockHeld.has(entry.data.key)) outcomes.set(entry.entityId, 'block_held');
+      const liftable = blockHolds.get(entry.data.key);
+      if (liftable !== undefined) outcomes.set(entry.entityId, liftable ? 'block_held' : 'held');
       else if (stores?.length) {
         outcomes.set(entry.entityId, 'held');
         for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;

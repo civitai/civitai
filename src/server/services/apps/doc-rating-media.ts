@@ -229,8 +229,9 @@ export async function resolveDocMediaLevel(
       blockedFor: true,
     },
   });
-  // A copied upload's key names its copy's row.
-  const foundUrls = new Set(rows.flatMap((r) => (r.sourceKey ? [r.url, r.sourceKey] : [r.url])));
+  // By url only: a copy's level raises the document, but says nothing of what its upload key
+  // serves now, so a url naming that key stays pending.
+  const foundUrls = new Set(rows.map((r) => r.url));
   // An id that names no row adds no level (see the module header), so only url keys are checked.
   if (urlKeys.some((key) => !foundUrls.has(key))) return { status: 'pending' };
   let level: NsfwLevel = NsfwLevel.PG;

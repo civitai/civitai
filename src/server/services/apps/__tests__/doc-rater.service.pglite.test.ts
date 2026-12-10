@@ -450,10 +450,10 @@ describe('🔴 the callback rates the document', () => {
     expect(await callback(bare, 2)).toEqual({ status: 'rated', level: 2 });
   });
 
-  it("🔴 a copied upload's key rates as its copy's row", async () => {
+  it("🔴 a url naming a copied upload's key stays pending: the copy's scan is not of its bytes", async () => {
     const app = freshApp('RSVCOPY');
     const id = await submitted(app, 'c1', { pic: imageUrl(IMG_COPIED) });
-    expect(await callback(id, 1)).toEqual({ status: 'rated', level: 4 });
+    expect(await callback(id, 1)).toEqual({ status: 'media-pending' });
   });
 
   it('🔴 an image carrying a moderation flag leaves it pending, whatever the image’s level', async () => {

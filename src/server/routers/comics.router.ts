@@ -1008,7 +1008,8 @@ async function primarySourceRows(urls: string[]) {
   });
 }
 
-/** The rows that serve `value`: by url, or as the upload key a copy was made from. */
+/** The rows that name `value`: by url, or as the upload key a copy was made from. For refusals
+ *  only: a copy's scan says nothing of what its upload key serves now. */
 function rowsNaming<R extends { url: string; sourceKey: string | null }>(rows: R[], value: string) {
   return rows.filter((row) => row.url === value || row.sourceKey === value);
 }
@@ -1668,7 +1669,8 @@ export const comicsRouter = router({
       ];
       const sourceRows = sources.length ? await primarySourceRows(sources) : [];
       const keepSourceImage = (value: string) => {
-        const rows = rowsNaming(sourceRows, value);
+        // By url only: a copy's scan says nothing of what its upload key serves now.
+        const rows = sourceRows.filter((row) => row.url === value);
         return (
           rows.length > 0 &&
           rows.every((row) => isRowShownToViewer(row, ctx, !!ctx.features.isGreen))
