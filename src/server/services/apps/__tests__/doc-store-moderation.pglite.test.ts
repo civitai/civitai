@@ -4,7 +4,7 @@ import {
   createDocStoreMaintenance,
   createDocStoreModeration,
 } from '~/server/services/apps/doc-store';
-import type { DocStore, DocStoreModeration } from '~/server/services/apps/doc-store';
+import type { DocStore, DocStoreDb, DocStoreModeration } from '~/server/services/apps/doc-store';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness } from './doc-store.harness';
 import type { Harness } from './doc-store.harness';
@@ -566,6 +566,38 @@ function defineModerationSuite(rls: boolean) {
         version: 1,
       });
       await assertUsageConsistent(h, app, NS_PROD);
+    });
+
+    it('🔴 a key closed after the create read it as open is still refused (the insert re-checks)', async () => {
+      const app = freshApp('closedrace');
+      // A moderator's close landing between the create's check and its insert, played in the
+      // create's own transaction just before the insert runs.
+      const racing: DocStoreDb = {
+        async connect() {
+          const inner = await h.db.connect();
+          return {
+            async query(sql: string, params?: unknown[]) {
+              if (/^INSERT INTO appdata\.doc AS d\b/.test(sql) && params?.[4] === 'late') {
+                await inner.query(
+                  `INSERT INTO appdata.doc_closed (app_id, ns, coll, key, closed_by, author_uid)
+                   VALUES ($1, $2, 'posts', 'late', $3, $4) ON CONFLICT DO NOTHING`,
+                  [app, NS_PROD, MOD, VIEWER_1]
+                );
+              }
+              return inner.query(sql, params);
+            },
+            release: () => inner.release(),
+          };
+        },
+      };
+      // The store must already know the table exists, as it does once anything has probed it.
+      const racer = createDocStore({ db: racing });
+      await racer.put(ctx(app, NS_PROD, VIEWER_1), POSTS, 'warm', { status: 'open' });
+      await expectCode(
+        racer.put(ctx(app, NS_PROD, VIEWER_1), POSTS, 'late', { status: 'open' }),
+        'moderator_removed'
+      );
+      expect(await store.get(ctx(app, NS_PROD, VIEWER_1), POSTS, 'late')).toBeNull();
     });
 
     it("🔴 an author's own delete leaves no record: the key can be written again", async () => {
