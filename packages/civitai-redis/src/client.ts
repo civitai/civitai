@@ -3550,6 +3550,8 @@ const REDIS_KEYS_UNPREFIXED = {
     IMAGE_META: 'packed:caches:image-meta',
     IMAGE_METADATA: 'packed:caches:image-metadata',
     ANNOUNCEMENTS: 'packed:caches:announcement',
+    // Per user and live targeted-announcement set: the ids of those the user is targeted by.
+    ANNOUNCEMENT_MEMBERSHIP: 'packed:caches:announcement-membership',
     THUMBNAILS: 'packed:caches:thumbnails',
     IMAGE_METRICS: 'packed:caches:image-metrics',
     ARTICLE_STATS: 'packed:caches:article-stats',
