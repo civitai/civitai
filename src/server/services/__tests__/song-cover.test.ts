@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as Caches from '~/server/redis/caches';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UrlOwnership from '~/server/services/image-url-ownership';
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   music: true,
   deleteImages: vi.fn(),
   createImageIngestionRequest: vi.fn(),
+  readFlag: vi.fn(async () => false),
 }));
 
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
@@ -34,6 +36,10 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
 vi.mock('~/server/services/orchestrator/orchestrator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Orchestrator>()),
   createImageIngestionRequest: mocks.createImageIngestionRequest,
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  readFliptBoolean: mocks.readFlag,
 }));
 vi.mock('~/server/utils/created-image-media-probe', () => ({
   probeCreatedImageMedia: vi.fn(async () => 'present'),
@@ -266,6 +272,17 @@ describe('setSongCover', () => {
 
     expect((await row(cover.id)).userId).toBe(OWNER);
     expect(await linkedCover()).toBe(cover.id);
+  });
+
+  it("reads the upload-copy flag for the song's owner, not the moderator acting", async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ isModerator: false } as never);
+    await setCover(moderator);
+
+    expect(mocks.readFlag).toHaveBeenCalledWith(
+      expect.anything(),
+      String(OWNER),
+      expect.objectContaining({ userId: String(OWNER), isModerator: 'false' })
+    );
   });
 
   it('refuses anyone else, creating and linking nothing', async () => {

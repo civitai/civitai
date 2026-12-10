@@ -180,7 +180,6 @@ export const usageLimitDefs = [
     message: dailyPostLimitMessage,
   },
   {
-    // Each save of an uploaded image makes a server copy of its bytes.
     id: 'posts.image-saves',
     bucketKey: UPLOAD_SAVES_BUCKET,
     area: 'posts',

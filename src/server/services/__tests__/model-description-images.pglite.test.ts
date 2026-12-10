@@ -247,6 +247,20 @@ describe('the save guard, on urls a save adds', () => {
   });
 });
 
+describe("a body naming the upload key of the owner's copy", () => {
+  const KEY = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const COPY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  it('links the copy and makes no row for the key', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, url, "sourceKey", "userId", ingestion, "nsfwLevel")
+      VALUES (20, '${COPY}', '${KEY}', ${OWNER}, 'Scanned', 1)`);
+    await save({ description: img(KEY) });
+
+    expect(await connectedIds()).toEqual([20]);
+    expect(await imageUrls()).not.toContain(KEY);
+  });
+});
+
 describe('whether a link may change the model level', () => {
   const link = (field: 'description' | 'sfwDescription', text: string) =>
     linkModelDescriptionImages({

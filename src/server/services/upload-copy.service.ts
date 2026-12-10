@@ -25,8 +25,7 @@ import {
 
 /**
  * Families of save paths that store a client upload key on a row, each ramped by its own flag so a
- * failure in one family can be stopped without the others. A caller names its slice; a later family
- * adds its slice and flag with its wiring.
+ * failure in one family can be stopped without the others. A caller names its slice.
  */
 export type UploadCopySlice = 'a';
 
@@ -163,6 +162,8 @@ export async function withDeadline<T>(
   }
 }
 
+// Not `headObject`: this needs the ETag and content type, and a wall-clock deadline (its signal
+// bounds each attempt only).
 export async function headWithin(store: Sender, bucket: string, key: string) {
   try {
     const head = await withDeadline(UPLOAD_HEAD_DEADLINE_MS, (abortSignal) =>

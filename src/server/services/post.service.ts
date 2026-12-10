@@ -2621,7 +2621,8 @@ export async function setSongCover({
         metadata: { parentId: song.id },
         userId: song.userId,
         clientUrl: { alsoIssuedTo: user.id },
-        copyUpload: { slice: 'a', flagUser: user },
+        // A moderator may be acting: the flag follows the song's owner.
+        copyUpload: { slice: 'a', flagUser: song.userId === user.id ? user : undefined },
       })
     ).id;
 

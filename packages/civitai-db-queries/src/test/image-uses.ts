@@ -55,6 +55,9 @@ export const imageUseTablesSql = [
   `CREATE TABLE IF NOT EXISTS "ImageCdnHardDelete" (
     "imageId" int PRIMARY KEY, url text NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS "UploadSourceBlockHold" (
+    key text NOT NULL, "imageId" int NOT NULL, PRIMARY KEY (key, "imageId")
+  )`,
   `CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY)`,
   `ALTER TABLE "ModActivity" ADD COLUMN IF NOT EXISTS "userId" int`,
   `ALTER TABLE "ModActivity" ADD COLUMN IF NOT EXISTS activity text`,

@@ -326,11 +326,13 @@ export type UploadKeyStore =
   | 'comic-panel-source'
   | 'feedback'
   | 'article-hold'
+  | 'content'
   | 'shop';
 
 /**
  * The stores that still read each of `keys` (bare upload keys), for the upload-source sweep. Another
- * row's `sourceKey` is not a holder: a copied row never reads its source key.
+ * row's `sourceKey` alone is not a holder: a copied row never reads its source key, though content
+ * linked to it may name it.
  */
 export async function uploadSourceKeyHolders(
   keys: string[],
@@ -352,6 +354,14 @@ export async function uploadSourceKeyHolders(
     UNION
     SELECT ${keyIn('d')}, 'article-hold' FROM "ArticleContentLinkHold", unnest(deferred) d
       WHERE ${keyIn('d')} = ANY(${keys}::text[])
+    UNION
+    -- A body that names the key its linked copy was made from still serves that key.
+    SELECT i."sourceKey", 'content' FROM "Image" i
+      JOIN "ImageConnection" c ON c."imageId" = i.id
+      LEFT JOIN "Article" a ON c."entityType" = 'Article' AND a.id = c."entityId"
+      LEFT JOIN "Model" m ON c."entityType" IN ('Model', 'ModelSfw') AND m.id = c."entityId"
+      WHERE i."sourceKey" = ANY(${keys}::text[])
+        AND strpos(lower(concat(a.content, m.description, m."sfwDescription")), i."sourceKey") > 0
   `;
   const add = (key: string, store: UploadKeyStore) =>
     holders.set(key, [...(holders.get(key) ?? []), store]);

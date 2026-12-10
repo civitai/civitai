@@ -66,7 +66,10 @@ beforeAll(async () => {
       UNIQUE ("entityType", "entityId", type)
     );
     -- What uploadSourceKeyHolders and the block-hold check read.
-    CREATE TABLE "Image" (id int PRIMARY KEY, url text);
+    CREATE TABLE "Image" (id int PRIMARY KEY, url text, "sourceKey" text);
+    CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+    CREATE TABLE "Article" (id int PRIMARY KEY, content text);
+    CREATE TABLE "Model" (id int PRIMARY KEY, description text, "sfwDescription" text);
     CREATE TABLE "ComicPanel" ("imageUrl" text, metadata jsonb);
     CREATE TABLE "Feedback" (context jsonb);
     CREATE TABLE "ArticleContentLinkHold" (deferred text[]);

@@ -42,7 +42,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await pg.exec(`
-    TRUNCATE "Image", "Post", "JobQueue", "CsamQueueSetAside";
+    TRUNCATE "Image", "Post", "JobQueue", "CsamQueueSetAside", "UploadSourceBlockHold";
     INSERT INTO "Post" VALUES (10, ${OWNER}), (11, ${OTHER});
     INSERT INTO "Image" (id, url, "userId", "postId", metadata) VALUES
       (1, 'a', ${OWNER}, 10, '{"parentId": 900}'),
@@ -308,6 +308,19 @@ describe('deleteImageRows queueing in the same statement', () => {
         [1, 'k1'],
         [2, undefined],
       ]);
+    });
+
+    it('holds the client upload key a deleted row was copied from in the same statement', async () => {
+      await pg.exec(`UPDATE "Image" SET "sourceKey" = 'k1' WHERE id = 1`);
+      await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, cdnTakedown: true });
+      const holds = await pg.query(`SELECT key, "imageId" FROM "UploadSourceBlockHold"`);
+      expect(holds.rows).toEqual([{ key: 'k1', imageId: 1 }]);
+
+      await pg.exec(
+        `INSERT INTO "Image" (id, url, "userId", "sourceKey") VALUES (4, 'd', ${OWNER}, 'k4')`
+      );
+      await deleteImageRows(db(), { ids: [4], actor: SYSTEM, files: {} });
+      expect((await pg.query(`SELECT key FROM "UploadSourceBlockHold"`)).rows).toHaveLength(1);
     });
 
     it('queues none without the flag, and none for a row the delete keeps', async () => {

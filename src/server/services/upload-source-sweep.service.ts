@@ -26,7 +26,7 @@ export const UPLOAD_SOURCE_CHANGED_CAP_PER_DAY = 3;
 export const UPLOAD_SOURCE_MAX_ATTEMPTS = 5;
 const BATCH_SIZE = 1000;
 const CONCURRENCY = 16;
-/** No page of entries starts past this; the job's lock outlives it by 5 minutes. */
+/** No page of entries starts past this; the job's lock outlives it. */
 export const UPLOAD_SOURCE_RUN_BUDGET_MS = 40 * 60 * 1000;
 
 export type UploadSourceSweepMode = 'off' | 'dry-run' | 'on';
@@ -177,6 +177,7 @@ type EntryOutcome =
   | 'deleted'
   | 'would_delete'
   | 'held'
+  | 'content_held'
   | 'block_held'
   | 'gone'
   | 'source_changed'
@@ -192,7 +193,7 @@ type EntryOutcome =
  * deleted. Entries for copies no row took (`data.orphan`) delete the copy unless a row's url holds it.
  *
  * `off` (or an unreadable flag) returns before any query. `dry-run` counts, writes the change signal
- * and nothing else. Only `on` deletes, ingests or drops entries.
+ * and stamps the entries it counted. Only `on` deletes, ingests or drops entries.
  */
 export async function sweepUploadSources(
   deps: UploadSourceSweepDeps = defaultDeps,
@@ -248,11 +249,19 @@ export async function sweepUploadSources(
       deletable.length
         ? (
             await deps.db.$queryRaw<{ key: string; liftable: boolean }[]>`
-              SELECT h.key, bool_or(i.id IS NOT NULL) AS liftable
-              FROM "UploadSourceBlockHold" h
-              LEFT JOIN "Image" i ON i.id = h."imageId"
-              WHERE h.key = ANY(${deletable.map((e) => e.data.key)}::text[])
-              GROUP BY h.key
+              SELECT key, bool_and(liftable) AS liftable FROM (
+                SELECT h.key, i.id IS NOT NULL AS liftable
+                FROM "UploadSourceBlockHold" h
+                LEFT JOIN "Image" i ON i.id = h."imageId"
+                WHERE h.key = ANY(${deletable.map((e) => e.data.key)}::text[])
+                UNION ALL
+                -- A takedown the CDN sync has not run yet.
+                SELECT data->>'sourceKey', false FROM "JobQueue"
+                WHERE type = 'CdnAccessSync' AND "entityType" = 'Image'
+                  AND (data->>'moderatorDelete')::boolean
+                  AND data->>'sourceKey' = ANY(${deletable.map((e) => e.data.key)}::text[])
+              ) holds
+              GROUP BY key
             `
           ).map((row) => [row.key, row.liftable])
         : []
@@ -263,7 +272,8 @@ export async function sweepUploadSources(
       const liftable = blockHolds.get(entry.data.key);
       if (liftable !== undefined) outcomes.set(entry.entityId, liftable ? 'block_held' : 'held');
       else if (stores?.length) {
-        outcomes.set(entry.entityId, 'held');
+        // Content has no delete of its own to take the key over: the entry stays until it stops naming it.
+        outcomes.set(entry.entityId, stores.includes('content') ? 'content_held' : 'held');
         for (const s of stores) heldBy[s] = (heldBy[s] ?? 0) + 1;
       } else toDelete.push(entry);
     }
@@ -296,7 +306,8 @@ export async function sweepUploadSources(
             });
         }
       });
-      // Done: deleted, gone, or still read by another store (that store's own delete owns it now).
+      // Done: deleted, gone, read by another store whose own delete owns it now, or held by a
+      // takedown that nothing lifts.
       const done: EntryOutcome[] = ['deleted', 'gone', 'held'];
       await dropEntries(
         deps.db,
