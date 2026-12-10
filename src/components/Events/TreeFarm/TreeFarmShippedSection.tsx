@@ -109,7 +109,7 @@ function ShippedTreeCell({ data: t }: { data: ShippedTree }) {
 }
 
 // Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
-// object would defeat memo). Their sticker overlays still redraw when the placement batch changes.
+// object would defeat memo).
 const ShippedTreeCard = memo(function ShippedTreeCard({
   id,
   url,
