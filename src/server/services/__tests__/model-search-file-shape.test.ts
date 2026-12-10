@@ -231,8 +231,8 @@ describe('runModelSearch (GET /api/v1/models) — a Public training dataset', ()
 });
 
 describe('runModelSearch (GET /api/v1/models) — files named under the stored face', () => {
-  // A .red download names the file by the
-  // stored version's first trigger word, as an embedding's file is named.
+  // A .red download names the file by the stored version's first trigger word, as an embedding's
+  // file is named.
   beforeEach(() => {
     mockGetModelsWithVersions.mockResolvedValue({
       items: [

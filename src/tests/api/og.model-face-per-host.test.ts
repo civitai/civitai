@@ -129,6 +129,8 @@ describe('/api/og?type=model face by host', () => {
     const drawnCard = await card(matureListed, 'civitai.com');
     expect(drawnCard.title).toBe(COM_TITLE);
     expect(drawnCard.description).toContain('Com description');
+    // The .red text never reaches a card that .com lists with its own pair.
+    expect(drawnCard.description).not.toContain('Red');
   });
 
   it.each(['civitai.com', 'civitai.red'])(
