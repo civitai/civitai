@@ -89,7 +89,6 @@ const defaultDeps: UploadSourceSweepDeps = {
     return variant === 'dry-run' || variant === 'on' ? variant : 'off';
   },
   createChangedSourceImage: async ({ userId, url, type, sourceKey }) => {
-    // Imported here: image.service imports the copy helper this module builds on.
     const { createImage } = await import('~/server/services/image.service');
     return createImage({
       userId,

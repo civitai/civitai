@@ -155,9 +155,10 @@ export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
 
 /**
  * The state for a url shared by several image rows: the strongest any of them asks for, so a
- * takedown wins over a live copy. It is capped at `deny` when any of them is held (a held image is
- * evidence: it stops serving and nothing destructive runs until the hold ends), and when the rows
- * belong to more than one owner, since a retraction deletes what every owner of the url serves.
+ * takedown wins over a live copy. The url's own rows decide its own retraction: a hold on a row
+ * caps that row's url and the key at `deny`, while a takedown of another copy of the key still
+ * retracts that copy. It is also capped at `deny` when the rows belong to more than one owner,
+ * since a retraction deletes what every owner of the url serves.
  */
 export function desiredUrlAccess(facts: UrlAccessFacts): CdnAccess {
   const own = {

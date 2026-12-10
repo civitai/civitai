@@ -754,6 +754,14 @@ describe('client upload keys a row was copied from', () => {
       ['a Blocked row copied from it', async () => (await copied(1), scannerBlock(1))],
       ['a Blocked row stored at it', async () => (await image(1, { url: K }), scannerBlock(1))],
       [
+        'a Blocked row copied from it, with no hold on the key',
+        async () => {
+          await copied(1);
+          await scannerBlock(1);
+          await sql`DELETE FROM "UploadSourceBlockHold"`;
+        },
+      ],
+      [
         "a moderator's delete of it",
         () => sql`INSERT INTO "ImageCdnModeratorDelete" ("imageId", url, "userId", "csamReview")
                   VALUES (1, ${K}, ${OWNER}, false)`,
@@ -772,6 +780,12 @@ describe('client upload keys a row was copied from', () => {
       await sql`SELECT queue_cdn_access_sync(1, 'Image', ${JSON.stringify({
         sourceKey: K,
       })}::jsonb)`;
+      expect(await uploadKeyRestricted(K)).toBe(false);
+    });
+
+    it('a row stored at it, blocked for a reason its owner can act on, leaves it free', async () => {
+      await image(1, { url: K });
+      await sql`UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'AiNotVerified' WHERE id = 1`;
       expect(await uploadKeyRestricted(K)).toBe(false);
     });
   });
