@@ -45,8 +45,9 @@
   } from '$lib/music/song-player';
 
   // Like CdnOrRetractedMedia: the public CDN first, then storage via /api/retracted-media for a song
-  // the CDN refuses (a removed one). A `held` card (the CSAM grid) never asks the CDN: the song, and a
-  // cover the player would not show, come from /api/held-media, which audits every response.
+  // the CDN refuses (a removed one). A `held` card (the CSAM queue) streams the song only from
+  // /api/held-media, which audits every response, and asks that route for the cover first; only a
+  // cover it does not hold falls back to the CDN.
   let {
     item,
     cardKey,
