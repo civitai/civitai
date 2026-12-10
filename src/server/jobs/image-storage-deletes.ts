@@ -7,6 +7,8 @@ import { imageStorageDeletePayloadSchema } from '~/server/schema/job-queue.schem
 import { logToAxiom } from '~/server/logging/client';
 import { deleteImageFromS3 } from '~/server/services/image.service';
 import { uploadSourceKeyHolders } from '~/server/services/image-url-ownership';
+import { headWithin } from '~/server/services/upload-copy.service';
+import { getImageUploadProbeBackend } from '~/utils/s3-utils';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 
 const STORAGE_DELETE_BATCH_SIZE = 500;
@@ -140,8 +142,10 @@ export const imageStorageDeletes = createJob(
 );
 
 /**
- * The client upload key a deleted row was copied from, once no store reads it and no block hold
- * keeps it. A failure stays on this row, which keeps the key and these checks for the retry.
+ * The client upload key a deleted row was copied from, once no store reads it, no block hold keeps
+ * it, and it still holds the bytes that were copied. A key that changed since, or whose copy this
+ * row did not make, is left to the upload-source sweep, which scans changed bytes first. A failure
+ * stays on this row, which keeps the key and these checks for the retry.
  */
 async function deleteSourceKey(
   id: number,
@@ -154,6 +158,18 @@ async function deleteSourceKey(
     SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key} LIMIT 1
   `;
   if (held) return 'skipped';
+  // The sweep row this row's copy queued (`entityId` = the row), with what the copy read.
+  const [entry] = await dbWrite.$queryRaw<{ sourceEtag: string | null }[]>`
+    SELECT data->>'sourceEtag' AS "sourceEtag" FROM "JobQueue"
+    WHERE type = ${JobQueueType.UploadSourceDelete}::"JobQueueType"
+      AND "entityType" = ${EntityType.Image}::"EntityType" AND "entityId" = ${id}
+      AND data->>'key' = ${key}
+  `;
+  if (!entry?.sourceEtag) return 'skipped';
+  const { s3, bucket } = await getImageUploadProbeBackend();
+  const head = await headWithin(s3, bucket, key);
+  if (head.status === 'unknown') return 'failed';
+  if (head.status === 'absent' || head.etag !== entry.sourceEtag) return 'skipped';
   return deleteImageFromS3({ id, url: key, purgeOnFailure, queueOnFailure: false, abortSignal });
 }
 

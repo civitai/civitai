@@ -7,11 +7,27 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
  * they do to the rows, including a row of another queue type for the same image.
  */
 
-const { mockDeleteImageFromS3 } = vi.hoisted(() => ({ mockDeleteImageFromS3: vi.fn() }));
+const { mockDeleteImageFromS3, probe } = vi.hoisted(() => ({
+  mockDeleteImageFromS3: vi.fn(),
+  // The client upload as storage reports it now: its etag, absent, or a failed request.
+  probe: { etag: '"v1"' as string | 'absent' | 'error' },
+}));
 
 // Hand-listed rather than spread from the real module, which builds module-scope caches on import.
 vi.mock('~/server/services/image.service', () => ({ deleteImageFromS3: mockDeleteImageFromS3 }));
 vi.mock('~/env/other', () => ({ isProd: true }));
+vi.mock('~/utils/s3-utils', () => ({
+  getImageUploadProbeBackend: async () => ({
+    bucket: 'b',
+    s3: {
+      send: async () => {
+        if (probe.etag === 'absent') throw Object.assign(new Error('nf'), { name: 'NotFound' });
+        if (probe.etag === 'error') throw new Error('timeout');
+        return { ETag: probe.etag, ContentLength: 1 };
+      },
+    },
+  }),
+}));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -37,7 +53,7 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
-    CREATE TYPE "JobQueueType" AS ENUM ('ImageStorageDelete', 'BlockedImageDelete');
+    CREATE TYPE "JobQueueType" AS ENUM ('ImageStorageDelete', 'BlockedImageDelete', 'UploadSourceDelete');
     CREATE TABLE "JobQueue" (
       "entityId" int NOT NULL, "entityType" "EntityType" NOT NULL, type "JobQueueType" NOT NULL,
       data jsonb, "createdAt" timestamp NOT NULL DEFAULT now(),
@@ -59,6 +75,7 @@ afterAll(() => db.close());
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  probe.etag = '"v1"';
   setEnv({ DATABASE_IS_PROD: true });
   const raw = pgliteRaw(db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
@@ -189,7 +206,9 @@ describe('image-storage-deletes against Postgres', () => {
     const SOURCE = '11111111-1111-4111-8111-111111111111';
     const queueSource = () =>
       db.exec(`UPDATE "JobQueue" SET data = '{"url": "key-deleted", "sourceKey": "${SOURCE}"}'
-        WHERE "entityId" = ${DELETED_ID} AND type = 'ImageStorageDelete'`);
+        WHERE "entityId" = ${DELETED_ID} AND type = 'ImageStorageDelete';
+        INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+        VALUES (${DELETED_ID}, 'Image', 'UploadSourceDelete', '{"key": "${SOURCE}", "sourceEtag": "\\"v1\\""}')`);
     const sourceDeletes = () =>
       mockDeleteImageFromS3.mock.calls.map(([arg]) => arg).filter((arg) => arg.url === SOURCE);
     const storageRow = async (id: number) =>
@@ -202,6 +221,29 @@ describe('image-storage-deletes against Postgres', () => {
         expect.objectContaining({ id: DELETED_ID, purgeOnFailure: true, queueOnFailure: false }),
       ]);
       expect(await storageRow(DELETED_ID)).toBeUndefined();
+    });
+
+    it('leaves it to the sweep when its bytes changed since the copy', async () => {
+      await queueSource();
+      probe.etag = '"v2"';
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
+      expect(await storageRow(DELETED_ID)).toBeUndefined();
+    });
+
+    it("leaves it to the sweep when this row's copy queued no sweep row for it", async () => {
+      await queueSource();
+      await db.exec(`DELETE FROM "JobQueue" WHERE type = 'UploadSourceDelete'`);
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
+    });
+
+    it('retries when storage cannot say what it holds', async () => {
+      await queueSource();
+      probe.etag = 'error';
+      await runJob();
+      expect(sourceDeletes()).toEqual([]);
+      expect((await storageRow(DELETED_ID))?.data).toMatchObject({ attempted: true });
     });
 
     it('keeps it while another image row still uses it', async () => {

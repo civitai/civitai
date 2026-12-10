@@ -653,6 +653,8 @@ export const userMeta = z.object({
   muteReason: z.string().optional(),
   mutedBy: z.number().optional(),
   imageRemoval: z.enum(['grace', 'immediate']).optional(),
+  // Who deleted the account; only a self-delete takes the source uploads of copied images with it.
+  accountDeletedBy: z.enum(['self', 'moderator']).optional(),
   // Read by `remove-deleted-account-app-data`.
   appDataRemoval: z.literal('requested').optional(),
   // Stamped at onboarding when the account ends up without a verified address. Read by

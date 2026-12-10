@@ -198,6 +198,10 @@ describe('deleteImageRows queueing in the same statement', () => {
       UPDATE "Image" SET "sourceKey" = 'k3' WHERE id = 3`);
     await deleteImageRows(db(), { ids: [1, 2], actor: SYSTEM, files: {} });
     await deleteImageRows(db(), { ids: [3], actor: SYSTEM, files: {}, cdnTakedown: true });
+    await pg.exec(
+      `INSERT INTO "Image" (id, url, "userId", "sourceKey") VALUES (4, 'd', ${OWNER}, 'k4')`
+    );
+    await deleteImageRows(db(), { ids: [4], actor: SYSTEM, files: { keepUploadSource: true } });
 
     expect(
       (await queuedOf('ImageStorageDelete')).map(({ entityId, data }) => [entityId, data])
@@ -206,6 +210,7 @@ describe('deleteImageRows queueing in the same statement', () => {
       // Metadata alone names no key.
       [2, { url: 'b' }],
       [3, { url: 'c' }],
+      [4, { url: 'd' }],
     ]);
   });
 

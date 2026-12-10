@@ -36,7 +36,6 @@ function sliceFlag(slice: UploadCopySlice): FLIPT_FEATURE_FLAGS {
 
 /** The probe's bounds (`CREATED_IMAGE_MEDIA_PROBE_DEADLINE_MS`): a HEAD on the save path. */
 export const UPLOAD_HEAD_DEADLINE_MS = 3000;
-/** 15 s, plus 15 s per GB above that, until timings at 500 MB and 2 GB settle the large-file path. */
 export const uploadCopyDeadlineMs = (size: number) => 15_000 + Math.ceil(size / 1024 ** 3) * 15_000;
 
 const STORAGE_BUSY = 'Storage is busy. Please try again.';
@@ -231,6 +230,12 @@ export async function copyClientUpload(
     return null;
   }
 
+  // A takedown or block is recorded against the copy's url and the source key, not a new copy's url.
+  if (await sourceKeyRestricted(deps.db, key)) {
+    count('verify_failed');
+    throw throwBadRequestError(UPLOAD_UNAVAILABLE);
+  }
+
   // One copy per (uploader, key): a key saved again reuses the copy an earlier row holds.
   const earlier = await deps.db
     .selectFrom('Image')
@@ -331,6 +336,29 @@ export async function copyClientUpload(
 }
 
 /** Queues a copy for the sweep under its own negative id, since no row holds it yet. */
+export const UPLOAD_UNAVAILABLE = "This upload can't be saved. Please upload a different file.";
+
+/**
+ * Whether a moderation decision still covers `key`: a hold on it, a Blocked row copied from it, or
+ * a moderator's delete of it or of a row copied from it (queued or already applied).
+ */
+async function sourceKeyRestricted(db: Kysely<DB>, key: string) {
+  const { rows } = await sql<{ restricted: boolean }>`
+    SELECT (
+      EXISTS (SELECT 1 FROM "UploadSourceBlockHold" WHERE key = ${key})
+      OR EXISTS (SELECT 1 FROM "UploadSourceHeld" WHERE key = ${key})
+      OR EXISTS (SELECT 1 FROM "Image" WHERE "sourceKey" = ${key} AND ingestion = 'Blocked')
+      OR EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" WHERE url = ${key})
+      OR EXISTS (
+        SELECT 1 FROM "JobQueue"
+        WHERE type = 'CdnAccessSync' AND "entityType" = 'Image'
+          AND data->>'sourceKey' = ${key} AND (data->>'moderatorDelete')::boolean
+      )
+    ) AS restricted
+  `.execute(db);
+  return !!rows[0]?.restricted;
+}
+
 async function queueOrphanCopy(db: Kysely<DB>, key: string) {
   const { rows } = await sql<{ entityId: number }>`
     INSERT INTO "JobQueue" ("type", "entityType", "entityId", "data")

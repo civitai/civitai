@@ -34,8 +34,9 @@ import * as UserService from '~/server/services/user.service';
 
 const USER_ID = 42;
 
-const deleteUser = () =>
-  UserService.deleteUser({ id: USER_ID, username: 'gone' } as Parameters<
+const MODERATOR_ID = 7;
+const deleteUser = (actorId = MODERATOR_ID) =>
+  UserService.deleteUser({ id: USER_ID, username: 'gone', actorId } as Parameters<
     typeof UserService.deleteUser
   >[0]);
 
@@ -162,10 +163,24 @@ describe('deleteUser — the account it acts on', () => {
 
     expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
       where: { id: USER_ID },
-      data: { ...SCRUBBED, meta: { kept: 1, imageRemoval: 'immediate' } },
+      data: {
+        ...SCRUBBED,
+        meta: { kept: 1, imageRemoval: 'immediate', accountDeletedBy: 'moderator' },
+      },
     });
     const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
     expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[0].value);
+  });
+
+  it('records a self-delete as one, which alone takes the source uploads of copied images', async () => {
+    await deleteUser(USER_ID);
+
+    expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: expect.objectContaining({
+        meta: expect.objectContaining({ accountDeletedBy: 'self' }),
+      }),
+    });
   });
 
   it('scrubs the account the lookup found, not the id it was given', async () => {

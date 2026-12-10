@@ -145,6 +145,12 @@ async function drainUser(
       LIMIT ${budget}
     `;
 
+    // Only a self-delete takes the source uploads of copied images; a moderator's keeps them.
+    const [{ deletedBySelf }] = await dbWrite.$queryRaw<{ deletedBySelf: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM "User" WHERE id = ${userId} AND meta->>'accountDeletedBy' = 'self'
+      ) AS "deletedBySelf"
+    `;
     for (const batch of chunk(
       images.map((i) => i.id),
       DELETE_BATCH_SIZE
@@ -156,7 +162,10 @@ async function drainUser(
       if (!(await isStillMarkedForDeletion(userId)))
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: false };
 
-      const deleted = await deleteImages(batch, { actor: { system: ACCOUNT_DELETION_DRAIN } });
+      const deleted = await deleteImages(batch, {
+        actor: { system: ACCOUNT_DELETION_DRAIN },
+        keepUploadSource: !deletedBySelf,
+      });
       deletedImages += deleted.length;
       budgetUsed += batch.length;
     }

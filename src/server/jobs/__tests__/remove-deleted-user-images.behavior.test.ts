@@ -175,6 +175,24 @@ beforeEach(async () => {
 });
 
 describe('remove-deleted-user-images', () => {
+  it('keeps the source uploads of copied images unless the account deleted itself', async () => {
+    await holder.db.exec(`
+      UPDATE "User" SET meta = '{"accountDeletedBy": "self"}' WHERE id = ${PLAIN};
+      UPDATE "User" SET meta = '{"accountDeletedBy": "moderator"}' WHERE id = ${REPORTED};
+    `);
+
+    await run();
+
+    const keepBy = new Map<boolean, number[]>();
+    for (const [ids, opts] of mockDeleteImages.mock.calls as [
+      number[],
+      { keepUploadSource?: boolean }
+    ][])
+      keepBy.set(!!opts.keepUploadSource, [...(keepBy.get(!!opts.keepUploadSource) ?? []), ...ids]);
+    expect(keepBy.get(false)?.sort((a, b) => a - b)).toEqual([1001, 1002, 1003, 1004, 1005]);
+    expect(keepBy.get(true)?.every((id) => id <= MANY)).toBe(true);
+  });
+
   // No account-wide hold: in-case images are kept by the delete's own case check.
   it('drains an account named on a pending CSAM report, posts and all', async () => {
     await holder.db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${REPORTED})`);

@@ -1500,6 +1500,7 @@ export const deleteUser = async ({
   const meta = {
     ...((user.meta ?? {}) as UserMeta),
     imageRemoval: imageRemovalMode(removeImages),
+    accountDeletedBy: actorId === user.id ? ('self' as const) : ('moderator' as const),
     // Committed with the deletion below and acted on by the `remove-deleted-account-app-data`
     // job, never inline: a wipe walks every app the account has data in. Rewritten on every
     // deletion, so a re-deletion without the box does not inherit an earlier request.

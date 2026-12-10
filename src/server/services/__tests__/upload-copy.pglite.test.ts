@@ -76,20 +76,28 @@ const flagErrors = async () => {
 beforeAll(async () => {
   pg.db = await PGlite.create();
   await pg.db.exec(`
-    CREATE TYPE "JobQueueType" AS ENUM ('UploadSourceDelete');
+    CREATE TYPE "JobQueueType" AS ENUM ('UploadSourceDelete', 'CdnAccessSync');
     CREATE TYPE "EntityType" AS ENUM ('Image');
     CREATE TABLE "JobQueue" (
       type "JobQueueType" NOT NULL, "entityType" "EntityType" NOT NULL, "entityId" int NOT NULL,
       "createdAt" timestamp(3) NOT NULL DEFAULT now(), data jsonb,
       PRIMARY KEY ("entityType", "entityId", type)
     );
-    CREATE TABLE "Image" (id serial PRIMARY KEY, url text NOT NULL, "sourceKey" text, "userId" int NOT NULL);
+    CREATE TABLE "Image" (
+      id serial PRIMARY KEY, url text NOT NULL, "sourceKey" text, "userId" int NOT NULL,
+      ingestion text NOT NULL DEFAULT 'Scanned'
+    );
+    CREATE TABLE "UploadSourceBlockHold" (key text, "imageId" int);
+    CREATE TABLE "UploadSourceHeld" (key text);
+    CREATE TABLE "ImageCdnModeratorDelete" ("imageId" int, url text);
     CREATE SEQUENCE upload_source_orphan_seq;
   `);
 });
 afterAll(() => pg.db?.close());
 beforeEach(async () => {
-  await pg.db.exec(`TRUNCATE "JobQueue", "Image"`);
+  await pg.db.exec(
+    `TRUNCATE "JobQueue", "Image", "UploadSourceBlockHold", "UploadSourceHeld", "ImageCdnModeratorDelete"`
+  );
   objects = new Map([[K, { body: 'original bytes', etag: '"v1"' }]]);
   copyFails = false;
   headFails = false;
@@ -129,6 +137,34 @@ describe('copyClientUpload', () => {
     expect(await copy()).toBeNull();
     expect(await flagErrors()).toBe(before + 1);
     expect(copies).toBe(0);
+  });
+
+  describe('refuses a source key a moderation decision still covers, copying nothing', () => {
+    const cases: [string, string][] = [
+      ['a block hold', `INSERT INTO "UploadSourceBlockHold" VALUES ('${K}', 1)`],
+      ['a held changed source', `INSERT INTO "UploadSourceHeld" VALUES ('${K}')`],
+      [
+        'a Blocked row copied from it',
+        `INSERT INTO "Image" (url, "sourceKey", "userId", ingestion) VALUES ('c1', '${K}', 1, 'Blocked')`,
+      ],
+      ["a moderator's delete of it", `INSERT INTO "ImageCdnModeratorDelete" VALUES (1, '${K}')`],
+      [
+        "a moderator's delete of a copy, still queued",
+        `INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
+         VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}", "moderatorDelete": true}')`,
+      ],
+    ];
+    it.each(cases)('%s', async (_, insert) => {
+      await pg.db.exec(insert);
+      await expect(copy()).rejects.toThrow(/upload a different file/);
+      expect(copies).toBe(0);
+    });
+
+    it('copies a key no decision covers (control)', async () => {
+      await pg.db.exec(`INSERT INTO "JobQueue" (type, "entityType", "entityId", data)
+        VALUES ('CdnAccessSync', 'Image', 1, '{"sourceKey": "${K}"}')`);
+      await expect(copy()).resolves.toMatchObject({ reused: false });
+    });
   });
 
   describe('fails the save, never falling back to the upload key', () => {
