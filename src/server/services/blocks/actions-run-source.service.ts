@@ -17,14 +17,16 @@
 
 import { Prisma } from '@prisma/client';
 
-import type { ActionsRunSource } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  GITHUB_REPOSITORY_RE,
+  type ActionsRunSource,
+} from '~/server/schema/blocks/actions-run-source.schema';
 import type { ListingActionsRunSource } from '~/server/schema/blocks/app-listing-read.schema';
 import { isMissingColumnError } from '~/server/services/blocks/app-listing-source-repo.service';
 import { noteDegradedRead } from '~/server/services/blocks/degraded-read-log';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const TAG_REF_PREFIX = 'refs/tags/';
 
 // ---------------------------------------------------------------------------
@@ -155,7 +157,7 @@ export function publicActionsRunSource(
 ): ListingActionsRunSource | null {
   if (!source || source.repositoryVisibility !== 'public') return null;
   if (!source.ref.startsWith(TAG_REF_PREFIX)) return null;
-  if (!REPOSITORY_RE.test(source.repository) || !SHA_RE.test(source.sha)) return null;
+  if (!GITHUB_REPOSITORY_RE.test(source.repository) || !SHA_RE.test(source.sha)) return null;
   return {
     repository: source.repository,
     tag: source.ref.slice(TAG_REF_PREFIX.length),

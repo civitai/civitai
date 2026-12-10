@@ -15,6 +15,12 @@
  * the two, and never between either and `forgejoCommitSha`.
  */
 
+/**
+ * The shape of a GitHub `owner/repo` name, as the token's `repository` claim carries it. The one
+ * definition for the server (verify, store, link) and the client (review links).
+ */
+export const GITHUB_REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
 /** The run facts stored on a publish request (`app_block_publish_requests.actions_run_*`). */
 export type ActionsRunSource = {
   /** `owner/repo`, from the token's `repository` claim. */

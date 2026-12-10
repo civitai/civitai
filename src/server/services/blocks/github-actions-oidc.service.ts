@@ -33,7 +33,10 @@ import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from 'jose';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { claimOnce } from '~/server/redis/claim-once';
 import { REDIS_KEYS } from '~/server/redis/client';
-import type { ActionsRunSource } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  GITHUB_REPOSITORY_RE,
+  type ActionsRunSource,
+} from '~/server/schema/blocks/actions-run-source.schema';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 import { buildFliptContext } from '~/server/services/feature-flags.service';
 import type { SessionUser } from '~/types/session';
@@ -63,7 +66,6 @@ const MAX_TOKEN_AGE_SECONDS = 60 * 60;
 const MAX_JTI_TTL_SECONDS = MAX_TOKEN_AGE_SECONDS;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VISIBILITIES = new Set(['public', 'private', 'internal']);
 const TAG_REF_PREFIX = 'refs/tags/';
 
@@ -256,7 +258,7 @@ export async function verifyGithubActionsOidcToken(
 
   if (
     !SHA_RE.test(source.sha) ||
-    !REPOSITORY_RE.test(source.repository) ||
+    !GITHUB_REPOSITORY_RE.test(source.repository) ||
     !VISIBILITIES.has(source.repositoryVisibility)
   ) {
     throw new GithubActionsOidcRefusal('invalid-claims', 'the token carries a malformed run claim');

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { issueActionsSubmitGrant } from '~/server/auth/actions-submit-grant';
 import {
+  ACTIONS_SUBMIT_APP_NOT_CREATED,
   ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
   ACTIONS_SUBMIT_REPOSITORY_MISMATCH,
   ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
@@ -386,9 +387,44 @@ describe('the exception unlocks the submit only', () => {
     const err = await rejection(
       authorizeActionsRunSubmit({ db, ...AUTH_ARGS, appBlockId: null, run })
     );
-    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_APP_NOT_CREATED);
     expect(db.$queryRaw).not.toHaveBeenCalled();
     expect(redisMock.redis.hSet).not.toHaveBeenCalled();
+  });
+
+  it('the refusal names the case: no app yet vs an existing app with no link (literal messages)', async () => {
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const newApp = await rejection(
+      authorizeActionsRunSubmit({ db: linkDb(null), ...AUTH_ARGS, appBlockId: null, run })
+    );
+    expect((newApp as Error).message).toBe(
+      "This app doesn't exist yet. Submit its first version with `civitai login` or on the website, then link this repository on the app's edit page to submit from GitHub Actions."
+    );
+    const existingApp = await rejection(
+      authorizeActionsRunSubmit({ db: linkDb(null), ...AUTH_ARGS, appBlockId: APP_BLOCK_ID, run })
+    );
+    expect((existingApp as Error).message).toBe(
+      "This app isn't linked to a GitHub repository, so a personal API key can't submit it from GitHub Actions. The app's owner can link this workflow's repository on the app's edit page, then re-run the workflow."
+    );
+  });
+
+  it('no app yet with a key too narrow to submit apps: the key-scope refusal still wins', async () => {
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const err = await rejection(
+      authorizeActionsRunSubmit({
+        db: linkDb(LINKED),
+        ...AUTH_ARGS,
+        credential: { ...PERSONAL_KEY, tokenScope: TokenScope.UserRead },
+        appBlockId: null,
+        run,
+      })
+    );
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_KEY_SCOPE_REFUSED);
   });
 
   it('the link cannot be read: 503, never an allow', async () => {

@@ -11,7 +11,10 @@
  * workflow built and uploaded it, so the run line carries a note saying so.
  */
 
-import type { ReviewSourceProvenance } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  GITHUB_REPOSITORY_RE,
+  type ReviewSourceProvenance,
+} from '~/server/schema/blocks/actions-run-source.schema';
 import { validateRepositoryUrl } from '~/server/schema/blocks/external-app.schema';
 
 export type ReviewProvenanceLine = {
@@ -27,10 +30,14 @@ export const ACTIONS_RUN_LABEL = 'GitHub-signed Actions run';
 export const ACTIONS_RUN_NOTE =
   "GitHub signed this run's repository, tag and commit. The run uploaded the bundle itself, so this does not show the bundle was built from that commit.";
 
-const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const RUN_ID_RE = /^\d+$/;
 const TAG_REF_PREFIX = 'refs/tags/';
+
+/** The tag a `refs/tags/<tag>` ref names; any other ref unchanged. */
+export function tagFromRef(ref: string): string {
+  return ref.startsWith(TAG_REF_PREFIX) ? ref.slice(TAG_REF_PREFIX.length) : ref;
+}
 
 function claimedValue(p: ReviewSourceProvenance): string {
   if (!p.claimedCommit) return 'none sent';
@@ -103,13 +110,13 @@ export function reviewProvenanceLines(
     lines.push({ key: 'actions-run', heading: ACTIONS_RUN_LABEL, value: 'none', links: [] });
     return lines;
   }
-  const tag = run.ref.startsWith(TAG_REF_PREFIX) ? run.ref.slice(TAG_REF_PREFIX.length) : run.ref;
+  const tag = tagFromRef(run.ref);
   const visibility =
     run.repositoryVisibility === 'public' ? '' : ` · ${run.repositoryVisibility} repository`;
   const links: ReviewProvenanceLine['links'] = [];
   // Links only from shape-checked values (they were checked at submit; checked again here
   // because this builds URLs).
-  if (REPOSITORY_RE.test(run.repository)) {
+  if (GITHUB_REPOSITORY_RE.test(run.repository)) {
     if (SHA_RE.test(run.sha)) {
       links.push({
         label: 'commit',
