@@ -7,10 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const act = (React as unknown as { act: (callback: () => void) => void }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('~/components/EdgeMedia/EdgeMedia', () => ({
-  EdgeMedia: (p: { src: string }) => React.createElement('img', { 'data-src': p.src, alt: '' }),
-}));
-
 const { ModeratorContentImages } = await import('~/components/Article/ModeratorContentImages');
 
 let host: HTMLDivElement | undefined;
@@ -50,7 +46,7 @@ describe('ModeratorContentImages', () => {
   it('draws a thumbnail for a normal image and none for an image sent without a url', () => {
     const el = render({ images, isModerator: true });
     const thumbs = [...el.querySelectorAll('img')];
-    expect(thumbs.map((t) => t.getAttribute('data-src'))).toEqual(['normal-uuid']);
+    expect(thumbs.map((t) => t.getAttribute('alt'))).toEqual(['Content image 11']);
   });
 
   it('renders nothing for a non-moderator, even when handed the images', () => {
