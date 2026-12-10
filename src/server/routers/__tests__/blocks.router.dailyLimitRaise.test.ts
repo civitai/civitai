@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ApiKeySpend from '~/server/http/orchestrator/api-key-spend';
 import type * as OrchestratorCivitai from '~/server/services/orchestrator/civitai';
 import type * as AppBlocksFlag from '~/server/services/app-blocks-flag';
@@ -72,10 +72,11 @@ vi.mock('~/server/services/orchestrator/workflows', () => ({
   getWorkflow: vi.fn(),
 }));
 vi.mock('~/server/services/orchestrator/promptAuditing', () => ({ auditPromptServer: vi.fn() }));
-// The mirror teardown's two orchestrator calls.
+// The mirror's orchestrator calls (teardown, and the limit cache bust on a rewrite).
 vi.mock('~/server/http/orchestrator/api-key-spend', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiKeySpend>()),
   deleteAuthSubject: vi.fn(async () => undefined),
+  bustBuzzLimitCache: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/services/orchestrator/civitai', async (importOriginal) => ({
   ...(await importOriginal<typeof OrchestratorCivitai>()),
@@ -96,6 +97,8 @@ import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import { sessionClient } from '~/server/auth/session-client';
 
 const appBlockFindUnique = dbMock.dbRead.appBlock.findUnique;
 const USER = 42;
@@ -241,6 +244,42 @@ describe('blocks.raiseAppDailyLimit', () => {
       appBlockId: APP,
       previousLimit: 1000,
       limit: 2000,
+    });
+  });
+
+  describe('an OAuth app', () => {
+    const DAY_LIMIT = (limit: number) => [{ type: 'sliding', limit, window: 'day', unit: 1 }];
+    beforeEach(() => {
+      setEnv({ APP_BLOCK_OAUTH_TOKENS_ENABLED: true });
+      vi.spyOn(sessionClient, 'getSessionUserById').mockResolvedValue({ id: USER } as never);
+      appBlockFindUnique.mockResolvedValue({
+        status: 'approved',
+        appId: 'app_x',
+        manifest: { auth: 'oauth' },
+      } as never);
+      // The grant row after the raise, and the consent mirror still at the old limit.
+      dbMock.dbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+        grantedScopes: ['user:read:self', 'ai:write:budgeted'],
+        revokedAt: null,
+        buzzBudgetPerDay: 2000,
+      } as never);
+      dbMock.dbWrite.oauthConsent.findUnique.mockResolvedValue({
+        buzzLimit: DAY_LIMIT(1000),
+        scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
+      } as never);
+      dbMock.dbWrite.oauthConsent.upsert.mockResolvedValue({ id: 1 } as never);
+    });
+    afterEach(() => {
+      setEnv({ APP_BLOCK_OAUTH_TOKENS_ENABLED: false });
+      vi.restoreAllMocks();
+    });
+
+    it("the raise reaches the app's OAuth consent limit", async () => {
+      await caller().raiseAppDailyLimit({ appBlockId: APP, buzzBudgetPerDay: 2000 });
+      const [arg] = dbMock.dbWrite.oauthConsent.upsert.mock.calls[0] as unknown as [
+        { update: { buzzLimit: unknown } }
+      ];
+      expect(arg.update.buzzLimit).toEqual(DAY_LIMIT(2000));
     });
   });
 

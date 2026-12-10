@@ -94,6 +94,7 @@ import {
   getUserBuzzTransactions,
 } from '~/server/services/buzz.service';
 import { projectBlockBuzzTransaction } from '~/server/services/blocks/block-buzz-read.projection';
+import type { ConsentMirrorOrigin } from '~/server/services/blocks/oauth-consent-limit-merge';
 import {
   recordAppBlockSubmitFailure,
   recordConfirmedQuoteOvercharge,
@@ -2702,20 +2703,23 @@ async function afterPromptedGrant(
       /* see above — widening access is the direction that may safely fail */
     });
   }
-  if (
-    env.APP_BLOCK_OAUTH_TOKENS_ENABLED &&
-    (manifest as { auth?: unknown } | null)?.auth === 'oauth'
-  ) {
-    const { syncOauthConsentFromGrant } = await import(
-      '~/server/services/blocks/oauth-consent-sync.service'
-    );
-    await syncOauthConsentFromGrant({
-      userId,
-      appBlockId,
-      // A grant that left the budget alone (a new scope, an import source) only lowers the limit, as a mint does.
-      origin: writesBudget ? 'grant' : 'mint',
-    });
-  }
+  // A grant that left the budget alone (a new scope, an import source) only lowers the limit, as a mint does.
+  await mirrorBlockConsent(userId, appBlockId, manifest, writesBudget ? 'grant' : 'mint');
+}
+
+/** Rewrites an OAuth app's consent mirror after the viewer's block grant changed. */
+async function mirrorBlockConsent(
+  userId: number,
+  appBlockId: string,
+  manifest: unknown,
+  origin: ConsentMirrorOrigin
+): Promise<void> {
+  if (!env.APP_BLOCK_OAUTH_TOKENS_ENABLED) return;
+  if ((manifest as { auth?: unknown } | null)?.auth !== 'oauth') return;
+  const { syncOauthConsentFromGrant } = await import(
+    '~/server/services/blocks/oauth-consent-sync.service'
+  );
+  await syncOauthConsentFromGrant({ userId, appBlockId, origin });
 }
 
 /**
@@ -4673,15 +4677,6 @@ export const blocksRouter = router({
       // `toGrant`), and so does raising a budget on an app that already holds it.
       const { recordScopeGrant, getGrantedScopes, getConsentBuzzBudget, recordConsentLimitChange } =
         await import('~/server/services/blocks/scope-grant.service');
-      // `CONSENT_SPEND_SCOPE`, not the literal — along with the ELEVEN identical
-      // `claims.scopes.includes(...)` spend gates elsewhere in this file.
-      //
-      // ⚠️ THIS COMMENT ONCE SAID "these two were the copies it was written to absorb", and
-      // review counted 15 live literals still in this file against 4 uses of the constant. A
-      // docblock that reads as an enumeration while covering 4 of 19 sites is worse than none,
-      // because it stops the next person looking. The sweep is now done for this file's spend
-      // gates; the remaining literals here are not that predicate (a tag string, a manifest
-      // key, a scope LIST member), which is why they are still spelled.
       // A budget above the user's plan default is stored as the plan default: that cap applies
       // anyway (the daily Buzz cap across apps, and an OAuth app's consent mirror).
       const buzzBudgetPerDay =
@@ -4691,6 +4686,15 @@ export const blocksRouter = router({
               input.buzzBudgetPerDay,
               await oauthDefaultBuzzPerDay(ctx.user!.id, { user: ctx.user })
             );
+      // `CONSENT_SPEND_SCOPE`, not the literal — along with the ELEVEN identical
+      // `claims.scopes.includes(...)` spend gates elsewhere in this file.
+      //
+      // ⚠️ THIS COMMENT ONCE SAID "these two were the copies it was written to absorb", and
+      // review counted 15 live literals still in this file against 4 uses of the constant. A
+      // docblock that reads as an enumeration while covering 4 of 19 sites is worse than none,
+      // because it stops the next person looking. The sweep is now done for this file's spend
+      // gates; the remaining literals here are not that predicate (a tag string, a manifest
+      // key, a scope LIST member), which is why they are still spelled.
       const grantsSpend = toGrant.includes(CONSENT_SPEND_SCOPE);
       const alreadyGrantsSpend =
         !grantsSpend &&
@@ -4985,7 +4989,7 @@ export const blocksRouter = router({
       }
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
-        select: { status: true },
+        select: { status: true, manifest: true },
       });
       if (!block) throw throwNotFoundError('App block not found');
       if (block.status !== 'approved') {
@@ -5011,6 +5015,8 @@ export const blocksRouter = router({
         previousLimit: raised.previousLimit,
         limit: input.buzzBudgetPerDay,
       });
+      // A mint only lowers the consent's limit, so the raise reaches an OAuth token only here.
+      await mirrorBlockConsent(userId, input.appBlockId, block.manifest, 'grant');
       return { previousLimit: raised.previousLimit, limit: input.buzzBudgetPerDay };
     }),
 

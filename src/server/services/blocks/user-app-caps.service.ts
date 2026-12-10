@@ -143,8 +143,7 @@ async function resolvePlan(
  * The daily Buzz cap an OAuth app is held to when the user's consent sets none: the `apps.buzz-daily`
  * plan cap of the user's tier, with no opt-in. Pass `user` when the caller already holds it; else it
  * is read. Never throws: a failed config read serves the code defaults, and a failed or empty user
- * read serves the strictest tier's cap. The one tier read for the OAuth default (bearer lookup and
- * the consent mirror both call it).
+ * read serves the strictest tier's cap.
  */
 export async function oauthDefaultBuzzPerDay(
   userId: number,
