@@ -6,6 +6,7 @@ const { guardCheck } = vi.hoisted(() => ({
 }));
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants: async () => ({}) }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/axiom', () => ({
   logToAxiom: async () => undefined,
   logAxiomError: async () => undefined,

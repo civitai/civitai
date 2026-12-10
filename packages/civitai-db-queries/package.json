@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./challenge-entry-fee": "./src/challenge-entry-fee.db.ts",
     "./hot-reads": "./src/hot-reads.db.ts",
     "./hot-reads-3": "./src/hot-reads-3.db.ts",
     "./hot-reads-5": "./src/hot-reads-5.db.ts",
@@ -32,6 +33,8 @@
     "./content-deletion": "./src/content-deletion.db.ts",
     "./child-safety-case": "./src/child-safety-case.db.ts",
     "./pending-deletes": "./src/pending-deletes.db.ts",
+    "./article-nsfw-level": "./src/article-nsfw-level.db.ts",
+    "./model-file-scan": "./src/model-file-scan.db.ts",
     "./profile-picture-clear": "./src/profile-picture-clear.db.ts",
     "./review-vector-set": "./src/review-vector-set.db.ts",
     "./v3-shadow": "./src/v3-shadow.db.ts",

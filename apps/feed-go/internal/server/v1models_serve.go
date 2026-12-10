@@ -33,6 +33,14 @@ import (
 // was answered) and from the fallbacks (nothing went to the app). Serve mode, `[id]` only.
 const OutcomeNotFound = "not_found"
 
+// OutcomeTrainingDataOmitted is the feed_go_requests_total outcome of a public model answer written
+// here with every Training Data file left out because nothing vouched for this build's Training Data
+// rules (FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT, on a hand-back-off route; computed
+// trainingDataOmitted). Kept apart from `served` (it is not Node's answer while Node lists one of those
+// files) and from the fallbacks (nothing went to the app, no 503 was written). Serve mode, the two model
+// routes only.
+const OutcomeTrainingDataOmitted = "training_data_omitted"
+
 // errV1ModelsOff is the `v1-models-off` fallback: a public model route with ServeV1Models off.
 var errV1ModelsOff = fallback.New("v1-models-off")
 
@@ -87,6 +95,8 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 	if err == nil {
 		served := "served"
 		switch {
+		case c.trainingDataOmitted:
+			served = OutcomeTrainingDataOmitted
 		case c.absent:
 			served = OutcomeNotFound
 		case c.trivial:
@@ -183,9 +193,10 @@ func writeV1Models(w http.ResponseWriter, c *computed, is304 bool) {
 // V1ListAnonSessions a session cookie's on a request with no API credential (v1ListSession,
 // §16.13); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
 // writes it (v1models.NodeBody) and the headers Node sends with it (v1models.ResponseHeaders).
-// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node's statement finds
-// no row (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), and falls back (`v1-models-not-found`)
-// otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
+// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node answers it so
+// (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND: the statement finds no row, or with
+// FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED a row getModelsWithVersions drops), and falls back
+// (`v1-models-not-found`) otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
 // sample with a session cookie or an `etag` query is still computed and its body compared; an `etag` query's headers are not computed (v1ModelsHeadersUnknown),
 // so its response compare is `uncompared`.
 func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Context, *http.Request) (*computed, error) {

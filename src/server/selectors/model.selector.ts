@@ -214,7 +214,8 @@ export const modelSearchIndexSelect = Prisma.validator<Prisma.ModelSelect>()({
     },
   },
   hashes: {
-    select: modelHashSelect,
+    // `flags`: a weights-locked version's hashes are not indexed.
+    select: { ...modelHashSelect, modelVersion: { select: { flags: true } } },
     where: {
       fileType: { in: primaryModelFileTypes as ModelFileType[] },
       hashType: { notIn: ['AutoV1'] as ModelHashType[] },

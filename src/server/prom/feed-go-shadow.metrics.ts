@@ -53,7 +53,6 @@ export type FeedGoShadowOutcome = (typeof FEED_GO_SHADOW_OUTCOMES)[number];
 
 /** The mirrored routes, as feed-go labels them (`feed_endpoint` on its feed_go_* series too). */
 export const FEED_GO_SHADOW_ENDPOINTS = [
-  'as-posts',
   'infinite',
   'model-getall',
   'v1-models',
@@ -70,8 +69,7 @@ const feedGoShadowCounter = registerInstrumentationMetric(
       name: NAME,
       help:
         'Sampled requests mirrored to the feed-go shadow comparator, by outcome and endpoint ' +
-        '(as-posts: image.getImagesAsPostsInfinite, flag feed-go-shadow; infinite: ' +
-        'image.getInfinite, flag feed-go-shadow-infinite; model-getall: model.getAll, flag ' +
+        '(infinite: image.getInfinite, flag feed-go-shadow-infinite; model-getall: model.getAll, flag ' +
         'feed-go-shadow-model-getall; v1-models: GET /api/v1/models, flag feed-go-shadow-v1-models; ' +
         'model-associated: model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated). Only sampled requests are counted ' +
@@ -95,7 +93,7 @@ try {
 /** Count one sample's outcome. Never throws. */
 export function recordFeedGoShadowOutcome(
   outcome: FeedGoShadowOutcome,
-  endpoint: FeedGoShadowEndpoint = 'as-posts'
+  endpoint: FeedGoShadowEndpoint
 ): void {
   try {
     feedGoShadowCounter.inc({ outcome, feed_endpoint: endpoint });
@@ -142,7 +140,7 @@ const feedGoProbeCounter = registerInstrumentationMetric(
 );
 
 try {
-  for (const endpoint of ['as-posts', 'infinite', 'model-getall'] as const) {
+  for (const endpoint of ['infinite', 'model-getall'] as const) {
     for (const outcome of FEED_GO_PROBE_OUTCOMES) {
       feedGoProbeCounter.inc({ outcome, feed_endpoint: endpoint }, 0);
     }
@@ -154,7 +152,7 @@ try {
 /** Count one probe's outcome. Never throws. */
 export function recordFeedGoProbeOutcome(
   outcome: FeedGoProbeOutcome,
-  endpoint: FeedGoShadowEndpoint = 'as-posts'
+  endpoint: FeedGoShadowEndpoint
 ): void {
   try {
     feedGoProbeCounter.inc({ outcome, feed_endpoint: endpoint });
@@ -208,7 +206,7 @@ try {
 export function recordFeedGoShadowEncode(
   seconds: number,
   bytes: number,
-  endpoint: FeedGoShadowEndpoint = 'as-posts'
+  endpoint: FeedGoShadowEndpoint
 ): void {
   try {
     if (seconds > 0) encodeSecondsCounter.inc({ feed_endpoint: endpoint }, seconds);

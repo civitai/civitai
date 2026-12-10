@@ -1,8 +1,16 @@
+import { capitalize } from '~/utils/string-helpers';
+
 // Literals of the data.civitai.com platform wire (its `PLATFORM` constant), shared with the feature
 // frame and the platform's write path. They change only together with the platform.
 export const FEATURE_PAGES_FEATURE_URN_PREFIX = 'urn:data.civitai.com:feature-pages/features/';
 
 export const featurePageSlugRegex = /^[a-z0-9-]{1,64}$/;
+/** The page title for a feature slug ("team-rally" -> "Team Rally"), so the tab names the feature. */
+export function featurePageTitleFromSlug(slug: string) {
+  const words = slug.split('-').filter(Boolean);
+  if (!words.length) return 'Feature';
+  return words.map(capitalize).join(' ');
+}
 /** The longest comment text the platform takes. */
 export const FEATURE_PAGES_TEXT_MAX_LENGTH = 4000;
 export const featurePageRequestUrnRegex =
@@ -23,6 +31,8 @@ export const FEATURE_PAGES_HOST_ORIGINS = ['https://civitai.com', 'https://civit
 
 export const FeaturePageFrameMessage = {
   Ready: 'fp-ready',
+  /** Frame to host: its content height in CSS px, so the host sizes the iframe to fit. */
+  Height: 'fp-height',
   Init: 'fp-init',
   Vote: 'fp-vote',
   VoteResult: 'fp-vote-result',
@@ -33,6 +43,9 @@ export const FeaturePageFrameMessage = {
   CommentRetract: 'fp-comment-retract',
   CommentReport: 'fp-comment-report',
   CommentResult: 'fp-comment-result',
+  /** Frame to host: one subject's live comments, signed in or out. */
+  Comments: 'fp-comments',
+  CommentsResult: 'fp-comments-result',
   Navigate: 'NAVIGATE',
 } as const;
 

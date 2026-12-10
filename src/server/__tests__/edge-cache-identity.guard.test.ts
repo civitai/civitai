@@ -694,7 +694,7 @@ const LEDGER: Record<string, LedgerEntry> = {
       'Behaviour is pinned by image-resources-visibility.behavior.test.ts (including its ' +
       'generationDataRequiresLogin cases).',
     gate: 'assertImageVisibleToViewer(',
-    sharedRead: 'dbRead.$queryRaw',
+    sharedRead: 'readImageResourcesForImage(',
     skipWhen: '!visibleSignedOut',
     identity: ['ctx.features', 'ctx.user'],
     forwards: [

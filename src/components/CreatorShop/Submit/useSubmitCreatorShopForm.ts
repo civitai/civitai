@@ -126,6 +126,7 @@ export function useSubmitCreatorShopForm({
     type === CosmeticType.Badge ||
     type === CosmeticType.ProfileDecoration ||
     type === CosmeticType.ProfileBackground ||
+    type === CosmeticType.SidebarBackground ||
     type === CosmeticType.Sticker;
 
   // Mirrors the server's authoritative floor so a creator sees it before submit.

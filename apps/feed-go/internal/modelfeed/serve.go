@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -136,6 +137,9 @@ type Deps struct {
 	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
 	// answers (feed_go_personal_lead_miss_total).
 	ObservePersonalLead func(miss string)
+	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
+	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
+	ObservePersonalLeadCompute func(outcome string, took time.Duration)
 	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
 	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
 	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
@@ -547,7 +551,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 
 	// The text search, on every page (getModelsRaw searches on each call), before the tag and creator
 	// lookups: no hit is an empty page with no other read.
-	// A creator's name query (nameQuery) is matched in SQL instead: no search call.
+	// A creator's or a collection's name query (nameQuery) is matched in SQL instead: no search call.
 	var searchIDs []int
 	if in.Query != "" && in.NameQuery == "" && (!in.HasIDs || len(in.IDs) == 0) {
 		var err error
@@ -670,13 +674,21 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
-	// publishedRangeBounds: the start day's midnight, and the midnight after the end day (both or
-	// neither: ParseWith refuses one end).
-	if !in.PublishedFrom.IsZero() && !in.PublishedTo.IsZero() {
-		q.PublishedGte, q.PublishedLt = in.PublishedFrom, in.PublishedTo.AddDate(0, 0, 1)
+	// publishedRangeBounds: the start day's midnight, and the midnight after the end day, each by its
+	// end's flag (both or neither: ParseWith refuses one end). 0001-01-01 is a bound like any other.
+	if in.HasPublishedFrom {
+		q.PublishedGte, q.HasPublishedGte = in.PublishedFrom, true
+	}
+	if in.HasPublishedTo {
+		q.PublishedLt, q.HasPublishedLt = in.PublishedTo.AddDate(0, 0, 1), true
 	}
 	stmt, err := q.Build()
 	if err != nil {
+		return nil, err
+	}
+	// Where Node sends its page query: after every early return above and after Build, whose cursor
+	// refusals (getCursorClauses' parseCursor 400) Node also throws before the query is sent.
+	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
 	pgRows, err := d.DB.Query(ctx, stmt.Text, stmt.Args...)
@@ -724,7 +736,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		rows = rows[:len(rows)-1]
 	}
 	showSfwFace := level != 0 && level&table.Levels.NSFW == 0
-	face := faceOptions{red: scope.board != nil && scope.board.color == "red", now: now}
+	face := faceOptions{red: scope.board != nil && scope.board.color == "red"}
 	// The build phase: the per-row transform and finishItems (whose version-image and membership
 	// reads are their own child spans).
 	bctx, phase := tracing.StartPhase(ctx, tracing.PhaseBuild)
@@ -831,8 +843,7 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
 //
-// face is the served face's options: red is the site (modelFaceSite of the board color), now the
-// clock the neutral version numbering reads publishedAt against.
+// face is the served face's options: red is the site (modelFaceSite of the board color).
 func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
@@ -844,19 +855,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		Nsfw: r.Nsfw, NsfwLevel: r.ModelNsfwLevel, SfwName: r.SfwName, SfwCoverImageID: r.SfwCoverImageID,
 		ComFaceRemoved: metaComFaceRemoved(r.Meta),
 	}, face.red, showSfwFace)
-	var listed []int
-	switch served {
-	case modelface.Com:
+	if served == modelface.Com {
 		it.name = *r.SfwName
-	case modelface.Neutral:
-		it.name = modelface.NeutralModelName(modelface.DisplayName(r.Type))
-		for _, v := range data.Versions {
-			id, _ := hydrate.Int(recField(v, "id"))
-			status, _ := recField(v, "status").(string)
-			if modelface.Listed(r.Status, status, recField(v, "publishedAt"), face.now) {
-				listed = append(listed, id)
-			}
-		}
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
@@ -922,13 +922,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	it.hashes = data.Hashes
 	it.tagIDs = data.TagIDs
 	if served != modelface.Own {
-		// Neither the .com face nor the neutral name has a per-version description, and the neutral
-		// name hides version names and trigger words too.
+		// The .com face has no per-version description.
 		it.version = withField(it.version, "description", "")
-		if served == modelface.Neutral {
-			it.version = withField(it.version, "name", modelface.NeutralVersionName(listed, it.versionID))
-			it.version = withField(it.version, "trainedWords", []any{})
-		}
 	}
 	it.user = userWire(r.UserID, hy)
 	if f, ok := hy.Frames[r.ID]; ok {
@@ -1016,7 +1011,6 @@ func metaComFaceRemoved(raw []byte) bool {
 // faceOptions is what buildFeedItem's served face reads from the request.
 type faceOptions struct {
 	red bool
-	now time.Time
 }
 
 func parseMetaPrivacy(raw []byte) metaPrivacy {
@@ -1773,6 +1767,55 @@ func (d *Deps) observePersonalLead(miss string) {
 	if d.ObservePersonalLead != nil {
 		d.ObservePersonalLead(miss)
 	}
+}
+
+func (d *Deps) observePersonalLeadCompute(outcome string, took time.Duration) {
+	if d.ObservePersonalLeadCompute != nil {
+		d.ObservePersonalLeadCompute(outcome, took)
+	}
+}
+
+// publishedBoundRefused is the page query's answer to a published bound Postgres refuses as Node
+// binds it, nil for any other. getModelsRaw binds each bound through pgDbRead.cancellableQuery, which
+// sends a Date as its toISOString (formatSqlParam, packages/civitai-db/src/db-helpers.ts), an untyped
+// parameter Postgres reads as the column's timestamp(3) and refuses at bind, on the first such
+// parameter in statement order:
+//
+//   - a gte in year 0 (`0000-…T00:00:00.000Z`): 22008 `date/time field value out of range`;
+//   - an lt in year 10000, the midnight after publishedTo 9999-12-31 (`+010000-01-01T00:00:00.000Z`,
+//     JS's expanded year): 22009 `time zone displacement out of range`.
+//
+// The gte is the earlier bound, so a year-0 range is refused on it and a year-10000 lt only when the
+// gte is readable. getModelsFeed's throwDbError makes either a 500 INTERNAL_SERVER_ERROR, which
+// errorFormatter writes client-safe (trpc.WriteAppError). The statement is never sent from here: pgx
+// encodes a Go year 0 as 1 BC and year 10000 in binary, both of which Postgres accepts.
+// nodeanswer.GetAllPublishedBoundRefused, written with the published-range port on (the only state a
+// published day is parsed in).
+func publishedBoundRefused(q PageQuery) error {
+	refused := func(t time.Time, msg string) error {
+		v := jsISOString(t)
+		return nodeanswer.Wrap(fallback.NewfSafe("input-published-range", "bound-refused", "a published bound Postgres refuses as Node binds it: %s", v),
+			nodeanswer.Answer{Kind: nodeanswer.GetAllPublishedBoundRefused, Status: http.StatusInternalServerError,
+				TRPCCode: "INTERNAL_SERVER_ERROR", TRPCMessage: msg + `: "` + v + `"`})
+	}
+	if q.HasPublishedGte && q.PublishedGte.Year() <= 0 {
+		return refused(q.PublishedGte, "date/time field value out of range")
+	}
+	if q.HasPublishedLt && q.PublishedLt.Year() > 9999 {
+		return refused(q.PublishedLt, "time zone displacement out of range")
+	}
+	return nil
+}
+
+// jsISOString is Date.prototype.toISOString for a UTC midnight in years 0..999999: a four-digit year,
+// or past 9999 the expanded `+YYYYYY` form.
+func jsISOString(t time.Time) string {
+	t = t.UTC()
+	rest := t.Format("-01-02T15:04:05.000Z")
+	if y := t.Year(); y > 9999 {
+		return fmt.Sprintf("+%06d%s", y, rest)
+	}
+	return fmt.Sprintf("%04d%s", t.Year(), rest)
 }
 
 // userNotFound is getModelsRaw's 404 to a creator name neither database has a user for

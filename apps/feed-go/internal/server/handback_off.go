@@ -34,6 +34,12 @@ import (
 // service's 503: it decides nothing else. The fallback proxy never forwards it (fallbackProxy).
 const NoHandbackHeader = "X-Feed-Go-No-Handback"
 
+// HandedBackHeader is set ("1") by the fallback proxy on every request it hands back to the Node app,
+// replacing any value the client sent, so the app can tell a hand-back from a caller that reached it
+// directly (the `via` label of its image.getInfinite duration, FEED_GO_HANDED_BACK_HEADER in
+// src/server/prom/trpc-procedure-via.ts). It grants nothing: the app only counts it.
+const HandedBackHeader = "X-Feed-Go-Handed-Back"
+
 // HandBackOffMessage is the message of the 503 a hand-back-off request is answered with, on the tRPC
 // error envelope and the REST JSON body alike.
 const HandBackOffMessage = "This service is temporarily unavailable — please retry."
@@ -223,6 +229,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointInfinite:           "FEED_GO_FALLBACK_URL",
 	EndpointV1Models:           "FEED_GO_V1_FALLBACK_URL",
 	EndpointV1ModelsID:         "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1ModelVersions:    "FEED_GO_V1_FALLBACK_URL",
 	EndpointV1Images:           "FEED_GO_V1_IMAGES_FALLBACK_URL",
 	EndpointSearch:             "FEED_GO_SEARCH_FALLBACK_URL",
 	EndpointHomeBlock:          "FEED_GO_FALLBACK_URL",

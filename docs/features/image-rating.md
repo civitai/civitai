@@ -70,7 +70,7 @@ The webhook `/api/webhooks/image-scan-result` runs the shared stages in `image-s
    `scanJobs.error.failureClass` (`transient`, `unknown` or `permanent`).
 2. The `ingest-images` cron (every 5 minutes) re-sends from the queue:
    - **Pending** — once the retry delay has passed. A user upload still `Pending` past the timeout is moved
-     to `Error`.
+     to `Error`; so is a model-description image (backfill lane) still `Pending` 24 hours after it was created.
    - **Error** — after an hour, while `retryCount` is under the ceiling for its failure class
      (`getImageScanRetryLimit`: transient 30, unknown 9, permanent 1).
    - **Rescan** — like Pending, capped at 9 retries; an exhausted `Rescan` returns to `Error`.

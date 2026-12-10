@@ -9,6 +9,8 @@ import type {
   TakeDownCrucibleSchema,
   RemoveCrucibleEntrySchema,
   OwnerRemoveCrucibleEntrySchema,
+  GetFlaggedCrucibleEntriesSchema,
+  ReviewFlaggedCrucibleEntrySchema,
   WithdrawCrucibleEntrySchema,
   UpdateCrucibleSchema,
   SetCrucibleStartingImagesSchema,
@@ -41,6 +43,11 @@ import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
+import {
+  getFlaggedEntries,
+  getReviewQueueRemovals,
+  reviewFlaggedEntry,
+} from '~/server/services/crucible-check-review';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import {
   checkCrucibleEntryEligibility,
@@ -231,7 +238,6 @@ export const getCrucibleEntriesHandler = async ({
     userId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    seesEntrants: actsAsModerator(ctx),
     blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
@@ -452,6 +458,35 @@ export const ownerRemoveCrucibleEntryHandler = ({
   input: OwnerRemoveCrucibleEntrySchema;
   ctx: ProtectedContext;
 }) => removeCrucibleEntryAsOwner({ ...input, ownerId: ctx.user.id });
+
+export const getFlaggedCrucibleEntriesHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetFlaggedCrucibleEntriesSchema;
+  ctx: ProtectedContext;
+}) => {
+  const isModerator = actsAsModerator(ctx);
+  const result = await getFlaggedEntries({
+    ...input,
+    browsingLevel: input.browsingLevel ?? ctx.user.browsingLevel,
+    userId: ctx.user.id,
+    isModerator,
+    isGreen: !!ctx.features?.isGreen,
+  });
+  // Not gated on the queue flag: moderators still need the log after the queue is turned off.
+  const removals =
+    isModerator && input.crucibleId ? await getReviewQueueRemovals(input.crucibleId) : undefined;
+  return { ...result, removals };
+};
+
+export const reviewFlaggedCrucibleEntryHandler = ({
+  input,
+  ctx,
+}: {
+  input: ReviewFlaggedCrucibleEntrySchema;
+  ctx: ProtectedContext;
+}) => reviewFlaggedEntry({ ...input, userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 
 export const withdrawCrucibleEntryHandler = ({
   input,

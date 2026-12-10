@@ -172,6 +172,15 @@ export const getAllModelsInputSchema = getAllModelsSchema.extend({ page: z.never
 export type GetAllModelsInput = z.input<typeof getAllModelsSchema>;
 export type GetAllModelsOutput = z.infer<typeof getAllModelsSchema>;
 
+// The /models landing shelves. `browsingLevel` is required: the shelves are keyed and filtered on it.
+export const modelsLandingShelfSchema = z.object({ browsingLevel: z.number().int().min(1) });
+export type ModelsLandingShelfInput = z.infer<typeof modelsLandingShelfSchema>;
+
+export const recentModelsShelfSchema = modelsLandingShelfSchema.extend({
+  ids: z.array(z.number().int().positive()).max(12),
+});
+export type RecentModelsShelfInput = z.infer<typeof recentModelsShelfSchema>;
+
 /** Query contract for /api/v1/models, which parses it off `req.query` where every value is a string. */
 export const modelsEndpointSchema = getAllModelsSchema
   // Not part of the documented public contract.
@@ -553,6 +562,10 @@ export type ModelMeta = Partial<{
     priorLockedProperties: string[] | null;
     revertedAt?: string;
   };
+  /** The one-off description image backfill linked this model's description images: its level
+   *  before (`priorNsfwLevel`), which a rollback restores while the level has not risen since.
+   *  Written once. Server-owned and hidden from clients. */
+  descriptionImagesBackfill: { at: string; priorNsfwLevel: number };
   /** The listing re-check took the model off civitai.com: its .com cover was cleared, kept here so a
    *  moderator can restore it. `reason` says whether the check flagged the listing or never got a
    *  verdict; `detail` is the check's own reason, for moderators only. A save that sets a .com

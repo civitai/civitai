@@ -43,7 +43,7 @@ import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { ProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
 import {
-  findOwnedCosmetic,
+  findPickedOption,
   previewSidebarColor,
   previewSidebarCosmetics,
 } from '~/components/Profile/profile-sidebar-preview';
@@ -71,6 +71,7 @@ import {
 import { CosmeticType, LinkType } from '~/shared/utils/prisma/enums';
 import {
   dedupeBadgesByImage,
+  getBadgeConflicts,
   getBadgeImageUrl,
   keepOwnedBadgeIds,
   withUnownedBadgeIds,
@@ -88,7 +89,7 @@ import type {
   ProfileBackgroundCosmetic,
   SidebarBackgroundCosmetic,
 } from '~/server/selectors/cosmetic.selector';
-import { changedCosmeticId } from '~/components/Modals/profile-cosmetic-ids';
+import { changedCosmeticId, withDefaultCosmetics } from '~/components/Modals/profile-cosmetic-ids';
 import { useResetBaseline } from '~/components/Modals/useResetBaseline';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { UserWithProfile } from '~/types/router';
@@ -99,11 +100,14 @@ function CollapsibleSection({
   label,
   description,
   count,
+  current,
   children,
 }: {
   label: string;
   description: string;
   count?: number;
+  /** The current choice, so a closed section still says what is set. */
+  current?: string;
   children: React.ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
@@ -120,6 +124,11 @@ function CollapsibleSection({
                 <Badge size="xs" variant="light">
                   {count}
                 </Badge>
+              )}
+              {current && (
+                <Text size="sm" c="dimmed" lineClamp={1}>
+                  {current}
+                </Text>
               )}
             </Group>
             <Text size="xs" c="dimmed">
@@ -183,7 +192,7 @@ type FormDataSchema = z.infer<typeof schema>;
 
 const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage', 'sfwPageTheme'];
 // `customizerPanels` is typed against this, so a renamed or unknown tab value fails typecheck.
-type CustomizerTab = 'profile' | 'links' | 'page' | 'sidebar' | 'sections' | 'showcase';
+type CustomizerTab = 'profile' | 'badges' | 'links' | 'page' | 'sidebar' | 'sections' | 'showcase';
 
 export type UserProfileEditModalProps = {
   /** Customizer tab to open on (profile redesign only). */
@@ -258,6 +267,10 @@ export default function UserProfileEditModal({
   const { data: aboutData, isLoading: loadingAbout } = trpc.userProfile.about.useQuery(
     { userId: user?.id ?? 0 },
     { enabled: redesign && !!user?.id }
+  );
+  const { data: defaultSidebarBackgrounds } = trpc.cosmetic.getDefaultSidebarBackgrounds.useQuery(
+    undefined,
+    { enabled: redesign }
   );
   // claimKey is null on anyone else's profile; this editor only ever loads the owner's.
   const owned = useMemo(
@@ -342,19 +355,27 @@ export default function UserProfileEditModal({
     [user, owned]
   );
 
-  const sidebarBackgrounds = useMemo(
-    () =>
-      user
-        ? owned
-            .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
-            .map(({ cosmetic, cosmeticId, ...c }) => ({
-              ...c,
-              ...cosmetic,
-              data: cosmetic.data as SidebarBackgroundCosmetic['data'],
-            }))
-        : [],
-    [user, owned]
-  );
+  const sidebarBackgrounds = useMemo(() => {
+    if (!user) return [];
+    const ownedSidebarBackgrounds = owned
+      .filter(({ cosmetic: c }) => c.type === CosmeticType.SidebarBackground && !!c.data)
+      .map(({ cosmetic, cosmeticId, ...c }) => ({
+        ...c,
+        ...cosmetic,
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    const defaults = (defaultSidebarBackgrounds ?? [])
+      .filter((cosmetic) => !!cosmetic.data)
+      // `claimed` is the claim key the equip-time grant writes, so the tile still matches once owned.
+      .map((cosmetic) => ({
+        ...cosmetic,
+        claimKey: 'claimed',
+        data: cosmetic.data as SidebarBackgroundCosmetic['data'],
+      }));
+    return withDefaultCosmetics<
+      (typeof ownedSidebarBackgrounds)[number] | (typeof defaults)[number]
+    >(ownedSidebarBackgrounds, defaults);
+  }, [user, owned, defaultSidebarBackgrounds]);
 
   // `getLeaderboards` is already domain-scoped, so this list is whatever is visible
   // on the current host — no second filter on `domain` belongs here.
@@ -609,6 +630,104 @@ export default function UserProfileEditModal({
     cardDecoration ? cardDecorations.find((c) => c.id === cardDecoration.id) : undefined,
   ].filter(isDefined);
 
+  const setHighlightedBadges = (nextHighlighted: number[]) =>
+    form.setValue('privacySettings', {
+      ...privacySettings,
+      highlightedBadgeIds: withUnownedBadgeIds(
+        nextHighlighted,
+        privacySettings?.highlightedBadgeIds,
+        ownedBadgeIds
+      ),
+      // A pinned badge can't also be hidden.
+      hiddenBadgeIds: withUnownedBadgeIds(
+        hiddenBadgeIds.filter((id) => !nextHighlighted.includes(id)),
+        privacySettings?.hiddenBadgeIds,
+        ownedBadgeIds
+      ),
+    });
+  const setHiddenBadges = (nextHidden: number[]) =>
+    form.setValue('privacySettings', {
+      ...privacySettings,
+      hiddenBadgeIds: withUnownedBadgeIds(
+        nextHidden,
+        privacySettings?.hiddenBadgeIds,
+        ownedBadgeIds
+      ),
+      // Hiding a badge unpins it.
+      highlightedBadgeIds: withUnownedBadgeIds(
+        highlightedBadgeIds.filter((id) => !nextHidden.includes(id)),
+        privacySettings?.highlightedBadgeIds,
+        ownedBadgeIds
+      ),
+    });
+
+  const showBadgesSwitch = (
+    <Switch
+      label="Show badges on profile"
+      checked={privacySettings?.showBadges !== false}
+      onChange={(e) =>
+        form.setValue('privacySettings', {
+          ...privacySettings,
+          showBadges: e.currentTarget.checked,
+        })
+      }
+    />
+  );
+
+  const featuredBadge = badge ? allBadges.find((c) => c.id === badge.id) : undefined;
+  const badgeConflicts = getBadgeConflicts({
+    badges: allBadges,
+    hiddenIds: hiddenBadgeIds,
+    highlightedIds: highlightedBadgeIds,
+    featuredId: featuredBadge?.id,
+    getImageUrl: getBadgeImageUrl,
+  });
+  const badgesGroup = (
+    <Stack gap="md">
+      {showBadgesSwitch}
+      <CollapsibleSection
+        label="Featured badge"
+        description="The badge shown next to your name."
+        current={featuredBadge?.name ?? 'None'}
+      >
+        <InputCosmeticSelect
+          name="badge"
+          withNone
+          shopUrl={`/shop?cosmeticTypes=${CosmeticType.Badge}`}
+          nothingFound={<Text size="xs">You don&rsquo;t have any badges yet</Text>}
+          data={badges}
+          getBlockedReason={(item) => badgeConflicts.featured(item.id)}
+          onShopClick={handleClose}
+        />
+      </CollapsibleSection>
+      <CollapsibleSection
+        label="Highlighted badges"
+        description="Pin badges to the top of your profile's badge list."
+        count={highlightedBadgeIds.length}
+      >
+        <HighlightedBadgesInput
+          badges={allBadges}
+          value={highlightedBadgeIds}
+          getBlockedReason={badgeConflicts.highlight}
+          onChange={setHighlightedBadges}
+        />
+      </CollapsibleSection>
+      <CollapsibleSection
+        label="Hidden badges"
+        description="Hidden badges won't be shown on your profile."
+        count={hiddenBadgeIds.length}
+      >
+        <HighlightedBadgesInput
+          variant="hide"
+          badges={allBadges}
+          value={hiddenBadgeIds}
+          getBlockedReason={badgeConflicts.hide}
+          onChange={setHiddenBadges}
+        />
+      </CollapsibleSection>
+    </Stack>
+  );
+
   const profileGroup = (
     <>
       <Stack>
@@ -686,16 +805,7 @@ export default function UserProfileEditModal({
             </>
           )}
 
-          <Switch
-            label="Show badges on profile"
-            checked={privacySettings?.showBadges !== false}
-            onChange={(e) =>
-              form.setValue('privacySettings', {
-                ...privacySettings,
-                showBadges: e.currentTarget.checked,
-              })
-            }
-          />
+          {!redesign && showBadgesSwitch}
           <Switch
             label="Show what my Creator Score is made of"
             description="Visitors see the share from models, images, articles and followers, never the score"
@@ -707,68 +817,42 @@ export default function UserProfileEditModal({
               })
             }
           />
-          <InputCosmeticSelect
-            name="badge"
-            label="Featured Badge"
-            shopUrl={`/shop?cosmeticTypes=${CosmeticType.Badge}`}
-            nothingFound={<Text size="xs">You don&rsquo;t have any badges yet</Text>}
-            data={badges}
-            onShopClick={handleClose}
-          />
-          <CollapsibleSection
-            label="Highlighted badges"
-            description="Pin badges to the top of your profile's badge list."
-            count={highlightedBadgeIds.length}
-          >
-            <HighlightedBadgesInput
-              badges={allBadges}
-              value={highlightedBadgeIds}
-              hiddenIds={hiddenBadgeIds}
-              onChange={(nextHighlighted) =>
-                form.setValue('privacySettings', {
-                  ...privacySettings,
-                  highlightedBadgeIds: withUnownedBadgeIds(
-                    nextHighlighted,
-                    privacySettings?.highlightedBadgeIds,
-                    ownedBadgeIds
-                  ),
-                  // A pinned badge can't also be hidden.
-                  hiddenBadgeIds: withUnownedBadgeIds(
-                    hiddenBadgeIds.filter((id) => !nextHighlighted.includes(id)),
-                    privacySettings?.hiddenBadgeIds,
-                    ownedBadgeIds
-                  ),
-                })
-              }
-            />
-          </CollapsibleSection>
-          <CollapsibleSection
-            label="Hidden badges"
-            description="Hidden badges won't be shown on your profile."
-            count={hiddenBadgeIds.length}
-          >
-            <HighlightedBadgesInput
-              variant="hide"
-              badges={allBadges}
-              value={hiddenBadgeIds}
-              onChange={(nextHidden) =>
-                form.setValue('privacySettings', {
-                  ...privacySettings,
-                  hiddenBadgeIds: withUnownedBadgeIds(
-                    nextHidden,
-                    privacySettings?.hiddenBadgeIds,
-                    ownedBadgeIds
-                  ),
-                  // Hiding a badge unpins it.
-                  highlightedBadgeIds: withUnownedBadgeIds(
-                    highlightedBadgeIds.filter((id) => !nextHidden.includes(id)),
-                    privacySettings?.highlightedBadgeIds,
-                    ownedBadgeIds
-                  ),
-                })
-              }
-            />
-          </CollapsibleSection>
+          {!redesign && (
+            <>
+              <InputCosmeticSelect
+                name="badge"
+                label="Featured Badge"
+                shopUrl={`/shop?cosmeticTypes=${CosmeticType.Badge}`}
+                nothingFound={<Text size="xs">You don&rsquo;t have any badges yet</Text>}
+                data={badges}
+                onShopClick={handleClose}
+              />
+              <CollapsibleSection
+                label="Highlighted badges"
+                description="Pin badges to the top of your profile's badge list."
+                count={highlightedBadgeIds.length}
+              >
+                <HighlightedBadgesInput
+                  badges={allBadges}
+                  value={highlightedBadgeIds}
+                  hiddenIds={hiddenBadgeIds}
+                  onChange={setHighlightedBadges}
+                />
+              </CollapsibleSection>
+              <CollapsibleSection
+                label="Hidden badges"
+                description="Hidden badges won't be shown on your profile."
+                count={hiddenBadgeIds.length}
+              >
+                <HighlightedBadgesInput
+                  variant="hide"
+                  badges={allBadges}
+                  value={hiddenBadgeIds}
+                  onChange={setHiddenBadges}
+                />
+              </CollapsibleSection>
+            </>
+          )}
         </Stack>
         <Stack>
           <InputSelect
@@ -1071,7 +1155,6 @@ export default function UserProfileEditModal({
       value: 'profile',
       label: 'Profile',
       fields: [
-        'badge',
         'cardDecoration',
         'creatorCardStatsPreferences',
         'leaderboardShowcase',
@@ -1082,6 +1165,7 @@ export default function UserProfileEditModal({
       ],
       content: profileGroup,
     },
+    { value: 'badges', label: 'Badges', fields: ['badge'], content: badgesGroup },
     {
       value: 'links',
       label: 'Links',
@@ -1408,7 +1492,9 @@ function SidebarFields({
         />
         <SidebarColorField />
       </Stack>
-      {user && <SidebarPreviewField user={user} hoveredBackground={hovered} />}
+      {user && (
+        <SidebarPreviewField user={user} backgrounds={backgrounds} hoveredBackground={hovered} />
+      )}
     </div>
   );
 }
@@ -1416,9 +1502,11 @@ function SidebarFields({
 /** The sidebar with what's picked in the form, saved or not; a hovered option replaces the picked one. */
 function SidebarPreviewField({
   user,
+  backgrounds,
   hoveredBackground,
 }: {
   user: NonNullable<UserWithProfile>;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
   hoveredBackground: SidebarBackgroundCosmetic['data'] | null;
 }) {
   const currentUser = useCurrentUser();
@@ -1435,12 +1523,13 @@ function SidebarPreviewField({
     ]);
   const background =
     hoveredBackground ??
-    (findOwnedCosmetic(user.cosmetics, CosmeticType.SidebarBackground, sidebarBackground)?.cosmetic
-      .data as SidebarBackgroundCosmetic['data'] | undefined) ??
+    (findPickedOption(backgrounds, sidebarBackground)?.data as
+      | SidebarBackgroundCosmetic['data']
+      | undefined) ??
     null;
 
   return (
-    <Stack gap={4} align="center">
+    <Stack gap={4} align="center" className="sm:sticky sm:top-0">
       <Text size="sm" fw={500}>
         Preview
       </Text>

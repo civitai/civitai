@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { UNVERIFIED_CLAM_STATUSES as UNVERIFIED_CLAM_STATUS_LIST } from '@civitai/db-queries/model-file-scan';
 import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
@@ -48,7 +49,14 @@ import { excludedFromCoverage, hasFailedScan } from '~/server/utils/failed-scan'
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { Tracker } from '~/server/clickhouse/client';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';
-import { clamFilesScanned } from '~/server/services/orchestrator/consumer-blob-scan';
+import {
+  type ArchiveExtractionOutput,
+  clamFilesScanned,
+  clamReadWholeBlob,
+  clamScannedEveryEntry,
+  clamSignatures,
+  extractedEntryBytes,
+} from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
 import {
   submitTrainingDataScanSafe,
@@ -71,6 +79,8 @@ export type ScanOutcome = {
   /** When true, the upstream workflow/scan failed and the file should be retried. */
   failed?: boolean;
   virusScan?: { result: ScanResultCode; message: string | null };
+  /** The virus scan came back unverified for a model file, so no virusScan is written. */
+  virusUnverified?: boolean;
   pickleScan?: {
     result: ScanResultCode;
     message: string | null;
@@ -289,7 +299,13 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
   const ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
-  if (ranScan) data.scannedAt = new Date();
+  // scannedAt counts the file as scanned for generation, so neither an unverified first scan nor a
+  // write that leaves the virus verdict Pending stamps it.
+  const unverifiedFirstScan =
+    outcome.virusUnverified && file.virusScanResult === ScanResultCode.Pending;
+  const resultingVirusVerdict = outcome.virusScan?.result ?? file.virusScanResult;
+  if (ranScan && !unverifiedFirstScan && resultingVirusVerdict !== ScanResultCode.Pending)
+    data.scannedAt = new Date();
 
   if (outcome.virusScan) {
     data.virusScanResult = outcome.virusScan.result;
@@ -622,8 +638,12 @@ export async function applyScanOnlyOutcome(outcome: ScanOutcome): Promise<void> 
   if (!pickle && !virusDanger)
     return void log('warning', { kept: file.pickleScanResult, result: verdict?.result ?? null });
 
-  // A Pending result leaves rawScanResult as stored, so the file stays selected.
-  const data: Prisma.ModelFileUpdateManyMutationInput = { scannedAt: new Date() };
+  // A file whose virus verdict is still Pending is not marked scanned: scannedAt would count it as
+  // scanned for generation.
+  const virusPending = file.virusScanResult === ScanResultCode.Pending && !virusDanger;
+  const data: Prisma.ModelFileUpdateManyMutationInput = virusPending
+    ? {}
+    : { scannedAt: new Date() };
   if (pickle) {
     data.pickleScanResult = pickle.result;
     data.pickleScanMessage = pickle.message;
@@ -905,34 +925,56 @@ export function normalizeScanHashes(
 }
 
 /** Clam statuses for a file the scanner could not fully read: never clean, and not malware. */
-const UNVERIFIED_CLAM_STATUSES = new Set(['encrypted', 'limitsexceeded']);
+const UNVERIFIED_CLAM_STATUSES = new Set(UNVERIFIED_CLAM_STATUS_LIST);
 
-const CLAM_FOUND_LINE = /:\s(\S+)\sFOUND\s*$/gm;
 const isUnverifiedSignature = (sig: string) =>
   sig.startsWith('Heuristics.Encrypted.') || sig.startsWith('Heuristics.Limits.Exceeded');
+
+type ClamScanOutput = NonNullable<ModelClamScanStep['output']>;
 
 /**
  * The verdict the scanner's FOUND lines give, or null when they give none. Encrypted and over-limit
  * alerts share exit codes with errors and with clean scans, so the exit code cannot tell them apart.
  */
 function clamSignatureResult(text: string | null | undefined): ScanResultCode | null {
-  const signatures = [...(text ?? '').matchAll(CLAM_FOUND_LINE)].map((match) => match[1]);
+  const signatures = clamSignatures(text);
   if (signatures.some((sig) => !isUnverifiedSignature(sig))) return ScanResultCode.Danger;
   if (signatures.length) return ScanResultCode.Error;
   return null;
+}
+
+/**
+ * The virus verdict for a scan that neither cleared the file nor found malware, or null for any
+ * other scan: Pending for a dataset, 'keep' (the verdict it has) for any other file.
+ */
+export function unverifiedVirusVerdict(
+  output: ClamScanOutput,
+  { trainingData }: { trainingData: boolean }
+): 'keep' | typeof ScanResultCode.Pending | null {
+  if (output.infected === true) return null;
+  const status = output.status?.toLowerCase();
+  if (!status && output.exitCode === 1) return null;
+  const signatures = clamSignatures(output.output);
+  if (!signatures.every(isUnverifiedSignature)) return null;
+  const unverified = status ? UNVERIFIED_CLAM_STATUSES.has(status) : signatures.length > 0;
+  if (!unverified) return null;
+  return trainingData ? ScanResultCode.Pending : 'keep';
 }
 
 // Orchestrator now reports scan outcomes via a `status` enum (and explicit
 // boolean flags) instead of POSIX exit codes. Map the known status strings,
 // fall through to the legacy exitCode path to remain compatible with any
 // in-flight workflows that pre-date the orchestrator update.
-function deriveClamScanResult(output: NonNullable<ModelClamScanStep['output']>): ScanResultCode {
+function deriveClamScanResult(output: ClamScanOutput): ScanResultCode {
   if (output.infected === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
   if (status) {
-    if (status === 'clean') return ScanResultCode.Success;
+    if (status === 'clean') return clamSignatureResult(output.output) ?? ScanResultCode.Success;
     if (status.includes('infect') || status.includes('danger')) return ScanResultCode.Danger;
-    if (UNVERIFIED_CLAM_STATUSES.has(status)) return ScanResultCode.Error;
+    if (UNVERIFIED_CLAM_STATUSES.has(status))
+      return clamSignatureResult(output.output) === ScanResultCode.Danger
+        ? ScanResultCode.Danger
+        : ScanResultCode.Error;
     if (status.includes('error') || status.includes('fail')) return ScanResultCode.Error;
     return ScanResultCode.Pending;
   }
@@ -1051,8 +1093,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       : undefined;
 
   const steps = (data.steps ?? []) as unknown as ModelScanStep[];
-  // A failed workflow keeps the result of a step that finished: a zip's rating step failing must not
-  // discard its virus verdict, it only leaves the zip unrated.
+  // A failed workflow keeps the result of a step that finished.
   const finished = (step: { status?: string } | undefined) =>
     event.status === 'succeeded' || step?.status === 'succeeded';
   const clamScan = steps.find((x) => x.$type === 'modelClamScan') as ModelClamScanStep | undefined;
@@ -1083,6 +1124,10 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     | ModelParseMetadataStep
     | undefined;
 
+  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
+    | { status?: string; output?: Parameters<typeof extractionRating>[0] & ArchiveExtractionOutput }
+    | undefined;
+
   const outcome: ScanOutcome = {
     fileId,
     modelVersionId,
@@ -1092,29 +1137,57 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     rawScanResult: {
       source: 'orchestrator',
       workflowId: event.workflowId,
-      steps: steps.map((step) => {
-        const output = (step as { output?: { entries?: unknown[]; rejected?: unknown[] } }).output;
-        return (step as { $type: string }).$type === 'archiveExtraction' && output
+      ...(trainingDataUrl && { size: data.metadata?.size }),
+      steps: steps.map((step) =>
+        step === extraction && extraction.output
           ? {
               ...step,
               output: {
-                entries: output.entries?.length ?? 0,
-                rejected: output.rejected?.length ?? 0,
+                entries: extraction.output.entries?.length ?? 0,
+                rejected: extraction.output.rejected?.length ?? 0,
+                entryBytes: extractedEntryBytes(extraction.output) ?? null,
               },
             }
-          : step;
-      }),
+          : step
+      ),
     },
   };
 
-  if (clamScan?.output && finished(clamScan)) {
-    const derived = deriveClamScanResult(clamScan.output);
+  const unverified =
+    clamScan?.output &&
+    unverifiedVirusVerdict(clamScan.output, { trainingData: !!trainingDataUrl });
+  if (unverified === 'keep' && finished(clamScan)) outcome.virusUnverified = true;
+  else if (clamScan?.output && finished(clamScan)) {
+    const derived =
+      unverified === ScanResultCode.Pending ? unverified : deriveClamScanResult(clamScan.output);
     // A zip's scan that read no files has not cleared it.
     const readNothing =
       !!trainingDataUrl &&
       derived === ScanResultCode.Success &&
       clamFilesScanned(clamScan.output) === 0;
-    const result = readNothing ? ScanResultCode.Error : derived;
+    const unproven =
+      !!trainingDataUrl &&
+      derived === ScanResultCode.Success &&
+      !readNothing &&
+      !(
+        clamReadWholeBlob(clamScan.output.output, data.metadata?.size) &&
+        clamScannedEveryEntry(
+          clamScan.output.output,
+          finished(extraction) ? extraction?.output : undefined
+        )
+      );
+    const result = readNothing ? ScanResultCode.Error : unproven ? ScanResultCode.Pending : derived;
+    // Logged at once, not only at the self-heal's give-up.
+    if (unproven)
+      logToAxiom(
+        {
+          type: 'warning',
+          name: 'training-data-scan-unproven',
+          fileId,
+          workflowId: event.workflowId,
+        },
+        'webhooks'
+      );
     outcome.virusScan = {
       result,
       message: readNothing
@@ -1131,6 +1204,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
         fileId,
         url: trainingDataUrl,
         etag: data.metadata?.etag,
+        b2FileId: data.metadata?.b2FileId,
         size: data.metadata?.size,
       }))
     ) {
@@ -1168,9 +1242,6 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     }
   }
 
-  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
-    | { status?: string; output?: Parameters<typeof extractionRating>[0] }
-    | undefined;
   if (
     trainingDataUrl &&
     outcome.virusScan?.result === ScanResultCode.Success &&

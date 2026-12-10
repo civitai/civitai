@@ -1,21 +1,22 @@
 import type { MutationCacheNotifyEvent } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { resolveOwnedStickers, useOwnedSticker } from '~/components/Sticker/sticker.util';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import type { TreeFarmTree } from './tree-farm.types';
+import { useTreeFarmLineIsLive } from './tree-farm-live';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import { defaultSpot } from './tree-farm.utils';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
 export function startHang(tree: TreeFarmTree, cosmeticId: number) {
-  const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+  const { open, beginOnce, closeTray } = useStickerPlacementDraftStore.getState();
   const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(
+  beginOnce(
     cosmeticId,
     defaultSpot(tree.ornaments),
     ornamentScale.max,
@@ -39,17 +40,20 @@ export function isTreeHang(event: MutationCacheNotifyEvent, treeImageIds: Readon
 
 /**
  * Hanging goes through the ordinary sticker placement, which knows nothing about trees: watch for
- * its success on a tree's image and refresh the tree counts and the player's ornaments.
+ * its success on a tree's image and refresh the player's ornaments, and the tree counts unless the
+ * line is live. The ornaments are re-read always: a stale tray offers one the server then refuses.
  */
 export function useRefreshAfterHang(trees: TreeFarmTree[]) {
   const queryClient = useQueryClient();
   const utils = trpc.useUtils();
+  const live = useRef(false);
+  live.current = useTreeFarmLineIsLive();
   const key = trees.map((t) => t.imageId).join(',');
   useEffect(() => {
     const ids = new Set(trees.map((t) => t.imageId));
     return queryClient.getMutationCache().subscribe((event) => {
       if (!isTreeHang(event, ids)) return;
-      void utils.treeFarm.getLine.invalidate();
+      if (!live.current) void utils.treeFarm.getLine.invalidate();
       void utils.treeFarm.getMine.invalidate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -83,6 +83,11 @@ export type DocStoreContext = {
   ns: string;
   viewerUid: number | null;
   levels?: DocLevelGate;
+  /**
+   * For `stampOrigin` collections: `'red'` for a block token minted on civitai.red or a hub OAuth
+   * bearer, `'com'` for any other block token, domain-less included (`writerOriginOf`).
+   */
+  writerOrigin?: 'com' | 'red';
 };
 
 /**
@@ -225,9 +230,20 @@ export const REPORT_MARK = 'report';
  */
 export const VIEWER_KEY_PARENT_RE = /^[A-Za-z0-9._-]{1,96}$/;
 
+/** A key made only of dots (`.`, `..`, …) is a path step to every URL client, not a name. */
+export const DOT_ONLY_KEY = /^\.+$/;
+
 /** Whether `parent` is a valid viewer-keyed parent key ({@link VIEWER_KEY_PARENT_RE}). */
 export function isViewerKeyParent(parent: string): boolean {
-  return VIEWER_KEY_PARENT_RE.test(parent) && !/^\.+$/.test(parent);
+  return VIEWER_KEY_PARENT_RE.test(parent) && !DOT_ONLY_KEY.test(parent);
+}
+
+/** The longest key a client may name under `keyedBy: "author"`: 128 less `<26-char ns>:`. */
+export const AUTHOR_KEY_MAX = 101;
+
+/** Whether `key` may follow an author's namespace: the store's key grammar, at most {@link AUTHOR_KEY_MAX}. */
+export function isAuthorKeySuffix(key: string): boolean {
+  return key.length <= AUTHOR_KEY_MAX && DOC_STORE_BOUNDS.key.test(key) && !DOT_ONLY_KEY.test(key);
 }
 
 /** Stable codes from the storage proposal's error table. The HTTP mapping belongs to the route layer. */

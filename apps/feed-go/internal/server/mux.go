@@ -101,7 +101,10 @@ func publicRoutes(s *Server) []publicRoute {
 		routes = append(routes,
 			publicRoute{V1ModelsPath, http.HandlerFunc(s.ServeV1ModelsHTTP)},
 			// The subtree: `{id}`, and any deeper path, which the compute falls back on (`v1-models-path`).
-			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)})
+			publicRoute{V1ModelsPath + "/", http.HandlerFunc(s.ServeV1ModelsIDHTTP)},
+			// `GET /api/v1/model-versions/{id}` (v1modelversions.go): the subtree, whose other pages
+			// (by-hash, mini, gifts, …) the compute hands back (`v1-model-versions-path`).
+			publicRoute{V1ModelVersionsPath + "/", http.HandlerFunc(s.ServeV1ModelVersionsHTTP)})
 	}
 	if s.V1ImagesFallback != nil || s.EvalMode {
 		// The exact path: nothing under /api/v1/images/ is this route (Node's are other pages).
@@ -114,7 +117,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but site search, GET /api/v1/models/[id] and GET /api/v1/images), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, site search, GET /api/v1/models/[id] and GET
+// /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
 // `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
@@ -139,8 +143,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 		// routed (config.LoadEval refuses the switches that would feed them).
 		return withPprofRoutes(mux, withPprof)
 	}
-	mux.HandleFunc("/internal/shadow/"+Procedure, s.ShadowHandler)
-	// No shadow endpoint for GET /api/v1/images (V1ImagesPath): the Node app's implementation is
+	// No shadow endpoint for image.getImagesAsPostsInfinite (Procedure): the Node app's implementation
+	// is deleted, so it has no answer to post here.
+	// No shadow endpoint for GET /api/v1/images (V1ImagesPath) either: the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
 	// it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)

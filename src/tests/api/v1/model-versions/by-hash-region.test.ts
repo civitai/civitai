@@ -212,7 +212,7 @@ describe('GET /api/v1/model-versions/by-hash/[hash] file names', () => {
 
   it('names the file as the download route does on civitai.com, outside a restricted region', async () => {
     const { body, cacheControl } = await onHost(mature, 'civitai.com');
-    expect(body?.files.map((file) => file.name)).toEqual(['Checkpoint.safetensors']);
+    expect(body?.files.map((file) => file.name)).toEqual(['a.safetensors']);
     // The model itself is named by region alone.
     expect(body?.model.name).toBe('Model 10');
     expect(cacheControl).not.toMatch(/public|s-maxage/);

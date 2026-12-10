@@ -32,10 +32,8 @@ import {
   type WorkflowTemplate,
 } from '@civitai/orchestration-client';
 import {
-  BLOCKED_CUSTOM_MODEL_MESSAGE,
-  isBlockedCustomModel,
-  isSafeTensorFormat,
-  NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE,
+  customModelRefusal,
+  MISSING_CUSTOM_MODEL_MESSAGE,
 } from '@civitai/shared/training-custom-model';
 import {
   blobIdFromAir,
@@ -181,6 +179,10 @@ export interface SubmitOptions {
   /** Whether this user may train with Kohya (the `KOHYA_FLAG_KEY` gate). Anything but true refuses a
    *  Kohya run before any orchestrator call, and a Kohya continuation once its source run is read. */
   kohyaAllowed?: boolean;
+  /** Whether a custom base model's version may be trained on (not deleted or taken down, and
+   *  published unless it is the user's own). The orchestrator still resolves versions the site has
+   *  removed, which then fail on the worker after the charge. Omitted, no such check runs. */
+  customModelTrainable?: (modelVersionId: number) => Promise<boolean>;
 }
 
 export const KOHYA_UNAVAILABLE = 'Kohya training is not available right now.';
@@ -693,30 +695,50 @@ function validatePairs(run: TrainingRunInput, field: string): void {
   if (unmatched !== undefined) fail(`${field}.items`, `pair ${unmatched} is missing an image.`);
 }
 
-/** Refuse a custom base model whose weights aren't SafeTensor — the rule the main app's
- *  checkCustomModel enforces (single home: @civitai/shared/training-custom-model), read here off
- *  the orchestrator's resolved format instead of a ModelFile row. A 404 refuses too (the AIR names
- *  nothing trainable); any other lookup failure is no validation verdict, so it propagates as the
- *  callers' retryable arm. */
+/** Why a custom base model can't be trained on, or null when it can — the rules the main app's
+ *  checkCustomModel enforces (messages: @civitai/shared/training-custom-model), read here off the
+ *  orchestrator's resolved resource instead of a ModelVersion row. A 404 is a verdict (the AIR names
+ *  nothing); any other lookup failure is not, so it throws as the callers' retryable arm. */
+export async function customModelProblem(
+  client: OrchestratorClient,
+  air: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
+): Promise<string | null> {
+  const { data, response } = await getResource({ client, path: { air } });
+  if (!data) {
+    if (response?.status === 404) return MISSING_CUSTOM_MODEL_MESSAGE;
+    throw new Error(`custom model lookup failed (${response?.status ?? 'no response'})`);
+  }
+  // The orchestrator resolves the version alone, so its AIR names the model and type the version
+  // really belongs to even when the submitted AIR pairs that version with another model id.
+  const requested = Air.parseSafe(air.trim());
+  const resolved = Air.parseSafe(data.air);
+  if (!requested) return MISSING_CUSTOM_MODEL_MESSAGE;
+  const refusal = customModelRefusal(
+    Number(requested.id),
+    resolved && resolved.source === requested.source
+      ? {
+          modelId: Number(resolved.id),
+          isCheckpoint: resolved.type === 'checkpoint',
+          format: data.fileFormat,
+        }
+      : undefined
+  );
+  if (refusal) return refusal;
+  const versionId = Number(resolved?.version);
+  if (isTrainable && Number.isInteger(versionId) && !(await isTrainable(versionId)))
+    return MISSING_CUSTOM_MODEL_MESSAGE;
+  return null;
+}
+
 async function assertCustomModelTrainable(
   client: OrchestratorClient,
   air: string,
-  field: string
+  field: string,
+  isTrainable?: SubmitOptions['customModelTrainable']
 ): Promise<void> {
-  const { data, response } = await getResource({ client, path: { air } });
-  if (!data) {
-    if (response?.status === 404)
-      throw new TrainingBatchValidationError(`${field}.customModel: model could not be found.`);
-    throw new Error(`custom model lookup failed (${response?.status ?? 'no response'})`);
-  }
-  // The orchestrator's AIR is resolved from the version, so it names the model the version belongs to
-  // even when the submitted AIR pairs that version with another model id.
-  if (isBlockedCustomModel(data.air))
-    throw new TrainingBatchValidationError(`${field}.customModel: ${BLOCKED_CUSTOM_MODEL_MESSAGE}`);
-  if (!isSafeTensorFormat(data.fileFormat))
-    throw new TrainingBatchValidationError(
-      `${field}.customModel: ${NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE}`
-    );
+  const problem = await customModelProblem(client, air, isTrainable);
+  if (problem) throw new TrainingBatchValidationError(`${field}.customModel: ${problem}`);
 }
 
 /** Whether each run's dataset is mature, which keeps its charge out of Green. The client's own count is not
@@ -805,7 +827,8 @@ export async function submitTrainingBatch(
     if (run.customModel && !customModels.has(run.customModel))
       customModels.set(run.customModel, `runs[${i}]`);
   });
-  for (const [air, field] of customModels) await assertCustomModelTrainable(client, air, field);
+  for (const [air, field] of customModels)
+    await assertCustomModelTrainable(client, air, field, opts.customModelTrainable);
 
   const workflowIds: string[] = [];
   try {

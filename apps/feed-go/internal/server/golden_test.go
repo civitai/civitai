@@ -51,7 +51,7 @@ const (
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
 	goldenMinInfinite = 177
-	goldenMinModels   = 85
+	goldenMinModels   = 91
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
 )
@@ -130,6 +130,9 @@ type goldenFixture struct {
 		// search backend is configured here: only a creator's name query can be computed.
 		ServeInputQuery        bool `json:"serveInputQuery"`
 		ServeInputCreatorQuery bool `json:"serveInputCreatorQuery"`
+		// ServeInputCollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY (model-getall/; absent:
+		// off, a `query` beside a collection falls back).
+		ServeInputCollectionQuery bool `json:"serveInputCollectionQuery"`
 		// ServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (model-getall/; absent: off, a creator
 		// name the replica misses falls back): the primary is the fixture's primaryCreators.
 		ServeUsernameMiss bool `json:"serveUsernameMiss"`
@@ -3271,7 +3274,8 @@ func goldenSetupModelsMode(t testing.TB, fx *goldenFixture, writeBack bool) *gol
 			Ports: modelfeed.Ports{IDs: fx.Config.ServeInputIDs, Followed: fx.Config.ServeInputFollowed, HidePaid: fx.Config.ServeHidePaid,
 				NewCreators: fx.Config.ServeInputNewCreators, PublishedRange: fx.Config.ServePublishedRange,
 				Price: fx.Config.ServePrice, Downloadable: fx.Config.ServeInputDownloadable,
-				Query: fx.Config.ServeInputQuery, CreatorQuery: fx.Config.ServeInputCreatorQuery},
+				Query: fx.Config.ServeInputQuery, CreatorQuery: fx.Config.ServeInputCreatorQuery,
+				CollectionQuery: fx.Config.ServeInputCollectionQuery},
 			ServeUserCosmeticsMiss: fx.Config.ServeUserCosmeticsMiss,
 			ServeMembershipMiss:    fx.Config.ServeMembershipMiss,
 		},

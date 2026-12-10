@@ -117,10 +117,13 @@ type Input struct {
 	// value falls back): the page is held to the creators on the request's "new & upcoming" board.
 	NewCreators bool
 	// PublishedFrom / PublishedTo are `publishedFrom` / `publishedTo` (read only with
-	// Ports.PublishedRange, otherwise a non-empty one falls back): each a UTC day (its midnight),
-	// both set or neither (zero).
-	PublishedFrom time.Time
-	PublishedTo   time.Time
+	// Ports.PublishedRange, otherwise a non-empty one falls back): each a UTC day (its midnight), set
+	// exactly when its Has flag is (both or neither). The flags, never the time, say whether a day was
+	// sent: 0001-01-01 is time.Time's zero and a real day.
+	PublishedFrom    time.Time
+	PublishedTo      time.Time
+	HasPublishedFrom bool
+	HasPublishedTo   bool
 	// Query is `query` (z.string().optional(); read only with Ports.Query, otherwise a non-empty one
 	// falls back): getModelsRaw's text search, which holds the page to the search index's hits.
 	Query string
@@ -157,9 +160,9 @@ type Input struct {
 	// truthy value falls back): the page is held to the models with a Published version whose
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
-	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, otherwise it falls
-	// back as `input-query`): a non-empty `query` beside a creator name (`username || user`) and no
-	// `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
+	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, or for a collection
+	// with no creator Ports.CollectionQuery, otherwise it falls back as `input-query`): a non-empty
+	// `query` beside a creator name (`username || user`) or a `collectionId`, and no `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
 	// text, as every other reader of `query` reads it. "" = none.
 	NameQuery string
 }
@@ -234,6 +237,11 @@ type Ports struct {
 	// a creator name and no `ids` (getModelsRaw's `nameQuery`: `m."name" ILIKE`, no search index). Off,
 	// it is the `input-query` fallback (detail `creator`).
 	CreatorQuery bool
+	// CollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY: with Query, compute a text `query`
+	// beside a `collectionId` (no creator) and no `ids` (getModelsRaw's `nameQuery` since civitai#11864:
+	// the same `m."name" ILIKE`, no search index). Off, it is the `input-query` fallback (detail
+	// `collection`).
+	CollectionQuery bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -535,6 +543,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.NewfSafe("input-query", "replacement-char", "query holds U+FFFD")
 		}
+		// getModelsRaw's `nameQuery` also covers a `collectionId` (no creator; civitai#11864): Node matches
+		// the name in SQL, the same clause as a creator's (Ports.CollectionQuery).
+		if s != "" && in.creatorName() == "" && in.CollectionID != 0 && !in.HasIDs {
+			if !p.CollectionQuery {
+				return nil, fallback.NewfSafe("input-query", "collection", "query beside a collection")
+			}
+			in.NameQuery = s
+		}
 		// getModelsRaw's `nameQuery = query && (username || user) && !ids ? query : undefined`: with a
 		// creator and no `ids` (present at all), Node matches the name in SQL instead of the index search.
 		if s != "" && in.creatorName() != "" && !in.HasIDs {
@@ -632,17 +648,16 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
 		return nil, fallback.New("model-sort-recently-added")
 	}
-	var hasFrom, hasTo bool
 	if p.PublishedRange {
-		if in.PublishedFrom, hasFrom, err = publishedDay(m, "publishedFrom"); err != nil {
+		if in.PublishedFrom, in.HasPublishedFrom, err = publishedDay(m, "publishedFrom"); err != nil {
 			return nil, err
 		}
-		if in.PublishedTo, hasTo, err = publishedDay(m, "publishedTo"); err != nil {
+		if in.PublishedTo, in.HasPublishedTo, err = publishedDay(m, "publishedTo"); err != nil {
 			return nil, err
 		}
 		// getModelsRaw's publishedRangeError, a 400 thrown before any read: after every schema check,
 		// which zod makes first.
-		if err := publishedRangeError(in.PublishedFrom, in.PublishedTo, hasFrom, hasTo); err != nil {
+		if err := publishedRangeError(in.PublishedFrom, in.PublishedTo, in.HasPublishedFrom, in.HasPublishedTo); err != nil {
 			return nil, err
 		}
 	}
@@ -732,8 +747,9 @@ func publishedDay(m map[string]any, key string) (time.Time, bool, error) {
 
 // publishedRangeError is publishedRangeError (published-range.ts): neither end is no range; one end
 // only, an end before the start, or more than PUBLISHED_RANGE_MAX_DAYS between them is Node's 400
-// (`input-published-range`). A day this port cannot carry is that fallback too: year 0 (Postgres has
-// no year 0) and 0001-01-01, which is time.Time's zero, the "no range" the page query reads.
+// (`input-published-range`). Every other range is computed, year 0 and 0001-01-01 included: Node
+// checks nothing else, and the page query answers a bound Postgres refuses as Node binds it (year 0,
+// or the year-10000 midnight after 9999-12-31) with Node's 500 (publishedBoundRefused).
 func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 	switch {
 	case !hasFrom && !hasTo:
@@ -744,8 +760,6 @@ func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 		return fallback.NewfSafe("input-published-range", "reversed", "publishedTo before publishedFrom")
 	case to.Sub(from) > publishedRangeMaxDays*24*time.Hour:
 		return fallback.NewfSafe("input-published-range", "too-wide", "a published range over %d days", publishedRangeMaxDays)
-	case from.IsZero() || from.Year() == 0 || to.Year() == 0:
-		return fallback.NewfSafe("input-published-range", "day-out-of-range", "a published day this port cannot bind")
 	}
 	return nil
 }

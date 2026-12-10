@@ -62,8 +62,9 @@
              │                            SCROLLPORT's bottom, which is the
              │                            viewport bottom only when nothing
              │                            follows it in the column.
-             └ AdhesiveAd                 the last in-flow child when it renders,
-                                          and it pays the inset itself.
+             └ AdhesiveAd                 the last in-flow child when it renders
+                                          (phones; desktop's ad is inside
+                                          AppFooter), and it pays the inset itself.
 
      So whenever the ad bar is in the DOM, `AppFooter` paying as well is a
      34px gap that did not exist before this change — over-payment is a defect
@@ -457,10 +458,9 @@ textarea {
   /* THE THIRD SITE OF THE SAME HANDOVER, and the one that bites the highest-
      traffic mobile surface in the app: tap any image in a gallery and
      `ImageDetailModal` renders a `fullScreen` `PageModal` whose LAST in-flow
-     child is its own `<AdhesiveAd>` (ImageDetail2.tsx). The ad bar pays the
-     bottom inset itself — `minHeight: calc(50px + inset)` plus
-     `paddingBottom: inset` — so with the rule above ALSO paying, the bar
-     detaches ~34px from the physical edge with bare modal background beneath
+     child is, on a mobile device, its own `<AdhesiveAd>` (ImageDetail2.tsx). The
+     ad bar pays the bottom inset itself (`paddingBottom: inset`), so with the
+     rule above ALSO paying, the bar detaches ~34px from the physical edge with bare modal background beneath
      it.
 
      🔴 SCOPED TO THE MODAL CONTENT, NOT TO `#__next`, AND THAT SCOPE IS THE

@@ -62,11 +62,20 @@ function templateV1(spec: RemixDeclarativeSpec): string {
   const lines: string[] = [];
   /** What each `{{name}}` in a step prompt becomes, as an expression. */
   const fills = new Map<string, string>();
+  /** The variable holding each image ask's answer, by ask id; it is `null` when a Skip answered it. */
+  const references = new Map<string, string>();
 
   spec.asks.forEach((ask, a) => {
-    if (ask.kind === 'image')
-      // The sandbox can't be handed an image answer yet (`replay.ts`, user apps).
-      throw new Error('A generated app cannot ask for an image yet');
+    if (ask.kind === 'image') {
+      lines.push(
+        `const r${a} = await ctx.ask(${askArgs(
+          { kind: 'image', prompt: ask.prompt },
+          ask.optional
+        )});`
+      );
+      references.set(ask.id, `r${a}`);
+      return;
+    }
     if (ask.kind === 'text') {
       const call = { kind: 'text', prompt: ask.prompt, maxLength: ask.maxLength };
       lines.push(`const t${a} = (await ctx.ask(${askArgs(call, ask.optional)})).trim();`);
@@ -98,13 +107,20 @@ function templateV1(spec: RemixDeclarativeSpec): string {
       );
       continue;
     }
-    // No `references`: they name image asks, which a generated app refuses above.
     const input = step.input === 'source' ? 'ctx.source' : 'images[0]';
+    // A skipped reference is left out, as `compileRemixApp` leaves it out.
+    const inputs = [
+      input,
+      ...(step.references ?? []).flatMap((id) => {
+        const answer = references.get(id);
+        return answer ? [`...(${answer} ? [${answer}] : [])`] : [];
+      }),
+    ];
     lines.push(
       `({ images } = await ctx.workflow({ kind: "image", prompt: ${promptExpr(
         step.prompt,
         fills
-      )}, images: [${input}], aspectRatio: ${lit(step.aspectRatio)}, quantity: ${lit(
+      )}, images: [${inputs.join(', ')}], aspectRatio: ${lit(step.aspectRatio)}, quantity: ${lit(
         step.quantity
       )} }));`
     );

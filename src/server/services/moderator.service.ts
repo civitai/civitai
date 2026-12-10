@@ -36,6 +36,12 @@ type ModelModActivity = {
     | 'dismissPoiHashMatch'
     | 'approveLockReview'
     | 'rejectLockReview'
+    | 'unpublish'
+    | 'republish'
+    | 'editName'
+    | 'editDescription'
+    | 'editSfwName'
+    | 'editSfwDescription'
     // A ruling on a restricted-verdict lead in Needs review (`restrictedNsfwVerdict:keep`).
     | `restrictedNsfwVerdict:${'keep' | 'dismiss' | 'rateNsfw' | 'autoApply'}`
     // A moderator closed a held detection on a flag the model already carries (`textScanRedetection:closed:minor`).
@@ -52,7 +58,11 @@ type ModelVersionModActivity = {
     | 'review'
     | `trainingData:${'approve' | 'deny'}`
     | 'revokeEarlyAccess'
-    | 'setWeightsLocked';
+    | 'setWeightsLocked'
+    | 'createVersion'
+    | 'editName'
+    | 'editDescription'
+    | 'editTrainedWords';
 };
 
 type ImageTagModActivity = {
@@ -254,6 +264,11 @@ type PublishRequestHoldModActivity = {
   activity: 'publishRequestHoldOverride' | 'publishRequestHoldLateResuspend';
 };
 
+type PublishRequestModActivity = {
+  entityType: 'publishRequest';
+  activity: 'publishRequestAgentReviewOverride';
+};
+
 type CommentV3ModActivity = {
   entityType: 'commentV3';
   activity: 'fpHide' | 'fpUnhide';
@@ -276,10 +291,10 @@ type CsamReportModActivity = {
 
 type ModActivity = {
   entityId?: number | number[];
-  /** Stored in `ModActivity.details`; written only for rows with an `entityId`. */
   details?: Record<string, string>;
 } & (
   | PublishRequestHoldModActivity
+  | PublishRequestModActivity
   | ServiceDealReviewModActivity
   | ProfanityListModActivity
   | CsamReportModActivity
@@ -325,8 +340,9 @@ export async function trackModActivity(
 ) {
   if (!input.entityId) {
     await client.$executeRaw`
-      INSERT INTO "ModActivity" ("userId", "entityType", activity)
-      VALUES (${userId}, ${input.entityType}, ${input.activity})
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, details)
+      VALUES (${userId}, ${input.entityType}, ${input.activity},
+        ${input.details ? JSON.stringify(input.details) : null}::jsonb)
       ON CONFLICT DO NOTHING
     `;
     return;

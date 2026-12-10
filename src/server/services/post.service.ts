@@ -1,3 +1,4 @@
+import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
 import { credentialViews, ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -200,6 +201,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
+import {
+  claimSongTitleScans,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -456,6 +461,8 @@ export const getPostsInfinite = async ({
         followedUsersIds.length > 0 ? Prisma.join(followedUsersIds) : null
       })`
     );
+    const withoutTrees = followedFeedTreeExclusion(followedUsersIds, 'post');
+    if (withoutTrees) AND.push(withoutTrees);
   }
 
   if (modelVersionId) {
@@ -1092,7 +1099,7 @@ type SongTrack = { coverImageId: number | null; genre?: string | null };
  * Each song's cover, in one read for all of them: the fields `coverSelect` names (by default its
  * scan state, for the editor). The link is the song's `Track.coverImageId`.
  */
-async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
+export async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
   images: { id: number; type: MediaType; track?: SongTrack | null }[],
   db: SongTrackDb,
   coverSelect: S = songCoverSelect as unknown as S
@@ -1545,6 +1552,7 @@ export const updatePost = async ({
       : undefined;
 
   let publishedAtWritten = false;
+  let clearedUnpublishStamps: PostUnpublishStamps = {};
   const post = await dbWrite.$transaction(async (tx) => {
     const [target] =
       publishedAt !== undefined && !user.isModerator
@@ -1600,7 +1608,7 @@ export const updatePost = async ({
             THEN ("metadata"->>'prevPublishedAt')::timestamptz
             ELSE ${publishedAt}
           END,
-          "metadata" = "metadata" - 'unpublishedAt' - 'unpublishedBy' - 'prevPublishedAt' - 'unpublishedReason'
+          "metadata" = "metadata" - ${[...POST_UNPUBLISH_STAMPS]}::text[]
         WHERE id = ${id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
         AND (${!!user.isModerator} OR NOT ${onDownedVersionSql(
@@ -1627,6 +1635,8 @@ export const updatePost = async ({
         if (!writtenRows[0].publishedAt) throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
         updated.publishedAt = writtenRows[0].publishedAt;
         publishedAtWritten = true;
+        // `updated` was read before the strip, so it still carries what the publish cleared.
+        clearedUnpublishStamps = pickUnpublishStamps(updated.metadata);
       }
     }
     return updated;
@@ -1651,8 +1661,59 @@ export const updatePost = async ({
     publishedAtWritten && storylinePublish && storylineStep
       ? await storylinePublish.finishStorylinePublish(storylineStep)
       : undefined;
-  return storylineOutcome ? { ...post, storyline: storylineOutcome } : post;
+  // Only a publish that cleared a takedown carries them, for `revertRefusedPublish`.
+  const result = Object.keys(clearedUnpublishStamps).length
+    ? { ...post, clearedUnpublishStamps }
+    : post;
+  return storylineOutcome ? { ...result, storyline: storylineOutcome } : result;
 };
+
+/** The metadata keys a takedown writes and a successful publish clears. */
+const POST_UNPUBLISH_STAMPS = [
+  'unpublishedAt',
+  'unpublishedBy',
+  'prevPublishedAt',
+  'unpublishedReason',
+] as const;
+export type PostUnpublishStamps = Partial<
+  Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
+>;
+
+function pickUnpublishStamps(metadata: Prisma.JsonValue): PostUnpublishStamps {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  const stamps: PostUnpublishStamps = {};
+  for (const key of POST_UNPUBLISH_STAMPS) if (key in metadata) stamps[key] = metadata[key];
+  return stamps;
+}
+
+/**
+ * Takes back a publish that its collection refused after the write: the post gets its earlier
+ * `publishedAt` and the unpublish stamps the publish cleared (`updatePost`'s
+ * `clearedUnpublishStamps`), so a moderator's takedown still reads as one.
+ */
+export async function revertRefusedPublish({
+  id,
+  publishedAt,
+  stamps,
+}: {
+  id: number;
+  publishedAt: Date | null;
+  stamps: PostUnpublishStamps;
+}) {
+  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
+    UPDATE "Post"
+    SET
+      "publishedAt" = ${publishedAt},
+      "metadata" = ${
+        Object.keys(stamps).length
+          ? Prisma.sql`COALESCE("metadata", '{}'::jsonb) || ${JSON.stringify(stamps)}::jsonb`
+          : Prisma.sql`"metadata"`
+      }
+    WHERE id = ${id}
+    RETURNING id, "userId"
+  `;
+  await afterPostsUnpublish(rows.map(({ id: postId, userId }) => ({ postId, userId })));
+}
 
 /**
  * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
@@ -1712,6 +1773,8 @@ export async function afterPostsPublish(posts: { postId: number; userId: number 
       ids: images.map((i) => i.id),
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // A draft title the editor never committed is scanned now.
+    await scanChangedSongTitles(images.map((i) => i.id));
   }
   await userImageVideoCountCaches.refresh(userIds);
 }
@@ -2185,7 +2248,11 @@ export const addPostImage = async ({
       text: song.lyrics,
     }).catch(handleLogError);
     if (saved) {
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      // The title the song is created with is scanned with its lyrics.
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2347,6 +2414,31 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws gives its claim back (`submitClaimedTitleScan`).
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
+}
+
 function writeSongTitle(imageId: number, title: string) {
   return dbWrite.$executeRaw`
     UPDATE "Image"
@@ -2375,7 +2467,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2451,10 +2543,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.

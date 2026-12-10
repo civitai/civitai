@@ -271,10 +271,10 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
   // The route passes showSfwFace for a restricted region or a civitai.com host; this is the name
   // that flag serves.
   it.each([
-    [true, 'Checkpoint.safetensors'],
+    [true, 'red_title_v1.safetensors'],
     [false, 'red_title_v1.safetensors'],
   ])(
-    'with showSfwFace %s, serves a mature model with no .com face as %s',
+    'with showSfwFace %s, serves a mature model with no .com face as its stored name %s',
     async (showSfwFace, name) => {
       versionRead.mockResolvedValue(
         publishedModelVersion({
@@ -1512,6 +1512,27 @@ describe('getFileForModelVersion — a shared training dataset', () => {
   ])('is served to %s before its scan completes', async (_, user) => {
     listDownloadFilesMock.mockResolvedValue([{ ...dataset, virusScanResult: 'Pending' }]);
     expect((await download(user)).status).toBe('success');
+  });
+
+  // The 30-day cleanup deletes the bytes and keeps the row (`dataPurged`): without this the download
+  // goes on to a storage object that no longer exists and the user reads a bare 404.
+  it.each([
+    ['another member', { id: 1 }],
+    ['its owner', { id: 999 }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])(
+    'answers data-removed to %s once its data was purged, without resolving a url',
+    async (_, user) => {
+      listDownloadFilesMock.mockResolvedValue([{ ...dataset, dataPurged: true }]);
+      expect(await download(user)).toEqual({ status: 'data-removed' });
+      expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still answers not-found, not data-removed, to a member the dataset is restricted from', async () => {
+    shareRestrictedMock.mockResolvedValue(true);
+    listDownloadFilesMock.mockResolvedValue([{ ...dataset, dataPurged: true }]);
+    expect(await download({ id: 1 })).toEqual({ status: 'not-found' });
   });
 
   it('does not hold a model file to a completed scan', async () => {

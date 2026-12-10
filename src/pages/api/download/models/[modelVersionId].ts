@@ -8,7 +8,7 @@ import {
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
 import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
@@ -52,12 +52,12 @@ const schema = z.object({
 
 const DOWNLOAD_WINDOW_SECONDS = 24 * 60 * 60;
 const downloadLimiter = createLimiter({
-  counterStore: 'cache',
   counterKey: REDIS_KEYS.DOWNLOAD.COUNT,
-  limitKey: REDIS_SYS_KEYS.DOWNLOAD.LIMITS,
   // Extracted to ~/server/utils/download-count so the key-shape validation that
   // makes this query safe to build has a test of its own.
   fetchCount: fetchDownloadCount,
+  // Counters lapse while the limit is off, so the first read after it is enabled seeds the count.
+  fetchOnUnknown: true,
 });
 
 /**
@@ -268,15 +268,16 @@ export function createModelDownloadHandler(
         // of whom did anything the limit was aimed at. The people it lands on are
         // exactly the ones who reached us without edge transit.
         //
-        // So the limit, `downloads.daily` in the usage-limit registry, is resolved
-        // for a signed-in caller only: an anonymous download is counted, never
+        // So the limit, `downloads.daily` in the usage-limit registry, refuses
+        // a signed-in caller only: an anonymous download is counted, never
         // refused. Before limiting anonymous downloads, give this surface a key
         // that does not collapse, or scope the limit to edge-attested requests.
         const userKey = user?.id?.toString() ?? ip;
         if (!userKey) return errorResponse(403, 'Forbidden');
-        if (user) {
-          const downloads = await resolveUsageLimit('downloads.daily', user);
-          const count = downloads.applies ? await downloadLimiter.getCount(userKey) : undefined;
+        // While the limit does not apply, nothing is counted either.
+        const downloads = await resolveUsageLimit('downloads.daily', user);
+        if (user && downloads.applies) {
+          const count = await downloadLimiter.getCount(userKey);
           if (count !== undefined && count > downloads.limit) {
             // The whole window: the counter is re-seeded from the last 24 hours' downloads each
             // hour, so its own expiry would send the caller back into another refusal.
@@ -342,6 +343,8 @@ export function createModelDownloadHandler(
         }
         if (fileResult.status === 'archived')
           return errorResponse(410, 'Model archived, not available for download');
+        if (fileResult.status === 'data-removed')
+          return errorResponse(410, 'Training data removed after 30 days');
         if (fileResult.status === 'early-access') {
           if (!isBrowser)
             return res.status(403).json({
@@ -419,7 +422,7 @@ export function createModelDownloadHandler(
 
           // Increment download count for user. A resume re-enters here for the same file, so only the
           // first request for a file and repeats past the free allowance count.
-          if (await countsTowardDownloadLimit(userKey, fileResult.fileId))
+          if (downloads.applies && (await countsTowardDownloadLimit(userKey, fileResult.fileId)))
             await downloadLimiter.increment(userKey);
         } catch (error) {
           // Don't return error to user

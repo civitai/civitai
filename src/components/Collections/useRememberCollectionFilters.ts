@@ -32,8 +32,6 @@ const rememberedKeys: Record<CollectionFeedType, readonly string[]> = {
     'sort',
     'period',
     'periodMode',
-    'publishedFrom',
-    'publishedTo',
     'types',
     'checkpointType',
     'baseModels',

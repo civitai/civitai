@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+  findPickedOption,
   previewSidebarColor,
   previewSidebarCosmetics,
 } from '~/components/Profile/profile-sidebar-preview';
@@ -53,5 +54,31 @@ describe('previewSidebarColor', () => {
     expect(
       previewSidebarColor({ isMember: true, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
     ).toBe('#222222');
+  });
+
+  test("a non-member's stored sidebar colour is not drawn on either domain", () => {
+    expect(
+      previewSidebarColor({ isMember: false, green: false, pageTheme, sfwPageTheme })
+    ).toBeNull();
+    expect(
+      previewSidebarColor({ isMember: false, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
+    ).toBeNull();
+  });
+});
+
+describe('findPickedOption', () => {
+  // A default the user doesn't own yet is in the picker, not in their cosmetics.
+  const options = [
+    { id: 10, claimKey: 'a', data: { url: 'owned' } },
+    { id: 20, claimKey: 'claimed', data: { url: 'default' } },
+  ];
+
+  test('finds a picked default the user does not own yet', () => {
+    expect(findPickedOption(options, { id: 20, claimKey: 'claimed' })?.data.url).toBe('default');
+  });
+
+  test('a pick that names another copy matches nothing, and no pick is nothing', () => {
+    expect(findPickedOption(options, { id: 10, claimKey: 'b' })).toBeUndefined();
+    expect(findPickedOption(options, null)).toBeUndefined();
   });
 });

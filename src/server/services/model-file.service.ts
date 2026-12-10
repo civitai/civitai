@@ -59,7 +59,10 @@ import {
   ModelVersionFlag,
   isWeightsLocked,
 } from '~/shared/constants/model-version-flags.constants';
-import { bustWeightsLockedStorageKeysForVersion } from '~/server/services/weights-lock.service';
+import {
+  bustWeightsLockedStorageKeysForVersion,
+  getLockedVersionIds,
+} from '~/server/services/weights-lock.service';
 import {
   cappedStudioDatasetVisibility,
   isStudioDataset,
@@ -1079,7 +1082,11 @@ export async function findOfficialFileByHash({
   const file = await dbRead.modelFile.findFirst({
     where: {
       hashes: { some: { type: ModelHashType.SHA256, hash: sha256.toUpperCase() } }, // stored ModelFileHash.hash is UPPERCASE hex
-      modelVersion: { model: { userId: OFFICIAL_USER_ID } },
+      // A weights-locked version's hashes must not resolve to it, here by linking its file.
+      modelVersion: {
+        id: { notIn: await getLockedVersionIds() },
+        model: { userId: OFFICIAL_USER_ID },
+      },
     },
     orderBy: { modelVersionId: 'asc' },
     select: {

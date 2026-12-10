@@ -12,6 +12,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
   // missing or unreadable: `qwen`, the self-hosted judge alone.
   CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
+  // Crucible check review queue. EVALUATED PER CRUCIBLE: entityId = the crucible id, NO context, so
+  // turn it on for one crucible with an ENTITY_ID segment. Read with `readFliptBoolean` where an
+  // unreadable flag must not report a whole queue.
+  CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -44,6 +48,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Flipt (disabled is fine) before this deploys: a missing key evaluates false but logs an error
   // on every mini request.
   DOWNLOAD_HASH_URLS = 'download-hash-urls',
+  // On: mini serves an upscaler pickle's stored architecture and precision. Off or missing: null
+  // for both. Create the key (disabled) before this deploys: a missing key logs on every eval.
+  UPSCALER_PICKLE_ARCHITECTURE = 'upscaler-pickle-architecture',
   // On: "more like this" stops capping results at the anchor image's level. Off or missing, the cap
   // holds. Create the key in Flipt (disabled) before this deploys: a missing key logs on every eval.
   SEMANTIC_SIMILAR_ANCHOR_CAP_OFF = 'semantic-similar-anchor-cap-off',
@@ -157,6 +164,21 @@ export enum FLIPT_FEATURE_FLAGS {
   // so such an environment must set a non-zero value before flipping. Failures surface as pg
   // errors, not Prisma P2024/P1008.
   KYSELY_HOT_READS_12 = 'kysely-hot-reads-12',
+  // Hot raw `$queryRaw` reads run unchanged through `queryPrismaSql` (the same statement and
+  // parameters, executed over the pg pools instead of the Prisma query engine); the switch, and
+  // what differs between the executors, are in `~/server/services/hot-reads-13.reads`. Boolean,
+  // evaluated with no entity id; a missing key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite. Those pools' acquire wait is
+  // `DATABASE_CONNECTION_TIMEOUT` (default 0); with IS_DATAPACKET set, getClient
+  // (src/server/db/db-helpers.ts) turns 0 into 5s, and without it 0 means WAIT FOREVER, so such an
+  // environment must set a non-zero value before flipping. Failures surface as pg errors, not
+  // Prisma P2024/P1008.
+  KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.
@@ -174,6 +196,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call.
   MODEL_GETBYID_SKIP_OWNER_POSTS = 'model-getbyid-skip-owner-posts',
+  // On: model descriptions are served as stored. Off: images not linked to the model and cleared
+  // by a scan, and off-site images, are removed for readers (`servedModelDescriptions`; feed-go
+  // `v1models` reads the same key). Fails closed: an unknown key or an unreachable Flipt reads off.
+  // Create it ON before the code deploys; turn it off only once the description backfill is read back.
+  MODEL_DESCRIPTION_MEDIA_RAW = 'model-description-media-raw',
   // ON caches "this entity wears no frame" in the per-entity frame caches (`cosmeticEntityCaches`
   // in ~/server/redis/caches) for an hour, instead of re-querying the primary for every frameless
   // id on every page. OFF reads them uncached, as before, and ignores any marker
@@ -182,6 +209,19 @@ export enum FLIPT_FEATURE_FLAGS {
   // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
   // key makes `evaluateBoolean` throw and log on every call, on every feed page.
   FRAME_CACHE_NEGATIVE = 'frame-cache-negative',
+  // ON caches "user has none" for the profile counters (bounty, bounty entry, 3D model, comic,
+  // has-received-reviews) for an hour. OFF ignores any marker written while on.
+  //
+  // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
+  // key makes `evaluateBoolean` throw and log on every call, on every profile view.
+  USER_CONTENT_COUNT_CACHE_NEGATIVE = 'user-content-count-cache-negative',
+  // ON caches a signed-in user's targeted-announcement membership ("member of none" included),
+  // versioned by the live targeted announcements, so a target change reads fresh. OFF queries it
+  // on every request while a targeted announcement is live.
+  //
+  // 🔴 THE KEY MUST EXIST IN FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC — a missing
+  // key makes `evaluateBoolean` throw and log on every call while a targeted announcement is live.
+  ANNOUNCEMENT_MEMBERSHIP_CACHE = 'announcement-membership-cache',
   // ON serves `getImageContestCollectionDetails` from the shared Redis cache instead of the per-pod
   // LRU. Boolean, evaluated with no entityId, so a per-user or percentage rollout is all-or-nothing.
   //
@@ -258,6 +298,12 @@ export enum FLIPT_FEATURE_FLAGS {
   IMAGE_INDEX_FEED = 'image-index-feed',
   // Takedown CDN sync: the `cdn-access-sync` and `cdn-access-reconcile` jobs. Ships dark.
   CDN_ACCESS_SYNC = 'cdn-access-sync',
+  // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
+  // deletes are still recorded and retracted once it is on.
+  CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
+  // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
+  // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
+  ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
   // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
@@ -326,10 +372,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // boolean, read at most once per 5s per process. A no-op unless TRPC_FAST_SUPERJSON_SHARED_REFS
   // is on too (the fast walk would bail on the shared users). See `feed-shared-users.ts`.
   IMAGE_FEED_SHARED_USERS = 'image-feed-shared-users',
-  // Mirrors a sampled fraction of image.getImagesAsPostsInfinite requests (input, the headers the
-  // answer depends on, Node's response) to the feed-go shadow comparator, after the response is
-  // written. DEFAULT-OFF. Global boolean, read at most once per 5s per process; also needs
-  // FEED_GO_SHADOW_URL and FEED_GO_SHADOW_SAMPLE_RATE > 0. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored image.getImagesAsPostsInfinite, whose Node implementation is deleted (the Go
+  // feed service computes it; the procedure forwards there). Declared only because ports/manifest.json
+  // still names it as that port's shadow flag (status `ramp` requires one); the sign-off edit that
+  // moves the port to `go-only` removes this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW = 'feed-go-shadow',
   // NO READER: mirrored the public REST `GET /api/v1/images`, whose Node implementation is deleted
   // (the Go feed service computes it; the route forwards there). Declared only because
@@ -339,13 +385,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Mirror sampled `image.getInfinite` requests (raw input, the headers the answer depends on,
   // Node's superjson envelope) to feed-go's `/internal/shadow/image.getInfinite`. Its own flag so
   // this procedure is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the
-  // in-flight cap with FEED_GO_SHADOW, with its own per-second bucket. Default OFF.
+  // in-flight cap with the other mirrored routes, with its own per-second bucket. Default OFF.
   // See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
   // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
   // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
-  // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
+  // the other mirrored routes, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
   // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
   // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
@@ -400,12 +446,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // Mirror sampled `model.getAssociatedResourcesCardData` requests (raw input, the headers the answer
   // depends on, Node's superjson envelope) to feed-go's
   // `/internal/shadow/model.getAssociatedResourcesCardData`. Its own flag; shares FEED_GO_SHADOW_URL,
-  // the sample rate and the in-flight cap with FEED_GO_SHADOW, with its own per-second bucket.
+  // the sample rate and the in-flight cap with the other mirrored routes, with its own per-second bucket.
   // Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_ASSOCIATED = 'feed-go-shadow-model-associated',
   // The Go-first cache-presence probe: for a request the feed-go shadow sampler sampled, a POST at
   // the START of the request (before the handler fills the caches) to feed-go's
-  // `/internal/probe/image.getImagesAsPostsInfinite`, which records the serve-time cache misses a
+  // `/internal/probe/<procedure>` (image.getInfinite, model.getAll; GET /api/v1/images at its own
+  // rate), which records the serve-time cache misses a
   // Go-first serve would meet. DEFAULT-OFF. Global boolean, read at most once per 5s per process;
   // also needs FEED_GO_SHADOW_URL and FEED_GO_GOFIRST_PROBE_SAMPLE_RATE > 0 (a fraction of the shadow
   // samples). See `src/server/trpc/feed-go-shadow.ts`.
@@ -419,7 +466,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // The same mirror for the public REST `GET /api/v1/models` and `GET /api/v1/models/[id]`, to
   // feed-go's `/internal/shadow/api/v1/models` and `/internal/shadow/api/v1/models/id`. One flag for
   // both routes. DEFAULT-OFF. Global boolean, read at most once per 5s per process; shares
-  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with FEED_GO_SHADOW, with a per-second bucket
+  // FEED_GO_SHADOW_URL and the rate / in-flight knobs with the other mirrored routes, with a per-second bucket
   // per route. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_MODELS = 'feed-go-shadow-v1-models',
   // NO READER: mirrored `POST /api/search/*`, whose Node implementation is deleted (the Go feed
@@ -626,6 +673,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
+  // On, with the CLICKHOUSE_METRICS_WRITER_* env all set: dual-write to the secondary metrics
+  // ClickHouse (~/server/services/metrics-secondary-dual-write). Off, unknown or unreachable:
+  // primary only. Kill: disable.
+  METRICS_SECONDARY_DUAL_WRITE = 'metrics-secondary-dual-write',
   // Arms the nightly Hot rank snapshot into ClickHouse. A missing key reads as off; add the key ON
   // only after the snapshot tables exist.
   MODEL_HOT_RANK_SNAPSHOT = 'model-hot-rank-snapshot',
@@ -661,6 +712,16 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `log` | `enforce`; any other answer, a missing flag or an error included, is off.
   // Read by bearer-scope-tighten.ts.
   BEARER_SCOPE_TIGHTEN = 'bearer-scope-tighten',
+  // Variant: `off`/`off-…` | `enforce`/`enforce-…`; any other answer (`log`, a disabled or missing
+  // flag, an uninitialized client, an error) is log-only: counted and logged, never refused. The
+  // matched variant's attachment may set the limits (`callerRateLimitsFromAttachment`); none, or a
+  // malformed one, is the CALLER_RATE_LIMITS defaults. EVALUATED PER CALL with entityId = the
+  // caller's user id and context = `buildFliptContext(user, host)`, so a rule may pick a site
+  // (`domain-red`, `domain-green`), a group (any context segment) or a percentage of users. Read
+  // by src/server/trpc/caller-rate-limit.ts. Turning it off takes an `off` variant, not disabling.
+  // A site rule changes the ceiling, not the counters (they are per caller and account across
+  // sites), and the caller picks the site by host: see the module comment there.
+  TRPC_CALLER_RATE_LIMIT = 'trpc-caller-rate-limit',
   // Variant: `log` | `enforce`; any other answer is off. Read by pass-through-prompt-audit.ts.
   APP_BLOCK_PASS_THROUGH_PROMPT_AUDIT = 'app-block-pass-through-prompt-audit',
   // Variant: `off` | `log`; any other answer, a missing flag included, enforces. Read by
@@ -669,6 +730,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Variant: `shadow` | `enforce`; any other answer, a missing flag or an error included, is off.
   // The App Block review boot check; read by review-boot-check.service.ts.
   APP_BLOCKS_REVIEW_BOOT_CHECK = 'app-blocks-review-boot-check',
+  // App release notes (`app-release-notes.service.ts`). On: a submit generates "What's new" notes from the version's diff in the background, the agent
+  // review checks the notes against the diff, and the store page shows approved versions' notes.
+  // Global boolean, no entity. DEFAULT-OFF: off, absent or Flipt unreachable, nothing generates,
+  // nothing is checked and the store shows no notes; typed notes are still accepted and stored.
+  // Needs migration `20280110120000_app_release_notes` applied first.
+  APP_RELEASE_NOTES = 'app-release-notes',
   // Serves the public `placement.getSpace` read with its per-level space rows from a Redis cache,
   // filled from the primary on a miss. The target (owner, post, media type) is not cached: it is
   // read from the primary, uncached, as on the flag-off path. DEFAULT-OFF:
@@ -755,6 +822,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // apply the nsfwAxes migration first. Shadow only: never changes the verdict. Evaluated with the
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
+
+  // The image scan's minor decision reads the age classifier's verdict. DEFAULT-OFF: created
+  // disabled; turning it on is a product decision. Evaluated with the imageId; read as off when
+  // unreadable.
+  SCAN_AGE_VERDICT = 'scan-age-verdict',
 
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.

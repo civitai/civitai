@@ -39,6 +39,9 @@ const OutcomeFixedAnswer = "fixed_answer"
 // attrFixedAnswer is the span attribute naming which fixed answer was written (nodeanswer.Kind).
 var attrFixedAnswer = attribute.Key("feed_go.fixed_answer")
 
+// attrErrorRef is the span attribute carrying the errorRef of a fixed 5xx answer (trpc.WriteAppError).
+var attrErrorRef = attribute.Key("feed_go.error_ref")
+
 // fixedAnswerOn reports whether the switch of a fixed answer's kind is on.
 func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	switch k {
@@ -82,6 +85,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesAnswerCursor
 	case nodeanswer.V1ImagesUserNotFound:
 		return s.V1ImagesServeUsernameMiss
+	case nodeanswer.V1ImagesMetaRateLimited:
+		return s.V1ImagesAnswerMetaRateLimited
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
@@ -121,6 +126,10 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.GetAllServeCredential
 	case nodeanswer.GetAllUserNotFound:
 		return s.GetAllServeUsernameMiss
+	case nodeanswer.GetAllPublishedBoundRefused:
+		// Marked only with the port on (modelfeed.Ports.PublishedRange,
+		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+		return s.Models != nil && s.Models.Config.Ports.PublishedRange
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -138,6 +147,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
+		nodeanswer.V1ImagesMetaRateLimited,
 	},
 }
 
@@ -147,11 +157,8 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 // whose headers Next's fresh reads differently from v1models.Fresh is handed back too: the answer
 // carries an ETag (a preflight excepted), so Next may answer it 304.
 func (s *Server) answerV1Fixed(ctx context.Context, span trace.Span, start time.Time, w http.ResponseWriter, r *http.Request, endpoint string, err error) bool {
-	a, ok := nodeanswer.From(err)
-	if !ok || !s.fixedAnswerOn(a.Kind) || !slices.Contains(v1FixedKinds[endpoint], a.Kind) {
-		return false
-	}
-	if !a.Preflight && v1models.ConditionalUnsupported(r.Header) {
+	a, ok := s.v1FixedAnswer(r, endpoint, err)
+	if !ok {
 		return false
 	}
 	writeV1Fixed(w, r, a)
@@ -162,6 +169,20 @@ func (s *Server) answerV1Fixed(ctx context.Context, span trace.Span, start time.
 		}
 	}
 	return true
+}
+
+// v1FixedAnswer is the fixed answer answerV1Fixed writes for err on a REST route, and whether it
+// writes one: err carries one (nodeanswer.From), its switch is on, the route answers that kind, and the
+// request is not a conditional one whose headers Next's fresh reads differently (a preflight excepted).
+func (s *Server) v1FixedAnswer(r *http.Request, endpoint string, err error) (nodeanswer.Answer, bool) {
+	a, ok := nodeanswer.From(err)
+	if !ok || !s.fixedAnswerOn(a.Kind) || !slices.Contains(v1FixedKinds[endpoint], a.Kind) {
+		return nodeanswer.Answer{}, false
+	}
+	if !a.Preflight && v1models.ConditionalUnsupported(r.Header) {
+		return nodeanswer.Answer{}, false
+	}
+	return a, true
 }
 
 // countFixed counts a fixed answer: outcome fixed_answer, and on the span its kind and the fallback
@@ -197,6 +218,10 @@ func writeV1Fixed(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
 	if a.BlockCORS {
 		// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
 		h.Set("Access-Control-Expose-Headers", v1models.BlockCORSExposeHeaders)
+	}
+	if a.RetryAfter != "" {
+		// sendRestRateLimited's own header (the images-meta 429).
+		h.Set("Retry-After", a.RetryAfter)
 	}
 	h.Set(ServedByHeader, ServedByGo)
 	if a.Preflight {
@@ -561,6 +586,10 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
 		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GetAllPublishedBoundRefused && endpoint == EndpointModelGetAll:
+		// getModelsFeed's throwDbError over the page query's pg error: a 500, which WriteAppError
+		// writes client-safe (its own message is never sent).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
@@ -572,7 +601,17 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		h.Set(x.Name, x.Value)
 	}
 	h.Set(ServedByHeader, ServedByGo)
-	trpc.WriteAppError(w, procedure, &e, asDevalue)
+	if ref := trpc.WriteAppError(w, procedure, &e, asDevalue); ref != "" {
+		// A server fault the app's onError would log with its errorRef: the ref a user quotes reaches
+		// this line and the span. e.Message is the fault's (never sent to the client).
+		if span.IsRecording() {
+			span.SetAttributes(attrErrorRef.String(ref))
+		}
+		if s.Log != nil {
+			s.Log.Warn("fixed answer: server fault", "endpoint", endpoint, "kind", string(a.Kind), "error_ref", ref,
+				"status", e.HTTPStatus, "message", e.Message)
+		}
+	}
 	s.countFixed(ctx, span, start, endpoint, a, err)
 	return true
 }

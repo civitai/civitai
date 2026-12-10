@@ -10,6 +10,8 @@ import {
   namedDownloadUrl,
   queueLines,
   runFileStem,
+  settingsFileName,
+  sampleZipEntries,
   workflowToDetail,
   workflowToRow,
 } from './trainingRows';
@@ -96,24 +98,15 @@ const bigRun = (epochCount: number, samplesPerEpoch: number) =>
   });
 
 describe('epochArchiveParts', () => {
-  it('puts weights and samples in separate archives, ascending by epoch, skipping unavailable blobs', () => {
+  it('archives the weights ascending by epoch, skipping unavailable blobs', () => {
     const stem = runFileStem('My Char!', workflowToDetail(workflow())!.base);
     expect(stem).not.toBe('my-char');
-    expect(epochArchiveParts(workflow(), 'weights')).toEqual([
+    expect(epochArchiveParts(workflow())).toEqual([
       {
         archiveName: `${stem}-checkpoints.zip`,
         entries: [
           { blobId: 'M1.safetensors', fileName: `${stem}-epoch-01.safetensors` },
           { blobId: 'M2.safetensors', fileName: `${stem}-epoch-02.safetensors` },
-        ],
-      },
-    ]);
-    expect(epochArchiveParts(workflow(), 'samples')).toEqual([
-      {
-        archiveName: `${stem}-samples.zip`,
-        entries: [
-          { blobId: 'S1a.png', fileName: `${stem}-epoch-01-sample-1.png` },
-          { blobId: 'S2a.png', fileName: `${stem}-epoch-02-sample-1.png` },
         ],
       },
     ]);
@@ -124,7 +117,7 @@ describe('epochArchiveParts', () => {
     const epochs = (w.steps![0] as unknown as { output: { epochs: { model: { id: string } }[] } })
       .output.epochs;
     epochs[1]!.model.id = epochs[0]!.model.id;
-    const ids = epochArchiveParts(w, 'weights').flatMap((p) => p.entries.map((e) => e.blobId));
+    const ids = epochArchiveParts(w).flatMap((p) => p.entries.map((e) => e.blobId));
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -152,36 +145,21 @@ describe('epochArchiveParts', () => {
   });
 
   it.each([
-    ['the reported run (10 epochs x 6 samples)', 10, 6],
-    ['a 1000-sample run', 100, 10],
-  ])(
-    'keeps every archive of %s under the URL budget without dropping an entry',
-    (_, epochs, samples) => {
-      const w = bigRun(epochs, samples);
-      for (const [kind, expected] of [
-        ['weights', epochs],
-        ['samples', epochs * samples],
-      ] as const) {
-        const parts = epochArchiveParts(w, kind);
-        for (const part of parts) {
-          expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
-          expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
-        }
-        const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
-        expect(all).toHaveLength(expected);
-        expect(new Set(all).size).toBe(expected);
-      }
+    ['the reported run (10 epochs)', 10],
+    ['a 1500-epoch run', 1500],
+  ])('keeps every archive of %s under the URL budget without dropping an entry', (_, epochs) => {
+    const parts = epochArchiveParts(bigRun(epochs, 0));
+    for (const part of parts) {
+      expect(estimateArchiveTokenLength(part)).toBeLessThanOrEqual(ARCHIVE_TOKEN_BUDGET);
+      expect(part.entries.length).toBeLessThanOrEqual(MAX_ARCHIVE_ENTRIES);
     }
-  );
+    const all = parts.flatMap((p) => p.entries.map((e) => e.blobId));
+    expect(all).toHaveLength(epochs);
+    expect(new Set(all).size).toBe(epochs);
+  });
 
-  it('keeps the reported run weights in one archive and numbers split sample parts', () => {
-    const w = bigRun(10, 6);
-    expect(epochArchiveParts(w, 'weights')).toHaveLength(1);
-    const parts = epochArchiveParts(w, 'samples');
-    expect(parts.length).toBeGreaterThan(1);
-    parts.forEach((p, i) =>
-      expect(p.archiveName.endsWith(`-samples-${i + 1}-of-${parts.length}.zip`)).toBe(true)
-    );
+  it('keeps the reported run weights in one archive', () => {
+    expect(epochArchiveParts(bigRun(10, 0))).toHaveLength(1);
   });
 
   it('has nothing for a legacy run whose epochs carry only signed URLs', () => {
@@ -194,8 +172,7 @@ describe('epochArchiveParts', () => {
         },
       ],
     });
-    expect(epochArchiveParts(legacy, 'weights')).toEqual([]);
-    expect(epochArchiveParts(legacy, 'samples')).toEqual([]);
+    expect(epochArchiveParts(legacy)).toEqual([]);
   });
 });
 
@@ -206,6 +183,14 @@ describe('runFileStem', () => {
   it('drops the base when the run name already carries it, or the base is unknown', () => {
     expect(runFileStem('Ink Style Flux Dev', 'Flux · Dev')).toBe('ink-style-flux-dev');
     expect(runFileStem('My Char', UNKNOWN_BASE)).toBe('my-char');
+  });
+});
+
+describe('settingsFileName', () => {
+  it("names the settings file with the run's file stem, like its weights and samples", () => {
+    expect(settingsFileName('My Char!', 'Flux · Dev')).toBe(
+      'my-char-flux-dev-training-settings.json'
+    );
   });
 });
 
@@ -674,5 +659,57 @@ describe('a run waiting for a trainer', () => {
     expect(future.title).toBe('Getting the base model ready');
     expect(future.details).toHaveLength(1);
     expect(future.details[0]).toMatch(/^Estimated start: /);
+  });
+});
+
+describe('sampleZipEntries', () => {
+  const sample = (e: number, s: number) =>
+    `https://orch.example/v2/consumer/blobs/E${e}S${s}.jpeg?sig=1&exp=2026-12-01T00:00:00Z`;
+
+  it("puts every epoch's samples in one list, ascending, named by epoch and prompt slot", () => {
+    const d = workflowToDetail(bigRun(10, 6))!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'],
+      // Newest first, as the page holds them.
+      epochs: d.epochs
+        .map((e) => ({ ...e, samples: e.samples.map((_, s) => sample(e.number, s)) }))
+        .reverse(),
+    });
+    const stem = runFileStem(d.name, d.base);
+    expect(entries).toHaveLength(60);
+    expect(new Set(entries.map((e) => e.base)).size).toBe(60);
+    expect(entries[0]).toEqual({
+      base: `${stem}-epoch-01-sample-1`,
+      ext: 'jpeg',
+      caption: 'p1',
+      url: sample(1, 0),
+    });
+    expect(entries[59]!.base).toBe(`${stem}-epoch-10-sample-6`);
+    expect(entries[59]!.caption).toBe('p6');
+  });
+
+  it('skips missing samples but keeps the slot number, so a name always means the same prompt', () => {
+    const d = workflowToDetail(workflow())!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: ['a', 'b'],
+      epochs: [{ id: '2-0', number: 2, samples: [null, 'https://x/blobs/S2b.png?sig=1'] }],
+    });
+    expect(entries.map((e) => [e.base.split('-epoch-')[1], e.caption])).toEqual([
+      ['02-sample-2', 'b'],
+    ]);
+  });
+
+  it('works for a legacy run whose samples have no blob id, only a signed URL', () => {
+    const d = workflowToDetail(workflow())!;
+    const entries = sampleZipEntries({
+      ...d,
+      prompts: [],
+      epochs: [{ id: '1-0', number: 1, samples: ['https://storage.example/legacy/a.png?X-Sig=1'] }],
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.ext).toBe('png');
+    expect(entries[0]!.caption).toBe('');
   });
 });

@@ -65,6 +65,7 @@ import { CivitaiLinkManageButton } from '~/components/CivitaiLink/CivitaiLinkMan
 import { useCivitaiLink } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
+import { useClampToElement } from '~/components/ContentClamp/useClampToElement';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { AnimatedCount, useLiveMetrics, useMetricSubscription } from '~/components/Metrics';
@@ -138,7 +139,10 @@ import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon
 import { TrackView } from '~/components/TrackView/TrackView';
 import { TrainedWords } from '~/components/TrainedWords/TrainedWords';
 import { ToggleVaultButton } from '~/components/Vault/ToggleVaultButton';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { applyNotifyToggled } from '~/store/engaged-models.optimistic';
@@ -257,6 +261,12 @@ function ModelVersionDetailsContent({
     modelVersion: permissionData,
   });
   const mobile = useIsMobile({ unmeasured: initialMobile });
+  const { targetRef: descriptionRef, height: descriptionMaxHeight } =
+    useClampToElement<HTMLDivElement>({
+      referenceRef: adContainerRef,
+      enabled: !mobile,
+      minHeight: 460,
+    });
 
   // Live metrics for model version stats
   const liveMetrics = useLiveMetrics('ModelVersion', version.id, {
@@ -2024,6 +2034,7 @@ function ModelVersionDetailsContent({
               {license.notice}
             </Text>
           )}
+          {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} />}
           {license?.poweredBy && (
             <Text size="xs" fw={500}>
               {license.poweredBy}
@@ -2053,9 +2064,11 @@ function ModelVersionDetailsContent({
             />
           )}
           {model.description ? (
-            <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions allowTables />
-            </ContentClamp>
+            <div ref={descriptionRef}>
+              <ContentClamp maxHeight={descriptionMaxHeight}>
+                <RenderHtml html={model.description} withMentions allowTables />
+              </ContentClamp>
+            </div>
           ) : null}
         </Stack>
       </VersionDetailsCol>

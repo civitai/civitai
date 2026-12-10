@@ -18,8 +18,23 @@ export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
-/** Trees on the line at once. Matches the migration's slot CHECK (0..2). */
+/** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
+export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
+/** The most images one getTreeCards read looks up: the official account's images on a feed page. */
+export const TREE_FARM_TREE_CARDS_MAX = 100;
+/** The garland a shipped tree's feed card wears: a `ContentDecoration` cosmetic's shape, as REMIX_FRAME. */
+export const TREE_CARD_FRAME = {
+  cssFrame:
+    'repeating-linear-gradient(45deg, #c92a2a 0 10px, #f1f3f5 10px 20px, #2f9e44 20px 30px)',
+} as const;
+/**
+ * Trees on the line at once. Tunable without a deploy through the KeyValue row
+ * `TREE_LINE_SLOTS_KEY` (a whole number, 1..TREE_LINE_SLOTS_MAX); this is the fallback.
+ */
 export const TREE_LINE_SLOTS = 3;
+export const TREE_LINE_SLOTS_KEY = 'tree-farm:line-slots';
+/** The slot CHECK's ceiling (migration 20280109130000_event_tree_slot_ceiling): slots 0..11. */
+export const TREE_LINE_SLOTS_MAX = 12;
 /**
  * An ornament's size as a fraction of the tree image's width: where a new hang starts, and the most
  * it may be resized to. Tunable without a deploy through the KeyValue row
@@ -28,8 +43,10 @@ export const TREE_LINE_SLOTS = 3;
 export const TREE_ORNAMENT_SCALE_KEY = 'tree-farm:ornament-scale';
 export type TreeOrnamentScale = { default: number; max: number };
 export const TREE_ORNAMENT_SCALE: TreeOrnamentScale = { default: 0.09, max: 0.15 };
-/** How long a full tree waits before it ships. */
-export const TREE_LOAD_IN_MS = 60_000;
+/** How long a full tree waits before it ships, in seconds; the KeyValue row overrides it. */
+export const TREE_LOAD_IN_SECONDS = 30;
+export const TREE_LOAD_IN_SECONDS_KEY = 'tree-farm:load-in-seconds';
+export const TREE_LOAD_IN_SECONDS_MAX = 3600;
 
 /**
  * Whether accounts newer than the event start (below the score tier) may play. false gates on

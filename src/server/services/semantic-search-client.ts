@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { logToAxiom } from '~/server/logging/client';
 
 /** One creator's hits shown on a page at most, so a prolific creator cannot fill it. */
 export const MAX_HITS_PER_USER = 3;
@@ -54,11 +55,18 @@ const GATE_KIND = {
 
 export type SearchCollection = keyof typeof GATE_KIND;
 
-/** `spellcheck: false`: the service searches the text as typed, without its spelling correction. */
+/** `/v1/steer`'s 404 detail when the anchor is not in the index. */
+const STEER_ANCHOR_NOT_FOUND = 'anchor not found';
+
 export type SearchQuery =
+  // `spellcheck: false`: the service searches the text as typed, without its spelling correction.
   | { text: string; spellcheck?: false }
-  | { similarTo: number }
+  // `steer` / `steerNot`: text the results move toward / away from, sent as typed.
+  | { similarTo: number; steer?: string; steerNot?: string }
   | { imageUrl: string };
+
+export const isSteered = (query: SearchQuery) =>
+  'similarTo' in query && !!(query.steer || query.steerNot);
 
 export type QdrantCondition = Record<string, unknown>;
 type PayloadValue = string | number | boolean;
@@ -220,7 +228,7 @@ export const searchServiceAuth = (): Record<string, string> =>
 async function searchServiceRequest<T>(
   path: string,
   body: unknown,
-  notFound: string,
+  notFound: string | ((res: Response) => Promise<string | undefined>),
   headers: Record<string, string> = {},
   timeoutMs = SEARCH_SERVICE_TIMEOUT_MS
 ): Promise<T> {
@@ -232,8 +240,11 @@ async function searchServiceRequest<T>(
   }).catch((err) => {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Search is unavailable', cause: err });
   });
-  // Only "more like this" can 404: the source is not in the index.
-  if (res.status === 404) throw new TRPCError({ code: 'NOT_FOUND', message: notFound });
+  // A 404 is a missing source only when `notFound` names it; any other 404 is a service error.
+  if (res.status === 404) {
+    const message = typeof notFound === 'string' ? notFound : await notFound(res);
+    if (message) throw new TRPCError({ code: 'NOT_FOUND', message });
+  }
   if (!res.ok)
     throw new TRPCError({ code: 'BAD_GATEWAY', message: `Search service error (${res.status})` });
   return (await res.json()) as T;
@@ -259,6 +270,35 @@ export function searchServiceSource(
     const qdrantFilter = buildQdrantFilter(collection, filter);
     const audit = await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SEARCH_AUDIT);
     const headers = audit ? requestIdHeader() : {};
+    if ('similarTo' in query && isSteered(query)) {
+      const { hits, guard } = await searchServiceRequest<{
+        hits: { id: number | string }[];
+        guard?: unknown;
+      }>(
+        '/v1/steer',
+        {
+          collection,
+          anchor_id: query.similarTo,
+          ...(query.steer ? { text: query.steer } : {}),
+          ...(query.steerNot ? { not_text: query.steerNot } : {}),
+          filter: qdrantFilter,
+          offset,
+          limit,
+          with_payload: false,
+          ...(audit
+            ? { browsing_levels: filter.gate.nsfwLevels, viewer_is_moderator: viewer.isModerator }
+            : {}),
+        },
+        // Any other 404 (a route not deployed yet) is the service's failure, not a missing image.
+        async (res) =>
+          ((await res.json().catch(() => undefined)) as { detail?: unknown } | undefined)
+            ?.detail === STEER_ANCHOR_NOT_FOUND
+            ? notFoundMessage
+            : undefined,
+        headers
+      );
+      return { ids: hits.map((h) => Number(h.id)), guard: readGuard(guard) };
+    }
     if ('similarTo' in query) {
       // The source is always its own best match.
       qdrantFilter.must_not.push({ has_id: [query.similarTo] });
@@ -336,6 +376,12 @@ const MAX_FIRST_MATCHES = 200;
 export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
 
 /**
+ * `order` with the Axiom name its failures are logged under. A failure keeps the similarity order,
+ * so unlogged it would turn the ordering off unseen.
+ */
+export type MatchOrder = { order: OrderMatches; logName: string };
+
+/**
  * Text candidates with the points the `narrows` admit first (in their own similarity order, or
  * `order`'s), then the rest of the semantic ranking without them. Each narrow fills what is left of
  * the window after the ones before it, so a broad narrow cannot crowd out a strict one. The matches
@@ -345,7 +391,7 @@ function withMatchesFirst(
   source: CandidateSource,
   /** A narrow that returns nothing is skipped. */
   narrows: ((filter: CandidateFilter, text: string) => CandidateFilter | undefined)[],
-  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
+  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: MatchOrder } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
   return async (args) => {
@@ -371,7 +417,15 @@ function withMatchesFirst(
       }
       head = { ...(head ?? { ids: [] }), ids: found };
       if (!order || head.ids.length < 2) return head;
-      const ids = await order(head.ids, text).catch(() => head.ids);
+      const ids = await order.order(head.ids, text).catch((error) => {
+        logToAxiom({
+          type: 'error',
+          name: order.logName,
+          message: 'match order failed',
+          payload: { error: error instanceof Error ? error.message : String(error) },
+        });
+        return head.ids;
+      });
       return { ...head, ids };
     })();
     const first = await matches;
@@ -435,7 +489,7 @@ export function withPreferredTagFirst(
       }>
     | undefined;
   return async (args) => {
-    if (!('similarTo' in args.query)) return source(args);
+    if (!('similarTo' in args.query) || isSteered(args.query)) return source(args);
     split ??= (async () => {
       const first = await readInOrder(source, args, window);
       const plain = first.ids;
@@ -484,6 +538,24 @@ export function queryKeywords(text: string) {
   return [...new Set([whole.join(' '), ...whole])].filter(Boolean);
 }
 
+/** Words as the text indexes split them: lowercased, split at anything not a letter or digit. */
+export const textWords = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * How well `words` hold the query's words: 2 when each is one of them, 1 when each starts one of
+ * them ("train" for "training"), else 0.
+ */
+export function wordMatchTier(queryWords: string[], words: string[]): 0 | 1 | 2 {
+  if (queryWords.every((q) => words.includes(q))) return 2;
+  if (queryWords.every((q) => words.some((w) => w.startsWith(q)))) return 1;
+  return 0;
+}
+
 /**
  * The points holding every query word in `key` first. Embeddings rank meaning, so a query that is a
  * model's name, or a word of it, otherwise loses to look-alike names and spellings. With
@@ -494,7 +566,7 @@ export function withWordMatchesFirst(
   source: CandidateSource,
   key: string,
   orKeywordKey?: string,
-  options?: { window?: number; order?: OrderMatches }
+  options?: { window?: number; order?: MatchOrder }
 ): CandidateSource {
   const words =
     (orAnyOf?: (text: string) => { key: string; values: string[] }) =>

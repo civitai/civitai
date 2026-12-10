@@ -221,6 +221,29 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 	}
 }
 
+// Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them on site (PR #11929).
+func TestReadMetaOnSiteSong(t *testing.T) {
+	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
+		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
+		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		if got := fallback.Reason(err); got != ReasonOnSite {
+			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
+		}
+	}
+	for _, meta := range []string{
+		`{"prompt": "a cat", "steps": 20}`,
+		`{"prompt": "a song", "workflow": "txt2img", "ecosystem": "SeedAudio"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SDXL"}`,
+		`{"prompt": "a song", "workflow": "txt2music"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,
+	} {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+			t.Errorf("%s: %v, want served", meta, err)
+		}
+	}
+}
+
 // ---- ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY) ----------------------------------------------------
 
 // With the comfy port on, `comfy` is read as imageMetaOutput's preprocess and comfyMetaSchema read it:
@@ -465,7 +488,7 @@ func TestServeAnswer(t *testing.T) {
 	}
 }
 
-// The model faces: a .com face renames, an empty one keeps the stored name, a neutral one hands back;
+// The model faces: a .com face renames, an empty one and a removed one keep the stored name;
 // the red site for a viewer not shown the SFW face reads none; an unreadable level hands back.
 func TestServeFaces(t *testing.T) {
 	e := newEnv()
@@ -477,8 +500,8 @@ func TestServeFaces(t *testing.T) {
 
 	e = newEnv()
 	e.faces = [][]any{{int32(51001), "Glow", "LORA", true, int32(4), "Soft Glow", nil, `{"comFaceRemoved": true}`}}
-	if _, err := e.serve(t); fallback.Reason(err) != ReasonModelNeutral {
-		t.Errorf("a removed face: %v, want %s", err, ReasonModelNeutral)
+	if v, err := e.serve(t); err != nil || !strings.Contains(plain(t, v), `"modelName":"Glow"`) {
+		t.Errorf("a removed face: %v, %v; want the stored name", err, v)
 	}
 
 	e = newEnv()

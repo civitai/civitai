@@ -394,7 +394,7 @@
         {
           "resourceType": "model",
           "id": 5009,
-          "name": "Checkpoint on Civitai",
+          "name": "Model 5009",
           "coverImageId": null,
           "sfwCoverImageId": null,
           "type": "Checkpoint",
@@ -470,16 +470,14 @@
           "canGenerate": false,
           "version": {
             "id": 6009,
-            "name": "V1",
+            "name": "v6009",
             "baseModel": "Pony",
             "status": "Published",
             "availability": "Public",
             "nsfwLevel": 28,
             "flags": 0,
             "covered": false,
-            "coveredNext": false,
-            "description": "",
-            "trainedWords": []
+            "coveredNext": false
           },
           "sponsored": false
         },

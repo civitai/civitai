@@ -85,6 +85,7 @@ type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
 const MAX_FRAMES_KEPT = 100;
+const SHORT_CLIP_FRAME_RATE = 10;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
@@ -140,10 +141,18 @@ export function videoFrameSampling(
   const coverage = coverageBeyond(
     Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
   );
-  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
+  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS) {
+    // Beside the usual passes, never in place of one, so a probe that under-reads a longer stream
+    // keeps all of their coverage.
+    const shortClip =
+      durationSeconds < 1 / VIDEO_FRAME_EXTRACTION.frameRate ? [SHORT_CLIP_FRAME_RATE] : [];
     return coverage.length
-      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
-      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+      ? {
+          first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME },
+          spreadRates: [...coverage, ...shortClip],
+        }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: shortClip };
+  }
   return {
     first: VIDEO_FRAME_EXTRACTION,
     spreadRates: [spreadRateOver(durationSeconds), ...coverage],
@@ -668,7 +677,7 @@ type XGuardModerationArgs = {
   labels?: string[];
   /** Per-label policy/threshold/action overrides for this single request.
    * Merges with the orchestrator's default registry. Lets a debug path
-   * (`/api/testing/xguard-test`) or a single surface run a candidate policy
+   * or a single surface run a candidate policy
    * without editing the registry every text consumer shares. */
   labelOverrides?: XGuardLabelOverride[];
   /** Override the default audit-result callback URL. Omit to use the standard

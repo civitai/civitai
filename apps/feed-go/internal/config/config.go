@@ -58,6 +58,12 @@ type Config struct {
 	// (server.ServeParity, DESIGN.md §7.2). Outside
 	// [0, 1] or junk reads as 0.
 	ServeParityRate float64
+	// ServeParityRates is FEED_GO_SERVE_PARITY_ENDPOINT_RATES (default empty): per-endpoint overrides of
+	// ServeParityRate, `<feed_endpoint>=<rate>` pairs separated by commas (ParseParityRates). An endpoint
+	// named here is replayed at its own rate (0 turns its replays off); every other one at
+	// ServeParityRate. A malformed pair refuses startup; an endpoint label the sampler does not replay
+	// is refused by the server's wiring (cmd/feed-go).
+	ServeParityRates map[string]float64
 	// EvalCapture is FEED_GO_EVAL_CAPTURE (default off): the eval capture taps (server.EvalCapture,
 	// DESIGN.md §19.6) write sampled requests to the eval store. On, the store's three variables are
 	// required (Load refuses to start without them): FEED_GO_EVAL_CLICKHOUSE_URL (an http(s) URL whose
@@ -307,6 +313,11 @@ type Config struct {
 	// and no `ids` is matched against the model name in SQL, as getModelsRaw's nameQuery is
 	// (modelfeed.Ports.CreatorQuery). Off, the `input-query` fallback (detail `creator`).
 	GetAllServeInputCreatorQuery bool
+	// GetAllServeInputCollectionQuery is FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY (default off; acts only
+	// with FEED_GO_GETALL_SERVE_INPUT_QUERY): a text `query` beside a `collectionId` (no creator) and no
+	// `ids` is matched against the model name in SQL, as getModelsRaw's nameQuery is
+	// (modelfeed.Ports.CollectionQuery). Off, the `input-query` fallback (detail `collection`).
+	GetAllServeInputCollectionQuery bool
 	// GetAllServeUsernameMiss is FEED_GO_GETALL_SERVE_USERNAME_MISS (default off; needs the primary
 	// database open, ValidateGetAllUsernameMiss): on model.getAll, a creator name (`username || user`)
 	// the replica has no user for is read on the primary, as getModelsRaw reads its dbWrite fallback; a
@@ -681,6 +692,16 @@ type Config struct {
 	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
 	// query the feed mapper refuses.
 	V1ImagesAnswerFeedRefused bool
+	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
+	// `/api/v1/images?withMeta=true` is decided on generationDataRequiresLogin as Node evaluates it for
+	// that user (read per viewer from FLIPT_URL): off, served uncounted; on, counted on the user's
+	// `images-meta` window. Off, such a request is handed back (`generation-data-viewer`) unless the
+	// anonymous evaluation is off.
+	V1ImagesServeMetaViewer bool
+	// V1ImagesAnswerMetaRateLimited is FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED (default off): a
+	// `withMeta=true` request past its `images-meta` window gets Node's 429 (sendRestRateLimited) here,
+	// counted on Node's window as Node counts it, instead of the `v1-images-meta-rate-limited` hand-back.
+	V1ImagesAnswerMetaRateLimited bool
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
@@ -1108,6 +1129,8 @@ func Load() (*Config, error) {
 		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeMetaViewer:       boolEnv("FEED_GO_V1_IMAGES_SERVE_META_VIEWER", false),
+		V1ImagesAnswerMetaRateLimited: boolEnv("FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED", false),
 		V1ImagesServeUsernameMiss:     boolEnv("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", false),
 		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
@@ -1143,6 +1166,7 @@ func Load() (*Config, error) {
 		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
 		GetAllServeInputDownloadable:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE", false),
 		GetAllServeInputCreatorQuery:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY", false),
+		GetAllServeInputCollectionQuery:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY", false),
 		GetAllServeUsernameMiss:               boolEnv("FEED_GO_GETALL_SERVE_USERNAME_MISS", false),
 		GetAllAnswerUnknownKey:                boolEnv("FEED_GO_GETALL_ANSWER_UNKNOWN_KEY", false),
 		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
@@ -1218,6 +1242,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.CacheWriteBack = writeBack
+	parityRates, err := ParseParityRates(os.Getenv("FEED_GO_SERVE_PARITY_ENDPOINT_RATES"))
+	if err != nil {
+		return nil, err
+	}
+	c.ServeParityRates = parityRates
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
 	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
@@ -1615,6 +1644,33 @@ func intEnv(k string, def int) int {
 		return n
 	}
 	return def
+}
+
+// ParseParityRates reads FEED_GO_SERVE_PARITY_ENDPOINT_RATES: comma-separated `<endpoint>=<rate>` pairs,
+// each rate a number in [0, 1], each endpoint at most once; blank entries are skipped. nil for an empty
+// value. Anything else is an error (startup refuses it rather than replay at a rate nobody chose).
+func ParseParityRates(v string) (map[string]float64, error) {
+	var out map[string]float64
+	for _, pair := range strings.Split(v, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, raw, ok := strings.Cut(pair, "=")
+		name, raw = strings.TrimSpace(name), strings.TrimSpace(raw)
+		rate, err := strconv.ParseFloat(raw, 64)
+		if !ok || name == "" || err != nil || !(rate >= 0 && rate <= 1) {
+			return nil, fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES: %q is not <endpoint>=<rate in [0, 1]>", pair)
+		}
+		if out == nil {
+			out = map[string]float64{}
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES: %q is named twice", name)
+		}
+		out[name] = rate
+	}
+	return out, nil
 }
 
 // rateEnv is a sample rate in [0, 1]; unset, junk, NaN or out of range reads as 0 (off).

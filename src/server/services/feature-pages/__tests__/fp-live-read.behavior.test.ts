@@ -1,8 +1,12 @@
+import { createHash, createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as LiveRead from '~/server/services/feature-pages/live-read';
 import {
   connKey,
+  connSigning,
   sendStream,
   signedComment,
   startRelay,
@@ -36,6 +40,9 @@ let excluded: number[] = [];
 const excludedUserIds = async ({ userId }: { userId?: number }) =>
   userId === VIEWER ? excluded : [];
 const key = connKey();
+let cache: ReturnType<typeof installFakeCacheRedis>;
+/** As if the cached page's TTL had passed. */
+const expirePage = () => cache.clear();
 let live: typeof LiveRead;
 let relay: Awaited<ReturnType<typeof startRelay>>;
 let answer: object[] = [];
@@ -48,6 +55,7 @@ beforeAll(async () => {
 afterAll(() => relay.close());
 beforeEach(() => {
   envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
+  cache = installFakeCacheRedis();
   answer = [];
   relay.seen.length = 0;
   excluded = [];
@@ -85,26 +93,39 @@ async function seedComment(author = AUTHOR) {
 
 const list = (after?: string) =>
   live.listLiveComments({ subject: FEATURE, limit: 20, after, viewerId: VIEWER }, excludedUserIds);
+const ids = (page: { entities: { urn: string }[] }) =>
+  page.entities.map((e) => Number(e.urn.split('/').pop()));
 
 describe('listLiveComments', () => {
-  it('returns verified comments in answer order, plain text unchanged, with the cursor', async () => {
+  it('returns each entity exactly as the relay sent it, in answer order, with the cursor', async () => {
     const [a, b] = [await seedComment(), await seedComment()];
     const text = '<b>x</b> & a < b';
     answer = [
       signedComment(key, b, { subject: FEATURE, text }),
       signedComment(key, a, { subject: FEATURE }, { after: 'cursor-a' }),
     ];
+    const sent = structuredClone(answer);
     const page = await list();
-    expect(page.items.map((c) => c.id)).toEqual([b, a]);
-    expect(page.items[0]).toMatchObject({ text, authorName: `user-${b}`, authorH1: `h1-${b}` });
-    expect(page.nextCursor).toBe('cursor-a');
+    expect(page.entities).toStrictEqual(sent);
+    expect(page.next).toBe('cursor-a');
+    // The same page again, from the cache: still exactly what the relay sent.
+    expect((await list()).entities).toStrictEqual(sent);
+    expect(relay.seen).toHaveLength(1);
 
     await list('cursor-a');
+    expect(relay.seen).toHaveLength(2);
     expect(JSON.parse(relay.seen[1].get('view_args')!)).toEqual({
       subject: FEATURE,
       limit: 20,
       after: 'cursor-a',
     });
+  });
+
+  it('caches a page per limit: another limit for the subject asks the relay again', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await list();
+    await live.listLiveComments({ subject: FEATURE, limit: 5, viewerId: VIEWER }, excludedUserIds);
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 5]);
   });
 
   it('drops a comment civitai has hidden since, and keeps it while visible', async () => {
@@ -113,9 +134,36 @@ describe('listLiveComments', () => {
       signedComment(key, a, { subject: FEATURE }),
       signedComment(key, b, { subject: FEATURE }),
     ];
-    expect((await list()).items.map((c) => c.id)).toEqual([a, b]);
+    expect(ids(await list())).toEqual([a, b]);
     await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [a]);
-    expect((await list()).items.map((c) => c.id)).toEqual([b]);
+    // The moderated page is cached: the hide shows once it expires.
+    expect(ids(await list())).toEqual([a, b]);
+    expect(relay.seen).toHaveLength(1);
+    expirePage();
+    expect(ids(await list())).toEqual([b]);
+  });
+
+  it('asks the relay nothing for a subject civitai holds no topic for, and answers it empty', async () => {
+    const unknown = 'urn:data.civitai.com:feature-pages/requests/never-commented';
+    answer = [signedComment(key, await seedComment(), { subject: unknown })];
+    await expect(
+      live.listLiveComments({ subject: unknown, limit: 20, viewerId: VIEWER }, excludedUserIds)
+    ).resolves.toEqual({ entities: [], next: null });
+    expect(relay.seen).toHaveLength(0);
+    // The control: the known subject asks.
+    answer = [];
+    await list();
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  it('reads signed out: civitai moderation still applies, viewer exclusions are not asked', async () => {
+    const [hidden, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
+    answer = [hidden, control].map((id) => signedComment(key, id, { subject: FEATURE }));
+    await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [hidden]);
+    const exclusions = vi.fn(excludedUserIds);
+    const page = await live.listLiveComments({ subject: FEATURE, limit: 20 }, exclusions);
+    expect(ids(page)).toEqual([control]);
+    expect(exclusions).not.toHaveBeenCalled();
   });
 
   // One fact per case: the changed comment drops out and a visible control by another author stays.
@@ -157,17 +205,51 @@ describe('listLiveComments', () => {
   ])('drops a comment once %s, and keeps the rest', async (_, sql) => {
     const [changed, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
     answer = [changed, control].map((id) => signedComment(key, id, { subject: FEATURE }));
-    expect((await list()).items.map((c) => c.id)).toEqual([changed, control]);
+    expect(ids(await list())).toEqual([changed, control]);
     await q(sql, [changed]);
-    expect((await list()).items.map((c) => c.id)).toEqual([control]);
+    expirePage();
+    expect(ids(await list())).toEqual([control]);
   });
 
   it("drops the comments of an author the viewer's exclusions name", async () => {
     const [excludedComment, control] = [await seedComment(OTHER_AUTHOR), await seedComment()];
     answer = [excludedComment, control].map((id) => signedComment(key, id, { subject: FEATURE }));
-    expect((await list()).items.map((c) => c.id)).toEqual([excludedComment, control]);
+    expect(ids(await list())).toEqual([excludedComment, control]);
     excluded = [OTHER_AUTHOR];
-    expect((await list()).items.map((c) => c.id)).toEqual([control]);
+    // Applied on top of the cached page, at once.
+    expect(ids(await list())).toEqual([control]);
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  it("refuses the answer when the viewer's exclusion lookup fails, and serves it signed out", async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    const failing = async () => {
+      throw new Error('exclusions down');
+    };
+    await expect(
+      live.listLiveComments({ subject: FEATURE, limit: 20, viewerId: VIEWER }, failing)
+    ).rejects.toMatchObject({ code: 'refused', reason: 'moderation_lookup' });
+    await expect(
+      live.listLiveComments({ subject: FEATURE, limit: 20 }, failing)
+    ).resolves.toMatchObject({ entities: [expect.anything()] });
+  });
+
+  it('asks the relay for a subject once its topic exists and the cached answer expires', async () => {
+    const later = 'urn:data.civitai.com:feature-pages/features/later';
+    const read = () => live.listLiveComments({ subject: later, limit: 20 }, excludedUserIds);
+    await read();
+    expect(relay.seen).toHaveLength(0);
+    await q(`INSERT INTO "FeaturePageTopic" (urn, kind) VALUES ($1, 'feature')`, [later]);
+    expirePage();
+    await read();
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  it('caps a signed-out read at 20 comments, and leaves a signed-in one as asked', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await live.listLiveComments({ subject: FEATURE, limit: 50 }, excludedUserIds);
+    await live.listLiveComments({ subject: FEATURE, limit: 50, viewerId: VIEWER }, excludedUserIds);
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
   });
 
   it('drops a comment with no mirror row and keeps the rest', async () => {
@@ -176,7 +258,50 @@ describe('listLiveComments', () => {
       signedComment(key, a + 1000, { subject: FEATURE }),
       signedComment(key, a, { subject: FEATURE }),
     ];
-    expect((await list()).items.map((c) => c.id)).toEqual([a]);
+    expect(ids(await list())).toEqual([a]);
+  });
+
+  // Built field by field from what the connector host emits for feature-comments@1.2.0
+  // (portable-data connector-host/serve.ts at 5d4c55f), not from signedComment: a null column is
+  // omitted, never null.
+  it('reads a comment entity in the shape the 1.2.0 connector host serves', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    const served = (id: number, body: Record<string, unknown>, after: string) => {
+      const e = {
+        urn: `urn:conn.data.civitai.com:comments/${id}`,
+        schemas: ['urn:schema:data.civitai.com:comment@v1'],
+        rev: createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 16),
+        body,
+      };
+      return { ...e, meta: { after, signing: connSigning(e, key) } };
+    };
+    const author = `h1:${createHmac('sha256', 'conn').update(String(AUTHOR)).digest('hex')}`;
+    answer = [
+      served(
+        b,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          text: '<p>placeholder text</p>',
+          at: '2026-12-09T17:27:03.512Z',
+        },
+        `c-${b}`
+      ),
+      served(
+        a,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          at: '2026-12-08T22:16:41.007Z',
+        },
+        `c-${a}`
+      ),
+    ];
+    const page = await list();
+    expect(ids(page)).toEqual([b, a]);
+    expect(page.next).toBe(`c-${a}`);
   });
 
   it('refuses the whole answer when one entity among valid ones is tampered', async () => {
@@ -213,23 +338,55 @@ describe('listLiveComments', () => {
     });
   });
 
-  it('refuses a body that is not a comment, and comment id 0', async () => {
-    const a = await seedComment();
-    const bad = signedComment(key, a, { subject: FEATURE });
-    answer = [{ ...bad, body: { ...bad.body, authorName: undefined } }];
-    // Re-signed without authorName, so only the body check can refuse it.
+  it('drops a verified comment civitai cannot read and keeps the rest, logging the drift', async () => {
     const { connSigning } = await import('~/server/services/feature-pages/__tests__/conn-relay');
-    const { meta: _, ...unsigned } = answer[0] as typeof bad;
-    answer = [{ ...unsigned, meta: { signing: connSigning(unsigned, key) } }];
-    await expect(list()).rejects.toMatchObject({ reason: 'comment_body' });
+    // Re-signed with the author as an object, so only the body check can drop it.
+    const misshape = (id: number) => {
+      const { meta: _, ...e } = signedComment(key, id, { subject: FEATURE });
+      const unsigned = { ...e, body: { ...e.body, author: { h1: 'x' } } };
+      return { ...unsigned, meta: { signing: connSigning(unsigned, key) } };
+    };
+    const [held, control] = [await seedComment(), await seedComment()];
+    const unheld = held + 1000;
+    answer = [misshape(held), signedComment(key, control, { subject: FEATURE }), misshape(unheld)];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    const drift = loggingMock.logToAxiom.mock.calls
+      .map(([line]) => line as { type: string; payload: Record<string, unknown> })
+      .filter((line) => line.payload?.reason === 'comment_body');
+    expect(drift).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        payload: expect.objectContaining({
+          dropped: 2,
+          issues: 'author: invalid_type',
+          commentIds: [held],
+        }),
+      }),
+    ]);
+
+    expirePage();
+    answer = [misshape(unheld), signedComment(key, control, { subject: FEATURE })];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        payload: expect.objectContaining({ reason: 'comment_body' }),
+      })
+    );
+
     answer = [signedComment(key, 0, { subject: FEATURE })];
+    expirePage();
     await expect(list()).rejects.toMatchObject({ reason: 'comment_urn' });
   });
 
   it('hands back no cursor when the relay sends one that is not a cursor', async () => {
     const a = await seedComment();
     answer = [signedComment(key, a, { subject: FEATURE }, { after: 'not a cursor' })];
-    expect(await list()).toMatchObject({ items: [{ id: a }], nextCursor: null });
+    const page = await list();
+    expect(ids(page)).toEqual([a]);
+    expect(page.next).toBeNull();
   });
 
   it('refuses the answer when the moderation lookup fails', async () => {
@@ -241,5 +398,31 @@ describe('listLiveComments', () => {
     } finally {
       await q(`ALTER TABLE "FpMirrorAway" RENAME TO "FeaturePageCommentMirror"`);
     }
+  });
+});
+
+describe('featurePages.comments.list', () => {
+  const callAs = async (user: { id: number } | null) => {
+    const { createCallerFactory } = await import('~/server/trpc');
+    const { featurePagesRouter } = await import('~/server/routers/feature-pages.router');
+    const { TokenScope } = await import('~/shared/constants/token-scope.constants');
+    return createCallerFactory(featurePagesRouter)({
+      acceptableOrigin: true,
+      tokenScope: TokenScope.Full,
+      user: user ? { ...user, isModerator: false } : undefined,
+      features: { trpcFlagGuardPerRequest: true, featurePages: true, featurePagesLiveRead: true },
+      track: new Proxy({}, { get: () => async () => undefined }),
+      ip: '127.0.0.1',
+      cache: {},
+      req: { headers: {} },
+      res: undefined,
+    } as never);
+  };
+
+  it('reads as the signed-in viewer: the signed-out cap of 20 does not apply', async () => {
+    answer = [signedComment(key, await seedComment(), { subject: FEATURE })];
+    await (await callAs(null)).comments.list({ subject: FEATURE, limit: 50 });
+    await (await callAs({ id: VIEWER })).comments.list({ subject: FEATURE, limit: 50 });
+    expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
   });
 });

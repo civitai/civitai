@@ -16,19 +16,26 @@ import type { EndpointDoc } from './api-guard';
 // The schema IS the documentation — /xguard/docs reads `spec` off the handler, so a param cannot be
 // documented and not validated, or validated and not documented.
 //
-// Two builders rather than one with an `auth` option, because who may call is not a detail of an
-// endpoint, it is the first thing about it — and because the two need different things:
+// One builder per caller rather than one with an `auth` option, because who may call is not a detail
+// of an endpoint, it is the first thing about it — and because each needs different things:
 //
-//   defineWebhookEndpoint — a service holding an accepted service token. A moderator's browser
-//     session is REFUSED,
-//     matching the main app's WebhookEndpoint. Nobody is behind the call, so it can attribute nothing,
-//     which is what keeps `human_judgement` out of reach.
+//   defineWebhookEndpoint — a service holding a general service token. A moderator's browser session
+//     is REFUSED, matching the main app's WebhookEndpoint. Nobody is behind the call, so it can
+//     attribute nothing, which is what keeps `human_judgement` out of reach.
+//   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
+//     session are refused. No user.
+//   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
+//     No user is attached, so the handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
 
 /** Set by the builder, never by the author — the catalog reports how an endpoint authenticates. */
-export type EndpointAuth = { kind: 'webhook' } | { kind: 'session'; page: string };
+export type EndpointAuth =
+  | { kind: 'webhook' }
+  | { kind: 'cases-read' }
+  | { kind: 'case-detail' }
+  | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
   auth: EndpointAuth;
@@ -106,6 +113,26 @@ export function defineWebhookEndpoint<S extends z.ZodType, E extends RequestEven
 ) {
   return build(def, { kind: 'webhook' }, (event) => {
     if (event.locals.tokenClient !== 'webhook') error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The case feed's read credential, GET only. No user. */
+export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'cases-read' }, (event) => {
+    if (event.locals.tokenClient !== 'cases-read' || event.request.method !== 'GET')
+      error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The main app's case-detail credential, POST only (the moderator id travels in the body). */
+export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'case-detail' }, (event) => {
+    if (event.locals.tokenClient !== 'case-detail' || event.request.method !== 'POST')
+      error(401, SEND_A_TOKEN);
   });
 }
 

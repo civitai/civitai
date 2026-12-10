@@ -18,6 +18,12 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
+import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import {
+  TREE_LINE_SLOTS_MAX,
+  TREE_LOAD_IN_SECONDS_MAX,
+} from '~/shared/constants/treefarm2026.constants';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
@@ -41,9 +47,19 @@ export async function assertTreeFarmReadable(ctx: Ctx) {
 }
 
 /** A viewer who sees more than a signed-out one is not edge-cached. */
-async function assertReadable(ctx: Ctx) {
+export async function assertReadable(ctx: Ctx) {
   const access = await assertTreeFarmReadable(ctx);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
+}
+
+/**
+ * The gate for the reads a line push re-reads (getLine, getShipped, a live getGoal). Edge-cached only
+ * signed out: a signed-in re-read must reach the origin or it gets the pre-push edge copy.
+ */
+export async function assertLiveReadable(ctx: Ctx) {
+  await assertTreeFarmReadable(ctx);
+  if (ctx.user) skipEdgeCache(ctx);
+  return { isModerator: eventViewerOf(ctx).isModerator };
 }
 
 async function assertPlayable(ctx: Ctx) {
@@ -93,10 +109,20 @@ export const treeFarmBoardProcedures = {
     }),
   getGoal: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    // `live` only from a subscribed page; the home bar's polls keep sharing the edge copy.
+    .input(z.object({ live: z.boolean().optional() }).optional())
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(async ({ ctx, input }) => {
+      await (input?.live ? assertLiveReadable(ctx) : assertReadable(ctx));
+      return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  // Separate from getGoal, the hot path.
+  getTreesPerHour: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
     .query(async ({ ctx }) => {
       await assertReadable(ctx);
-      return getTreeFarmGoal({ onDegraded: () => skipEdgeCache(ctx) });
+      return getTreesPerHour();
     }),
   getMyMilestones: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -129,6 +155,16 @@ export const treeFarmBoardProcedures = {
     .mutation(({ ctx, input }) =>
       setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
     ),
+  /** Tuning without a deploy; omitted fields keep their stored value. */
+  setTuning: moderatorProcedure
+    .input(
+      z.object({
+        lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
+        loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
+        pace: paceKnobsSchema.partial().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) => setTreeFarmTuning({ ...input, moderatorId: ctx.user.id })),
   resetPreview: moderatorProcedure
     .input(z.object({ dryRun: z.boolean().default(true) }))
     .mutation(({ ctx, input }) =>

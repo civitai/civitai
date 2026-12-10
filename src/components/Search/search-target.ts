@@ -40,6 +40,7 @@ type FeedSearchFlags = Partial<
     | 'videoFeedSearch'
     | 'semanticVideoSearch'
     | 'music'
+    | 'semanticModel3DSearch'
   >
 >;
 
@@ -66,6 +67,7 @@ const FEED_SEARCH = {
   },
   bounties: { flag: 'semanticBountySearch', pathname: '/bounties', profilePathname: undefined },
   songs: { flag: 'music', pathname: '/music', profilePathname: undefined },
+  model3d: { flag: 'semanticModel3DSearch', pathname: '/3d-models', profilePathname: undefined },
 } as const satisfies Partial<
   Record<
     SearchIndexKey,
@@ -157,7 +159,11 @@ export function legacyImageSearchDestination(
 type PageSearchFlags = Partial<
   Pick<
     FeatureAccess,
-    'semanticChallengeSearch' | 'semanticCrucibleSearch' | 'servicesFeedSearch' | 'pageSearch'
+    | 'semanticChallengeSearch'
+    | 'semanticCrucibleSearch'
+    | 'semanticModel3DSearch'
+    | 'servicesFeedSearch'
+    | 'pageSearch'
   >
 >;
 
@@ -166,6 +172,7 @@ type PageSearchFlags = Partial<
 const PAGE_SEARCH: Record<string, { flag: keyof PageSearchFlags; placeholder: string }> = {
   '/challenges': { flag: 'semanticChallengeSearch', placeholder: 'Search challenges' },
   '/crucibles': { flag: 'semanticCrucibleSearch', placeholder: 'Search crucibles' },
+  '/3d-models': { flag: 'semanticModel3DSearch', placeholder: 'Search 3D models' },
   '/services': { flag: 'servicesFeedSearch', placeholder: 'Search services' },
   '/shop': { flag: 'pageSearch', placeholder: 'Search the shop' },
   '/apps/store': { flag: 'pageSearch', placeholder: 'Search apps' },

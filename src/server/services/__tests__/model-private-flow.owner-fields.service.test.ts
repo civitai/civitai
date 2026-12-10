@@ -75,6 +75,7 @@ vi.mock('~/server/services/generation/generation.service', () => ({
   getUnavailableResources: vi.fn(),
 }));
 vi.mock('~/server/services/image.service', () => ({
+  enqueueImageIngestion: vi.fn(),
   getImagesForModelVersion: vi.fn(),
   getImagesForModelVersionCache: {},
   queueImageSearchIndexUpdate: vi.fn(),
@@ -164,6 +165,7 @@ import { getTextScanMode } from '~/server/services/text-scan/mode';
 import { deleteBidsForModel } from '~/server/services/auction.service';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { clearKnightsSourcesConfigCache } from '~/server/services/knights/sources';
+import { trackModActivity } from '~/server/services/moderator.service';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -223,7 +225,11 @@ const baseInput = {
 } satisfies Partial<ModelUpsertInput>;
 
 function privateFromTraining(
-  input: Partial<ModelUpsertInput> & { user: { id: number; isModerator: boolean } }
+  input: Partial<ModelUpsertInput> & {
+    user: { id: number; isModerator: boolean };
+    impersonatedBy?: number;
+    tracker?: unknown;
+  }
 ) {
   return privateModelFromTraining({
     ...baseInput,
@@ -306,6 +312,36 @@ const STORED_MODERATION_META = {
 function writtenMeta() {
   return updateData().meta as Record<string, unknown>;
 }
+
+describe('privateModelFromTraining — description images', () => {
+  const KEY = '66666666-6666-4666-8666-666666666666';
+  const description = `<p><img src="https://image.civitai.com/x/${KEY}/original=true" /></p>`;
+
+  it('links an image the owner uploaded as a Pending row', async () => {
+    // The key's issue record names the owner.
+    redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+      keys.map((key) => (key.endsWith(KEY) ? String(OWNER_ID) : null))) as never);
+    mockDbWrite.image.createManyAndReturn.mockImplementation((async ({
+      data,
+    }: {
+      data: { url: string }[];
+    }) => data.map((row, i) => ({ id: 500 + i, url: row.url }))) as never);
+    mockStored({});
+
+    await privateFromTraining({ user: owner, description });
+
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledTimes(1);
+    expect(mockDbWrite.image.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ url: KEY, userId: OWNER_ID, ingestion: 'Pending' })],
+      })
+    );
+    expect(mockDbWrite.imageConnection.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: { imageId: 500, entityType: 'Model', entityId: MODEL_ID } })
+    );
+  });
+});
 
 // A private model is SFW-only, which holds the level its gallery serves.
 describe('privateModelFromTraining — gallery settings cache', () => {
@@ -1153,5 +1189,45 @@ describe('privateModelFromTraining — name length cap', () => {
     mockStored({ name: 'n'.repeat(200) });
     await privateFromTraining({ user: owner, name: 'n'.repeat(200) });
     expect(updateData().name).toBe('n'.repeat(200));
+  });
+});
+
+describe('privateModelFromTraining — moderation log for text edits', () => {
+  const logged = () =>
+    vi.mocked(trackModActivity).mock.calls.map(([userId, input]) => [userId, input.activity]);
+
+  it('logs a moderator renaming someone else’s model, and records the old and new name', async () => {
+    const entityChanges = vi.fn().mockResolvedValue(undefined);
+
+    await privateFromTraining({
+      user: moderator,
+      name: 'Renamed',
+      tracker: { entityChanges },
+    });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+    expect(entityChanges.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ field: 'name', oldValue: '"Test Model"', newValue: '"Renamed"' }),
+    ]);
+  });
+
+  it('logs the impersonating moderator', async () => {
+    await privateFromTraining({ user: owner, impersonatedBy: MODERATOR_ID, name: 'Renamed' });
+
+    expect(logged()).toEqual([[MODERATOR_ID, 'editName']]);
+  });
+
+  it('logs nothing for an owner rename or a moderator resave', async () => {
+    await privateFromTraining({ user: owner, name: 'Renamed' });
+    await privateFromTraining({ user: moderator });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it('logs nothing when a moderator resends the stored name, padded or not', async () => {
+    await privateFromTraining({ user: moderator, name: 'Test Model' });
+    await privateFromTraining({ user: moderator, name: '  Test Model ' });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
   });
 });

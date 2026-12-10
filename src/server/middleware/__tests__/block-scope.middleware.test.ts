@@ -216,6 +216,7 @@ describe('verifyBlockToken fail-closed shapes (L-VERIFY / L-M6)', () => {
     const withLevel = await BlockTokenService.sign({
       userId: 1,
       ...baseClaims,
+      domain: 'red',
       maxBrowsingLevel: 31,
       viewerBrowsingLevel: 3,
     });

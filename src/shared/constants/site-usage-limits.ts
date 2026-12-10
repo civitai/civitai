@@ -19,6 +19,8 @@ const HOUR = 60 * 60;
 const DAY = 24 * HOUR;
 const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', seconds });
 
+const BLOCK_USER_MESSAGE = "You're blocking users too quickly. Please try again later.";
+
 export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
 
 /**
@@ -60,6 +62,39 @@ export const siteUsageLimitDefs = [
     base: 10,
     ...listed('user:completeOnboardingStep'),
     message: 'Too many attempts. Please wait a few minutes and try again.',
+  },
+  {
+    // `user.getUsageLimits` and `GET /api/v1/me/limits` share this bucket. Product, so the
+    // `usage-limits` row can disable it; hidden, since its row would sit on the page it limits.
+    id: 'account.usage-limit-reads',
+    area: 'account',
+    kind: 'product',
+    label: 'Usage limit reads per minute',
+    window: rolling(60),
+    base: 60,
+    bucketKey: 'user:getUsageLimits',
+    display: 'hidden',
+  },
+  {
+    // Only block attempts count; unblocks and the other hidden kinds are unmetered.
+    id: 'account.user-blocks-minute',
+    area: 'account',
+    kind: 'abuse',
+    label: 'User blocks per minute',
+    window: rolling(60),
+    base: 10,
+    ...listed('block-user'),
+    message: BLOCK_USER_MESSAGE,
+  },
+  {
+    id: 'account.user-blocks-daily',
+    area: 'account',
+    kind: 'abuse',
+    label: 'User blocks per day',
+    window: rolling(DAY),
+    base: 50,
+    ...listed('block-user'),
+    message: BLOCK_USER_MESSAGE,
   },
   {
     id: 'account.hidden-model-search',
@@ -221,6 +256,18 @@ export const siteUsageLimitDefs = [
     ...listed('image:requestMinorReview'),
   },
   {
+    // Past the free ones, each request costs the appeal fee and still puts an image in front of a
+    // moderator: this bounds the queue the price alone does not. Counted by the request service
+    // from the paid request rows, under the owner's lock.
+    id: 'images.minor-review-paid-requests',
+    area: 'images',
+    kind: 'abuse',
+    countedBy: 'owner',
+    label: 'Paid minor flag review requests per day',
+    window: rolling(DAY),
+    base: 20,
+  },
+  {
     // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
     id: 'models.gallery-hidden-users',
     area: 'models',
@@ -350,8 +397,7 @@ export const siteUsageLimitDefs = [
     ...listed('imageSearchUpload:search'),
   },
   {
-    // Counted for moderators too, who are this feature's users, so never listed: `/me/limits`
-    // shows a moderator "No limit" for a bucket row.
+    // Counts moderators too, so it is not listed.
     id: 'search.image-uploads-user-daily',
     area: 'search',
     kind: 'abuse',
@@ -527,6 +573,15 @@ export const siteUsageLimitDefs = [
     ...listed('event:watchPoints'),
   },
   {
+    // The shipped list's Tree N labels: public, one count query per id.
+    id: 'events.tree-farm-reads',
+    area: 'events',
+    kind: 'abuse',
+    label: 'Tree Farm list reads per minute',
+    window: rolling(60),
+    base: 60,
+  },
+  {
     // Roster opt-in and showcase hat: each procedure keeps its own count.
     id: 'events.settings',
     area: 'events',
@@ -675,6 +730,16 @@ export const siteUsageLimitDefs = [
     ...listed('featurePages:comments'),
   },
   {
+    id: 'feedback.feature-comment-list-reads',
+    area: 'feedback',
+    kind: 'abuse',
+    label: 'Feature page comment list reads per minute',
+    window: rolling(60),
+    // A feature page reads its feature and every request it draws at once.
+    base: 120,
+    ...listed('featurePages:comments:list'),
+  },
+  {
     id: 'reports.feature-requests',
     area: 'reports',
     kind: 'abuse',
@@ -755,7 +820,6 @@ export const siteUsageLimitDefs = [
     reportsCounts: true,
   },
   {
-    // Sized from the per-user daily peak of auto-labelled items.
     // Reserved and given back by the auto-label service, per UTC day.
     id: 'auto-label.daily-items',
     area: 'training',

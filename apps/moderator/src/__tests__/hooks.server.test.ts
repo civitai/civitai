@@ -47,6 +47,7 @@ const { loadPageAccessGrants, guardCheck, logToAxiom, logAxiomError } = vi.hoist
 
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/axiom', () => ({
   logToAxiom,
   logAxiomError,
@@ -98,9 +99,21 @@ async function run(event: ReturnType<typeof eventFor>) {
 
 const emitted = (): Emitted[] => logToAxiom.mock.calls.map((call) => call[0] as Emitted);
 
-type TokenEnv = { WEBHOOK_TOKEN?: string; MOD_INBOUND_TOKEN?: string; MOD_CASES_TOKEN?: string };
+type TokenEnv = {
+  WEBHOOK_TOKEN?: string;
+  MOD_INBOUND_TOKEN?: string;
+  MOD_CASES_TOKEN?: string;
+  MOD_CASES_READ_TOKEN?: string;
+  MOD_CASE_DETAIL_TOKEN?: string;
+};
 function setEnv(vars: TokenEnv) {
-  for (const k of ['WEBHOOK_TOKEN', 'MOD_INBOUND_TOKEN', 'MOD_CASES_TOKEN'] as const) {
+  for (const k of [
+    'WEBHOOK_TOKEN',
+    'MOD_INBOUND_TOKEN',
+    'MOD_CASES_TOKEN',
+    'MOD_CASES_READ_TOKEN',
+    'MOD_CASE_DETAIL_TOKEN',
+  ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
   }
@@ -110,6 +123,8 @@ const saved: TokenEnv = {
   WEBHOOK_TOKEN: process.env.WEBHOOK_TOKEN,
   MOD_INBOUND_TOKEN: process.env.MOD_INBOUND_TOKEN,
   MOD_CASES_TOKEN: process.env.MOD_CASES_TOKEN,
+  MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
+  MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
 };
 
 /**
@@ -336,4 +351,59 @@ describe('moved views', () => {
       expect(response.headers.get('location')).toBe(to);
     }
   );
+});
+
+describe('the case detail credential', () => {
+  const DETAIL_SECRET = 'sk-case-detail-8b20';
+  beforeEach(() =>
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASE_DETAIL_TOKEN: DETAIL_SECRET })
+  );
+
+  it("sets tokenClient 'case-detail' on its path", async () => {
+    const event = Object.assign(
+      eventFor({ authorization: `Bearer ${DETAIL_SECRET}`, path: '/api/cases/detail' }),
+      { getClientAddress: () => '198.51.100.4' }
+    );
+    const { resolve } = await run(event);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(event.locals.tokenClient).toBe('case-detail');
+  });
+});
+
+describe('the case feed read credential', () => {
+  const READ_SECRET = 'sk-cases-read-3e91';
+  const FEED = '/api/cases/feed';
+  const feedEvent = (secret: string, caller?: string) => {
+    const event = eventFor({ authorization: `Bearer ${secret}`, path: FEED });
+    if (caller) event.request.headers.set('x-caller', caller);
+    return Object.assign(event, { getClientAddress: () => '198.51.100.4' });
+  };
+  beforeEach(() =>
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_READ_TOKEN: READ_SECRET })
+  );
+
+  it("sets tokenClient 'cases-read' and logs the caller's address and label", async () => {
+    const event = feedEvent(READ_SECRET, 'legal-watch');
+    const { resolve } = await run(event);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(event.locals.tokenClient).toBe('cases-read');
+    expect(emitted()).toEqual([
+      expect.objectContaining({
+        credential: 'MOD_CASES_READ_TOKEN',
+        path: FEED,
+        payload: { ip: '198.51.100.4', caller: 'legal-watch' },
+      }),
+    ]);
+  });
+
+  it('logs an error and does not accept it when it shares a value with another class', async () => {
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_READ_TOKEN: INBOUND_SECRET });
+    const event = feedEvent(INBOUND_SECRET);
+    await run(event);
+    expect(event.locals.tokenClient).toBe('webhook');
+    expect(logAxiomError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ credential: 'MOD_CASES_READ_TOKEN' })
+    );
+  });
 });

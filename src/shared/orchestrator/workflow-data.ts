@@ -98,6 +98,22 @@ type StepParamsSource = {
   metadata?: Pick<NormalizedStep['metadata'], 'params' | 'partialParams'> | null;
 };
 
+type SuppressibleStep = {
+  status?: NormalizedStep['status'];
+  output: readonly unknown[];
+  metadata?: Pick<NormalizedStep['metadata'], 'suppressOutput'> | null;
+};
+
+/** `StepData.suppressOutput` over raw or wrapped steps, so the patch path agrees with the queue. */
+export function isStepOutputSuppressed(steps: readonly SuppressibleStep[], index: number) {
+  const step = steps[index];
+  if (step?.metadata?.suppressOutput !== true) return false;
+  if (step.status !== 'succeeded' || step.output.length === 0) return true;
+  return !steps
+    .slice(index + 1)
+    .some((s) => s.status && orchestratorRefundableStatuses.includes(s.status));
+}
+
 /**
  * A step's effective form params. The server flags whether `step.metadata.params` is a partial
  * DELTA vs a complete snapshot, so this never has to *decide* — it just applies the directive:
@@ -230,21 +246,28 @@ export class WorkflowData {
     return this.steps.flatMap((s) => s.pendingRatingOutput);
   }
 
-  /** Total completed outputs across all steps. */
+  /** Steps whose outputs the user is shown (not suppressOutput). */
+  get #shownSteps() {
+    return this.steps.filter((s) => !s.suppressOutput);
+  }
+  /** Includes outputs that have not landed yet. */
+  get shownOutput() {
+    return this.#shownSteps.flatMap((s) => s.output);
+  }
+  get outputCount() {
+    return this.shownOutput.length;
+  }
   get completedCount() {
-    return this.steps.reduce((n, s) => n + s.completedCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
-  /** Total processing outputs across all steps. */
   get processingCount() {
-    return this.steps.reduce((n, s) => n + s.processingCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.processingCount, 0);
   }
-  /** Total blocked outputs across all steps. */
   get blockedCount() {
-    return this.steps.reduce((n, s) => n + s.blockedCount, 0);
+    return this.#shownSteps.reduce((n, s) => n + s.blockedCount, 0);
   }
-  /** Blocked reason strings across all steps. */
   get blockedReasons(): string[] {
-    return this.steps.flatMap((s) => s.blockedReasons);
+    return this.#shownSteps.flatMap((s) => s.blockedReasons);
   }
 
   /** Whether any step still owes the user an output. See `StepData.awaitingOutput`. */
@@ -322,13 +345,10 @@ export class StepData {
    */
   get suppressOutput(): boolean {
     if ((this.metadata as any)?.suppressOutput !== true) return false;
-    if (this.status !== 'succeeded' || this.output.length === 0) return true;
     const steps = this.#workflow.steps ?? [];
     const index = steps.indexOf(this);
     if (index < 0) return true;
-    return !steps
-      .slice(index + 1)
-      .some((s) => s.status && orchestratorRefundableStatuses.includes(s.status));
+    return isStepOutputSuppressed(steps, index);
   }
 
   /**

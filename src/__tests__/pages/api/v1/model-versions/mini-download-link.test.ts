@@ -291,15 +291,35 @@ describe('mini/[id] downloadLink', () => {
     expect(Date.parse(headers['x-expires'])).toBe(expiresAt - (2 * HOUR - 10 * 60 * 1000));
   });
 
-  it('keeps a link out of shared caches and X-Expires within the hour, without a moderation block', async () => {
+  it("keeps a link out of shared caches and X-Expires at the link's refresh point, without a moderation block", async () => {
+    const before = Date.now();
     const { body, headers } = await call({ authorization: 'Bearer orch-plain-key' });
     expect(body).not.toHaveProperty('moderation');
     const { expiresAt } = body?.downloadLink as { expiresAt: string };
     expect(headers['cache-control']).toBe('private, no-store');
-    // At most the hour, though a fresh link's own refresh point is hours away.
-    expect(Date.parse(expiresAt) - Date.now()).toBeGreaterThan(5 * HOUR);
-    expect(Date.parse(headers['x-expires'])).toBeLessThanOrEqual(Date.now() + HOUR);
+    expect(Date.parse(expiresAt) - before).toBeGreaterThanOrEqual(6 * HOUR);
+    // Ten minutes under the 2h reuse floor: 4h10m out for a fresh 6h link, not capped at the hour.
+    const expires = Date.parse(headers['x-expires']);
+    expect(expires).toBe(Date.parse(expiresAt) - (2 * HOUR - 10 * 60 * 1000));
+    expect(expires).toBeGreaterThan(Date.now() + 4 * HOUR);
   });
+
+  it.each([
+    [0, HOUR, 70 * 60 * 1000],
+    [600, HOUR, 70 * 60 * 1000],
+    [3600, HOUR, 70 * 60 * 1000],
+    [3 * 3600, 3 * HOUR - 10 * 60 * 1000, 3 * HOUR],
+  ])(
+    'with DOWNLOAD_LINK_MIN_REUSE_SECONDS=%i, refreshes %i ms before the link expires, reusing it while %i ms are left',
+    async (reuseSeconds, margin, minRemainingMs) => {
+      setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: reuseSeconds });
+      const { body, headers } = await call({ authorization: 'Bearer orch-plain-key' });
+      const { expiresAt } = body?.downloadLink as { expiresAt: string };
+      expect(Date.parse(headers['x-expires'])).toBe(Date.parse(expiresAt) - margin);
+      // The refresh point mints a fresh link rather than getting this one back.
+      expect(h.findReusableLink).toHaveBeenCalledWith(expect.objectContaining({ minRemainingMs }));
+    }
+  );
 
   it("keeps the wrapper's minute when a stale ?etag sets one", async () => {
     h.notUpToDate.value = true;
@@ -430,6 +450,7 @@ describe('mini/[id] on a weights-locked version', () => {
     const { body, headers } = await call({ authorization: 'Bearer orch-key', row: locked });
     expect(body?.weightsLocked).toBe(true);
     expect(body?.downloadUrls).toEqual([expect.stringContaining(`/download/models/${VERSION_ID}`)]);
+    expect(body?.hashes).toEqual({ SHA256: 'D'.repeat(64) });
     expect(headers['cache-control']).toBe('private, no-store');
   });
 
@@ -452,10 +473,12 @@ describe('mini/[id] on a weights-locked version', () => {
     ['the owner', 'Bearer owner-key'],
     ['another user', 'Bearer other-key'],
     ['an anonymous caller', undefined],
-  ])('hands %s no url', async (_label, authorization) => {
+  ])('hands %s no url and no file details', async (_label, authorization) => {
     const { body, headers } = await call({ authorization, row: locked });
     expect(body?.weightsLocked).toBe(true);
     expect(body?.downloadUrls).toEqual([]);
+    expect(body).toMatchObject({ hashes: null, size: null, fileName: null });
+    expect(JSON.stringify(body)).not.toContain('D'.repeat(64));
     expect(headers['cache-control']).toBe('private, no-store');
   });
 
@@ -466,5 +489,6 @@ describe('mini/[id] on a weights-locked version', () => {
     });
     expect(body?.weightsLocked).toBe(false);
     expect(body?.downloadUrls).toHaveLength(1);
+    expect(body?.hashes).toEqual({ SHA256: 'D'.repeat(64) });
   });
 });

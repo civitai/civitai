@@ -50,6 +50,7 @@ import { getSongCoversForPlayer, setSongCover } from '~/server/services/post.ser
 import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
+import { getSpotlightSongs } from '~/server/services/landing-spotlight.service';
 import { searchSongs } from '~/server/services/song-search.service';
 import { searchSongsAsYouTypeSchema, searchSongsSchema } from '~/server/schema/song-search.schema';
 import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
@@ -68,13 +69,21 @@ import {
 } from '~/server/trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
-import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
+import {
+  handleLogError,
+  throwAuthorizationError,
+  throwBadRequestError,
+} from '~/server/utils/errorHandling';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
+  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
+  requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
@@ -84,11 +93,19 @@ import {
   getImagePublishedWithAppHandler,
   getImageResourcesHandler,
   getImageStatsHandler,
-  getImagesAsPostsInfiniteHandler,
   getInfiniteImagesHandler,
 } from './../controllers/image.controller';
+import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
+import { withoutHotSort } from '~/server/utils/image-hot-sort';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
-import { cacheIt, edgeCacheIt, noEdgeCacheWhen, rateLimit } from './../middleware.trpc';
+import {
+  cacheIt,
+  edgeCacheIt,
+  noEdgeCacheWhen,
+  ownerViewOnly,
+  rateLimit,
+} from './../middleware.trpc';
 import {
   IMAGE_404_CACHE_TAG,
   imageResourcesEdgeTag,
@@ -112,6 +129,7 @@ import {
   toggleImageFlagSchema,
   ownerFlagMinorRateLimits,
   requestMinorReviewRateLimits,
+  requestPaidMinorReviewSchema,
   updateImageAcceptableMinorRateLimits,
   updateImageAcceptableMinorSchema,
   updateImageNsfwLevelSchema,
@@ -215,7 +233,24 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getInfiniteImagesSchema)
     .use(noEdgeCacheWhen(isViewerScopedImageFeed))
-    .query(getImagesAsPostsInfiniteHandler),
+    // The Go feed service computes the Gallery; Node's implementation is deleted. A caller that still
+    // reaches this app (a batched call, a page's in-process SSR call, an API host) is forwarded to the
+    // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
+    // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
+    // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
+    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions.
+    .use(async ({ next, getRawInput }) =>
+      next({ ctx: { forwardInput: withoutHotSort(await getRawInput()) } })
+    )
+    .query(
+      ({ ctx }) =>
+        callFeedGoForwardTrpc({
+          procedure: 'image.getImagesAsPostsInfinite',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        }) as Promise<ImagesAsPostsInfiniteOutput>
+    ),
   get: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getImageSchema)
@@ -416,6 +451,11 @@ export const imageRouter = router({
         ownerView: credentialViews(ctx).asOwner,
       })
     ),
+  // Per viewer (the music flag), so no edgeCacheIt.
+  getSpotlightSongs: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(rateLimit(usageLimits('music.reads')))
+    .query(({ ctx }) => getSpotlightSongs(ctx)),
   // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -494,19 +534,47 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
-    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id })),
+    .mutation(({ input, ctx }) =>
+      ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })
+    ),
   requestMinorReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .use(rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
-      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
+      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id, limitSubject: ctx.user })
     ),
+  // Past the free daily requests, at the appeal fee. Its own procedure: the free one's rate limit
+  // counts free requests only. The paid cap is counted by the service, under the owner's lock.
+  requestPaidMinorReview: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    // Spends the owner's Buzz, like an appeal: gated as the owner's own view (`ownerViewOnly`).
+    .use(ownerViewOnly)
+    .input(requestPaidMinorReviewSchema)
+    .mutation(({ input, ctx }) => {
+      // The owner's own act: a moderator acting as them spends none of their Buzz.
+      assertNotImpersonating(ctx);
+      if (!ctx.features.paidMinorReviewRequests)
+        throw throwBadRequestError(MINOR_REVIEW_UNAVAILABLE);
+      return requestPaidImageMinorReview({
+        imageId: input.id,
+        userId: ctx.user.id,
+        buzzType: getAllowedAccountTypes(ctx.features)[0],
+        idempotencyKey: input.idempotencyKey,
+        limitSubject: ctx.user,
+      });
+    }),
   getOwnerMinorReviewState: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
+    .use(ownerViewOnly)
     .input(getByIdSchema)
     .query(({ input, ctx }) =>
-      getOwnerMinorReviewState({ imageId: input.id, userId: ctx.user.id })
+      getOwnerMinorReviewState({
+        imageId: input.id,
+        userId: ctx.user.id,
+        paidEnabled: !!ctx.features.paidMinorReviewRequests,
+        limitSubject: ctx.user,
+      })
     ),
   refreshImageResources: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

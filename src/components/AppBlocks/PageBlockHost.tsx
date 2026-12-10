@@ -54,7 +54,9 @@ import {
   resolveNavigateRequest,
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
-  describePublishSelection,
+  describePublishConfirm,
+  rememberOutputKinds,
+  type PublishOutputKinds,
   resolveResourcePickerMultiple,
   resolveResourcePickerRequest,
   resolveReviewConsentNotice,
@@ -484,7 +486,8 @@ const RESOURCE_FILE_REVIEW_NACK_CODE: ResourceFileErrorCode = 'forbidden';
  * THE ARITHMETIC, which decides who lands in the band:
  *
  *   available = innerHeight − 60 (header) − 57 (AppFooter 45 + its mt-3 12)
- *                           − AdhesiveAd (.red only: 90 desktop / 50 mobile / 0 for paid)
+ *                           − bottom ad (up to 90 desktop, inside AppFooter / 50 mobile,
+ *                             below it / 0 for paid)
  *                           − nav announcement slot (Buzz Bonus ~32 when active,
  *                             plus 44 per event strip)
  *
@@ -2671,6 +2674,8 @@ export function PageBlockHost({
   // guard. MUTATIONS for the same bearer-token-in-URL reason as the other
   // block-token bridges (a .query would leak the JWT into the ?input= URL).
   const queryAppWorkflowsMutation = trpc.blocks.queryAppWorkflows.useMutation();
+  // Confirm wording only; never gate the publish on these.
+  const publishOutputKindsRef = useRef<PublishOutputKinds>(new Map());
   const cancelAppWorkflowMutation = trpc.blocks.cancelAppWorkflow.useMutation();
   // Model-Benchmarking shared-grid bridges. publishGenerationOutputs turns the
   // app's OWN workflow outputs into bare, real-scanned public images (FAIL-CLOSED
@@ -2991,6 +2996,7 @@ export function PageBlockHost({
             ...((raw.params as Record<string, unknown>) ?? {}),
             blockToken: token,
           } as never);
+          rememberOutputKinds(publishOutputKindsRef.current, result);
           send('APP_WORKFLOWS_RESULT', { requestId, result });
         } catch (err) {
           send('APP_WORKFLOWS_RESULT', {
@@ -3084,12 +3090,9 @@ export function PageBlockHost({
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        const noun = describePublishSelection(items);
         openConfirm({
           title: 'Publish to the shared grid?',
-          message: `Publish ${noun} to ${
-            appName ? `“${appName}”` : 'this app'
-          }’s shared grid? Published images are scanned and become visible to other viewers of this app.`,
+          message: describePublishConfirm(items, publishOutputKindsRef.current, appName),
           labels: { confirm: 'Publish', cancel: 'Cancel' },
           confirmProps: { color: 'blue' },
           onConfirm: async () => {

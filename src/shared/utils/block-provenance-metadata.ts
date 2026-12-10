@@ -1,6 +1,7 @@
 import { FEEDBACK_CAPTURE_METADATA_KEY } from '@civitai/shared/feedback-capture';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
 import { SONG_CSAM_HOLD_KEY } from '@civitai/shared/song-csam-hold';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 
 /**
  * `Image.metadata` keys that record which App Block app produced an image. They are
@@ -135,6 +136,7 @@ export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
  *  - the prior state an account-deletion grace block records, which an account restore writes back.
  *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
  *  - `csamHold`: see `SONG_CSAM_HOLD_KEY`; a release reads it.
+ *  - `keptHide`: see `KEPT_HIDE_MARKER`; article rating reads it.
  */
 export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   FEEDBACK_CAPTURE_METADATA_KEY,
@@ -145,6 +147,7 @@ export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   STORED_OBJECT_ETAG_META_KEY,
   STORED_OBJECT_ANIMATED_META_KEY,
   SONG_CSAM_HOLD_KEY,
+  KEPT_HIDE_MARKER,
 ] as const;
 
 const isServerOwnedMetadataKey = (key: string) =>

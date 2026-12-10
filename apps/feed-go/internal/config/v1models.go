@@ -19,6 +19,11 @@ type V1Models struct {
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
+	// ServeModelVersions is FEED_GO_SERVE_V1_MODEL_VERSIONS (default off): compute
+	// `GET /api/v1/model-versions/{id}` on the public listener (mounted with FallbackURL, the Node app
+	// that answers `/api/v1`; DESIGN.md §37). Off, every request there is proxied to FallbackURL as the
+	// `v1-model-versions-off` fallback.
+	ServeModelVersions bool
 	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
 	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app
 	// that answers `/api/v1`).
@@ -228,6 +233,9 @@ type V1Models struct {
 	// routes, a version-showcase miss that is a bust's debounce marker or a lag-flagged version is
 	// decided as Node's lookup decides it (the flagged versions on the primary) instead of falling
 	// back (`v1-models-showcase-miss`). A shadow sample does so whenever FEED_GO_COMPUTE_MISSES is on.
+	// It also revalidates a stale uncurated version-showcase entry on the replica, as Node's reader
+	// that wins the revalidate lock does, instead of falling back (`v1-models-showcase-stale`), unless
+	// a recent write flagged its version; a shadow sample does that only with this switch on.
 	// Needs FEED_GO_COMPUTE_MISSES.
 	ServeShowcaseMiss bool
 	// ServeFilesMiss is FEED_GO_V1_MODELS_SERVE_FILES_MISS (default off): on both public model routes,
@@ -335,6 +343,11 @@ type V1Models struct {
 	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
 	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
 	ServeFilters, ServeAvailability, ServeUser bool
+	// ServeTagname is FEED_GO_V1_MODELS_SERVE_TAGNAME (default off): the list's `tagname` (z.string())
+	// is read as modelFeedTagNames reads it (`tagname !== undefined ? [tagname] : tag`: a present
+	// `tagname` replaces `tag`, an empty one filtering nothing) instead of handed back
+	// (`v1-models-tagname`). It reads only what `tag` reads.
+	ServeTagname bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
 	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
 	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
@@ -352,15 +365,29 @@ type V1Models struct {
 	// flag is set is answered with Node's 404 too (Node reads the same replica without the flag) instead
 	// of handed back (`v1-models-not-found`, detail `lag-flagged`). It reads nothing new.
 	IDAnswerLagFlagged bool
+	// IDAnswerRowsDropped is FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED (default off; needs
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), `[id]` only: a model the statement returns a row for that
+	// getModelsWithVersions then drops (no model data, no Published version it may show) is answered
+	// with Node's 404 too (the deleted handler's `items.length === 0`) instead of handed back
+	// (`v1-models-not-found`, detail `rows-dropped`). It reads nothing new.
+	IDAnswerRowsDropped bool
+	// TrainingDataDriftOmit is FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT (default off), on a
+	// hand-back-off route only (FEED_GO_HANDBACK_OFF, or a request carrying the no-hand-back header): a
+	// body with a Training Data candidate while the Node app's published Training Data rules are not
+	// exactly this build's is answered with every Training Data file left out instead of the
+	// `v1-models-training-data-drift` hand-back (the 503 there). It reads nothing new.
+	TrainingDataDriftOmit bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
 func LoadV1Models() V1Models {
 	c := V1Models{
-		BaseURL:     os.Getenv("NEXTAUTH_URL"),
-		Serve:       boolEnv("FEED_GO_SERVE_V1_MODELS", false),
-		ServeImages: boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
-		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
+		BaseURL: os.Getenv("NEXTAUTH_URL"),
+		Serve:   boolEnv("FEED_GO_SERVE_V1_MODELS", false),
+		// `GET /api/v1/model-versions/{id}`: its own switch, under its own clock prefix.
+		ServeModelVersions: boolEnv("FEED_GO_SERVE_V1_MODEL_VERSIONS", false),
+		ServeImages:        boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
+		FallbackURL:        strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
@@ -440,12 +467,17 @@ func LoadV1Models() V1Models {
 		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
 		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
 		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
+		ServeTagname:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGNAME", false),
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
 		ServeQueryUTF8:     boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", false),
 		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
 		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
+		// A dropped statement row's 404 (`rows-dropped`).
+		IDAnswerRowsDropped: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED", false),
+		// A Training Data rules drift on a hand-back-off route: every Training Data file left out.
+		TrainingDataDriftOmit: boolEnv("FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

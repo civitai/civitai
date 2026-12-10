@@ -102,6 +102,7 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 		nodeanswer.V1ModelsOwnListUnauthorized,
 		nodeanswer.V1ModelsPageLimit, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused, nodeanswer.TRPCOrigin,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
+		nodeanswer.V1ImagesMetaRateLimited,
 		nodeanswer.GetAllInputPage, nodeanswer.GetAllInputNull,
 		nodeanswer.InfiniteNoInput, nodeanswer.SearchMethod, nodeanswer.TRPCMalformed,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
@@ -111,7 +112,7 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 		nodeanswer.SearchInvalid, nodeanswer.SearchUpstreamRejection, nodeanswer.SearchRateLimited,
 		nodeanswer.SearchBodyParser, nodeanswer.SearchBanned,
 		nodeanswer.InfiniteFeedRefused, nodeanswer.InfiniteUserNotFound, nodeanswer.InfiniteInputSort,
-		nodeanswer.InfiniteKeyScope, nodeanswer.InfiniteInputNull, nodeanswer.GetAllUserNotFound,
+		nodeanswer.InfiniteKeyScope, nodeanswer.InfiniteInputNull, nodeanswer.GetAllUserNotFound, nodeanswer.GetAllPublishedBoundRefused,
 	} {
 		if s.fixedAnswerOn(k) {
 			t.Errorf("%s is on in a zero Server", k)

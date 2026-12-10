@@ -41,6 +41,8 @@ const h = vi.hoisted(() => ({
     hiddenModels: [{ id: 7, hidden: true }],
   },
   users: new Map<string, number>([['someone', 42]]),
+  // Weights-locked version ids, as the lock read returns them from Postgres.
+  locked: [] as number[],
   // Name and counts per model, as the name-match ordering reads them from Postgres.
   models: new Map<
     number,
@@ -144,12 +146,16 @@ beforeEach(() => {
   h.outOfPeriod = new Set();
   h.nextCursor = undefined;
   h.models = new Map();
-  dbMock.dbRead.$queryRaw.mockImplementation(async (_sql: TemplateStringsArray, ...values) =>
-    (values.find(Array.isArray) as number[]).flatMap((id) => {
+  h.locked = [];
+  dbMock.dbRead.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, ...values) => {
+    // The lock read is one Prisma.sql object with no array value; the name-match read binds its ids.
+    if (String((sql as { sql?: string }).sql).includes('flags'))
+      return h.locked.map((id) => ({ id }));
+    return (values.find(Array.isArray) as number[]).flatMap((id) => {
       const model = h.models.get(id);
       return model ? [{ id, ...model }] : [];
-    })
-  );
+    });
+  });
   h.includesInappropriate.mockReset().mockReturnValue(false);
   sent = [];
 });
@@ -529,13 +535,16 @@ describe('a pasted file hash', () => {
   const findFile = dbMock.dbRead.modelFile.findMany;
   /** The files' models in the order the canonical query returns them; model N's version is N * 100. */
   const hashRows = (...modelIds: number[]) =>
-    findFile.mockResolvedValue(
-      modelIds.map((modelId) => ({
-        modelVersionId: modelId * 100,
-        modelVersion: { modelId },
-      })) as never
-    );
-  beforeEach(() => findFile.mockReset());
+    findFile.mockImplementation((async (args: {
+      where: { modelVersion: { id?: { notIn: number[] } } };
+    }) =>
+      modelIds
+        .map((modelId) => ({ modelVersionId: modelId * 100, modelVersion: { modelId } }))
+        .filter((f) => !args.where.modelVersion.id?.notIn.includes(f.modelVersionId))) as never);
+  // A block body: vitest runs a function returned from beforeEach as teardown, and mockReset returns the mock.
+  beforeEach(() => {
+    findFile.mockReset();
+  });
 
   it("lands on the hash's model without asking the index", async () => {
     hashRows(30);
@@ -563,6 +572,15 @@ describe('a pasted file hash', () => {
     expect(result.items.map((m) => m.id)).toEqual([31]);
     expect(hashMatchOf(result)).toEqual({ modelId: 31, modelVersionId: 3100 });
     expect(sent).toEqual([]);
+  });
+
+  it('never resolves a hash to a weights-locked version', async () => {
+    hashRows(30, 31);
+    h.locked = [3000];
+    h.visible = new Set([30, 31, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(hashMatchOf(result)).toEqual({ modelId: 31, modelVersionId: 3100 });
   });
 
   it("opens the version of the holder's first file when it holds several", async () => {

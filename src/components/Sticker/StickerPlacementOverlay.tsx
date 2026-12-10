@@ -2,7 +2,7 @@ import {
   DECORATION_HIT_ATTR,
   VIDEO_CONTROL_STRIP_PX,
 } from '~/components/EdgeMedia/video-control-strip';
-import { stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
+import { stickerAnchorVars, stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
 import { Button } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -455,20 +455,27 @@ export function StickerPlacementOverlay({
   // every placed sticker and not just the one they belong to; isolation would cap
   // them at the layer's own z-index.
   const pendingControls: ReactElement[] = [];
+  // On a video the bottom corners are the player's controls, so the pill keeps the top and the
+  // bar makes room for it. If a hat and the stickers leave no top corner free, the pill sits over
+  // one of them rather than over the controls.
+  const bottomCorners = ['bottom-left', 'bottom-right'] as const;
+  const crowdedTaken: PeekToggleCorner[] = [
+    ...(takenCorners ?? []),
+    ...(barEdge === 'top' && !isVideo ? (['top-left', 'top-right'] as const) : bottomCorners),
+  ];
+  const videoTaken: PeekToggleCorner[] = [...(takenCorners ?? []), ...bottomCorners];
+  const toggleTakenCorners = crowded
+    ? crowdedTaken
+    : isVideo
+    ? videoTaken.includes('top-left') && videoTaken.includes('top-right')
+      ? [...bottomCorners]
+      : videoTaken
+    : takenCorners;
   const toggleCorner = peekToggleCorner(
     visible
       .filter((placement) => placement.isPending && placement.ownerId === viewerId)
       .map(({ data }) => data),
-    crowded
-      ? [
-          ...(takenCorners ?? []),
-          // On a video the bottom corners are the player's controls, so the pill
-          // keeps the top and the bar makes room for it.
-          ...(barEdge === 'top' && !isVideo
-            ? (['top-left', 'top-right'] as const)
-            : (['bottom-left', 'bottom-right'] as const)),
-        ]
-      : takenCorners
+    toggleTakenCorners
   );
 
   return (
@@ -584,6 +591,8 @@ export function StickerPlacementOverlay({
               // A fixed request width rather than a measured one: a sticker has
               // a natural size and the element scales it down in layout.
               options={{ width: artworkWidth, anim: art.animated, optimized: true }}
+              loading={surface === 'card' ? 'lazy' : undefined}
+              decoding={surface === 'card' ? 'async' : undefined}
               style={{
                 width: '100%',
                 height: 'auto',
@@ -623,6 +632,7 @@ export function StickerPlacementOverlay({
               )}
               style={{
                 ...stickerPoseStyle(placement.data),
+                ...stickerAnchorVars(art.anchor, placement.data.flip),
                 zIndex: layer,
                 ...delayStyle,
               }}
@@ -752,6 +762,7 @@ export function StickerPlacementOverlay({
             gap: CONTROL_GAP_PX,
             control: controlSizes[placement.id] ?? { width: 0, height: 0 },
             box: controlBox,
+            bottomReserve: isVideo ? VIDEO_CONTROL_STRIP_PX : 0,
           });
 
           if (isOwner && stickerExtent > 0 && !crowded)

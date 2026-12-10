@@ -335,3 +335,34 @@ describe('withCandidateCache and the query guard', () => {
     expect(readStatus).not.toHaveBeenCalled();
   });
 });
+
+describe('candidate cache metric', () => {
+  const count = async (result: 'hit' | 'miss', source: string) => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const { values } = await semanticSearchCandidateCache().get();
+    return (
+      values.find(
+        (v) =>
+          v.labels.index === 'images' && v.labels.result === result && v.labels.source === source
+      )?.value ?? 0
+    );
+  };
+
+  it("counts the Similar tab's hits and misses under its own source", async () => {
+    const { source } = rankedSource();
+    const args = { query: { similarTo: 7 }, filter: filter(), offset: 0, limit: 50, viewer };
+    const before = {
+      hit: await count('hit', 'similar-tab'),
+      miss: await count('miss', 'similar-tab'),
+    };
+    const otherMisses = await count('miss', 'other');
+    const similarTab = () => withCandidateCache('images', source, 'user', undefined, 'similar-tab');
+    await similarTab()(args);
+    await similarTab()(args);
+    expect(await count('miss', 'similar-tab')).toBe(before.miss + 1);
+    expect(await count('hit', 'similar-tab')).toBe(before.hit + 1);
+    expect(await count('miss', 'other')).toBe(otherMisses);
+  });
+});

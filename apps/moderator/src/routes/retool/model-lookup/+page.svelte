@@ -50,6 +50,7 @@
     <ModelNotesPanel modelId={result.model.id} />
     <VersionsPanel
       modelId={result.model.id}
+      modelNsfw={result.model.nsfw}
       versions={result.versions}
       highlightVersionId={data.highlightVersionId}
       actors={result.actors}

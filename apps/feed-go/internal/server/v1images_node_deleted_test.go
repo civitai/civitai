@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutV1Images(t *testing.T) {
-	want := []string{"as-posts", "infinite", "model-getall", "v1-models"}
+	want := []string{"infinite", "model-getall", "v1-models", "v1-model-versions", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -74,12 +74,18 @@ func TestServeParityNeverReplaysV1Images(t *testing.T) {
 func TestServeParitySeriesWithoutV1Images(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	if n := testutil.CollectAndCount(m.ServeParity); n != len(ParityEndpoints)*len(ServeParityOutcomes) {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want %d", n, len(ParityEndpoints)*len(ServeParityOutcomes))
+	// 5 replayed routes x 11 outcomes, less node_not_found on the 4 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 3 that are not the model list or
+	// the model-versions route.
+	if n := testutil.CollectAndCount(m.ServeParity); n != 5*11-4-3 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 48", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Images, "outcome": o}); found {
 			t.Errorf("serve_parity{v1-images,%s} is seeded", o)
+		}
+		if o == ParityNodeNotFound { // remix-gallery-visibility's only, so not a v1-models control
+			continue
 		}
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); !found {
 			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)

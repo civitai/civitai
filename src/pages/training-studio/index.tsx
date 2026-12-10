@@ -340,7 +340,8 @@ function TrainingStudioEmbed({
   return (
     // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
     // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
-    // stays at the viewport bottom even after the bar slides out on scroll.
+    // stays at the viewport bottom even after the bar slides out on scroll. The cluster's
+    // `no-scroll` variant (`mb-3`) doesn't apply: this page uses the scrollable layout.
     <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
       <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
       {scriptBlocked ? (

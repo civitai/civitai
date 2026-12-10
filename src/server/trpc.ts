@@ -1,4 +1,6 @@
 import { initTRPC, TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
   clampRequestBrowsingLevels,
   requestDomainBrowsingLevelCap,
@@ -22,6 +24,11 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 import { recordTrpcCall } from '~/server/prom/route-traffic.metrics';
 import { recordSsrPrefetchCall } from '~/server/prom/ssr-prefetch-calls.metrics';
 import {
+  TRPC_PROCEDURE_VIA_PLACEHOLDER,
+  trpcProcedureVia,
+  type TrpcProcedureVia,
+} from '~/server/prom/trpc-procedure-via';
+import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
   trpcRequestShape,
@@ -44,6 +51,7 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
+import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
@@ -55,6 +63,7 @@ import {
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
+import { runCallerRateLimit } from '~/server/trpc/caller-rate-limit';
 import { toDbUnavailableError } from '~/server/utils/errorHandling';
 import type { Context } from './createContext';
 import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
@@ -262,6 +271,12 @@ const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
 
+// Temporary, runs after the scope check: see logViewerNarrowed.
+const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
+  logViewerNarrowed(ctx, path);
+  return next();
+});
+
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
 // cutover. Placed first in the chain so it spans all downstream middleware + the
@@ -297,7 +312,9 @@ function runRecordProcedureDuration<T>(
   shape: Readonly<TrpcRequestShape> | undefined,
   next: () => Promise<T>,
   /** False for a feed-go parity replay: the procedure metrics count real callers only. */
-  metrics = true
+  metrics = true,
+  /** The histogram's `via` label (trpc-procedure-via.ts): `-` on every path but image.getInfinite. */
+  via: TrpcProcedureVia | typeof TRPC_PROCEDURE_VIA_PLACEHOLDER = TRPC_PROCEDURE_VIA_PLACEHOLDER
 ): Promise<T> {
   const startedAt = performance.now();
   return next().then(
@@ -312,7 +329,7 @@ function runRecordProcedureDuration<T>(
       // the always-on slow-log — avoids startTimer's separate hrtime capture +
       // Object.assign per procedure. Same histogram semantics (wall-clock seconds).
       if (metrics && TRPC_PROCEDURE_METRICS)
-        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+        trpcProcedureDuration.observe({ path, via }, durationMs / 1000);
       if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({ path, type, durationMs, ok, errorCode, userId });
       return result;
@@ -320,7 +337,7 @@ function runRecordProcedureDuration<T>(
     (err) => {
       const durationMs = performance.now() - startedAt;
       if (metrics && TRPC_PROCEDURE_METRICS)
-        trpcProcedureDuration.observe({ path }, durationMs / 1000);
+        trpcProcedureDuration.observe({ path, via }, durationMs / 1000);
       if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({
         path,
@@ -357,6 +374,11 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
         })
       : undefined;
   const shape = caller ? trpcRequestShape(path, caller, ctx.req) : undefined;
+  // How an image.getInfinite call reached the app; the constant `-` on every other path.
+  const via =
+    metrics && TRPC_PROCEDURE_METRICS
+      ? trpcProcedureVia(path, { cache: ctx.cache, req: ctx.req })
+      : TRPC_PROCEDURE_VIA_PLACEHOLDER;
   // When the long-task LABELS tier is armed, wrap the procedure in an ALS store
   // tagged with its path so a detected synchronous block can be attributed to the
   // running procedure. This costs one AsyncLocalStorage.run() per request — the
@@ -367,7 +389,8 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   // The result is remembered under the same route so its serialize, which a batch runs later in
   // its response stream, carries it too (the transformer above).
   if (longTaskLabelsArmed || pyroscopeArmed) {
-    const run = () => runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
+    const run = () =>
+      runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics, via);
     const route = `trpc:${path}`;
     const profiled = pyroscopeArmed
       ? () =>
@@ -378,7 +401,7 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
       : run;
     return longTaskLabelsArmed ? runWithLongTaskLabel(`trpc:${path}`, profiled) : profiled();
   }
-  return runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
+  return runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics, via);
 });
 
 // An unreachable database (or no pooled connection in time) answers a retryable 503 with a generic
@@ -394,13 +417,22 @@ const mapDbUnavailable = t.middleware(async ({ path, next }) => {
   return result;
 });
 
+// The per-key / per-session / per-account request ceiling (caller-rate-limit.ts). Last, so a call
+// refused by origin or token scope is not counted, and inside recordProcedureDuration, so a refusal
+// is timed and counted as the 429 the client gets. Once per call, so each call in a batch counts.
+const callerRateLimit = t.middleware(({ ctx, path, next }) =>
+  runCallerRateLimit({ ctx, path, next })
+);
+
 export const publicProcedure = t.procedure
   .use(recordProcedureDuration)
   .use(mapDbUnavailable)
   .use(isAcceptableOrigin)
   .use(enforceClientVersion)
   .use(applyDomainFeature)
-  .use(enforceTokenScope);
+  .use(enforceTokenScope)
+  .use(logViewerNarrowedMiddleware)
+  .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).
 // Fast-fails with 429 when a pod already has HEAVY_REQUEST_CONCURRENCY heavy
@@ -474,16 +506,24 @@ const isEmailVerified = middleware(({ ctx, next }) => {
 // An impersonated session acts as the user, never as a moderator: `user` is the impersonated
 // account, so a moderator impersonating another moderator would otherwise act in their name.
 const isMod = t.middleware(({ ctx: { user, acceptableOrigin, ...ctx }, next }) => {
-  if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
-  if (!user.isModerator)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have permission to perform this action',
-    });
-  assertSessionOrFullUserKey(ctx);
+  let moderator: NonNullable<typeof user>;
+  try {
+    if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
+    if (!user.isModerator)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to perform this action',
+      });
+    assertSessionOrFullUserKey(ctx);
+    moderator = user;
+  } catch (e) {
+    if (e instanceof TRPCError)
+      recordPrivilegedRouteRejection(ctx.req, getHTTPStatusCodeFromError(e));
+    throw e;
+  }
   return next({
-    ctx: { ...ctx, user, acceptableOrigin },
+    ctx: { ...ctx, user: moderator, acceptableOrigin },
   });
 });
 

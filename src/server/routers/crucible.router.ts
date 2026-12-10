@@ -3,6 +3,8 @@ import {
   cancelCrucibleHandler,
   removeCrucibleEntryHandler,
   ownerRemoveCrucibleEntryHandler,
+  getFlaggedCrucibleEntriesHandler,
+  reviewFlaggedCrucibleEntryHandler,
   takeDownCrucibleHandler,
   withdrawCrucibleEntryHandler,
   updateCrucibleHandler,
@@ -40,6 +42,8 @@ import {
   cancelCrucibleSchema,
   removeCrucibleEntrySchema,
   ownerRemoveCrucibleEntrySchema,
+  getFlaggedCrucibleEntriesSchema,
+  reviewFlaggedCrucibleEntrySchema,
   takeDownCrucibleSchema,
   withdrawCrucibleEntrySchema,
   updateCrucibleSchema,
@@ -188,6 +192,16 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(ownerRemoveCrucibleEntrySchema)
     .mutation(ownerRemoveCrucibleEntryHandler),
+
+  getFlaggedEntries: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .input(getFlaggedCrucibleEntriesSchema)
+    .query(getFlaggedCrucibleEntriesHandler),
+
+  reviewFlaggedEntry: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .input(reviewFlaggedCrucibleEntrySchema)
+    .mutation(reviewFlaggedCrucibleEntryHandler),
 
   withdrawEntry: guardedProcedure
     .use(refuseImpersonatedMoney)

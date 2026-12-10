@@ -62,6 +62,8 @@
       "sizeKB": 1,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     }
   ],
@@ -79,6 +81,8 @@
       "sizeKB": 1234.5,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-MODEL"
@@ -95,6 +99,8 @@
       "sizeKB": 0.25,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     },
     {
@@ -107,6 +113,8 @@
       "sizeKB": 99,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     },
     {
@@ -119,6 +127,8 @@
       "sizeKB": 2048,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-SENSITIVE"
@@ -140,6 +150,8 @@
       "sizeKB": 1234.5,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-MODEL"
@@ -156,6 +168,8 @@
       "sizeKB": 99,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     }
   ],
@@ -170,6 +184,8 @@
       "sizeKB": 0.25,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     }
   ],
@@ -188,6 +204,8 @@
       "sizeKB": 1234.5,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-MODEL"
@@ -204,6 +222,8 @@
       "sizeKB": 0.25,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     },
     {
@@ -216,6 +236,8 @@
       "sizeKB": 2048,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-SENSITIVE"
@@ -237,6 +259,8 @@
       "sizeKB": 1234.5,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-MODEL"
@@ -253,6 +277,8 @@
       "sizeKB": 0.25,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": []
     },
     {
@@ -265,6 +291,8 @@
       "sizeKB": 2048,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-SENSITIVE"
@@ -286,6 +314,8 @@
       "sizeKB": 1234.5,
       "pickleScanResult": "Pending",
       "virusScanResult": "Pending",
+      "dataPurged": false,
+      "deletedAt": null,
       "hashes": [
         {
           "hash": "SHA-MODEL"

@@ -1,23 +1,61 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useInView } from '~/hooks/useInView';
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { StickerPlacementBundle } from '~/components/Sticker/placement.util';
 import { addPlacementToBundle } from '~/components/Sticker/placement.util';
-import { useSignalConnection, useSignalTopic } from '~/components/Signals/SignalsProvider';
+import {
+  useSignalConnection,
+  useSignalContext,
+  useSignalTopic,
+} from '~/components/Signals/SignalsProvider';
 import { SignalMessages } from '~/server/common/enums';
 import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
-import { readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { hungPushItems, readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { Flags } from '~/shared/utils/flags';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
-// Hangs, ships and new trees reach everyone signed in on the line over one signals topic, and are
-// applied to the queries the line already holds, so nothing refetches per hang. Signed-out viewers
-// have no signals connection and keep the line's poll.
+// Hangs, ships and new trees reach every viewer with a signals connection over one topic, and are
+// applied to the queries the line already holds, so nothing refetches per hang.
 
 // Every viewer gets a ship at once: spread their re-reads of the line over this window.
 const LINE_REFETCH_SPREAD_MS = 3_000;
+// A ship's trees are added to the shipped list from the cached line at once, so the list's own
+// re-read is only a backstop and spreads wider.
+const SHIPPED_REFETCH_AFTER_MS = 10_000;
+const SHIPPED_REFETCH_SPREAD_MS = 10_000;
+
+let liveSubscribers = 0;
+const liveListeners = new Set<() => void>();
+const setLiveSubscribers = (delta: number) => {
+  liveSubscribers += delta;
+  liveListeners.forEach((listener) => listener());
+};
+const subscribeLive = (listener: () => void) => {
+  liveListeners.add(listener);
+  return () => void liveListeners.delete(listener);
+};
+
+export function useMarkLineLive(topic: string | null | undefined, connected: boolean) {
+  useEffect(() => {
+    if (!topic || !connected) return;
+    setLiveSubscribers(1);
+    return () => setLiveSubscribers(-1);
+  }, [topic, connected]);
+}
+
+/** Whether the line's pushes reach this page, so its polls can slow or stop. */
+export function useTreeFarmLineIsLive() {
+  return useSyncExternalStore(
+    subscribeLive,
+    () => liveSubscribers > 0,
+    () => false
+  );
+}
 
 type LineTree = {
   treeId: number;
@@ -25,6 +63,157 @@ type LineTree = {
   status: 'line' | 'full';
   shipsAt: Date | null;
 };
+
+// Live surfaces (the line, the goal card, the shipped list) mounted and on screen. The topic and the
+// polls pause only while every mounted surface is off screen; with none mounted (a page that
+// registers none) nothing pauses.
+let surfacesMounted = 0;
+let surfacesVisible = 0;
+const surfaceListeners = new Set<() => void>();
+const bumpSurfaces = (mounted: number, visible: number) => {
+  surfacesMounted += mounted;
+  surfacesVisible += visible;
+  surfaceListeners.forEach((listener) => listener());
+};
+const subscribeSurfaces = (listener: () => void) => {
+  surfaceListeners.add(listener);
+  return () => void surfaceListeners.delete(listener);
+};
+
+export function useMarkLiveSurface(inView: boolean) {
+  useEffect(() => {
+    bumpSurfaces(1, 0);
+    return () => bumpSurfaces(-1, 0);
+  }, []);
+  useEffect(() => {
+    if (!inView) return;
+    bumpSurfaces(0, 1);
+    return () => bumpSurfaces(0, -1);
+  }, [inView]);
+}
+
+/** A ref for a live surface's root. Counts as on screen until the observer says otherwise. */
+export function useTreeFarmLiveSurface<T extends HTMLElement = HTMLDivElement>() {
+  const { ref, inView } = useInView<T>({ initialInView: true });
+  useMarkLiveSurface(inView);
+  return ref;
+}
+
+/** False only while every mounted live surface is off screen: no topic and no polls then. */
+export function useTreeFarmOnScreen() {
+  return useSyncExternalStore(
+    subscribeSurfaces,
+    () => surfacesMounted === 0 || surfacesVisible > 0,
+    () => true
+  );
+}
+
+export function linePollMs({ onScreen, live, signedIn }: PollState) {
+  if (!onScreen) return false;
+  // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
+  if (live) return 60_000;
+  return signedIn ? 15_000 : 30_000;
+}
+export function goalPollMs({ onScreen, live }: PollState) {
+  if (!onScreen) return false;
+  return live ? 5 * 60_000 : 60_000;
+}
+export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
+  return onScreen ? 5 * 60_000 : false;
+}
+type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
+
+/** Re-reads once when a surface comes back on screen, since its polls were paused. */
+export function useRefetchOnScreen(refetch: () => unknown) {
+  const onScreen = useTreeFarmOnScreen();
+  const was = useRef(onScreen);
+  useEffect(() => {
+    if (onScreen && !was.current) refetch();
+    was.current = onScreen;
+  }, [onScreen, refetch]);
+}
+
+/** A shipped tree as the shipped list draws it, with the level the hook filters it by. */
+export type PushedShippedTree = { id: number; url: string; number: number; nsfwLevel: number };
+
+type LineTreeImage =
+  | { viewable: false; id: number }
+  | { viewable: true; withinViewerLevel: boolean; id: number; url: string; nsfwLevel: number };
+
+// Shipped trees taken from a push, newest first, until the shipped list's re-read has them.
+let pushedShipped: PushedShippedTree[] = [];
+const shippedListeners = new Set<() => void>();
+const setPushedShipped = (next: PushedShippedTree[]) => {
+  pushedShipped = next;
+  shippedListeners.forEach((listener) => listener());
+};
+const subscribeShipped = (listener: () => void) => {
+  shippedListeners.add(listener);
+  return () => void shippedListeners.delete(listener);
+};
+const NO_SHIPPED: PushedShippedTree[] = [];
+export const getPushedShippedTrees = () => pushedShipped;
+
+/** Trees a push shipped that the shipped list may not have read yet. */
+export function usePushedShippedTrees() {
+  return useSyncExternalStore(subscribeShipped, getPushedShippedTrees, () => NO_SHIPPED);
+}
+
+/**
+ * Adds the pushed trees found on the cached line at the viewer's level, skipping any whose image the
+ * server masked for this viewer. True when every tree was found on the line, so the shipped list
+ * need not be re-read at once.
+ */
+export function addShippedFromLine(
+  queryClient: QueryClient,
+  treeIds: number[],
+  browsingLevel: number
+) {
+  const line = queryClient.getQueryData<{
+    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
+  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+  const added: PushedShippedTree[] = [];
+  let found = 0;
+  for (const treeId of treeIds) {
+    const tree = line?.trees.find((t) => t.treeId === treeId);
+    if (!tree) continue;
+    found++;
+    const image = tree.image;
+    if (image?.viewable && image.withinViewerLevel && !pushedShipped.some((t) => t.id === image.id))
+      added.push({ id: image.id, url: image.url, number: tree.number, nsfwLevel: image.nsfwLevel });
+  }
+  if (added.length) setPushedShipped([...added, ...pushedShipped]);
+  return found === treeIds.length;
+}
+
+/**
+ * The pushed trees the shipped list draws above its feed: not yet in the feed, not hidden, and within
+ * the viewer's level now, which they can lower after the push.
+ */
+export function pushedShippedToShow(
+  pushed: PushedShippedTree[],
+  {
+    images,
+    hiddenImages,
+    browsingLevel,
+  }: { images: { id: number }[]; hiddenImages: Map<number, boolean>; browsingLevel: number }
+) {
+  const read = new Set(images.map((image) => image.id));
+  return pushed
+    .filter(
+      (tree) =>
+        !read.has(tree.id) &&
+        !hiddenImages.get(tree.id) &&
+        Flags.intersects(tree.nsfwLevel, browsingLevel)
+    )
+    .map(({ id, url, number }) => ({ id, url, number }));
+}
+
+/** Forgets pushed trees once the shipped list's re-read has landed. */
+export function dropPushedShipped(imageIds: number[]) {
+  const next = pushedShipped.filter((t) => !imageIds.includes(t.id));
+  if (next.length !== pushedShipped.length) setPushedShipped(next);
+}
 
 /**
  * The line with the hang's count, fill and ship time on its tree; the same object if the tree is not
@@ -92,9 +281,112 @@ export function applyHungPush(
   return push;
 }
 
+/** Puts a pushed count on every cached line; never lowers a count a fresher read has. */
+export function applyShippedCount(queryClient: QueryClient, treesShipped: number) {
+  queryClient.setQueriesData(
+    { queryKey: getQueryKey(trpc.treeFarm.getLine), exact: false },
+    (line: { treesShipped: number } | undefined) =>
+      line && line.treesShipped < treesShipped ? { ...line, treesShipped } : line
+  );
+}
+
 /**
- * Mount once on the line, with the line's `liveTopic`. Keeps the line and the ornaments on its trees
- * live for signed-in viewers. `onHung` sees a hang after it is applied to the cached line and
+ * applyHungPush for each hang in a push, single or batched; returns the ones applied. `refreshMine`
+ * runs at most once per push.
+ */
+export function applyHungPushes(
+  queryClient: QueryClient,
+  raw: unknown,
+  { viewerId, refreshMine }: { viewerId: number | undefined; refreshMine: () => void }
+): TreeFarmHungPush[] {
+  let mine = false;
+  const applied = hungPushItems(raw, TREE_FARM_EVENT).flatMap(
+    (item) => applyHungPush(queryClient, item, { viewerId, refreshMine: () => (mine = true) }) ?? []
+  );
+  if (mine) refreshMine();
+  return applied;
+}
+
+/**
+ * After a ship or a stage: re-reads the line's trees, and the goal and the viewer's milestones only
+ * when a rung opened (the goal's count is taken from the line).
+ */
+export function refreshAfterLinePush(
+  queryClient: QueryClient,
+  { rungOpened }: { rungOpened: boolean }
+) {
+  const queries = rungOpened
+    ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
+    : [trpc.treeFarm.getLine];
+  for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+}
+
+/**
+ * Re-reads the shipped list, then forgets the pushed trees it held before, even when the re-read
+ * failed, so a pushed tree never outlives one backstop. The first ship creates the list's
+ * collection, so with none cached yet its id is re-read.
+ */
+export async function refreshShippedList(queryClient: QueryClient) {
+  const pending = pushedShipped.map((t) => t.id);
+  const shipped = queryClient.getQueryData<{ collectionId: number | null }>(
+    getQueryKey(trpc.treeFarm.getShipped, undefined, 'query')
+  );
+  await queryClient.invalidateQueries({
+    queryKey: shipped?.collectionId
+      ? getQueryKey(trpc.image.getInfinite, { collectionId: shipped.collectionId })
+      : getQueryKey(trpc.treeFarm.getShipped),
+  });
+  dropPushedShipped(pending);
+}
+
+type TreesPerHour = { hour: string; shipped: number }[];
+
+/**
+ * Adds `count` ships to `hour` ("2026-12-09T19", UTC), appending it when the series ends earlier. An
+ * empty series stays empty: before the start the server counts no ship.
+ */
+export function addShipsToHour(series: TreesPerHour, hour: string, count: number): TreesPerHour {
+  const last = series[series.length - 1];
+  if (!last || last.hour > hour) return series;
+  if (last.hour === hour) return [...series.slice(0, -1), { hour, shipped: last.shipped + count }];
+  return [...series, { hour, shipped: count }];
+}
+
+function applyShipsToPerHour(queryClient: QueryClient, count: number) {
+  const hour = new Date().toISOString().slice(0, 13);
+  queryClient.setQueriesData(
+    { queryKey: getQueryKey(trpc.treeFarm.getTreesPerHour), exact: false },
+    (series: TreesPerHour | undefined) => series && addShipsToHour(series, hour, count)
+  );
+}
+
+/**
+ * Applies a line push: its count and shipped trees now, the re-reads it asks for spread over time.
+ * Returns it, or null when it is not this event's.
+ */
+export function applyLinePush(queryClient: QueryClient, raw: unknown, browsingLevel: number) {
+  const push = readLinePush(raw, TREE_FARM_EVENT);
+  if (!push) return null;
+  if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
+  if (push.shipped?.length) applyShipsToPerHour(queryClient, push.shipped.length);
+  // Before the line's re-read drops the shipped trees from the cache.
+  const added =
+    !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);
+  setTimeout(() => refreshAfterLinePush(queryClient, push), Math.random() * LINE_REFETCH_SPREAD_MS);
+  // A stage or a rung changes nothing in the shipped list; null asks for a re-read.
+  if (push.shipped === null || push.shipped.length)
+    setTimeout(
+      () => void refreshShippedList(queryClient),
+      added
+        ? SHIPPED_REFETCH_AFTER_MS + Math.random() * SHIPPED_REFETCH_SPREAD_MS
+        : Math.random() * LINE_REFETCH_SPREAD_MS
+    );
+  return push;
+}
+
+/**
+ * Mount once on the line, with the line's `liveTopic`. Keeps the line, its shipped count and the
+ * ornaments on its trees live. `onHung` sees a hang after it is applied to the cached line and
  * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
  * not after it lands. A hang on a tree this line does not show is dropped before `onHung`.
  */
@@ -108,36 +400,44 @@ export function useTreeFarmLive({
   onLine?: (push: TreeFarmLinePush) => void;
 }) {
   const queryClient = useQueryClient();
-  const utils = trpc.useUtils();
   const viewerId = useCurrentUser()?.id;
+  const browsingLevel = useBrowsingLevelDebounced();
   // Latest callbacks without re-registering the signal handlers on every render.
   const callbacks = useRef({ onHung, onLine });
   callbacks.current = { onHung, onLine };
 
-  useSignalTopic((topic ?? undefined) as Parameters<typeof useSignalTopic>[0]);
+  const liveTopic = useTreeFarmOnScreen() ? topic : null;
+  // Hangs pushed while unsubscribed never reached the cached ornaments.
+  useRefetchOnScreen(
+    useCallback(
+      () =>
+        queryClient.invalidateQueries({
+          queryKey: getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+        }),
+      [queryClient]
+    )
+  );
+  useSignalTopic((liveTopic ?? undefined) as Parameters<typeof useSignalTopic>[0]);
+  useMarkLineLive(liveTopic, useSignalContext().connected);
 
   const handleHung = useCallback(
     (raw: unknown) => {
-      const push = applyHungPush(queryClient, raw, {
+      const pushes = applyHungPushes(queryClient, raw, {
         viewerId,
-        refreshMine: () => void utils.treeFarm.getMine.invalidate(),
+        refreshMine: () =>
+          void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) }),
       });
-      if (push) callbacks.current.onHung?.(push);
+      for (const push of pushes) callbacks.current.onHung?.(push);
     },
-    [queryClient, utils, viewerId]
+    [queryClient, viewerId]
   );
 
   const handleLine = useCallback(
     (raw: unknown) => {
-      const push = readLinePush(raw, TREE_FARM_EVENT);
-      if (!push) return;
-      setTimeout(
-        () => void utils.treeFarm.getLine.invalidate(),
-        Math.random() * LINE_REFETCH_SPREAD_MS
-      );
-      callbacks.current.onLine?.(push);
+      const push = applyLinePush(queryClient, raw, browsingLevel);
+      if (push) callbacks.current.onLine?.(push);
     },
-    [utils]
+    [queryClient, browsingLevel]
   );
 
   useSignalConnection(SignalMessages.TreeFarmHung, handleHung);

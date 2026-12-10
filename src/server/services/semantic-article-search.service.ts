@@ -9,6 +9,7 @@ import type { SemanticArticleSearchInput } from '~/server/schema/semantic-articl
 import { getInfiniteArticlesSchema } from '~/server/schema/article.schema';
 import { articleSemanticEligibleWhere } from '~/server/search-index/articles.search-index';
 import { getArticles } from '~/server/services/article.service';
+import { withCandidateCache } from '~/server/services/semantic-candidate-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import {
@@ -32,7 +33,10 @@ import {
   type CandidateSource,
   type Hydrate,
   auditedTextCandidates,
+  textWords,
   viewerExcludedUserIds,
+  withWordMatchesFirst,
+  wordMatchTier,
 } from '~/server/services/semantic-search-client';
 import { Flags } from '~/shared/utils/flags';
 import { ArticleEngagementType, MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -98,6 +102,23 @@ function publishedSince(period: MetricTimeframe | undefined) {
 const searchServiceCandidates = searchServiceSource('articles', {
   notFoundMessage: 'Article not found',
 });
+
+/**
+ * Tiers, each in the service's order: every query word a whole word of the title; every query word
+ * starting a word of the title ("train" for "Training"); the rest. As the Meilisearch index ranked a
+ * title match ahead of one in the body: by meaning alone, "Anima Ports!" outranks an article titled
+ * for every word of "anima training".
+ */
+async function byTitleMatch(ids: number[], text: string) {
+  const queryWords = textWords(text);
+  const rows = await dbRead.article.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, title: true },
+  });
+  const tier = new Map(rows.map((r) => [r.id, wordMatchTier(queryWords, textWords(r.title))]));
+  // Stable: ties keep the service's order.
+  return [...ids].sort((a, b) => (tier.get(b) ?? 0) - (tier.get(a) ?? 0));
+}
 
 export async function searchSemanticArticles({
   input,
@@ -191,13 +212,18 @@ export async function searchSemanticArticles({
     excludedUserIds,
     range: { key: 'publishedAt', gte: publishedSince(input.period) },
   };
+  const cachedSource = withCandidateCache(
+    'articles',
+    candidateSource,
+    user?.isModerator ? 'mod' : 'user'
+  );
   // Refused before any search: the audit may run it after the response, for its row only.
   if (queryRefused)
     return audit.refused(
       'refused_query',
       none,
       browsingLevel,
-      refusedTextCandidates(candidateSource, {
+      refusedTextCandidates(cachedSource, {
         text: input.query,
         filter,
         viewer: { isModerator: !!user?.isModerator },
@@ -264,8 +290,12 @@ export async function searchSemanticArticles({
     return kept;
   };
 
+  // Articles holding every query word first, title matches ahead of body ones, then by meaning.
+  const ranked = withWordMatchesFirst(cachedSource, 'search_text', undefined, {
+    order: { order: byTitleMatch, logName: 'semantic-article-search' },
+  });
   const search = auditedTextCandidates({
-    source: candidateSource,
+    source: ranked,
     viewer: { isModerator: !!user?.isModerator },
     text: input.query,
     spellcheck: input.spellcheck,

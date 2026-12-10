@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { extractTrpcErrorCode } from '~/components/AppBlocks/blockImageScanLogic';
 import type { NavigateRequest } from '~/components/AppBlocks/pageBlockHostLogic';
 import { resolveNavigateRequest } from '~/components/AppBlocks/pageBlockHostLogic';
@@ -14,6 +15,13 @@ import { FeaturePageFrameMessage as Msg } from '~/shared/constants/feature-pages
 // (resolveFeaturePageEmbed).
 export const FEATURE_PAGE_SANDBOX = [...MINIMAL_SANDBOX, 'allow-same-origin'].join(' ');
 const OPAQUE = effectiveSandboxIsOpaque(FEATURE_PAGE_SANDBOX);
+/** A frame cannot make the host page taller than this. */
+export const MAX_FRAME_HEIGHT = 100_000;
+/** Live comment reads at once: the frame asks for every subject on its page together. */
+export const MAX_COMMENT_READS = 4;
+/** A read not answered by now is answered try_again, inside the frame's own 15 s timeout. */
+export const COMMENT_READ_DEADLINE_MS = 12_000;
+export const MAX_QUEUED_COMMENT_READS = 64;
 
 /** The answer each frame request gets. */
 const RESULT_OF: Record<string, string> = {
@@ -23,6 +31,7 @@ const RESULT_OF: Record<string, string> = {
   [Msg.CommentEdit]: Msg.CommentResult,
   [Msg.CommentRetract]: Msg.CommentResult,
   [Msg.CommentReport]: Msg.CommentResult,
+  [Msg.Comments]: Msg.CommentsResult,
 };
 
 type MineVotes = Record<string, 0 | 1>;
@@ -60,7 +69,15 @@ export type FeaturePageHostDeps = {
     reason: unknown;
     details: unknown;
   }) => Promise<unknown>;
+  /** The subject's comments, each entity as the connector signed it. */
+  comments: (input: {
+    subject: unknown;
+    after: unknown;
+    limit: unknown;
+  }) => Promise<{ entities: unknown[]; next: string | null }>;
   navigate: (req: NavigateRequest) => void;
+  /** The frame's content height (fp-height), so the iframe grows to fit and the page has one scroller. */
+  onHeight?: (height: number) => void;
   /** A comment refused for want of a username: the frame is told only 'refused', so the page says why. */
   onNeedsUsername?: () => void;
 };
@@ -113,6 +130,44 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
     );
   };
 
+  const readLimit = pLimit(MAX_COMMENT_READS);
+  // A read only ever fails as refused or try_again: it works signed out, so never sign_in.
+  const readComments = (requestId: string, payload: Record<string, unknown>) => {
+    // p-limit starts a read a microtask after it is added, so count running and queued together.
+    if (
+      readLimit.activeCount + readLimit.pendingCount >=
+      MAX_COMMENT_READS + MAX_QUEUED_COMMENT_READS
+    ) {
+      post(Msg.CommentsResult, { requestId, ok: false, error: 'try_again' });
+      return;
+    }
+    let answered = false;
+    const reply = (body: Record<string, unknown>) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(deadline);
+      post(Msg.CommentsResult, { requestId, ...body });
+    };
+    // Answers at the deadline; a read already running keeps its slot until it settles.
+    const deadline = setTimeout(
+      () => reply({ ok: false, error: 'try_again' }),
+      COMMENT_READ_DEADLINE_MS
+    );
+    void readLimit(async () => {
+      if (answered) return;
+      try {
+        const { entities, next } = await deps.comments({
+          subject: payload.subject,
+          after: payload.after,
+          limit: payload.limit,
+        });
+        reply({ ok: true, entities, ...(next ? { next } : {}) });
+      } catch (error) {
+        reply({ ok: false, error: frameErrorFor(error) === 'try_again' ? 'try_again' : 'refused' });
+      }
+    });
+  };
+
   const onMessage = (event: Pick<MessageEvent, 'origin' | 'source' | 'data'>) => {
     const frame = deps.frameWindow();
     if (!frame || event.source !== frame) return;
@@ -122,6 +177,12 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
 
     if (data.type === Msg.Ready) {
       sendInit();
+      return;
+    }
+    if (data.type === Msg.Height) {
+      const height = (data.payload as { height?: unknown } | null)?.height;
+      if (typeof height === 'number' && Number.isFinite(height) && height > 0)
+        deps.onHeight?.(Math.min(Math.ceil(height), MAX_FRAME_HEIGHT));
       return;
     }
     if (data.type === Msg.Navigate) {
@@ -164,6 +225,10 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
         return;
       }
       answer(Msg.MineResult, requestId, () => deps.mine({ requests: payload.requests }));
+      return;
+    }
+    if (data.type === Msg.Comments) {
+      readComments(requestId, payload);
       return;
     }
 

@@ -75,10 +75,13 @@ type PageQuery struct {
 	// request's "new & upcoming" board, or to nothing (`1 = 0`) for an empty board.
 	NewCreators       bool
 	NewCreatorUserIDs []int
-	// PublishedGte / PublishedLt are a published range's half-open bounds `[gte, lt)` (zero: none;
-	// both or neither).
-	PublishedGte time.Time
-	PublishedLt  time.Time
+	// PublishedGte / PublishedLt are a published range's half-open bounds `[gte, lt)`, each bound only
+	// with its Has flag (publishedRangeBounds' `gte` / `lt` set): never read from the time itself, as
+	// a gte of 0001-01-01 is time.Time's zero.
+	PublishedGte    time.Time
+	PublishedLt     time.Time
+	HasPublishedGte bool
+	HasPublishedLt  bool
 	// SearchIDs are the text search's hits (getModelsRaw's searchModelIds): a non-empty list holds the
 	// page to those models, as the first clause.
 	SearchIDs []int
@@ -110,8 +113,8 @@ type PageQuery struct {
 	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
-	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's models whose name
-	// contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
+	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
+	// whose name contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
 	NameQuery string
 }
 
@@ -460,7 +463,7 @@ func (q *PageQuery) Build() (SQL, error) {
 	// The `ranged` CTE leads the statement, so Prisma numbers its values first: bound before any
 	// clause. getModelsRaw builds it only with both bounds (publishedRangeError refuses one).
 	ranged := ""
-	if !q.PublishedGte.IsZero() && !q.PublishedLt.IsZero() {
+	if q.HasPublishedGte && q.HasPublishedLt {
 		// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 		ranged = `
     WITH ranged AS MATERIALIZED (
@@ -538,7 +541,7 @@ func (q *PageQuery) Build() (SQL, error) {
 		and = append(and, `mm."userId" = `+b.arg(q.TargetUserID))
 	}
 	// getModelsRaw's `if (nameQuery)`: `m."name" ILIKE ${ilikeContains(nameQuery)}`, right after the
-	// creator filter (nameQuery implies a creator).
+	// creator filter (nameQuery implies a creator or a collection; the collection's semi-join follows).
 	if q.NameQuery != "" {
 		and = append(and, `m."name" ILIKE `+b.arg(ilikeContains(q.NameQuery)))
 	}
@@ -582,10 +585,10 @@ func (q *PageQuery) Build() (SQL, error) {
 		and = append(and, `(mm."lastVersionAt" >= `+b.arg(q.PeriodCutoff)+`)`)
 	}
 	// publishedRangeBounds: `[from 00:00Z, to + 1 day 00:00Z)`.
-	if !q.PublishedGte.IsZero() {
+	if q.HasPublishedGte {
 		and = append(and, `m."publishedAt" >= `+b.arg(q.PublishedGte))
 	}
-	if !q.PublishedLt.IsZero() {
+	if q.HasPublishedLt {
 		and = append(and, `m."publishedAt" < `+b.arg(q.PublishedLt))
 	}
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.

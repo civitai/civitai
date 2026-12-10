@@ -5,6 +5,7 @@ import type { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import type { UserSettingsSchema } from '~/server/schema/user.schema';
 import dayjs from '~/shared/utils/dayjs';
+import { parseStickerAnchor } from '~/shared/utils/sticker-anchor';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
 import {
@@ -32,6 +33,10 @@ import {
 } from '~/server/search-index';
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
+import {
+  bustDefaultCosmeticsCache,
+  DEFAULT_COSMETIC_TYPE,
+} from '~/server/services/default-cosmetics.service';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
 import { takeOffEventHats } from '~/server/services/event-hat-removal.sql';
 import {
@@ -96,7 +101,7 @@ export async function getStickerCosmetics({ ids }: GetStickerCosmeticsInput) {
     .filter((cosmetic) => cosmetic.type === CosmeticType.Sticker)
     .map(({ id, name, data }) => {
       const { slug, url, animated } = (data ?? {}) as StickerCosmetic['data'];
-      return { id, name, slug, url, animated };
+      return { id, name, slug, url, animated, anchor: parseStickerAnchor(data) };
     })
     .filter((sticker) => !!sticker.slug && !!sticker.url);
 }
@@ -1145,6 +1150,7 @@ export async function updateCosmetic(
     return tx.cosmetic.update({ where: { id }, data: columns });
   });
   await cosmeticCache.refresh([id]);
+  if (cosmetic.type === DEFAULT_COSMETIC_TYPE) await bustDefaultCosmeticsCache();
   if (isWornOnContent(cosmetic.type, cosmetic.data))
     await refreshCosmeticWearers(id, cosmetic.data);
 
@@ -1227,6 +1233,7 @@ export const isWornOnContent = (type: CosmeticType | string, data: unknown) =>
   type === CosmeticType.ContentDecoration || isEventCosmeticData(data);
 
 export async function deleteCosmetic({ id }: { id: number }) {
-  await dbWrite.cosmetic.delete({ where: { id } });
+  const deleted = await dbWrite.cosmetic.delete({ where: { id }, select: { type: true } });
+  if (deleted.type === DEFAULT_COSMETIC_TYPE) await bustDefaultCosmeticsCache();
   return { deleted: true };
 }
