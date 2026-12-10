@@ -8644,7 +8644,7 @@ Handed back, each under its own reason (the request-determined ones seeded at 0,
 | `v1-model-versions-off` | the switch is off |
 | `method`, `region-blocked`, `crawler-user-agent` | the API request policy, a method but GET |
 | `bearer-token`, `v1-model-versions-session-cookie` | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ |
-| `v1-model-versions-etag`, `v1-model-versions-conditional` | `X-Expires` from the database; a conditional request `fresh` would read otherwise |
+| `v1-model-versions-etag`, `v1-model-versions-conditional` | `X-Expires` from the database (an `etag` query, or a query the strict decoder refuses, which Node's lenient parser may still read an `etag` from); a conditional request `fresh` would read otherwise |
 | `v1-model-versions-path`, `v1-model-versions-id` | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise |
 | `v1-model-versions-region` | a restricted region: the .com face, the SFW showcase and the region's own 404 headers are not ported |
 | `v1-model-versions-restricted` | a poi model or a Private version or model (the viewer decides) |

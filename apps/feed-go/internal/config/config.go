@@ -1646,7 +1646,6 @@ func intEnv(k string, def int) int {
 	return def
 }
 
-// rateEnv is a sample rate in [0, 1]; unset, junk, NaN or out of range reads as 0 (off).
 // ParseParityRates reads FEED_GO_SERVE_PARITY_ENDPOINT_RATES: comma-separated `<endpoint>=<rate>` pairs,
 // each rate a number in [0, 1], each endpoint at most once; blank entries are skipped. nil for an empty
 // value. Anything else is an error (startup refuses it rather than replay at a rate nobody chose).
@@ -1674,6 +1673,7 @@ func ParseParityRates(v string) (map[string]float64, error) {
 	return out, nil
 }
 
+// rateEnv is a sample rate in [0, 1]; unset, junk, NaN or out of range reads as 0 (off).
 func rateEnv(k string) float64 {
 	v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(k)), 64)
 	if err != nil || !(v >= 0 && v <= 1) {

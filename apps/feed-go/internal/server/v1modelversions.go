@@ -115,7 +115,9 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	if v1models.HasSessionCookie(r.Header) {
 		return nil, fallback.New("v1-model-versions-session-cookie")
 	}
-	if etagChecked(r) {
+	// The query as the list reads it: one Node's lenient parser reads otherwise (a malformed escape) is
+	// handed back too, as an `etag` Node might still see (and answer with X-Expires) hides in it.
+	if _, err := v1models.ParseSearch(r.URL.RawQuery, v1models.QueryDecoding{}); err != nil || etagChecked(r) {
 		return nil, fallback.New("v1-model-versions-etag")
 	}
 	if v1models.ConditionalUnsupported(r.Header) {

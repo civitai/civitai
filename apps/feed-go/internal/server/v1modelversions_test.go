@@ -134,6 +134,9 @@ func TestComputeV1ModelVersionsHandsBack(t *testing.T) {
 		{"session cookie", http.MethodGet, "/api/v1/model-versions/42", map[string]string{"Cookie": "__Secure-civitai-token=x"}, "v1-model-versions-session-cookie"},
 		{"other cookie", http.MethodGet, "/api/v1/model-versions/42", map[string]string{"Cookie": "theme=dark"}, "v1-model-versions-unconfigured-urls"},
 		{"etag", http.MethodGet, "/api/v1/model-versions/42?etag=abc", nil, "v1-model-versions-etag"},
+		// A query the strict decoder refuses may still carry an etag Node reads: handed back.
+		{"malformed etag", http.MethodGet, "/api/v1/model-versions/42?etag=%zz", nil, "v1-model-versions-etag"},
+		{"malformed other key", http.MethodGet, "/api/v1/model-versions/42?etag=1&x=%zz", nil, "v1-model-versions-etag"},
 		{"by-hash", http.MethodGet, "/api/v1/model-versions/by-hash/ABC", nil, "v1-model-versions-path"},
 		{"mini", http.MethodGet, "/api/v1/model-versions/mini/42", nil, "v1-model-versions-path"},
 		{"trailing slash", http.MethodGet, "/api/v1/model-versions/42/", nil, "v1-model-versions-path"},
