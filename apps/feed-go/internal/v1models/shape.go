@@ -320,7 +320,9 @@ func shapeVersion(v superjson.Object, model nameModel, ff fileFace, mode string,
 	if !o.detail && o.primaryFileOnly {
 		files = []fileView{primary}
 	}
-	includeDownloadURL := mode != "Archived"
+	// A weights-locked version lists no files and no download url, as /api/v1/model-versions/{id}.
+	flags, _ := intOf(getVal(v, "flags"))
+	includeDownloadURL := mode != "Archived" && flags&weightsLockedFlag == 0
 	includeImages := mode != "TakenDown"
 
 	var version superjson.Object

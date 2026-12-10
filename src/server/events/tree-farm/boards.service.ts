@@ -1050,8 +1050,8 @@ export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: 
 /**
  * Each user's showcase ornament: their pick in User.settings, only while they still hold it, and
  * never one withheld from the shop or rated off the trees. With no such pick, the first ornament on
- * their shelf (the earliest obtained that every shelf shows), unless they switched it off. Pass
- * `shelves` when already reading them.
+ * their shelf (the earliest obtained that every shelf shows), even when they switched it off; with
+ * none owned, the one they hung most. Pass `shelves` when already reading them.
  */
 export async function getShowcaseOrnaments(
   userIds: number[],
@@ -1059,19 +1059,59 @@ export async function getShowcaseOrnaments(
 ) {
   if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
   const [rows, owned] = await Promise.all([
-    dbRead.$queryRaw<(ShowcasePick | { userId: number; cosmeticId: null; off: true })[]>(
-      showcasePicksSql(userIds)
-    ),
+    dbRead.$queryRaw<ShowcasePickRow[]>(showcasePicksSql(userIds)),
     shelves,
   ]);
-  const picks = rows.filter((r): r is ShowcasePick => r.cosmeticId !== null);
-  const off = new Set(rows.filter((r) => r.off).map((r) => r.userId));
-  const ids = [...new Set(picks.map((p) => p.cosmeticId))];
+  const ids = [...new Set(rows.flatMap((r) => (r.cosmeticId === null ? [] : [r.cosmeticId])))];
   const { cosmetics, withheld } = ids.length
     ? await loadOrnamentRules(ids)
     : { cosmetics: {}, withheld: new Set<number>() };
-  const defaulted = userIds.filter((id) => !off.has(id));
-  return withDefaultShowcase(defaulted, shownOrnaments(picks, cosmetics, withheld), owned);
+  const shown = boardShowcases(userIds, rows, cosmetics, withheld, owned);
+  const unshown = userIds.filter((id) => !shown.has(id));
+  for (const [userId, ornament] of await getMostHungOrnaments(unshown)) shown.set(userId, ornament);
+  return shown;
+}
+
+/** Ignores the showcase off switch on purpose: every board card shows an ornament. */
+export function boardShowcases(
+  userIds: number[],
+  rows: ShowcasePickRow[],
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>,
+  shelves: Map<number, TreeFarmShowcaseOrnament[]>
+) {
+  const picks = rows.filter((r): r is ShowcasePick => r.cosmeticId !== null);
+  return withDefaultShowcase(userIds, shownOrnaments(picks, cosmetics, withheld), shelves);
+}
+
+export const mostHungOrnamentsSql = (userIds: number[]) => Prisma.sql`
+    SELECT h."userId", c.id AS "cosmeticId", c.name, c.data ->> 'url' AS url
+    FROM (
+      SELECT p."placerId" AS "userId", (p.data ->> 'cosmeticId')::int AS "cosmeticId",
+             count(*) AS hung, max(p."createdAt") AS "lastHung"
+      FROM "Placement" p
+      WHERE p."placerId" = ANY(${userIds}::int[]) AND p.status = 'approved'
+        AND p.surface = 'sticker' AND p."targetType" = 'image' AND p.data ->> 'event' = ${EVENT}
+        AND p.data ->> 'cosmeticId' ~ '^[0-9]{1,9}$'
+      GROUP BY 1, 2
+    ) h
+    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentSql()}
+    ORDER BY h."userId", h.hung DESC, h."lastHung" DESC
+  `;
+
+/** Fallback for players with an empty shelf; skips ornaments every shelf hides. */
+export async function getMostHungOrnaments(userIds: number[]) {
+  const shown = new Map<number, TreeFarmShowcaseOrnament>();
+  if (!userIds.length) return shown;
+  const rows = await dbRead.$queryRaw<
+    { userId: number; cosmeticId: number; name: string; url: string | null }[]
+  >(mostHungOrnamentsSql(userIds));
+  const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
+  for (const { userId, cosmeticId, name, url } of rows) {
+    if (shown.has(userId) || !url || hidden.has(cosmeticId)) continue;
+    shown.set(userId, { cosmeticId, name, url });
+  }
+  return shown;
 }
 
 export function withDefaultShowcase(
@@ -1087,6 +1127,7 @@ export function withDefaultShowcase(
 }
 
 type ShowcasePick = { userId: number; cosmeticId: number; off?: boolean };
+type ShowcasePickRow = ShowcasePick | { userId: number; cosmeticId: null; off: true };
 export function shownOrnaments(
   picks: ShowcasePick[],
   cosmetics: Record<number, OrnamentLookup | undefined>,

@@ -15,7 +15,7 @@ export type EventScoreEntry = {
   score: number;
   /** Null when the account is gone: the row stays, unnamed. */
   user: NonNullable<UserAvatarProps['user']> | null;
-  /** A piece of event art the player chose to show beside their name, e.g. an ornament. */
+  /** A piece of event art shown beside their name, e.g. an ornament: the player's pick or the event's default. */
   art?: { url: string; name: string } | null;
 };
 

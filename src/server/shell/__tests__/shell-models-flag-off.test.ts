@@ -138,12 +138,15 @@ beforeEach(() => {
 });
 
 describe('the model page registers a static shell', () => {
-  it('as `models`, behind its own cookie and flag', () => {
-    expect(SHELL_ROUTES[ROUTE]).toEqual({
+  it('as `models`, behind its own cookie, flag and kill switch, for id-plus-slug paths', () => {
+    const { pagePath, ...rest } = SHELL_ROUTES[ROUTE];
+    expect(rest).toEqual({
       name: 'models',
       cookie: 'civ-shell-models',
       flag: 'shellModels',
+      killSwitch: 'shellModelsMaster',
     });
+    expect(String(pagePath)).toBe('/^\\/models\\/[0-9]{1,16}\\/[a-z0-9-]{1,300}$/');
   });
 });
 
@@ -190,6 +193,17 @@ describe('shellModels off: every model-page response is the page without a shell
 });
 
 describe('controls: the same comparison sees the shell once it is on', () => {
+  it('the route cookie and shell-master on, but the model kill switch off: a full render', async () => {
+    h.flags = { shellMaster: true, shellModels: true };
+    const { headers, appShell } = await request({
+      page: shellGssp,
+      cookie: `${SESSION_COOKIE}; civ-shell-models=1`,
+    });
+    expect(appShell).toBeUndefined();
+    expect(headers).not.toHaveProperty('x-civ-render');
+    // Control for the last case below: the same request with the switch on IS a shell.
+  });
+
   it('shellModels on: the page sets the route cookie, the base does not', async () => {
     h.flags.shellModels = true;
     const { shell, base } = await both({});
@@ -200,7 +214,7 @@ describe('controls: the same comparison sees the shell once it is on', () => {
   });
 
   it('kill switch on and the route cookie: a shell render, never stored at the edge', async () => {
-    h.flags = { shellMaster: true, shellModels: true };
+    h.flags = { shellMaster: true, shellModels: true, shellModelsMaster: true };
     const { headers, result, appShell } = await request({
       page: shellGssp,
       cookie: `${SESSION_COOKIE}; civ-shell-models=1`,

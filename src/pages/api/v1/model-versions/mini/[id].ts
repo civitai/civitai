@@ -888,15 +888,19 @@ async function handler(
     baseModel: modelVersion.baseModel,
     availability: modelVersion.availability,
     publishedAt: modelVersion.publishedAt,
-    size: targetFile.sizeKB, // nullable
+    size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
     // A viewer gets the name the download route serves under its face. The orchestrator is not a
     // viewer, so it keeps the stored-name download name.
-    fileName: safeDecodeURIComponent(
-      orchestrator ? resolveModelFileName(fileNaming) : servedModelFileName(fileNaming, fileServed)
-    ),
+    fileName: withholdLockedUrl
+      ? null
+      : safeDecodeURIComponent(
+          orchestrator
+            ? resolveModelFileName(fileNaming)
+            : servedModelFileName(fileNaming, fileServed)
+        ),
     // nullable - hashes (all available hash types)
-    hashes: targetFile.hashes,
+    hashes: withholdLockedUrl ? null : targetFile.hashes,
     downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
     weightsLocked,
     format, // nullable

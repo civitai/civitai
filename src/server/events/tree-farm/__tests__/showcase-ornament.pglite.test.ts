@@ -1,7 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
-import { showcasePicksSql, shownOrnaments } from '~/server/events/tree-farm/boards.service';
+import {
+  boardShowcases,
+  mostHungOrnamentsSql,
+  showcasePicksSql,
+  shownOrnaments,
+} from '~/server/events/tree-farm/boards.service';
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
@@ -13,7 +18,11 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const SCHEMA = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker', 'ContentDecoration');
   CREATE TABLE "User" (id int PRIMARY KEY, settings jsonb NOT NULL DEFAULT '{}');
-  CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type "CosmeticType" NOT NULL, data jsonb);
+  CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type "CosmeticType" NOT NULL, data jsonb, name text);
+  CREATE TABLE "Placement" (
+    id serial PRIMARY KEY, "placerId" int NOT NULL, status text NOT NULL, surface text NOT NULL,
+    "targetType" text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp NOT NULL
+  );
   CREATE TABLE "UserCosmetic" ("userId" int NOT NULL, "cosmeticId" int NOT NULL);
 `;
 
@@ -88,6 +97,73 @@ describe('showcasePicksSql', () => {
   it('reads only the players asked for', async () => {
     const rows = (await raw.queryRaw(showcasePicksSql([7]))) as { userId: number }[];
     expect(rows.map((r) => r.userId)).toEqual([7]);
+  });
+});
+
+describe('mostHungOrnamentsSql', () => {
+  async function hang(
+    placerId: number,
+    cosmeticId: number,
+    at: string,
+    { status = 'approved', event = EVENT }: { status?: string; event?: string } = {}
+  ) {
+    await pg.query(
+      `INSERT INTO "Placement" ("placerId", status, surface, "targetType", data, "createdAt")
+       VALUES ($1, $2, 'sticker', 'image', $3, $4)`,
+      [placerId, status, JSON.stringify({ event, cosmeticId }), at]
+    );
+  }
+
+  beforeAll(async () => {
+    // 101: hung ORNAMENT twice and OTHER_ORNAMENT once, so ORNAMENT leads.
+    await hang(101, ORNAMENT, '2026-12-09T10:00:00Z');
+    await hang(101, ORNAMENT, '2026-12-09T11:00:00Z');
+    await hang(101, OTHER_ORNAMENT, '2026-12-09T12:00:00Z');
+    // 102: one each, so the most recently hung leads.
+    await hang(102, ORNAMENT, '2026-12-09T10:00:00Z');
+    await hang(102, OTHER_ORNAMENT, '2026-12-09T12:00:00Z');
+    // 103: only a removed placement, another event's, and a non-ornament; none count.
+    await hang(103, ORNAMENT, '2026-12-09T10:00:00Z', { status: 'removed' });
+    await hang(103, ORNAMENT, '2026-12-09T10:00:00Z', { event: 'other' });
+    await hang(103, HAT, '2026-12-09T10:00:00Z');
+  });
+
+  const firstPerPlayer = async (ids: number[]) => {
+    const rows = (await raw.queryRaw(mostHungOrnamentsSql(ids))) as {
+      userId: number;
+      cosmeticId: number;
+    }[];
+    const first = new Map<number, number>();
+    for (const row of rows) if (!first.has(row.userId)) first.set(row.userId, row.cosmeticId);
+    return Object.fromEntries(first);
+  };
+
+  it('leads with the most hung ornament, then the most recently hung on a tie', async () => {
+    expect(await firstPerPlayer([101, 102, 103])).toEqual({
+      101: ORNAMENT,
+      102: OTHER_ORNAMENT,
+    });
+  });
+
+  it('reads only the players asked for', async () => {
+    expect(await firstPerPlayer([102])).toEqual({ 102: OTHER_ORNAMENT });
+  });
+});
+
+describe('boardShowcases', () => {
+  it('shows the first owned ornament of a player who switched the showcase off', async () => {
+    // Player 4 switched the showcase off; the shelf is synthetic.
+    const rows = (await raw.queryRaw(showcasePicksSql([4]))) as Parameters<
+      typeof boardShowcases
+    >[1];
+    const shelf = Array.from({ length: 12 }, (_, i) => ({
+      cosmeticId: 100 + i,
+      name: `ornament ${i}`,
+      url: `u${i}`,
+    }));
+    const shown = boardShowcases([4], rows, {}, new Set(), new Map([[4, shelf]]));
+    expect(rows).toEqual([expect.objectContaining({ userId: 4, off: true })]);
+    expect(shown.get(4)).toEqual(shelf[0]);
   });
 });
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toApiModelFile } from '~/server/common/model-helpers';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -328,5 +329,34 @@ describe('runModelSearch (GET /api/v1/models) — files named under the stored f
     const file = (result.items[0] as any).modelVersions[0].files.find((f: any) => f.id === 11);
     expect(file.name).toBe('file-11.safetensors');
     expect(file.overrideName).toBeNull();
+  });
+});
+
+describe('runModelSearch (GET /api/v1/models) — a weights-locked version', () => {
+  const version = async (flags: number) => {
+    const item = shapedItem();
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [{ ...item, modelVersions: [{ ...item.modelVersions[0], flags }] }],
+      nextCursor: undefined,
+    });
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: allBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.com',
+      }
+    );
+    return (result.items[0] as any).modelVersions[0] as { files: unknown[]; downloadUrl?: string };
+  };
+
+  it('lists no files and no download url', async () => {
+    const open = await version(0);
+    expect(open.files).toHaveLength(3);
+    expect(open.downloadUrl).toBeTruthy();
+
+    const locked = await version(ModelVersionFlag.WeightsLocked);
+    expect(locked.files).toEqual([]);
+    expect(locked.downloadUrl).toBeUndefined();
   });
 });

@@ -115,6 +115,7 @@ const sqlModelVersion = `SELECT
         mv."uploadType"::text AS "uploadType",
         mv."usageControl"::text AS "usageControl",
         mv."availability"::text AS availability,
+        mv.flags,
         COALESCE(
           (
             SELECT json_agg(
@@ -206,8 +207,8 @@ const sqlModelVersion = `SELECT
       LIMIT 1`
 
 // versionColumns are the statement's columns the body spreads (`...storedVersion`), in its SELECT
-// order: what remains of the row once `files`, `model`, `metrics`, `vaeId` and `availability` are
-// destructured out.
+// order: what remains of the row once `files`, `model`, `metrics`, `vaeId`, `availability` and
+// `flags` are destructured out.
 var versionColumns = []string{"id", "modelId", "name", "nsfwLevel", "createdAt", "updatedAt", "status", "publishedAt",
 	"trainedWords", "trainingStatus", "trainingDetails", "baseModel", "baseModelType", "description", "uploadType", "usageControl"}
 
@@ -527,7 +528,10 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if mode != nil {
 		modeStr = *mode
 	}
-	includeDownloadURL := modeStr != "Archived"
+	// A weights-locked version lists no files and no download url (the Node handler's
+	// includeDownloadUrl); `flags` itself is not part of the body.
+	flags, _ := intOf(row["flags"])
+	includeDownloadURL := modeStr != "Archived" && flags&weightsLockedFlag == 0
 	includeImages := modeStr != "TakenDown"
 
 	// Files are named as the download route names them, by the stored model and version names,
