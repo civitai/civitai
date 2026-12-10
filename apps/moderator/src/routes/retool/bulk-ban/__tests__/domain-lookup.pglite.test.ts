@@ -391,6 +391,30 @@ describe('failure', () => {
   });
 });
 
+describe('logs', () => {
+  it('never carry the search terms when a failed lookup cannot be recorded either', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    failNextUserRead = new Error('connection terminated');
+    await pg.exec(`ALTER TABLE "ModActivity" RENAME TO "ModActivityGone"`);
+    try {
+      const r = await post('domainAccounts', {
+        domains: DOMAIN,
+        localPart: 'secretlocal',
+        usernamePrefix: 'secretname',
+      });
+      expect(r.status).toBe(503);
+    } finally {
+      await pg.exec(`ALTER TABLE "ModActivityGone" RENAME TO "ModActivity"`);
+    }
+    // Both failures were logged, and neither log call carries a term the moderator searched.
+    expect(errors.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const logged = JSON.stringify(errors.mock.calls, (_k, v) =>
+      v instanceof Error ? v.message : v
+    );
+    for (const term of [DOMAIN, 'secretlocal', 'secretname']) expect(logged).not.toContain(term);
+  });
+});
+
 describe('the indexes', () => {
   const DOMAIN_EXPR = `lower(substring(email from '@(.+)$'))`;
   const LOCAL_EXPR = `regexp_replace(lower(split_part(split_part(email, '@', 1), '+', 1)), '[._-]', '', 'g')`;

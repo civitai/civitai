@@ -28,7 +28,7 @@ import {
   resolveUsernamesToIds,
 } from '$lib/server/bulk-ban.service';
 import type { IpAccounts } from '$lib/server/bulk-ban.service';
-import { insertModActivity, recordModActivity } from '$lib/server/mod-activity';
+import { insertModActivity } from '$lib/server/mod-activity';
 import { EMAIL_DOMAIN_LOOKUP_ACTIVITY } from '$lib/mod-activity';
 
 // The pasted list is in the URL so a moderator can hand a colleague the exact set they are about to
@@ -302,11 +302,17 @@ export const actions: Actions = {
           : await getAccountsOnDomains(search);
     } catch (e) {
       console.error('[bulk-ban] email-domain search unavailable', e);
-      // Nothing is returned, so the attempt is recorded best-effort rather than gating anything.
-      await recordModActivity({
+      // Nothing is returned, so the attempt is recorded best-effort rather than gating anything. Not
+      // `recordModActivity`: its failure log carries the whole input, and these terms stay out of logs.
+      await insertModActivity({
         ...lookup,
         details: { ...searched, resultCount: 0, failed: true },
-      });
+      }).catch((auditError) =>
+        console.error(
+          `[bulk-ban] ${EMAIL_DOMAIN_LOOKUP_ACTIVITY} audit row not written`,
+          auditError
+        )
+      );
       return domainFail(
         503,
         'The domain search is unavailable right now. The rest of Bulk Ban still works.'
