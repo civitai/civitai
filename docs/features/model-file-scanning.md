@@ -222,7 +222,7 @@ The legacy HTTP scanner accepted per-task gating (`['Hash', 'ParseMetadata']` on
 
 ### Training tags
 
-A LoRA's safetensors `__metadata__` often records the tags its training captions used, with counts. `modelParseMetadata` already returns that metadata and the callback stores it in `ModelFile.headerData`. `summarizeTrainingTags` (`apps/moderator/src/lib/training-tags.ts`) turns it into one tag-frequency summary per file. This section is its spec. The golden fixtures in `apps/moderator/src/lib/training-tags.fixtures/` (`{ description, input, expected }`) define the behaviour, and a port, such as one in the orchestrator's scanner, must pass the same files. The function only counts what the file says. It makes no judgement about which tags matter.
+A LoRA's safetensors `__metadata__` often records the tags its training captions used, with counts. `modelParseMetadata` already returns that metadata and the callback stores it in `ModelFile.headerData`. `summarizeTrainingTags` (`apps/moderator/src/lib/training-tags.ts`) turns it into one tag-frequency summary per file. This section is its spec. The golden fixtures in `apps/moderator/src/lib/training-tags.fixtures/` (`{ description, input, expected }`) define the behaviour, and any port must pass the same files. The orchestrator's port returns the summary as `modelParseMetadata` `output.trainingTags`; the site does not read that field yet. The function only counts what the file says. It makes no judgement about which tags matter.
 
 **Input:** the metadata object (values as the file stores them, usually JSON strings), our stored `headerData` (where `ss_tag_frequency` is already an object), or the whole metadata as one JSON string.
 
