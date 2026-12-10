@@ -2283,6 +2283,31 @@ func TestLoadRecordAPIKeyClientSignal(t *testing.T) {
 		}
 	}
 	t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", "2")
+	// API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS, as the app's schema reads it: unset or empty is the hour
+	// (0 here); otherwise whole minutes from 60 to 3600.
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("window unset: %v, %v; want 0", c.APIKeyClientAccountsWindow, err)
+	}
+	for v, want := range map[string]time.Duration{"60": time.Minute, "600": 10 * time.Minute, " 3600 ": time.Hour} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", v)
+		if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != want {
+			t.Fatalf("window %q: %v, %v; want %v", v, c.APIKeyClientAccountsWindow, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "59", "90", "3660", "-60", "ten", " "} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS must be a whole number of minutes from 60 to 3600") {
+			t.Fatalf("window %q: %v, want the refusal", bad, err)
+		}
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "")
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "59")
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("switch off: %v, %v; want the window unread", c, err)
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "true")
 	t.Setenv("FEED_GO_BEARER_AUTH", "false")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH") {
 		t.Fatalf("without bearer auth: %v, want the refusal", err)

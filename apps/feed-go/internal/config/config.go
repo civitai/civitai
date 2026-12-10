@@ -807,6 +807,11 @@ type Config struct {
 	// fails), read only with RecordAPIKeyClientSignal.
 	APIKeyClientAccountsThreshold int
 	APIKeyRejectedClientThreshold int
+	// APIKeyClientAccountsWindow is API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS (the app's variable): the
+	// multi-account signal's window, read as the app's server schema reads it (unset or empty: 0, the
+	// one-hour window; otherwise a whole number of minutes from 60 to 3600, or Load fails), read only
+	// with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsWindow time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.

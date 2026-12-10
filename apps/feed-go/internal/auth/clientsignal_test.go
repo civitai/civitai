@@ -140,15 +140,19 @@ func TestClientSignalConstantsAreTheApps(t *testing.T) {
 // signalFixtureCase is one case of the fixture the app's parity test reads too
 // (src/server/auth/__tests__/api-key-client-signal.feed-go-parity.test.ts).
 type signalFixtureCase struct {
-	Name          string            `json:"name"`
-	Headers       map[string]string `json:"headers"`
-	NowMs         int64             `json:"nowMs"`
-	APIKeyID      int               `json:"apiKeyId"`
-	IP            *string           `json:"ip"`
-	Window        int64             `json:"window"`
-	AccountsKey   string            `json:"accountsKey"`
-	RejectionsKey string            `json:"rejectionsKey"`
-	ReportedKey   string            `json:"reportedKey"`
+	Name     string            `json:"name"`
+	Headers  map[string]string `json:"headers"`
+	NowMs    int64             `json:"nowMs"`
+	APIKeyID int               `json:"apiKeyId"`
+	// AccountsWindowSeconds is the multi-account signal's own window (API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS),
+	// 0 when unset; AccountsWindow its window id (0: the same as Window).
+	AccountsWindowSeconds int     `json:"accountsWindowSeconds"`
+	IP                    *string `json:"ip"`
+	Window                int64   `json:"window"`
+	AccountsWindow        int64   `json:"accountsWindow"`
+	AccountsKey           string  `json:"accountsKey"`
+	RejectionsKey         string  `json:"rejectionsKey"`
+	ReportedKey           string  `json:"reportedKey"`
 }
 
 // The app and this service build the same strings from the same requests: the shared, hand-written
@@ -173,7 +177,7 @@ func TestClientSignalKeysMatchTheSharedFixture(t *testing.T) {
 		time.Duration(fx.WindowSeconds)*time.Second != ClientWindow {
 		t.Fatalf("fixture prefixes %v / window %d differ from this service's", fx.Prefixes, fx.WindowSeconds)
 	}
-	var keyed, none int
+	var keyed, none, windowed int
 	for _, c := range fx.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			h := http.Header{}
@@ -191,8 +195,16 @@ func TestClientSignalKeysMatchTheSharedFixture(t *testing.T) {
 			if ip != *c.IP || window != c.Window {
 				t.Fatalf("address %q window %d, want %q %d", ip, window, *c.IP, c.Window)
 			}
+			accountsLength, wantAccounts := ClientWindow, c.Window
+			if c.AccountsWindowSeconds != 0 {
+				accountsLength, wantAccounts = time.Duration(c.AccountsWindowSeconds)*time.Second, c.AccountsWindow
+			}
+			accounts := ClientWindowFor(time.UnixMilli(c.NowMs), accountsLength)
+			if accounts != wantAccounts {
+				t.Fatalf("accounts window %d, want %d", accounts, wantAccounts)
+			}
 			for got, want := range map[string]string{
-				ClientWindowKey(APIKeyClientAccountsKey, window, ip):                           c.AccountsKey,
+				ClientWindowKey(APIKeyClientAccountsKey, accounts, ip):                         c.AccountsKey,
 				ClientWindowKey(PrivilegedRouteRejectionsKey, window, ip):                      c.RejectionsKey,
 				ClientWindowKey(APIKeyRejectedClientReportedKey, window, ip, itoa(c.APIKeyID)): c.ReportedKey,
 			} {
@@ -206,10 +218,13 @@ func TestClientSignalKeysMatchTheSharedFixture(t *testing.T) {
 		} else {
 			keyed++
 		}
+		if c.AccountsWindowSeconds != 0 {
+			windowed++
+		}
 	}
 	// A fixture that lost its cases would pass every loop above.
-	if keyed != 11 || none != 7 {
-		t.Fatalf("fixture cases: %d keyed, %d with no address; want 11 and 7", keyed, none)
+	if keyed != 13 || none != 7 || windowed != 2 {
+		t.Fatalf("fixture cases: %d keyed, %d with no address, %d with a multi-account window; want 13, 7 and 2", keyed, none, windowed)
 	}
 }
 
@@ -410,6 +425,50 @@ func TestClientSignalRecordsNothingElse(t *testing.T) {
 				t.Fatalf("counted %v, reports %v, logged %q; want nothing", results, reports, logs.String())
 			}
 		})
+	}
+}
+
+// API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS (AccountsWindow): the multi-account signal's window id and
+// EXPIRE use it, and its report logs it; the rejected-client signal keeps the one-hour window.
+// 2026-12-10T15:30:00Z is in ten-minute window 2994861 (floor(1796916600000 / 600000)).
+func TestClientSignalAccountsWindowSetting(t *testing.T) {
+	f, counts, logs := newSignalFixture(t)
+	f.r.ClientSignals.AccountsWindow = 10 * time.Minute
+	const tenMinuteKey = "ns:caches:api-key-client-accounts:2994861:203.0.113.7"
+	f.cache.SetHashTTL(tenMinuteKey, map[string]string{"401": "9401", "402": "9402", "403": "9403"}, 5*time.Minute)
+	// An hour-window hash for the same address is another window: not counted.
+	f.cache.SetHashTTL(signalAccountsKey, map[string]string{"404": "9404", "405": "9405", "406": "9406"}, 20*time.Minute)
+	checkResolve(t, f.r, request(edgeHeaders(map[string]string{"Authorization": "Bearer k-full"}), "/x"), bearerWant{id: 45, key: true})
+	f.r.ClientSignals.Wait()
+	if got := f.cache.Hash(tenMinuteKey); len(got) != 4 || got["45"] != "7" {
+		t.Fatalf("%s = %v, want the three and 45: 7", tenMinuteKey, got)
+	}
+	if d := f.cache.Expiry(tenMinuteKey); d != 10*time.Minute {
+		t.Fatalf("%s expiry %v, want 10m", tenMinuteKey, d)
+	}
+	if got := f.cache.Hash(signalAccountsKey); len(got) != 3 || f.cache.Expiry(signalAccountsKey) != 20*time.Minute {
+		t.Fatalf("%s = %v (expiry %v), want the hour-window hash untouched", signalAccountsKey, got, f.cache.Expiry(signalAccountsKey))
+	}
+	if v, ok := f.cache.String(signalReportedKey); !ok || string(v) != "1" || f.cache.Expiry(signalReportedKey) != time.Hour {
+		t.Fatalf("%s = %q (held %v, expiry %v), want `1` for the hour", signalReportedKey, v, ok, f.cache.Expiry(signalReportedKey))
+	}
+	if _, reports := counts.snapshot(); !maps2Equal(reports, map[string]int{ClientSignalMultiAccount: 1, ClientSignalRejectedClient: 1}) {
+		t.Fatalf("reports %v, want one of each", reports)
+	}
+	var multi map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var m map[string]any
+		if err := json.Unmarshal(line, &m); err != nil {
+			t.Fatalf("log %q: %v", line, err)
+		}
+		if m["msg"] == "api-key-multi-account-client" {
+			multi = m
+		} else if m["windowSeconds"] != float64(3600) {
+			t.Fatalf("rejected-client log %v, want windowSeconds 3600", m)
+		}
+	}
+	if multi == nil || multi["windowSeconds"] != float64(600) {
+		t.Fatalf("multi-account log %v, want windowSeconds 600", multi)
 	}
 }
 

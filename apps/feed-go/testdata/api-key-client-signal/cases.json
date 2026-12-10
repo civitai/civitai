@@ -1,5 +1,5 @@
 {
-  "_comment": "Hand-written, never generated: the API-key client signals' key builders (src/server/auth/client-address-window.ts clientWindow + clientWindowKey with REDIS_KEYS.CACHES, and apps/feed-go/internal/auth/clientsignal.go EdgeClientIP + ClientWindowOf + ClientWindowKey) must each produce exactly these strings. Read by src/server/auth/__tests__/api-key-client-signal.feed-go-parity.test.ts and apps/feed-go/internal/auth/clientsignal_test.go. Windows: floor(nowMs / 3600000), checked independently. Addresses are documentation ranges. `ip: null` is a request with no edge-attested address: nothing is keyed for it.",
+  "_comment": "Hand-written, never generated: the API-key client signals' key builders (src/server/auth/client-address-window.ts clientWindow + clientWindowKey with REDIS_KEYS.CACHES, and apps/feed-go/internal/auth/clientsignal.go EdgeClientIP + ClientWindowOf + ClientWindowKey) must each produce exactly these strings. Read by src/server/auth/__tests__/api-key-client-signal.feed-go-parity.test.ts and apps/feed-go/internal/auth/clientsignal_test.go. Windows: floor(nowMs / 3600000), checked independently. Addresses are documentation ranges. `ip: null` is a request with no edge-attested address: nothing is keyed for it. A case with `accountsWindowSeconds` sets the multi-account signal's own window (API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS): its `accountsWindow` and `accountsKey` use it, while `window`, `rejectionsKey` and `reportedKey` stay on the one-hour window the rejected-client signal always uses.",
   "prefixes": {
     "API_KEY_CLIENT_ACCOUNTS": "caches:api-key-client-accounts",
     "PRIVILEGED_ROUTE_REJECTIONS": "caches:privileged-route-rejections",
@@ -39,6 +39,32 @@
       "accountsKey": "caches:api-key-client-accounts:499144:203.0.113.7",
       "rejectionsKey": "caches:privileged-route-rejections:499144:203.0.113.7",
       "reportedKey": "caches:api-key-rejected-client-reported:499144:203.0.113.7:9401"
+    },
+    {
+      "name": "a ten-minute multi-account window",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796916600000,
+      "apiKeyId": 9401,
+      "accountsWindowSeconds": 600,
+      "ip": "203.0.113.7",
+      "window": 499143,
+      "accountsWindow": 2994861,
+      "accountsKey": "caches:api-key-client-accounts:2994861:203.0.113.7",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.7",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.7:9401"
+    },
+    {
+      "name": "a ten-minute multi-account window, its last millisecond in the hour",
+      "headers": { "cf-ray": "8f1e2d3c4b5a6978-LAX", "cf-connecting-ip": "203.0.113.7" },
+      "nowMs": 1796918399999,
+      "apiKeyId": 9401,
+      "accountsWindowSeconds": 600,
+      "ip": "203.0.113.7",
+      "window": 499143,
+      "accountsWindow": 2994863,
+      "accountsKey": "caches:api-key-client-accounts:2994863:203.0.113.7",
+      "rejectionsKey": "caches:privileged-route-rejections:499143:203.0.113.7",
+      "reportedKey": "caches:api-key-rejected-client-reported:499143:203.0.113.7:9401"
     },
     {
       "name": "ipv4 with surrounding spaces",

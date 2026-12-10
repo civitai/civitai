@@ -118,6 +118,9 @@ type ClientSignals struct {
 	// in the app.
 	AccountsThreshold int
 	RejectedThreshold int
+	// AccountsWindow is API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: the multi-account signal's own window
+	// (0 = ClientWindow).
+	AccountsWindow time.Duration
 	// Timeout bounds each Redis call (0 = DefaultClientSignalTimeout).
 	Timeout time.Duration
 	// Now is the wall clock the window is read at (nil = time.Now).
@@ -206,6 +209,12 @@ func ClientWindowOf(now time.Time) int64 {
 		w-- // Math.floor, not truncation
 	}
 	return w
+}
+
+// ClientWindowFor is clientWindow's window for a window of the given length. SCAFFOLD: the length is
+// not read yet.
+func ClientWindowFor(now time.Time, length time.Duration) int64 {
+	return ClientWindowOf(now)
 }
 
 // ClientWindowKey is clientWindowKey: `<prefix>:<window>:<address>[:<suffix>…]`, without the store's

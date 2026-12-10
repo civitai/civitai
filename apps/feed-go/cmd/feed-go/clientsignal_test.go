@@ -18,7 +18,8 @@ import (
 // FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL on, a threshold set, outside eval mode and with the wall clock,
 // and a resolver that reads API keys; otherwise nothing.
 func TestWireClientSignals(t *testing.T) {
-	on := &config.Config{BearerAuth: true, RecordAPIKeyClientSignal: true, APIKeyClientAccountsThreshold: 4, APIKeyRejectedClientThreshold: 7}
+	on := &config.Config{BearerAuth: true, RecordAPIKeyClientSignal: true, APIKeyClientAccountsThreshold: 4, APIKeyRejectedClientThreshold: 7,
+		APIKeyClientAccountsWindow: 10 * time.Minute}
 	noThreshold := &config.Config{BearerAuth: true, RecordAPIKeyClientSignal: true}
 	evalOn := *on
 	evalOn.Eval.Mode = true
@@ -52,8 +53,9 @@ func TestWireClientSignals(t *testing.T) {
 		t.Fatal("on: not wired")
 	}
 	s := r.ClientSignals
-	if s.Redis != cache || s.Prefix != "ns:" || s.AccountsThreshold != 4 || s.RejectedThreshold != 7 || s.Log != log || s.Observe == nil || s.Report == nil {
-		t.Fatalf("on: %+v, want the cache cluster under ns:, thresholds 4 and 7, the log and both counters", s)
+	if s.Redis != cache || s.Prefix != "ns:" || s.AccountsThreshold != 4 || s.RejectedThreshold != 7 || s.AccountsWindow != 10*time.Minute ||
+		s.Log != log || s.Observe == nil || s.Report == nil {
+		t.Fatalf("on: %+v, want the cache cluster under ns:, thresholds 4 and 7, a 10m accounts window, the log and both counters", s)
 	}
 	for _, res := range auth.ClientSignalResults {
 		if got := lastUsedCounter(t, reg, "feed_go_api_key_client_signal_total", map[string]string{"result": res}); got != 0 {

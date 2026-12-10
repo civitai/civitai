@@ -26,8 +26,11 @@ type Case = {
   headers: Record<string, string>;
   nowMs: number;
   apiKeyId: number;
+  /** The multi-account signal's own window (API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS), when set. */
+  accountsWindowSeconds?: number;
   ip: string | null;
   window?: number;
+  accountsWindow?: number;
   accountsKey?: string;
   rejectionsKey?: string;
   reportedKey?: string;
@@ -52,7 +55,8 @@ const fixture: Fixture = JSON.parse(
 describe('API-key client signal keys: this app and feed-go build the same strings', () => {
   it('reads a fixture with both kinds of case', () => {
     // A filter that matched nothing would pass every loop below.
-    expect(fixture.cases.filter((c) => c.ip !== null).length).toBe(11);
+    expect(fixture.cases.filter((c) => c.ip !== null).length).toBe(13);
+    expect(fixture.cases.filter((c) => c.accountsWindowSeconds !== undefined).length).toBe(2);
     expect(fixture.cases.filter((c) => c.ip === null).length).toBe(7);
   });
 
@@ -78,7 +82,15 @@ describe('API-key client signal keys: this app and feed-go build the same string
       }
       expect(client).toEqual({ ip: c.ip, window: c.window });
       if (!client) return;
-      expect(clientWindowKey(REDIS_KEYS.CACHES.API_KEY_CLIENT_ACCOUNTS, client)).toBe(
+      // The multi-account signal's window: its own length when configured (api-key-client-accounts.ts).
+      const accounts = clientWindow(
+        { headers: c.headers, socket: {} },
+        c.nowMs,
+        c.accountsWindowSeconds ?? CLIENT_WINDOW_SECONDS
+      );
+      expect(accounts).toEqual({ ip: c.ip, window: c.accountsWindow ?? c.window });
+      if (!accounts) return;
+      expect(clientWindowKey(REDIS_KEYS.CACHES.API_KEY_CLIENT_ACCOUNTS, accounts)).toBe(
         c.accountsKey
       );
       expect(clientWindowKey(REDIS_KEYS.CACHES.PRIVILEGED_ROUTE_REJECTIONS, client)).toBe(
