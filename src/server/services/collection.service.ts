@@ -317,13 +317,13 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
     keyset = !anchor
       ? { id: { in: [] } }
       : anchor.createdAt === null
-        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
-        : {
-            OR: [
-              { createdAt: anchor.createdAt, id: { lte: cursor } },
-              { createdAt: { lt: anchor.createdAt } },
-            ],
-          };
+      ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+      : {
+          OR: [
+            { createdAt: anchor.createdAt, id: { lte: cursor } },
+            { createdAt: { lt: anchor.createdAt } },
+          ],
+        };
   }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
@@ -3730,13 +3730,14 @@ export const updateCollectionItemsStatus = async ({
     status === CollectionItemStatus.ACCEPTED || status === CollectionItemStatus.REJECTED;
 
   // Capture prior state before the status write so we only notify on real transitions.
-  const priorItems =
+  let priorItems =
     isReviewOutcome && collectionItemIds.length > 0
       ? await dbWrite.collectionItem.findMany({
           where: { id: { in: collectionItemIds }, collectionId },
           select: {
             id: true,
             addedById: true,
+            note: true,
             status: true,
             rejectionReason: true,
             rejectionDetail: true,
@@ -3747,6 +3748,27 @@ export const updateCollectionItemsStatus = async ({
           },
         })
       : [];
+
+  // Rejecting an entry you added yourself removes it. A REJECTED row records a decision about
+  // someone else's submission (it blocks a resubmit and carries the reason they are sent); on
+  // your own entry it only hides it, and leaves it counted as saved. An auto-featured row stays
+  // a tombstone, as in `removeCollectionItem`.
+  if (isRejection && !isSystem) {
+    const ownItems = priorItems.filter((item) => item.addedById === userId);
+    const autoFeatureUserId = ownItems.length ? await getAutoFeatureUserId() : null;
+    const removable = ownItems.filter((item) => !isAutoFeaturedRow(item, autoFeatureUserId));
+    if (removable.length) {
+      const removableIds = removable.map((item) => item.id);
+      await dbWrite.collectionItem.deleteMany({
+        where: { id: { in: removableIds }, collectionId, addedById: userId },
+      });
+      const imageIds = removable.flatMap((item) => (item.imageId ? [item.imageId] : []));
+      if (imageIds.length) await bustContestCollectionItemsCache(imageIds);
+      const removed = new Set(removableIds);
+      collectionItemIds = collectionItemIds.filter((id) => !removed.has(id));
+      priorItems = priorItems.filter((item) => !removed.has(item.id));
+    }
+  }
 
   let written = priorItems;
   let withheldItemIds: number[] = [];
