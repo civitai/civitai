@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { CollectionSubmissionLimitError } from '~/server/services/collection-submission-limit';
 
 // Publishing a post into an Image collection adds the post's images to it. Staff can publish a
 // post they don't own; the add must be judged with the publisher's staff status, or an image
@@ -70,6 +73,7 @@ import type * as CollectionService from '~/server/services/collection.service';
 import type * as MetricHelpers from '~/server/utils/metric-helpers';
 import type { ProtectedContext } from '~/server/createContext';
 import { updatePostHandler } from '~/server/controllers/post.controller';
+import { sendMessagesToCollaborators } from '~/server/services/entity-collaborator.service';
 
 const ctx = {
   user: { id: STAFF, isModerator: true },
@@ -108,5 +112,73 @@ describe('updatePostHandler publishing into an Image collection', () => {
     expect(mockBulkSave).toHaveBeenCalledWith(
       expect.objectContaining({ input: expect.objectContaining({ imageIds: [IMAGE_ID] }) })
     );
+  });
+});
+
+describe('updatePostHandler when the collection entry limit refuses the publish', () => {
+  // The take-back's write runs on a real Post table; the publish itself is updatePost's (mocked here).
+  const pg = { db: null as unknown as PGlite };
+  const STAMPS = {
+    unpublishedAt: '2026-12-01T00:00:00.000Z',
+    unpublishedBy: 900,
+    unpublishedReason: 'tos-violation',
+    prevPublishedAt: '2026-11-01T12:00:00',
+  };
+  const readPost = async () =>
+    (await pg.db.query(`SELECT "publishedAt", metadata FROM "Post" WHERE id = 1`)).rows[0];
+  const publish = () =>
+    updatePostHandler({
+      input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+      ctx,
+    } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+  beforeAll(async () => {
+    pg.db = await PGlite.create();
+    await pg.db.exec(
+      `CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), metadata jsonb)`
+    );
+  });
+  afterAll(async () => {
+    await pg.db.close();
+  });
+  beforeEach(async () => {
+    // As the publish left it: published, with the takedown stamps already stripped.
+    await pg.db.exec(`TRUNCATE "Post"`);
+    await pg.db.query(
+      `INSERT INTO "Post" (id, "userId", "publishedAt", metadata) VALUES (1, $1, now(), '{}')`,
+      [POST_OWNER]
+    );
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const q = Prisma.sql(strings, ...(values as never[]));
+      if (!/"Post"/.test(q.text)) return [];
+      return (await pg.db.query(q.text, q.values as unknown[])).rows;
+    }) as never);
+    mockBulkSave.mockRejectedValueOnce(new CollectionSubmissionLimitError());
+  });
+
+  it('puts back the takedown stamps the publish cleared, and messages no collaborator', async () => {
+    mockUpdatePost.mockImplementationOnce(async (input: { id: number; publishedAt?: Date }) => ({
+      id: input.id,
+      userId: POST_OWNER,
+      publishedAt: input.publishedAt,
+      collectionId: COLLECTION_ID,
+      modelVersionId: null,
+      model3dId: null,
+      nsfwLevel: 1,
+      clearedUnpublishStamps: STAMPS,
+    }));
+
+    await expect(publish()).rejects.toThrow('maximum number');
+    expect(await readPost()).toEqual({ publishedAt: null, metadata: STAMPS });
+    expect(sendMessagesToCollaborators).not.toHaveBeenCalled();
+  });
+
+  it('puts an ordinary draft back as a draft, adding nothing', async () => {
+    await expect(publish()).rejects.toThrow('maximum number');
+    expect(await readPost()).toEqual({ publishedAt: null, metadata: {} });
+    expect(sendMessagesToCollaborators).not.toHaveBeenCalled();
   });
 });
