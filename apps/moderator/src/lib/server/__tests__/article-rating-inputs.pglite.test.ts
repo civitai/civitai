@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
+import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { articleModerationFloorText } from '@civitai/shared/rated-entity-sql';
 import { getArticleRatingInputs, isCountedArticleImage } from '../article-rating-inputs';
 import {
@@ -57,26 +58,10 @@ const body = (articleId: number, imageId: number) =>
 /** The level `updateArticleNsfwLevels` (src/server/services/nsfwLevels.service.ts) writes, with the
  *  override left out: a parity pin, so the card's inputs cannot drift from the level authors see. */
 async function mainAppDerived(articleId: number): Promise<number> {
-  const kept = (alias: string) =>
-    `AND NOT COALESCE(${alias}.ingestion = 'Blocked' AND jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
   const [r] = await rows<{ level: number }>(
     db,
-    `WITH level AS (
-       SELECT a.id, GREATEST(COALESCE(max(cover."nsfwLevel"), 0), COALESCE(max(banner."nsfwLevel"), 0),
-         COALESCE(max(content_imgs."nsfwLevel"), 0)) AS "nsfwLevel"
-       FROM "Article" a
-       LEFT JOIN "Image" cover ON a."coverId" = cover.id AND cover."ingestion" IN ('Scanned', 'Blocked') ${kept(
-         'cover'
-       )}
-       LEFT JOIN "Image" banner ON a."bannerId" = banner.id AND banner."ingestion" IN ('Scanned', 'Blocked') ${kept(
-         'banner'
-       )}
-       LEFT JOIN "ImageConnection" ic ON ic."entityId" = a.id AND ic."entityType" = 'Article'
-       LEFT JOIN "Image" content_imgs ON ic."imageId" = content_imgs.id AND content_imgs."ingestion" = 'Scanned' ${kept(
-         'content_imgs'
-       )}
-       WHERE a.id = $1 GROUP BY a.id
-     ), mf AS (SELECT a.id, ${articleModerationFloorText(
+    `WITH level AS (${articleImageLevelText()} WHERE a.id = $1 GROUP BY a.id),
+     mf AS (SELECT a.id, ${articleModerationFloorText(
        'a.id'
      )} AS "floor" FROM "Article" a WHERE a.id = $1)
      SELECT GREATEST(a."userNsfwLevel", level."nsfwLevel", mf."floor") AS level
