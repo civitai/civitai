@@ -1,6 +1,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Box } from '~/components/Sticker/place-button-position';
+import { scaleForContent } from '~/shared/utils/sticker-placement';
 import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
 import {
   pointerOverSurface,
@@ -31,9 +32,23 @@ export function useStickerDragOut(
   maxScale: number,
   defaultScale?: number,
   /** Each sticker drafts once (an ornament): picking one already drafted selects that draft. */
-  oncePerSticker = false
+  oncePerSticker = false,
+  /** Per-sticker `ResolvedSticker.contentScale`; the limits divide by it. */
+  contentScaleOf?: (cosmeticId: number) => number | undefined
 ) {
   const start = oncePerSticker ? 'beginOnce' : 'begin';
+  const begin = (cosmeticId: number, at: { x: number; y: number }, purchase?: DraftPurchase) => {
+    const content = contentScaleOf?.(cosmeticId);
+    useStickerPlacementDraftStore
+      .getState()
+      [start](
+        cosmeticId,
+        at,
+        scaleForContent(maxScale, content),
+        purchase,
+        defaultScale === undefined ? undefined : scaleForContent(defaultScale, content)
+      );
+  };
   // Being dragged, but not yet on the image. The only feedback during that
   // stretch, since nothing is drawn on the image until the pointer arrives.
   const [dragging, setDragging] = useState<number | null>(null);
@@ -95,9 +110,7 @@ export function useStickerDragOut(
       if (move.pointerId !== pointerId) return;
       const at = pointerOverSurface(move.clientX, move.clientY);
       if (!at) return;
-      useStickerPlacementDraftStore
-        .getState()
-        [start](cosmeticId, at, maxScale, purchase, defaultScale);
+      begin(cosmeticId, at, purchase);
       // Handing the drag to the layer, which owns it from here — along with
       // the pointer holding it, so the layer arms against this finger rather
       // than whichever one moves next. Armed only once the sticker exists on
@@ -160,15 +173,11 @@ export function useStickerDragOut(
           letGo();
           return teardown();
         }
-        useStickerPlacementDraftStore
-          .getState()
-          [start](cosmeticId, at, maxScale, purchase, defaultScale);
+        begin(cosmeticId, at, purchase);
         useStickerPlacementDraftStore.getState().setInteraction('move', pointerId);
         teardown();
       } else if (action === 'tap') {
-        useStickerPlacementDraftStore
-          .getState()
-          [start](cosmeticId, centreInView(), maxScale, purchase, defaultScale);
+        begin(cosmeticId, centreInView(), purchase);
         teardown();
       } else if (action === 'abort') {
         letGo();
