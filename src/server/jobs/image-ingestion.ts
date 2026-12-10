@@ -187,8 +187,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // Fetch full image data by IDs (fast primary key lookup).
   // `isBackfill` flags images connected to already-Published Articles via
   // ImageConnection — these come from the legacy-article-content migration and
-  // should scan via the low-priority orchestrator lane (model description images
-  // join them after the SELECT). EXISTS uses the
+  // should scan via the low-priority orchestrator lane. EXISTS uses the
   // ImageConnection composite PK (imageId, entityType, entityId) for an
   // index-only seek per image.
   const loadedImages =
@@ -333,9 +332,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
 
   // Split pending into backfill (article or model description, low-priority) and user
   // uploads (default high-priority). Backfill work shouldn't starve live
-  // uploads. Published-article connection is determined by the isBackfill
-  // flag populated in the image SELECT above. Aged-out user uploads are excluded
-  // from the send fan-out: they are terminalized to Error this run, so re-sending
+  // uploads. The lane follows isBackfill (the SELECT's Published-article flag, forced on for
+  // model description images after it). Aged-out images, user uploads and model description
+  // images alike, are excluded from the send fan-out: they are terminalized to Error this run, so re-sending
   // them as Pending would be wasted work (and re-stamp scanRequestedAt). They
   // still stay in the JobQueue via `processedIds` below (they remain in
   // `pendingImages`), so next run they are picked up through the Error path.

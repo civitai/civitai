@@ -313,7 +313,6 @@ function writtenMeta() {
   return updateData().meta as Record<string, unknown>;
 }
 
-// A private model is SFW-only, which holds the level its gallery serves.
 describe('privateModelFromTraining — description images', () => {
   const KEY = '66666666-6666-4666-8666-666666666666';
   const description = `<p><img src="https://image.civitai.com/x/${KEY}/original=true" /></p>`;
@@ -344,6 +343,7 @@ describe('privateModelFromTraining — description images', () => {
   });
 });
 
+// A private model is SFW-only, which holds the level its gallery serves.
 describe('privateModelFromTraining — gallery settings cache', () => {
   it("drops the model's cached gallery settings once it is published private", async () => {
     mockStored({});

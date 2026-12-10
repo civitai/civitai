@@ -66,6 +66,7 @@ export async function prepareModelDescriptionSave({
   ownerId,
   userId,
   isModerator,
+  reportListedViewer = { seesReportListed: false, ownerSeesReportListed: true },
   sent,
   stored,
 }: {
@@ -73,6 +74,8 @@ export async function prepareModelDescriptionSave({
   ownerId: number;
   userId: number;
   isModerator?: boolean;
+  /** The saver's report-listed rights (`reportListedViewerOf(ctx)`), as the read that showed them the text. */
+  reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   sent: FieldTexts;
   stored: FieldTexts;
 }) {
@@ -91,7 +94,7 @@ export async function prepareModelDescriptionSave({
     });
     const listedHidden = await getReportListedHiddenImageIds(
       connections.map((c) => c.image.id),
-      { userId, seesReportListed: false, ownerSeesReportListed: true },
+      { userId, ...reportListedViewer },
       dbWrite
     );
     for (const field of restoring) {
@@ -179,13 +182,9 @@ export async function linkModelDescriptionInTx(
 }
 
 /**
- * After a model description write: links each written field's images. A url this save added with
- * no row gets a Pending row owned by the model's owner when its key was issued to the owner or the
- * editor (at most `MODEL_ADDED_KEY_LOOKUPS` keys looked up per field). Any other url with no row
- * stays unlinked, and hidden from readers, until the backfill links it: a later save looks up only
- * the urls it adds, so one whose lookup failed or was past the cap waits for the backfill. Returns
- * the Pending rows to ingest and whether the model's level may have changed. A failure is logged,
- * never thrown: the save stands.
+ * After a model description write: links each written field's images. A url whose key lookup
+ * failed or was past `MODEL_ADDED_KEY_LOOKUPS` stays unlinked until the backfill links it. A
+ * failure is logged, never thrown: the save stands.
  */
 export async function linkModelDescriptionImages({
   modelId,

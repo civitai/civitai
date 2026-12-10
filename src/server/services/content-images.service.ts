@@ -65,13 +65,6 @@ const contentMediaUrls = (content: string | null | undefined) =>
 /**
  * The content urls a link would create rows for, checked against the body's owner before a save.
  * A url already in `storedContent` never refuses a model save.
- *
- * Both kinds refuse an added url another user's row has, or a deal file's. An article also refuses
- * an added key whose issue record names someone else or nobody, a link to a site image with no row,
- * and a stored url issued to someone else. A model also refuses an added key issued to another user,
- * an added unfinished upload or shop-artwork key (`assertClientImageUrlsUsable`), and an added
- * off-site `img`; an unrecorded key or a link with no row is saved and stays hidden from readers
- * until linked.
  */
 export async function assertContentUrlsUsable({
   content,

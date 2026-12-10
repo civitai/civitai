@@ -1122,6 +1122,7 @@ export const upsertModelHandler = async ({
       userId,
       isModerator: ctx.user.isModerator,
       impersonatedBy: ctx.impersonatedBy,
+      reportListedViewer: reportListedViewerOf(ctx),
       gallerySettings: {
         ...gallerySettings,
         level:
@@ -3040,6 +3041,7 @@ export const privateModelFromTrainingHandler = async ({
       user: ctx.user,
       impersonatedBy: ctx.impersonatedBy,
       tracker: ctx.track,
+      reportListedViewer: reportListedViewerOf(ctx),
     });
     if (!model) throw throwNotFoundError(`No model with id ${input.id}`);
 

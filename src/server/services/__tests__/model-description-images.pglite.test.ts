@@ -162,18 +162,21 @@ async function save({
   userId = OWNER,
   isModerator = false,
   modelId = MODEL as number | undefined,
+  reportListedViewer,
 }: {
   description: string;
   stored?: string;
   userId?: number;
   isModerator?: boolean;
   modelId?: number;
+  reportListedViewer?: { seesReportListed: boolean; ownerSeesReportListed?: boolean };
 }) {
   const written = await prepareModelDescriptionSave({
     modelId,
     ownerId: OWNER,
     userId,
     isModerator,
+    reportListedViewer,
     sent: { description },
     stored: { description: stored },
   });
@@ -309,6 +312,36 @@ describe('the put-back of media the saver was not shown', () => {
       stored,
       userId: MODERATOR,
       isModerator: true,
+    });
+
+    expect(written).toContain(LISTED);
+    expect(await connectedIds()).toEqual([1, 8]);
+  });
+
+  it('drops a report-listed image a moderator who sees them was shown and deleted', async () => {
+    const stored = img(OWN_ROW) + img(LISTED);
+    await connect([1, 8]);
+
+    const written = await save({
+      description: img(OWN_ROW) + '<p>edited</p>',
+      stored,
+      userId: MODERATOR,
+      isModerator: true,
+      reportListedViewer: { seesReportListed: true },
+    });
+
+    expect(written).not.toContain(LISTED);
+    expect(await connectedIds()).toEqual([1]);
+  });
+
+  it('keeps an own report-listed image through an owner save on a credential not shown it', async () => {
+    const stored = img(OWN_ROW) + img(LISTED);
+    await connect([1, 8]);
+
+    const written = await save({
+      description: img(OWN_ROW) + '<p>edited</p>',
+      stored,
+      reportListedViewer: { seesReportListed: false, ownerSeesReportListed: false },
     });
 
     expect(written).toContain(LISTED);

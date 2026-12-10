@@ -423,6 +423,7 @@ import {
   servedModelDescriptions,
   type ModelDescriptionField,
 } from '~/server/services/model-description-images.service';
+import type { ReportListedViewer } from '~/server/services/report-listed-visibility';
 import { assertCoverImagesValid, getCoverImages } from '~/server/services/model-cover.service';
 import {
   showcaseSiteForBrowsingLevel,
@@ -4560,6 +4561,7 @@ export const upsertModel = async (
     /** Server-owned meta keys (SERVER_OWNED_META_KEYS). Never from a request — `input.meta` is
      *  stripped of them. */
     serverMeta?: Pick<ModelMeta, (typeof SERVER_OWNED_META_KEYS)[number]>;
+    reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   }
 ) => {
   await throwOnBlockedUserContent(
@@ -4588,6 +4590,7 @@ export const upsertModel = async (
     gallerySettings,
     tracker,
     serverMeta,
+    reportListedViewer,
     ...data
   } = input;
   const modActor = moderatorActor({ id: userId, isModerator, impersonatedBy });
@@ -4744,6 +4747,7 @@ export const upsertModel = async (
     ownerId,
     userId,
     isModerator,
+    reportListedViewer,
     sent: { description: data.description, sfwDescription: data.sfwDescription },
     stored: storedDescriptions,
   });
@@ -8812,6 +8816,7 @@ export const privateModelFromTraining = async ({
   user: SessionUser; // @luis: Against this personally, but the way createPostImage is implemented requires this.
   impersonatedBy?: number | null;
   tracker?: Tracker;
+  reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
 }) => {
   // The .com face and covers are set from the model editor, where they are checked; a model
   // created from training starts without them.
@@ -8829,6 +8834,7 @@ export const privateModelFromTraining = async ({
     sfwCoverImageId: _sfwCoverImageId,
     impersonatedBy,
     tracker,
+    reportListedViewer,
     ...data
   } = input;
   const modActor = moderatorActor({ id: user.id, isModerator: user.isModerator, impersonatedBy });
@@ -8862,6 +8868,7 @@ export const privateModelFromTraining = async ({
         ownerId: model.userId,
         userId: user.id,
         isModerator: user.isModerator,
+        reportListedViewer,
         sent: { description: data.description },
         stored: { description: model.description },
       })
