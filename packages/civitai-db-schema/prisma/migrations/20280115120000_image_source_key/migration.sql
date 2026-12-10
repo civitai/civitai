@@ -1,4 +1,4 @@
--- Step 1 of 4. Apply before the deploy that reads "sourceKey", then 20280115120050 (its index).
+-- Step 1 of 5. Apply before the deploy that reads "sourceKey", then 20280115120050 (its index).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "sourceKey" TEXT;

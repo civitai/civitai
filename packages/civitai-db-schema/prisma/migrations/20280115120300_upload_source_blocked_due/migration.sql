@@ -1,4 +1,4 @@
--- Step 4 of 4. Apply after 20280115120100_upload_source_delete_type (the function names its value).
+-- Step 4 of 5. Apply after 20280115120100_upload_source_delete_type (the function names its value).
 --
 -- For a row copied from a client upload key, or ingested from one by the upload-source sweep (both
 -- record the key in the server-written "sourceKey"):
