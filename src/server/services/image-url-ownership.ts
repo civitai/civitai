@@ -455,7 +455,9 @@ function withDeadline<T>(promise: Promise<T>, ms: number) {
 
 async function ownersFromClickhouse(keys: string[]) {
   const owners = new Map<string, number>();
-  if (!clickhouse || !keys.length) return { owners, failed: false };
+  if (!keys.length) return { owners, failed: false };
+  // Unconfigured is unread: the log may hold the only record of a key.
+  if (!clickhouse) return { owners, failed: true };
   try {
     const list = keys.map((k) => `'${escapeClickhouseString(k)}'`).join(',');
     const rows = await withDeadline(
