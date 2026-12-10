@@ -674,7 +674,6 @@ describe('🔴 a viewer whose session does not resolve is anonymous downstream',
       (
         await resolveBlockOutputRules({
           sub: 'user:99',
-          appId: APP_ID,
           appBlockId: 'apb_1',
           maxBrowsingLevel: allBrowsingLevelsFlag,
           viewerBrowsingLevel: NsfwLevel.R,
