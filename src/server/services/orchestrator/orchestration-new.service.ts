@@ -102,6 +102,7 @@ import {
   getAirEcosystem,
   getEcosystemByAirSegment,
   isRawAirResource,
+  parseAIRSafe,
   parseRawAirResourceUrn,
   rawAirGenerationResource,
   rawAirResourceId,
@@ -125,7 +126,7 @@ import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-ou
 import { BuzzTypes, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
-import { getResourceResidency } from '~/server/services/resource-residency.service';
+import { getResidency } from '~/server/services/resource-residency.service';
 import { WORKFLOW_TAGS, VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { includesPoi, isBlankAuditInput } from '~/utils/metadata/audit';
 import { BlocklistType } from '~/server/common/enums';
@@ -457,8 +458,11 @@ export async function buildGenerationContext(
 // Helpers
 // =============================================================================
 
-/** Resource reference with optional epoch for getResourceData */
-type ResourceRef = { id: number; epoch?: number };
+/** Resource reference with optional epoch (and, for the checkpoint, a picked file) for getResourceData */
+type ResourceRef = { id: number; epoch?: number; fileId?: number };
+
+/** One message for every reason a picked file is refused, so the refusal cannot confirm a hidden file exists. */
+const PICKED_FILE_UNAVAILABLE = 'The selected file is no longer available. Pick another file.';
 
 /**
  * Collects all resource references from generation graph output.
@@ -471,6 +475,7 @@ function collectResourceIds(data: GenerationData): ResourceRef[] {
     refs.push({
       id: data.model.id,
       epoch: 'epochDetails' in data.model ? data.model.epochDetails?.epochNumber : undefined,
+      fileId: 'fileId' in data.model ? data.model.fileId : undefined,
     });
   }
   if ('resources' in data && data.resources) {
@@ -496,6 +501,23 @@ function collectResourceIds(data: GenerationData): ResourceRef[] {
   }
 
   return refs;
+}
+
+export function refuseUnhonouredFilePicks(resources: { fileRefused?: boolean }[]) {
+  if (resources.some((r) => r.fileRefused)) throw throwBadRequestError(PICKED_FILE_UNAVAILABLE);
+}
+
+/**
+ * A pinned AIR the handler did not send would generate with the default file while the user was
+ * quoted for, and shown, the one they picked.
+ */
+export function assertPinnedFilesSent(steps: unknown[], airs: ReadonlyMap<number, string>) {
+  const pinned = [...airs.values()].filter((air) => parseAIRSafe(air)?.modelFileId);
+  if (!pinned.length) return;
+  // Quoted, so `@v+3` is not found inside `@v+33`: a step carries an AIR as a whole string value or key.
+  const sent = JSON.stringify(steps);
+  if (pinned.some((air) => !sent.includes(JSON.stringify(air))))
+    throw throwBadRequestError(PICKED_FILE_UNAVAILABLE);
 }
 
 /** Enriched resource with air string (always populated by getResourceData) */
@@ -731,6 +753,8 @@ async function validateAndEnrichResources(
       'One of the epochs you are trying to generate with has expired. Make it a private model to continue using it.'
     );
   }
+
+  refuseUnhonouredFilePicks(resources);
 
   // Check canGenerate
   const unavailable = resources.filter((r) => !r.canGenerate);
@@ -1152,6 +1176,7 @@ async function createStepInputs(
   }
 
   const rawSteps = Array.isArray(rawResult) ? rawResult : [rawResult];
+  assertPinnedFilesSent(rawSteps, handlerCtx.airs);
   if (metadataCtx.isWhatIf) return rawSteps;
 
   // Apply imageMetadata + step-level metadata to each step
@@ -1451,6 +1476,9 @@ export async function createWorkflowStepsFromGraph({
             baseModel:
               enrichedResources.find((r) => r.id === data.model?.id)?.baseModel ??
               data.model.baseModel,
+            // Stored with the workflow, so the queue can name the file that loaded even when the
+            // user picked none.
+            fileId: enrichedResources.find((r) => r.id === data.model?.id)?.file?.id,
           },
         }
       : {}),
@@ -1892,15 +1920,20 @@ const DOWNLOAD_ESTIMATE_TIMEOUT_MS = 2_000;
  */
 async function hasQueuedDownloads(data: unknown) {
   const { model, vae, resources } = data as {
-    model?: { id?: number } | null;
+    model?: { id?: number; fileId?: number } | null;
     vae?: { id?: number } | null;
     resources?: { id?: number }[] | null;
   };
-  const ids = [model, vae, ...(resources ?? [])]
+  // A picked file is asked about as a file; its version's answer describes the default.
+  const pickedFileId = typeof model?.fileId === 'number' ? model.fileId : undefined;
+  const ids = [pickedFileId == null ? model : null, vae, ...(resources ?? [])]
     .map((r) => r?.id)
     .filter((id): id is number => typeof id === 'number');
-  if (!ids.length) return false;
-  const residency = await getResourceResidency(ids).catch(() => []);
+  if (!ids.length && pickedFileId == null) return false;
+  const residency = await getResidency({
+    modelVersionIds: ids,
+    modelFileIds: pickedFileId != null ? [pickedFileId] : [],
+  }).catch(() => []);
   return residency.some(({ availability }) => ['loading', 'queued'].includes(availability.status));
 }
 
@@ -2669,7 +2702,7 @@ export interface NormalizedWorkflow {
  */
 function getResourceRefsFromStep(
   step: WorkflowStep
-): Array<{ id: number; strength?: number | null; epochNumber?: number }> {
+): Array<{ id: number; strength?: number | null; epochNumber?: number; fileId?: number }> {
   const metadata = (step.metadata ?? {}) as Record<string, unknown>;
   const params = (metadata.params ?? {}) as Record<string, unknown>;
 
@@ -2681,13 +2714,18 @@ function getResourceRefsFromStep(
     return paramsResources.map((r) => {
       // Handle AIR format (video workflows use { air, strength })
       if (r.air && !r.id) {
-        const { version } = parseAIR(r.air);
-        return { id: version, strength: r.strength };
+        const { version, modelFileId } = parseAIR(r.air);
+        return {
+          id: version,
+          strength: r.strength,
+          fileId: modelFileId ? Number(modelFileId) : undefined,
+        };
       }
       return {
         id: r.id!,
         strength: r.strength,
         epochNumber: r.epochDetails?.epochNumber,
+        fileId: r.fileId,
       };
     });
   }
@@ -2702,6 +2740,7 @@ function getResourceRefsFromStep(
       id: r.id ?? r.modelVersionId,
       strength: r.strength,
       epochNumber: r.epochDetails?.epochNumber,
+      fileId: r.fileId,
     }))
     .filter((r) => r.id != null);
 
@@ -2712,12 +2751,36 @@ function getResourceRefsFromStep(
     for (const r of source.resources) {
       const id = r.id as number | undefined;
       if (id && !existingIds.has(id)) {
-        refs.push({ id, strength: r.strength as number | undefined, epochNumber: undefined });
+        refs.push({
+          id,
+          strength: r.strength as number | undefined,
+          epochNumber: undefined,
+          fileId: undefined,
+        });
       }
     }
   }
 
   return refs;
+}
+
+/**
+ * A resource as one run used it: the file that run stored (looked up in the version's choices),
+ * without the choices themselves. A run that stored no file, or one no longer offered, names none.
+ */
+export function asRunResource(
+  enriched: GenerationResource,
+  strength: number | null | undefined,
+  fileId: number | undefined
+): GenerationResourceValue {
+  const {
+    fileChoices,
+    file: _file,
+    fileId: _fileId,
+    ...rest
+  } = asResourceValue(enriched, strength);
+  const ranFile = fileId != null ? fileChoices?.find((choice) => choice.id === fileId) : undefined;
+  return ranFile ? { ...rest, fileId: ranFile.id, file: ranFile } : rest;
 }
 
 /**
@@ -2740,7 +2803,7 @@ function getResourcesFromStep(
         ) ?? allResources.find((r) => r.id === ref.id);
       if (!enriched) return null;
       return {
-        ...asResourceValue(enriched, ref.strength),
+        ...asRunResource(enriched, ref.strength, ref.fileId),
         epochDetails: enriched.epochDetails
           ? enriched.epochDetails
           : ref.epochNumber
@@ -3478,7 +3541,7 @@ export async function formatGenerationResponse2(
         }
         const enriched = enrichedResources.find((ar) => ar.id === r.id);
         if (enriched) {
-          wfResources.push(asResourceValue(enriched, r.strength));
+          wfResources.push(asRunResource(enriched, r.strength, r.fileId));
         }
       }
 

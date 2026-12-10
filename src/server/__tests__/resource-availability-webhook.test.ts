@@ -160,6 +160,19 @@ describe('resource-availability webhook', () => {
     expect(writtenWith(false)).toEqual([1]);
   });
 
+  // A pinned `+<fileId>` AIR is a file a user picked; the orchestrator holds it apart from the
+  // version's own unpinned resource, so it says nothing about the version (paid-model-loading.md).
+  it('moves a version on its unpinned AIR and ignores a pinned file of it', async () => {
+    versionsExist(1, 2);
+
+    await call([
+      { air: `${air(1)}+77`, workersAvailable: 3 },
+      { air: air(2), workersAvailable: 3 },
+    ]);
+
+    expect(writtenWith(true)).toEqual([2]);
+  });
+
   it('queues the parent models for reindex, so the picker stops answering from the old value', async () => {
     versionsExist(1);
 

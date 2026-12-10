@@ -331,6 +331,8 @@ export const getGenerationDataSchema = z.discriminatedUnion('type', [
     type: z.literal('modelVersion'),
     id: z.coerce.number(),
     epoch: z.coerce.number().optional(), // Formatted as modelVersion@epoch
+    // The file picked on the model page.
+    fileId: z.coerce.number().int().positive().optional(),
   }),
   baseSchema.extend({
     type: z.literal('modelVersions'),

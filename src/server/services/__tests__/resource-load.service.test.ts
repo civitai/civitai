@@ -33,10 +33,7 @@ import {
   getResourceLoadState,
   submitResourceLoad,
 } from '~/server/services/resource-load.service';
-import {
-  bustResourceResidency,
-  getResourceResidency,
-} from '~/server/services/resource-residency.service';
+import { bustResourceResidency, getResidency } from '~/server/services/resource-residency.service';
 
 const version = {
   id: 501,
@@ -138,13 +135,13 @@ describe('getResourceLoadState', () => {
   });
 });
 
-describe('getResourceResidency', () => {
+describe('getResidency', () => {
   const queued = { status: 'queued', queuePosition: 4, lane: 'normal', etaSeconds: 90 };
 
   it('returns each version once, with its parsed availability', async () => {
     orchestratorReturns(queued);
 
-    const result = await getResourceResidency([501, 501]);
+    const result = await getResidency({ modelVersionIds: [501, 501] });
 
     expect(result).toEqual([{ modelVersionId: 501, availability: queued, size: 1024 }]);
   });
@@ -153,7 +150,7 @@ describe('getResourceResidency', () => {
     dbMock.dbRead.modelVersion.findMany.mockResolvedValue([externalVersion]);
     orchestratorReturns({ status: 'unavailable' });
 
-    const [residency] = await getResourceResidency([501]);
+    const [residency] = await getResidency({ modelVersionIds: [501] });
 
     expect(residency.availability).toEqual({ status: 'external' });
     expect(getModelClient).not.toHaveBeenCalled();
@@ -165,7 +162,7 @@ describe('getResourceResidency', () => {
     orchestratorReturns(queued);
     dbMock.dbRead.modelVersion.findMany.mockResolvedValue([version, { ...version, id: 502 }]);
 
-    await getResourceResidency([501, 502]);
+    await getResidency({ modelVersionIds: [501, 502] });
 
     const readKeys = redisMock.redis.packed.mGet.mock.calls.flatMap(
       (call: unknown[]) => (call[0] as string[]) ?? []
@@ -180,12 +177,78 @@ describe('getResourceResidency', () => {
       { modelVersionId: 501, availability: { status: 'available', workers: 2 } },
     ]);
 
-    const result = await getResourceResidency([501]);
+    const result = await getResidency({ modelVersionIds: [501] });
 
     expect(getModelClient).not.toHaveBeenCalled();
     expect(result).toEqual([
       { modelVersionId: 501, availability: { status: 'available', workers: 2 } },
     ]);
+  });
+});
+
+// A picked file is asked about under the AIR the generator loads it by, and only a file the user
+// may pick is answered (docs/features/paid-model-loading.md, "The user's pick").
+describe('getResidency for picked files', () => {
+  const weights = (id: number, fp: string, visibility = 'Public') => ({
+    id,
+    type: 'Diffusion Model',
+    visibility,
+    replacedAt: null,
+    scannedAt: new Date(),
+    metadata: { format: 'SafeTensor', fp },
+  });
+  // bf16 (11) is the default under the serving order; int8 (12) is a choice; 13 is hidden.
+  const krea = {
+    id: 3373630,
+    name: 'V4',
+    baseModel: 'Krea 2',
+    flags: 0,
+    model: { id: 2735032, name: 'Krea model', type: 'Checkpoint' },
+    files: [weights(11, 'bf16'), weights(12, 'int8'), weights(13, 'int4', 'Sensitive')],
+  };
+
+  beforeEach(() => {
+    (Air as unknown as Record<string, unknown>).stringify = ({
+      ecosystem,
+      type,
+      source,
+      id,
+      version,
+      modelFileId,
+    }: Record<string, string>) =>
+      `urn:air:${ecosystem}:${type}:${source}:${id}@${version}${
+        modelFileId ? `+${modelFileId}` : ''
+      }`;
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([krea]);
+    orchestratorReturns({ status: 'available', workers: 1 });
+  });
+
+  const askedAirs = () => getModelClient.mock.calls.map(([args]) => (args as { air: string }).air);
+
+  it('asks about a non-default pick under its pinned AIR', async () => {
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 12, modelVersionId: 3373630 }]);
+
+    const [entry] = await getResidency({ modelFileIds: [12] }, { live: true });
+
+    expect(askedAirs()).toEqual([expect.stringMatching(/@3373630\+12$/)]);
+    expect(entry).toMatchObject({ modelVersionId: 3373630, modelFileId: 12 });
+  });
+
+  it('asks about a pick of the default under the unpinned AIR the generator sends', async () => {
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 11, modelVersionId: 3373630 }]);
+
+    await getResidency({ modelFileIds: [11] }, { live: true });
+
+    expect(askedAirs()).toEqual([expect.stringMatching(/@3373630$/)]);
+  });
+
+  it("answers nothing for a file that is not one of its version's choices, as for one that does not exist", async () => {
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 13, modelVersionId: 3373630 }]);
+
+    const result = await getResidency({ modelFileIds: [13] }, { live: true });
+
+    expect(result).toEqual([]);
+    expect(getModelClient).not.toHaveBeenCalled();
   });
 });
 

@@ -22,12 +22,15 @@ import {
   isBoostedLane,
   isDownloadBoosted,
   isWorthBoosting,
+  pickedFileId,
   toDownloadRow,
   summarizeDownloads,
   type DownloadSummary,
 } from '~/components/ImageGeneration/download-status';
+import { DOWNLOAD_STATUS_MAX_IDS } from '~/server/schema/resource-load.schema';
 import type { WorkflowData } from '~/server/services/orchestrator';
 import { numberWithCommas } from '~/utils/number-helpers';
+import { isDefined } from '~/utils/type-guards';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -59,14 +62,22 @@ export function useWorkflowDownloads({
 }) {
   const preparation = request.steps.find((s) => s.preparation)?.preparation;
   const preparing = request.steps.some((s) => s.status === 'preparing');
+  // A picked file is polled as that file, not as its version.
+  const fileIds = request.resources.map(pickedFileId).filter(isDefined);
+  const pickedVersions = new Set(request.resources.filter((r) => pickedFileId(r)).map((r) => r.id));
   const modelVersionIds = downloadPollIds(
     request.resources.map((r) => r.id),
     preparation
-  );
+  )
+    .filter((id) => !pickedVersions.has(id))
+    .slice(0, Math.max(0, DOWNLOAD_STATUS_MAX_IDS - fileIds.length));
   const { data } = trpc.resourceLoad.getDownloadStatus.useQuery(
-    { modelVersionIds },
+    { modelVersionIds, fileIds },
     {
-      enabled: enabled && isAwaitingDownload(preparation, preparing) && modelVersionIds.length > 0,
+      enabled:
+        enabled &&
+        isAwaitingDownload(preparation, preparing) &&
+        modelVersionIds.length + fileIds.length > 0,
       // Stops on its own once every model has landed, rather than waiting for the workflow refetch
       // that clears `preparation`.
       refetchInterval: (query) =>

@@ -133,6 +133,8 @@ const wanInterpolatorModels = [
 
 const versionOf = (ecosystem: string) => ecosystemToVersionDef.get(ecosystem)?.version ?? 'v2.1';
 
+export const wanVersionOf = (ecosystem: string) => ecosystemToVersionDef.get(ecosystem)?.version;
+
 /** Whether an ecosystem key belongs to the Wan family (any version, any variant). */
 export const isWanEcosystem = (ecosystem: string) => ecosystemToVersionDef.has(ecosystem);
 

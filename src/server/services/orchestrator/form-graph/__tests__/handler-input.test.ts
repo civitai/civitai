@@ -70,6 +70,7 @@ async function dispatch({
   expectFlags,
   gateRules,
   isMember = false,
+  airs,
   ...input
 }: Record<string, unknown>) {
   const ext = {
@@ -98,6 +99,7 @@ async function dispatch({
 
   return createFormGraphStepInput(parsed.data as GenerationData, {
     ...ctx,
+    ...(airs ? { airs: airs as GenerationHandlerCtx['airs'] } : {}),
     user: { ...ctx.user, isMember: isMember as boolean },
   });
 }
@@ -1181,6 +1183,20 @@ describe('moss-image.handler', () => {
       cfgScale: 3,
     });
     expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+  });
+
+  // The user picked another file of the official version (docs/features/paid-model-loading.md,
+  // "The user's pick"); `model` alone would load the default weights.
+  it('the Base version pinned to another file sends that file as diffusionModel', async () => {
+    const pinned = 'urn:air:mossimage:diffusionmodel:civitai:3005406@3409868+3301907';
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'MossImage',
+      model: { id: 3409868, baseModel: 'MOSS Image' },
+      prompt: 'a cat',
+      airs: { getOrThrow: () => pinned },
+    });
+    expect(firstInput(steps)).toMatchObject({ model: 'base', diffusionModel: pinned });
   });
 });
 

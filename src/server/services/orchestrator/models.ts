@@ -14,6 +14,7 @@ import type { OrchestratorCredential } from '~/server/services/orchestrator/clie
 import { orchestratorClientFor } from '~/server/services/orchestrator/client';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
+  getGenerationFileChoices,
   modelVersionAirSelect,
   modelVersionToAir,
   type ModelVersionAirInput,
@@ -90,12 +91,16 @@ async function versionAirs(versionIds: number[]) {
   })) as ModelVersionAirInput[];
 
   // The orchestrator caches per AIR string, and a Checkpoint whose generation file is a diffusion
-  // model or UNet is reachable under both its file-kind AIR and the plain `checkpoint` one.
+  // model or UNet is reachable under both its file-kind AIR and the plain `checkpoint` one. Each file
+  // a user may pick instead of the default is cached under its own pinned AIR.
   return [
     ...new Set(
       versions.flatMap((version) => [
         modelVersionToAir(version),
         modelVersionToAir({ ...version, files: undefined }),
+        ...getGenerationFileChoices(version.files ?? [], version.model.type).map((file) =>
+          modelVersionToAir(version, file.id)
+        ),
       ])
     ),
   ];

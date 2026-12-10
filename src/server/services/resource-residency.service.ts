@@ -7,25 +7,14 @@ import { getModelClient } from '~/server/services/orchestrator/models';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
+  getGenerationFileChoices,
   modelVersionAirSelect,
   modelVersionToAir,
   type GenerationFileCandidate,
 } from '~/server/utils/resource-air';
+import { canPinGenerationFile } from '~/shared/form-graph/generation/pinned-file';
 import { generatorReadiness } from '~/shared/generation/generator-readiness';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-
-/**
- * A file the cluster can serve as weights. Types mirror the coverage view minus its
- * `trainingResults` disjunct — a training archive is not a weight.
- */
-export const LOADABLE_FILE_TYPES = [
-  'Model',
-  'Pruned Model',
-  'Diffusion Model',
-  'UNet',
-  'Negative',
-  'VAE',
-];
 
 /** Each state fetch is an orchestrator grain call, so keep the fan-out bounded. */
 export const STATE_FETCH_CONCURRENCY = 10;
@@ -37,7 +26,7 @@ export type VersionForAir = {
   baseModel: string;
   flags: number;
   model: { id: number; name: string; type: ModelType };
-  files: (GenerationFileCandidate & { scannedAt: Date | null })[];
+  files: GenerationFileCandidate[];
 };
 
 export async function getVersionsForAir(modelVersionIds: number[]) {
@@ -49,7 +38,6 @@ export async function getVersionsForAir(modelVersionIds: number[]) {
       flags: true,
       usageControl: true,
       model: { select: { ...modelVersionAirSelect.model.select, name: true } },
-      files: { select: { ...modelVersionAirSelect.files.select, scannedAt: true } },
     },
   })) as VersionForAir[];
 }
@@ -63,10 +51,30 @@ const RESIDENCY_CACHE_SECONDS = 30;
 
 export type ResourceResidency = {
   modelVersionId: number;
+  /** Set when the answer is for a file the user picked rather than the version's default. */
+  modelFileId?: number;
   availability: ResourceLoadAvailability;
   /** Bytes. Absent when the resource is unknown to the orchestrator. */
   size?: number;
 };
+
+/** `fileId` is one of the version's file choices; the default's AIR stays unpinned (`modelVersionToAir`). */
+async function fetchVersionResidency(
+  version: VersionForAir,
+  fileId?: number
+): Promise<Omit<ResourceResidency, 'modelFileId'>> {
+  if (generatorReadiness(version) === 'external')
+    return { modelVersionId: version.id, availability: { status: 'external' } };
+  const response = await getModelClient({
+    client: internalOrchestratorClient,
+    air: modelVersionToAir(version, fileId),
+  });
+  return {
+    modelVersionId: version.id,
+    availability: parseAvailability(response?.data?.availability),
+    size: response?.data?.size,
+  };
+}
 
 /** One orchestrator grain call per version — the cache's lookup. */
 async function fetchResourceResidency(modelVersionIds: number[]) {
@@ -74,19 +82,36 @@ async function fetchResourceResidency(modelVersionIds: number[]) {
 
   const entries: Record<number, ResourceResidency> = {};
   const tasks = versions.map((version) => async () => {
-    if (generatorReadiness(version) === 'external') {
-      entries[version.id] = { modelVersionId: version.id, availability: { status: 'external' } };
-      return;
-    }
-    const response = await getModelClient({
-      client: internalOrchestratorClient,
-      air: modelVersionToAir(version),
-    });
-    entries[version.id] = {
-      modelVersionId: version.id,
-      availability: parseAvailability(response?.data?.availability),
-      size: response?.data?.size,
-    };
+    entries[version.id] = await fetchVersionResidency(version);
+  });
+
+  await limitConcurrency(tasks, STATE_FETCH_CONCURRENCY);
+  return entries;
+}
+
+async function fetchFileResidency(fileIds: number[]) {
+  const files = await dbRead.modelFile.findMany({
+    where: { id: { in: fileIds } },
+    select: { id: true, modelVersionId: true },
+  });
+  const versions = new Map(
+    (await getVersionsForAir([...new Set(files.map((f) => f.modelVersionId))])).map((v) => [
+      v.id,
+      v,
+    ])
+  );
+
+  const entries: Record<number, ResourceResidency> = {};
+  const tasks = files.map((file) => async () => {
+    const version = versions.get(file.modelVersionId);
+    // Only a file that is one of its version's choices is answered, so the reply for a hidden file is
+    // the same as for one that does not exist.
+    const isChoice =
+      !!version &&
+      canPinGenerationFile(version) &&
+      getGenerationFileChoices(version.files, version.model.type).some((f) => f.id === file.id);
+    if (!version || !isChoice) return;
+    entries[file.id] = { ...(await fetchVersionResidency(version, file.id)), modelFileId: file.id };
   });
 
   await limitConcurrency(tasks, STATE_FETCH_CONCURRENCY);
@@ -105,11 +130,28 @@ function createResourceResidencyCache() {
   });
 }
 
+function createFileResidencyCache() {
+  return createCachedObject<ResourceResidency & { modelFileId: number }>({
+    key: REDIS_KEYS.CACHES.RESOURCE_LOAD_FILE_RESIDENCY,
+    idKey: 'modelFileId',
+    ttl: RESIDENCY_CACHE_SECONDS,
+    staleWhileRevalidate: true,
+    lookupFn: (ids) =>
+      fetchFileResidency(Array.isArray(ids) ? ids : [ids]) as Promise<
+        Record<number, ResourceResidency & { modelFileId: number }>
+      >,
+  });
+}
+
 // Built on first use, not on import: an eager cache fails every suite that wholesale-mocks redis or
 // cache-helpers at collection. See `no-module-scope-cache`.
 let residencyCacheInstance: ReturnType<typeof createResourceResidencyCache> | undefined;
 function resourceResidencyCache() {
   return (residencyCacheInstance ??= createResourceResidencyCache());
+}
+let fileResidencyCacheInstance: ReturnType<typeof createFileResidencyCache> | undefined;
+function fileResidencyCache() {
+  return (fileResidencyCacheInstance ??= createFileResidencyCache());
 }
 
 export async function bustResourceResidency(modelVersionIds: number[]) {
@@ -120,19 +162,30 @@ export async function bustResourceResidency(modelVersionIds: number[]) {
     await resourceResidencyCache().bust(modelVersionIds, { debounceTime: 0 });
 }
 
-export async function getResourceResidency(
-  modelVersionIds: number[]
-): Promise<ResourceResidency[]> {
-  const cached = await resourceResidencyCache().fetch([...new Set(modelVersionIds)]);
-  return Object.values(cached);
-}
-
 /**
- * The same answer uncached, for a waiting generation's own few models: the shared cache can hold a
+ * Residency for versions at their default file and for picked files. A picked file is answered
+ * for the AIR the generator loads it under, so a pick of the default reads the same unpinned AIR
+ * the version does, which the orchestrator caches separately from the pinned one.
+ *
+ * `live` skips the shared caches, for a waiting generation's own few models: a cache can hold a
  * pre-queue `unavailable` for its whole TTL, which is exactly when the queue card needs a fresh one.
  */
-export async function getLiveResourceResidency(
-  modelVersionIds: number[]
+export async function getResidency(
+  {
+    modelVersionIds = [],
+    modelFileIds = [],
+  }: { modelVersionIds?: number[]; modelFileIds?: number[] },
+  { live = false }: { live?: boolean } = {}
 ): Promise<ResourceResidency[]> {
-  return Object.values(await fetchResourceResidency([...new Set(modelVersionIds)]));
+  const versionIds = [...new Set(modelVersionIds)];
+  const fileIds = [...new Set(modelFileIds)];
+  const [versions, files] = await Promise.all<Record<number, ResourceResidency>>([
+    !versionIds.length
+      ? {}
+      : live
+      ? fetchResourceResidency(versionIds)
+      : resourceResidencyCache().fetch(versionIds),
+    !fileIds.length ? {} : live ? fetchFileResidency(fileIds) : fileResidencyCache().fetch(fileIds),
+  ]);
+  return [...Object.values(versions), ...Object.values(files)];
 }

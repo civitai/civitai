@@ -20,6 +20,16 @@ export type ComfyNode = {
   _children?: { node: ComfyNode; inputKey: string }[];
 };
 
+export type GenerationFileChoice = {
+  id: number;
+  /** `getFileLabel`'s precision/quant label; absent when the file states none. */
+  label?: string;
+  /** The file name, which tells apart two files with the same label. */
+  name: string;
+  sizeKB: number;
+  isDefault: boolean;
+};
+
 export type GenerationResourceBase = {
   id: number;
   name: string;
@@ -29,6 +39,15 @@ export type GenerationResourceBase = {
   canGenerate: boolean;
   hasAccess: boolean;
   air?: string;
+  /**
+   * The ModelFile the user picked for the generator to load; absent means the version's default.
+   * On a stored run it is the file that run loaded.
+   */
+  fileId?: number;
+  /** Files the user may pick between (`getGenerationFileChoices`); absent unless there are two or more. */
+  fileChoices?: GenerationFileChoice[];
+  /** The entry of `fileChoices` the generator loads (the pick, else the default): what the UI names it by. */
+  file?: GenerationFileChoice;
   additionalResourceCost?: boolean;
   availability?: Availability;
   epochNumber?: number;

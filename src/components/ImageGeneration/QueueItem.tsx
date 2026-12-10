@@ -10,6 +10,7 @@ import {
   Text,
   Anchor,
 } from '@mantine/core';
+import { fileChoiceLabel } from '~/components/generation_v2/inputs/file-pick';
 import { Tooltip } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';
 import dynamic from 'next/dynamic';
@@ -556,7 +557,7 @@ function ResourceRow({
 }) {
   const { unstableResources } = useGenerationConfig();
   const features = useFeatureFlags();
-  const { model, id, name, epochDetails } = resource;
+  const { model, id, name, epochDetails, file } = resource;
   const unstable = unstableResources?.includes(id);
   const truncatedModelName =
     model.name.length > 30 ? `${model.name.slice(0, 30).trimEnd()}…` : model.name;
@@ -624,9 +625,11 @@ function ResourceRow({
         color={unstable || download ? 'yellow' : undefined}
         className="min-w-0 flex-1"
         classNames={{ label: 'truncate' }}
+        title={file?.name}
       >
         {truncatedModelName} - {name}
         {epochDetails?.epochNumber && ` #${epochDetails.epochNumber}`}
+        {file && ` · ${fileChoiceLabel(file)}`}
         {!!download?.sizeBytes && (
           <Text span size="xs" c="dimmed" ml={6} fw={500}>
             {download.progress != null

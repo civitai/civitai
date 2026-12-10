@@ -105,6 +105,8 @@ export function mergeDownloadRow(
 
 type LiveStatus = {
   modelVersionId: number;
+  /** Set on the answer for a picked file rather than the version's default. */
+  modelFileId?: number;
   availability: ResourceLoadAvailability;
   size?: number | null;
 };
@@ -128,7 +130,14 @@ export function isAwaitingDownload(preparation: unknown, preparing: boolean) {
   return !!preparation || preparing;
 }
 
-export function buildDownloadRows<R extends { id: number; model?: { type?: string } }>({
+/** The file a run picked over its version's default, which the live poll asks about by file. */
+export function pickedFileId(resource: { file?: { id: number; isDefault: boolean } }) {
+  return resource.file && !resource.file.isDefault ? resource.file.id : undefined;
+}
+
+export function buildDownloadRows<
+  R extends { id: number; model?: { type?: string }; file?: { id: number; isDefault: boolean } }
+>({
   resources,
   preparation,
   preparing,
@@ -145,9 +154,14 @@ export function buildDownloadRows<R extends { id: number; model?: { type?: strin
     const prepared = preparation?.resources.find(
       (r) => versionIdFromAir(r.resource) === resource.id
     );
+    const fileId = pickedFileId(resource);
     const row = mergeDownloadRow(
       prepared,
-      live?.find((x) => x.modelVersionId === resource.id)
+      live?.find((x) =>
+        fileId != null
+          ? x.modelFileId === fileId
+          : x.modelVersionId === resource.id && x.modelFileId == null
+      )
     );
     if (!row) return [];
     return [{ resource, row: { ...row, isBaseWeights: isBaseWeightsType(resource.model?.type) } }];

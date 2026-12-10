@@ -29,6 +29,7 @@ import type {
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useResourceDataContext, useResourceData } from './ResourceDataProvider';
+import { isFilePickOffered } from '~/components/generation_v2/inputs/file-pick';
 import {
   ResourceItemContent,
   getResourceStatus,
@@ -151,6 +152,9 @@ function ResourceCard({
         }
         disabled={disabled}
         options={options}
+        onFileChange={
+          onChange && !resourceIsDisabled ? (fileId) => onChange({ ...value, fileId }) : undefined
+        }
         actions={
           <>
             {/* Show Use Substitute button when resource has an available substitute */}
@@ -165,6 +169,8 @@ function ResourceCard({
                   onChange({
                     ...value,
                     ...substitute,
+                    // The pick belongs to the original version.
+                    fileId: undefined,
                     strength: clampStrength(value.strength, substitute.settings.strength),
                   });
                 }}
@@ -248,6 +254,13 @@ export function ResourceSelectInput({
   const resourceData =
     fetchedData ?? (value && !needsHydration(value) ? (value as ResourceData) : undefined);
 
+  // Drop a pick the version no longer offers: submit refuses it rather than swapping in another file.
+  useEffect(() => {
+    if (!value || !fetchedData || isLoading) return;
+    if (!isFilePickOffered(value.fileId, fetchedData.fileChoices))
+      onChange?.({ ...value, fileId: undefined });
+  }, [value, fetchedData, isLoading, onChange]);
+
   // Build options from resourceType if provided
   const resolvedOptions = resolveResourceOptions(options, resourceType);
 
@@ -315,12 +328,15 @@ export function ResourceSelectInput({
 
   // Render selected resource
   // Use resourceData as the canonical value, with strength from form state
-  const displayValue: ResourceSelectValue = asResourceValue(resourceData, value.strength);
+  // The file pick lives on the form value, not the fetched data.
+  const displayResource =
+    value.fileId != null ? { ...resourceData, fileId: value.fileId } : resourceData;
+  const displayValue: ResourceSelectValue = asResourceValue(displayResource, value.strength);
 
   return (
     <Input.Wrapper {...inputWrapperProps}>
       <ResourceCard
-        resource={resourceData}
+        resource={displayResource}
         value={displayValue}
         onChange={onChange}
         onSwap={handleOpenResourceSearch}
