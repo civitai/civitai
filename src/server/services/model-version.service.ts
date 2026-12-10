@@ -234,12 +234,12 @@ import {
   isMatureRestricted,
   matureRestrictedBaseModels,
 } from '~/shared/constants/basemodel.constants';
-import { getAccelerators } from '@civitai/shared/basemodel2';
+import { getAddonOptions, getSamplingModes } from '@civitai/shared/basemodel2';
 import {
-  acceleratorLoraLabel,
-  getLoraAccelerator,
-  writeAcceleratorSettings,
-} from '~/shared/utils/lora-accelerator';
+  samplingModeLoraLabel,
+  getLoraSamplingMode,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
@@ -709,22 +709,56 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/** An accelerator is refused where the version's own base model has no accelerator row of that kind. */
+/** Refuses a sampling mode on a non-LoRA or on a base model with no row for it, and a band without a mode. */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
 ) {
-  const accelerator = getLoraAccelerator(settings);
-  if (accelerator && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
-    throw throwBadRequestError('Only LoRA versions can be accelerator variants');
-  if (settings?.sampling && !accelerator)
-    throw throwBadRequestError('Only accelerator LoRAs carry their own sampling');
-  if (accelerator && !getAccelerators(baseModel ?? '').some((a) => a.kind === accelerator.kind))
+  const samplingMode = getLoraSamplingMode(settings);
+  if (samplingMode && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
+    throw throwBadRequestError('Only LoRA versions can switch the sampling mode');
+  if (settings?.sampling && !samplingMode)
+    throw throwBadRequestError('Only sampling mode LoRAs carry their own sampling');
+  if (samplingMode && !getSamplingModes(baseModel ?? '').some((m) => m.mode === samplingMode.mode))
     throw throwBadRequestError(
-      `${acceleratorLoraLabel(accelerator.kind)}s are not supported for ${
+      `${samplingModeLoraLabel(samplingMode.mode)}s are not supported for ${
         baseModel ?? 'this base model'
       }`
     );
+}
+
+type TurboLoraCandidate = { baseModel: string; type: ModelType; settings: unknown };
+
+/** Whether a checkpoint of this base model may keep this LoRA as its stored Turbo LoRA. */
+export function fitsAsTurboLora(checkpointBaseModel: string, lora: TurboLoraCandidate) {
+  if (!getSamplingModes(checkpointBaseModel).some((m) => m.mode === 'turbo')) return false;
+  if (getLoraSamplingMode(lora.settings)?.mode !== 'turbo') return false;
+  return getAddonOptions(checkpointBaseModel).some(
+    (o) =>
+      o.type === lora.type &&
+      TURBO_VARIANT_MODEL_TYPES.includes(o.type) &&
+      [...o.full, ...o.partial].includes(lora.baseModel)
+  );
+}
+
+/**
+ * The previous release serves a checkpoint's stored Turbo LoRA to every viewer as its toggle's
+ * default, so an unfit one is dropped, not refused: the editor has no control to clear it.
+ */
+export async function withCheckedTurboLora<T extends ModelVersionUpsertInput['settings']>(
+  settings: T,
+  { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
+): Promise<T> {
+  if (!settings?.generation) return settings;
+  if (modelType !== 'Checkpoint') return { ...settings, generation: undefined };
+  const id = settings.generation.turboLora?.id;
+  if (!id) return settings;
+  const lora = await getVersionById({
+    id,
+    select: { baseModel: true, settings: true, model: { select: { type: true } } },
+  });
+  if (lora && fitsAsTurboLora(baseModel ?? '', { ...lora, type: lora.model.type })) return settings;
+  return { ...settings, generation: { ...settings.generation, turboLora: null } };
 }
 
 /**
@@ -866,11 +900,15 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
-  settings = writeAcceleratorSettings(
+  settings = writeSamplingModeSettings(
     settings,
-    getAccelerators(data.baseModel ?? '').find((a) => a.kind === 'turbo')?.sampling ?? undefined
+    getSamplingModes(data.baseModel ?? '').find((m) => m.mode === 'turbo')?.sampling ?? undefined
   );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
+  settings = await withCheckedTurboLora(settings, {
+    modelType: model.type,
+    baseModel: data.baseModel,
+  });
 
   // Model-level monetization policy, enforced here because the editors are only the explanation. A POI
   // model earns nothing; a private model can't be sold. STRIPPED rather than rejected: every edit

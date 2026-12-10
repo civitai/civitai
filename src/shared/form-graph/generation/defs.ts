@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { acceleratorKinds, type AcceleratorKind } from '@civitai/shared/basemodel2/model';
+import { samplingModes, type SamplingMode } from '@civitai/shared/basemodel2/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import { rootScope } from 'form-graph';
 import type { FieldDef } from 'form-graph';
@@ -386,12 +386,23 @@ export const SNIPPETS: FieldDef<SnippetsValue> = {
 
 // --- resources / model ---------------------------------------------------------
 
-export const resourceSchema = z.object({
+/**
+ * The release before sampling modes marks a turbo LoRA with `turbo` (`true`, or the band in older
+ * state) rather than `samplingMode`. It reaches us from that release's server or client mid-deploy
+ * or after a rollback, and from form state it saved in the browser.
+ */
+export function withLegacyTurbo(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const r = value as { turbo?: unknown; samplingMode?: unknown };
+  return r.turbo && r.samplingMode == null ? { ...r, samplingMode: 'turbo' } : value;
+}
+
+const resourceObjectSchema = z.object({
   id: z.number(),
   baseModel: z.string().optional(),
   model: z.object({ type: z.string() }),
   strength: z.number().optional(),
-  accelerator: z.enum(acceleratorKinds).optional(),
+  samplingMode: z.enum(samplingModes).optional(),
   // Client-supplied: clamp before use.
   recommendedSettings: z
     .object({ steps: rangeSchema.optional(), cfgScale: rangeSchema.optional() })
@@ -405,7 +416,8 @@ export const resourceSchema = z.object({
   workflowId: z.string().optional(),
   name: z.string().optional(),
 });
-export type ResourceData = z.infer<typeof resourceSchema>;
+export const resourceSchema = z.preprocess(withLegacyTurbo, resourceObjectSchema);
+export type ResourceData = z.infer<typeof resourceObjectSchema>;
 
 export const resourceInputSchema = z.union([
   z.number().transform((id) => ({ id })),
@@ -439,8 +451,8 @@ export interface ResourcesMeta {
     canGenerate: boolean;
     resources: ResourceSelectOption[];
     excludeIds: number[];
-    acceleratorOnly?: AcceleratorKind;
-    excludeAccelerators?: AcceleratorKind[];
+    samplingModeOnly?: SamplingMode;
+    excludeSamplingModes?: SamplingMode[];
   };
   limit: number;
 }

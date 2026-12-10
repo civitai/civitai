@@ -126,7 +126,8 @@ describe('custom aspect ratio', () => {
 
   it('a custom size survives the client store and validates', () => {
     const store = generationHub.createStore({ ext: ctx });
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'a cat' });
+    expect(store.getField('baseModel')?.value).toBe('SDXL 1.0');
     store.set({ aspectRatio: custom(1000, 1400) });
 
     const result = store.validate();

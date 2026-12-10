@@ -174,33 +174,51 @@ describe('generation settings', () => {
 });
 
 describe('sampling and base model rows', () => {
-  it('a LoRA naming an accelerator kind samples a checkpoint as its target', () => {
+  it('a LoRA naming a sampling mode samples a checkpoint with that mode’s sliders', () => {
     const anima = byName('Anima');
     const turbo = byName('Anima Turbo');
-    expect(data.accelerator).toContainEqual(
-      expect.objectContaining({ kind: 'turbo', fromBaseModelId: anima.id, toBaseModelId: turbo.id })
+    expect(data.samplingMode).toContainEqual(
+      expect.objectContaining({
+        mode: 'turbo',
+        baseModelId: anima.id,
+        slidersFromBaseModelId: turbo.id,
+      })
     );
     const steps = { min: 4, max: 12, default: 8 };
     const reader = new CatalogueReader({
       ...data,
       version: [
         { id: 1, baseModel: 'Anima', modelType: 'Checkpoint', settings: null },
-        { id: 2, baseModel: 'Anima', modelType: 'LORA', settings: { accelerator: 'turbo' } },
+        { id: 2, baseModel: 'Anima', modelType: 'LORA', settings: { samplingMode: 'turbo' } },
         {
           id: 3,
           baseModel: 'Anima',
           modelType: 'LORA',
-          settings: { accelerator: 'turbo', sampling: { steps } },
+          settings: { samplingMode: 'turbo', sampling: { steps } },
         },
-        { id: 4, baseModel: 'Anima', modelType: 'LORA', settings: { accelerator: 'lightning' } },
+        { id: 4, baseModel: 'Anima', modelType: 'LORA', settings: { samplingMode: 'lightning' } },
       ],
     });
     expect(reader.samplingFor(1)).toEqual(catalogue.sampling(anima.id));
     expect(reader.samplingFor(1, [2])).toEqual(catalogue.sampling(turbo.id));
     expect(reader.samplingFor(1, [3])).toEqual({ ...catalogue.sampling(turbo.id), steps });
-    // A kind Anima has no row for changes nothing; with two, the first given wins.
+    // A mode Anima has no row for changes nothing; with two, the first given wins.
     expect(reader.samplingFor(1, [4])).toEqual(catalogue.sampling(anima.id));
     expect(reader.samplingFor(1, [3, 2])).toEqual({ ...catalogue.sampling(turbo.id), steps });
     expect(catalogue.sampling(turbo.id)).not.toEqual(catalogue.sampling(anima.id));
+  });
+
+  it('a row with its own band samples with that band', () => {
+    const fibo = byName('Fibo 2.0');
+    const row = data.samplingMode.find((m) => m.baseModelId === fibo.id && m.mode === 'turbo');
+    expect(row?.sampling).toBeDefined();
+    const reader = new CatalogueReader({
+      ...data,
+      version: [
+        { id: 1, baseModel: 'Fibo 2.0', modelType: 'Checkpoint', settings: null },
+        { id: 2, baseModel: 'Fibo 2.0', modelType: 'LORA', settings: { samplingMode: 'turbo' } },
+      ],
+    });
+    expect(reader.samplingFor(1, [2])).toEqual(row?.sampling);
   });
 });

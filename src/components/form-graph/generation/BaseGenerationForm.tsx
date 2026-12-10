@@ -7,7 +7,6 @@ import {
   useGenerationConfig,
   useGenerationStatus,
 } from '~/components/ImageGeneration/GenerationForm/generation.utils';
-import { asResourceValue } from '~/shared/utils/resource.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
@@ -35,6 +34,7 @@ import { MetadataExtractionFooter } from '~/components/Generation/footer-parts';
 import { PromptEnhancePanel } from '~/components/Generation/PromptEnhance/PromptEnhancePanel';
 import { usePromptEnhanceStore } from '~/components/Generation/PromptEnhance/promptEnhanceStore';
 import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
+import { hydratedResourcesPatch } from './resource-write-back';
 import {
   needsHydration,
   type PartialResourceValue,
@@ -129,16 +129,15 @@ export function BaseGenerationForm() {
   );
 }
 
-/** The accelerator row reads the checkpoint's base model from hydrated data, but the store holds a default checkpoint as a bare id. */
-function useModelWriteBack(store: GenerationStore) {
+function useResourceWriteBack(store: GenerationStore) {
   const { getResourceData } = useResourceDataContext();
   useEffect(() => {
     function writeBack() {
-      const state = store.getSnapshot().state as Record<string, unknown>;
-      const model = state.model as PartialResourceValue | undefined;
-      if (!model?.id || !needsHydration(model)) return;
-      const data = getResourceData(model.id);
-      if (data) store.set({ model: asResourceValue(data) });
+      const patch = hydratedResourcesPatch(
+        store.getSnapshot().state as Record<string, unknown>,
+        getResourceData
+      );
+      if (patch) store.set(patch);
     }
     writeBack();
     return store.subscribe(writeBack);
@@ -196,7 +195,7 @@ function useResourceHydrationSync(store: GenerationStore) {
 
 function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMember: boolean }) {
   useResourceHydrationSync(store);
-  useModelWriteBack(store);
+  useResourceWriteBack(store);
   useGenerationIngestion(store);
   useGenerationTour();
   const output = useOutputType(store);

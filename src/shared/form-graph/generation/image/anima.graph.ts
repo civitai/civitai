@@ -2,7 +2,7 @@ import { defineGraph } from 'form-graph';
 import { animaControlNetPreprocessors } from '~/shared/constants/controlnets.constants';
 import { checkpointDef } from '../checkpoint';
 import { SDXL_FULL_AR_2MP, SEED, comfySamplerAliases, controlNetsDef, selectDef } from '../defs';
-import { acceleratorResources, acceleratorSlider } from '../accelerator';
+import { samplingModeResources, samplingModeSlider } from '../sampling-mode';
 import { familyScope, modelIdOf, textBlock, type FamilyExt } from '../shared';
 
 /**
@@ -56,12 +56,12 @@ const sliders = {
 /** The checkpoint variant's slider; a Turbo LoRA on the base checkpoint takes Anima Turbo's band. */
 const animaSlider =
   (key: 'cfgScale' | 'steps') =>
-  (ctx: Parameters<ReturnType<typeof acceleratorSlider>>[0] & { _ext: AnimaModeExt }) =>
-    acceleratorSlider(sliders[variantOf(ctx._ext)][key], key)(ctx);
+  (ctx: Parameters<ReturnType<typeof samplingModeSlider>>[0] & { _ext: AnimaModeExt }) =>
+    samplingModeSlider(sliders[variantOf(ctx._ext)][key], key)(ctx);
 
 /** Pulled in with `.use()`: fields declared on the family graph itself don't see the chosen checkpoint as `_ext.model`. */
 const resourceBlock = defineGraph<AnimaModeExt>()
-  .field('resources', acceleratorResources)
+  .field('resources', samplingModeResources)
   .field('cfgScale', animaSlider('cfgScale'))
   .field('steps', animaSlider('steps'));
 

@@ -66,12 +66,12 @@ import {
   isNonCommercialBaseModel,
 } from '~/server/common/constants';
 import { LORA_STRENGTH_BOUNDS } from '~/shared/constants/generation.constants';
-import { type AcceleratorKind, getAccelerators } from '@civitai/shared/basemodel2';
+import { type SamplingMode, getSamplingModes } from '@civitai/shared/basemodel2';
 import {
-  acceleratorLoraLabel,
-  readAcceleratorSettings,
-  writeAcceleratorSettings,
-} from '~/shared/utils/lora-accelerator';
+  samplingModeLoraLabel,
+  readSamplingModeSettings,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
 import {
   isMatureRestricted,
   matureRestrictedBaseModels,
@@ -328,7 +328,7 @@ export function ModelVersionUpsertForm({
     licensingSourceVersionId: version?.licensingSourceVersionId ?? null,
     requireAuth: version?.requireAuth ?? true,
     recommendedResources: version?.recommendedResources ?? [],
-    settings: readAcceleratorSettings(version?.settings),
+    settings: readSamplingModeSettings(version?.settings),
     // Being extra safe here and ensuring this value exists.
     usageControl: !!version?.usageControl
       ? version?.usageControl ?? ModelUsageControl.Download
@@ -355,15 +355,15 @@ export function ModelVersionUpsertForm({
     'settings.minStrength',
     'settings.maxStrength',
   ]) as number[];
-  const loraAccelerator = form.watch('settings.accelerator');
-  const accelerators = TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType)
-    ? getAccelerators(baseModel)
+  const loraSamplingMode = form.watch('settings.samplingMode');
+  const samplingModes = TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType)
+    ? getSamplingModes(baseModel)
     : [];
-  const showAcceleratorSection = accelerators.length > 0;
-  const setLoraAccelerator = (kind: AcceleratorKind | null) =>
-    form.setValue('settings.accelerator', kind, { shouldDirty: true, shouldValidate: true });
+  const showSamplingModeSection = samplingModes.length > 0;
+  const setLoraSamplingMode = (mode: SamplingMode | null) =>
+    form.setValue('settings.samplingMode', mode, { shouldDirty: true, shouldValidate: true });
   // The turbo block a save keeps for the previous release fills its empty bands from this.
-  const turboPreset = accelerators.find((a) => a.kind === 'turbo')?.sampling ?? undefined;
+  const turboPreset = samplingModes.find((m) => m.mode === 'turbo')?.sampling ?? undefined;
   const { isDirty } = form.formState;
   const paidAccessConfig = form.watch('paidAccessConfig');
   // The three generation grants the terms model supports. Seeded from the stored config so an existing
@@ -693,8 +693,8 @@ export function ModelVersionUpsertForm({
     ...data
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
-    const settings = writeAcceleratorSettings(
-      scopeRecommendedSettings(data.settings, { acceleratorSection: showAcceleratorSection }),
+    const settings = writeSamplingModeSettings(
+      scopeRecommendedSettings(data.settings, { samplingModeSection: showSamplingModeSection }),
       turboPreset
     );
     const decision = decideModelVersionSubmit(
@@ -1296,33 +1296,33 @@ export function ModelVersionUpsertForm({
                   </Group>
                 </Stack>
               )}
-              {showAcceleratorSection && (
+              {showSamplingModeSection && (
                 <Stack gap="xs">
-                  <Divider label="Accelerator" />
-                  {accelerators.length === 1 ? (
+                  <Divider label="Sampling mode" />
+                  {samplingModes.length === 1 ? (
                     <Checkbox
-                      label={acceleratorLoraLabel(accelerators[0].kind)}
+                      label={samplingModeLoraLabel(samplingModes[0].mode)}
                       description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
-                      checked={loraAccelerator === accelerators[0].kind}
+                      checked={loraSamplingMode === samplingModes[0].mode}
                       onChange={(e) =>
-                        setLoraAccelerator(e.currentTarget.checked ? accelerators[0].kind : null)
+                        setLoraSamplingMode(e.currentTarget.checked ? samplingModes[0].mode : null)
                       }
                     />
                   ) : (
                     <Select
-                      label="Accelerator"
+                      label="Sampling mode"
                       description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
                       placeholder="None"
                       clearable
-                      data={accelerators.map((a) => ({
-                        value: a.kind,
-                        label: acceleratorLoraLabel(a.kind),
+                      data={samplingModes.map((m) => ({
+                        value: m.mode,
+                        label: samplingModeLoraLabel(m.mode),
                       }))}
-                      value={loraAccelerator ?? null}
-                      onChange={(value) => setLoraAccelerator((value as AcceleratorKind) ?? null)}
+                      value={loraSamplingMode ?? null}
+                      onChange={(value) => setLoraSamplingMode((value as SamplingMode) ?? null)}
                     />
                   )}
-                  {loraAccelerator && (
+                  {loraSamplingMode && (
                     <>
                       <Text size="xs" c="dimmed">
                         Optional. A row left empty uses the base model&apos;s own settings for this

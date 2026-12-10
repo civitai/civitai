@@ -6979,7 +6979,7 @@ call is Node's; this service writes the answer.
 Router `src/server/routers/model.router.ts` (`getResourceSelect`: `publicProcedure`,
 `getResourceSelectSchema`), `getResourceSelectModels` (`src/server/services/resource-select.service.ts`):
 `coverageAudience(ctx.user)` (two Flipt flags), then a lookup (`lookupResourceSelectModel`: the pasted
-model or version, one hit, the type, base-model, tag and pricing filters dropped) or a tab: `featured`
+model or version, one hit, the type, base-model, loaded, turbo, sampling-mode, tag and pricing filters dropped) or a tab: `featured`
 reads getFeaturedModels, `recent` / `liked` read the viewer's id lists, the default browse (`all` with
 no query or filter) pins the official models of the requested types: their ids are kept out of the
 search stream on every page, and on the first page their Postgres-built index records are prepended.

@@ -1,5 +1,5 @@
 import type { ModelVersionPricingSignal } from '@civitai/buzz';
-import { acceleratorLoraLabel } from '~/shared/utils/lora-accelerator';
+import { samplingModeLoraLabel } from '~/shared/utils/lora-sampling-mode';
 import type {
   ResourceFilter,
   SelectableVersion,
@@ -53,7 +53,7 @@ export type LookupContext = {
   canGenerate?: boolean;
   coverageNext?: boolean;
   member?: boolean;
-  excludeAccelerators?: readonly string[];
+  excludeSamplingModes?: readonly string[];
 };
 
 function listOf(items: string[], max = 3) {
@@ -109,8 +109,8 @@ export function resolveLookupHit<V extends LookupVersion>(
     member: ctx.member,
     isCheckpoint,
     loadedOnly: filters.loadedOnly,
-    accelerator: filters.accelerator,
-    excludeAccelerators: ctx.excludeAccelerators,
+    samplingMode: filters.samplingMode,
+    excludeSamplingModes: ctx.excludeSamplingModes,
     skipBaseModel: false,
     modelBaseModels: allowedBaseModels,
     excludedIds: ctx.excludedIds,
@@ -129,12 +129,12 @@ export function resolveLookupHit<V extends LookupVersion>(
         return `${subject} isn't available for generation.`;
       case 'loaded':
         return `${subject} is hidden by your “Loaded only” filter.`;
-      case 'accelerator':
-        return filters.accelerator
-          ? `${subject} isn't a ${acceleratorLoraLabel(filters.accelerator)}.`
+      case 'samplingMode':
+        return filters.samplingMode
+          ? `${subject} isn't a ${samplingModeLoraLabel(filters.samplingMode)}.`
           : `${subject} can't be added here.`;
       case 'excluded':
-        return `${subject} is an accelerator LoRA, which can't be added here.`;
+        return `${subject} is a sampling mode LoRA, which can't be added here.`;
       default:
         return `${subject} can't be added here.`;
     }

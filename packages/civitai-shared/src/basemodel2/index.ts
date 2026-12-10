@@ -6,17 +6,17 @@
  * __tests__/basemodel2.test.ts holds each to the export it replaces until that export is deleted.
  */
 export type {
-  AcceleratorKind,
   BaseModelRow,
   GenerationSupportSettings,
   LicenceRow,
   OutputType,
   Sampling,
+  SamplingMode,
   SupportType,
   TrainingSupportSettings,
 } from '../catalogue/explicit/model';
 export { catalogue, getBaseModel } from './catalogue';
-export { acceleratorKinds } from '../catalogue/explicit/model';
+export { samplingModes } from '../catalogue/explicit/model';
 export { BM } from '../catalogue/explicit/data';
 export * from './base-models';
 export * from './generation';

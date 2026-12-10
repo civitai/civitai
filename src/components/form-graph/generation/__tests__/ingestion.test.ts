@@ -406,9 +406,9 @@ describe('replay null params (QueueItem shape)', () => {
   });
 });
 
-// The remixed values belong to the accelerator LoRA, so removing it restores the checkpoint's.
-describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
-  it('a remixed accelerator LoRA is recognised, so removing it restores the standard values', () => {
+// The remixed values belong to the sampling mode LoRA, so removing it restores the checkpoint's.
+describe('applyGenerationData: MOSS Image sampling mode LoRA remix', () => {
+  it('a remixed sampling mode LoRA is recognised, so removing it restores the standard values', () => {
     const store = makeStore();
     applyGenerationData(store, {
       runType: 'remix',
@@ -419,7 +419,7 @@ describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
           id: 3411385,
           model: { id: 3006599, type: 'LORA' },
           baseModel: 'MOSS Image',
-          accelerator: 'turbo',
+          samplingMode: 'turbo',
         }),
       ],
     } satisfies Payload);
@@ -430,8 +430,8 @@ describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
     expect(state(store)).toMatchObject({ steps: 40, cfgScale: 3 });
   });
 
-  // A rebuild that drops the kind (toResourceData) would file the LoRA under Additional Resources.
-  it('a remixed accelerator LoRA keeps its kind, so the accelerator row claims it', () => {
+  // A rebuild that drops samplingMode (toResourceData) would file the LoRA under Additional Resources.
+  it('a remixed sampling mode LoRA keeps its mode, so the sampling mode row claims it', () => {
     const store = makeStore();
     const recommendedSettings = {
       steps: { min: 4, max: 8, default: 8 },
@@ -446,16 +446,69 @@ describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
           id: 3418353,
           model: { id: 2994272, type: 'LORA' },
           baseModel: 'MOSS Image',
-          accelerator: 'turbo',
+          samplingMode: 'turbo',
           recommendedSettings,
         }),
       ],
     } satisfies Payload);
     const meta = store.getField('resources')?.meta as {
-      accelerator: { active?: { id: number }; withoutAccelerator: unknown[] };
+      samplingMode: { active?: { id: number }; withoutSamplingMode: unknown[] };
     };
-    expect(meta.accelerator).toMatchObject({ active: { id: 3418353 }, withoutAccelerator: [] });
+    expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, withoutSamplingMode: [] });
     expect(state(store)).toMatchObject({ steps: 8, cfgScale: 1 });
+  });
+
+  // The previous release marks a turbo LoRA `turbo: true` only: its server mid-deploy, or a
+  // resource it saved in the browser.
+  it('a turbo LoRA from the previous release is read as the turbo sampling mode', () => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p' },
+      resources: [
+        res({ id: 3409867, model: { id: 2960000, type: 'Checkpoint' }, baseModel: 'MOSS Image' }),
+        res({
+          id: 3418353,
+          model: { id: 2994272, type: 'LORA' },
+          baseModel: 'MOSS Image',
+          turbo: true,
+        }),
+      ],
+    } satisfies Payload);
+    const meta = store.getField('resources')?.meta as {
+      samplingMode: { active?: { id: number }; activeMode?: string };
+    };
+    expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, activeMode: 'turbo' });
+  });
+
+  it('a turbo LoRA in form state the previous release saved is read as the turbo sampling mode', () => {
+    let saved: Record<string, unknown> = {};
+    const first = generationHub.createStore({
+      ext: EXT,
+      storage: { load: () => undefined, save: (r) => void (saved = r) },
+    });
+    first.set({
+      workflow: 'txt2img',
+      baseModel: 'MOSS Image',
+      model: { id: 3409867, baseModel: 'MOSS Image', model: { id: 2960000, type: 'Checkpoint' } },
+      prompt: 'p',
+      resources: [
+        {
+          id: 3418353,
+          baseModel: 'MOSS Image',
+          model: { id: 2994272, type: 'LORA' },
+          samplingMode: 'turbo',
+        },
+      ],
+    });
+    const record = JSON.parse(
+      JSON.stringify(saved).replace('"samplingMode":"turbo"', '"turbo":true')
+    ) as Record<string, unknown>;
+    expect(JSON.stringify(record)).toContain('"turbo":true');
+    const meta = makeStore(record).getField('resources')?.meta as {
+      samplingMode: { active?: { id: number }; activeMode?: string };
+    };
+    expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, activeMode: 'turbo' });
   });
 });
 

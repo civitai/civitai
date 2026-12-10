@@ -158,33 +158,33 @@ describe('toResourceSelectFilterInput', () => {
       types: ['LORA' as ModelType],
       baseModels: ['SDXL 1.0'] as ResourceFilter['baseModels'],
       loadedOnly: true,
-      accelerator: 'turbo',
+      samplingMode: 'turbo',
       hidePaid: true,
     };
     expect(toResourceSelectFilterInput(filters)).toEqual({
       filterTypes: ['LORA'],
       filterBaseModels: ['SDXL 1.0'],
       filterLoaded: true,
-      filterAccelerator: 'turbo',
+      filterSamplingMode: 'turbo',
       filterTurbo: true,
       hidePaid: true,
     });
     // Every key of the filter is accounted for — a new one added without a wire fails here. The
-    // one extra is `filterTurbo`, the accelerator mirrored for a previous-release server.
+    // one extra is `filterTurbo`, the turbo mode mirrored for a previous-release server.
     expect(Object.keys(toResourceSelectFilterInput(filters))).toHaveLength(
       Object.keys(filters).length + 1
     );
   });
 
-  // A previous-release server knows only turbo: any other kind must not reach it as turbo.
-  it('mirrors only the turbo kind to the previous release', () => {
+  // A previous-release server knows only turbo: any other mode must not reach it as turbo.
+  it('mirrors only the turbo mode to the previous release', () => {
     const input = toResourceSelectFilterInput({
       types: [],
       baseModels: [],
       loadedOnly: false,
-      accelerator: 'lightning',
+      samplingMode: 'lightning',
     });
-    expect(input).toMatchObject({ filterAccelerator: 'lightning' });
+    expect(input).toMatchObject({ filterSamplingMode: 'lightning' });
     expect(input.filterTurbo).toBeFalsy();
   });
 

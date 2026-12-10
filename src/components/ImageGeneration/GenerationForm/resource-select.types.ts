@@ -6,7 +6,7 @@ import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import type { ModelPricingFilter } from '~/shared/search/model-pricing-filter';
-import type { AcceleratorKind } from '@civitai/shared/basemodel2/model';
+import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import { hasPricingFilter } from '~/shared/search/model-pricing-filter';
 
 export type ResourceSelectOptions = {
@@ -17,14 +17,14 @@ export type ResourceSelectOptions = {
     partialSupport?: string[];
   }[];
   excludeIds?: number[];
-  /** Pins the picker to accelerator LoRAs of one kind; the chip is then not offered. */
-  acceleratorOnly?: AcceleratorKind;
+  /** Pins the picker to sampling mode LoRAs of one mode; the chip is then not offered. */
+  samplingModeOnly?: SamplingMode;
   /**
-   * Hides accelerator LoRAs of these kinds, where another control owns them; the chip is then not
-   * offered. Filtered client-side: a Meilisearch negation would hide models that mix accelerator
+   * Hides sampling mode LoRAs of these modes, where another control owns them; with 'turbo' among
+   * them the Turbo chip is not offered. Filtered client-side: a Meilisearch negation would hide models that mix sampling mode
    * and plain versions.
    */
-  excludeAccelerators?: AcceleratorKind[];
+  excludeSamplingModes?: SamplingMode[];
 };
 
 const selectSources = ['generation', 'training', 'addResource', 'modelVersion', 'auction'] as const;
@@ -34,7 +34,7 @@ export type ResourceFilter = {
   types: ModelType[];
   baseModels: BaseModel[];
   loadedOnly: boolean;
-  accelerator: AcceleratorKind | undefined;
+  samplingMode: SamplingMode | undefined;
 } & ModelPricingFilter;
 
 export const resourceSelectTabs = [
@@ -61,15 +61,20 @@ export type SelectableVersion = {
   canGenerate?: boolean;
   canGenerateNext?: boolean;
   generatorLoaded?: boolean;
-  accelerator?: string | null;
+  samplingMode?: string | null;
+  turbo?: boolean;
 };
+
+/** A document indexed before `versions.samplingMode` carries only `turbo`. */
+const versionSamplingMode = (version: SelectableVersion) =>
+  version.samplingMode ?? (version.turbo ? 'turbo' : null);
 
 export type VersionHiddenReason =
   | 'added'
   | 'baseModel'
   | 'generate'
   | 'loaded'
-  | 'accelerator'
+  | 'samplingMode'
   | 'excluded';
 
 type VersionScope = {
@@ -80,8 +85,8 @@ type VersionScope = {
   member?: boolean;
   isCheckpoint?: boolean;
   loadedOnly?: boolean;
-  accelerator?: AcceleratorKind;
-  excludeAccelerators?: readonly string[];
+  samplingMode?: SamplingMode;
+  excludeSamplingModes?: readonly string[];
   skipBaseModel: boolean;
   modelBaseModels: string[];
   excludedIds: number[];
@@ -90,7 +95,7 @@ type VersionScope = {
 /** The picker-wide part of the scope, the same for every hit. */
 export type VersionFilter = Pick<
   VersionScope,
-  'canGenerate' | 'loadedOnly' | 'accelerator' | 'excludeAccelerators' | 'excludedIds'
+  'canGenerate' | 'loadedOnly' | 'samplingMode' | 'excludeSamplingModes' | 'excludedIds'
 >;
 
 /** Why the picker hides a version, or null when it may be picked. */
@@ -115,9 +120,9 @@ export function versionHiddenReason(
   )
     return 'generate';
   if (scope.loadedOnly && !version.generatorLoaded) return 'loaded';
-  if (scope.accelerator && version.accelerator !== scope.accelerator) return 'accelerator';
-  if (version.accelerator && scope.excludeAccelerators?.includes(version.accelerator))
-    return 'excluded';
+  const mode = versionSamplingMode(version);
+  if (scope.samplingMode && mode !== scope.samplingMode) return 'samplingMode';
+  if (mode && scope.excludeSamplingModes?.includes(mode)) return 'excluded';
   return null;
 }
 
@@ -138,8 +143,8 @@ export const needsVersionFilter = (
   !!f.canGenerate ||
   f.resources.length > 0 ||
   f.loadedOnly ||
-  !!f.accelerator ||
-  !!f.excludeAccelerators?.length;
+  !!f.samplingMode ||
+  !!f.excludeSamplingModes?.length;
 
 /** The chip asks a generate-price question, which is the wrong one for the other picker sources. */
 export const showsPricingFilter = (selectSource: ResourceSelectSource): boolean =>
@@ -228,9 +233,9 @@ export const toResourceSelectFilterInput = (filters: ResourceFilter) => ({
   filterBaseModels: filters.baseModels,
   hidePaid: filters.hidePaid,
   filterLoaded: filters.loadedOnly,
-  filterAccelerator: filters.accelerator,
-  // A previous-release server knows only this, mid-deploy.
-  filterTurbo: filters.accelerator === 'turbo',
+  filterSamplingMode: filters.samplingMode,
+  // A previous-release server knows only this.
+  filterTurbo: filters.samplingMode === 'turbo',
 });
 
 export const resourceSort = {

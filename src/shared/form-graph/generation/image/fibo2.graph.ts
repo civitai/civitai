@@ -8,7 +8,7 @@ import {
   perModelSlider,
   type FamilyExt,
 } from '../shared';
-import { comfyResourceBlock } from '../accelerator';
+import { comfyResourceBlock } from '../sampling-mode';
 
 /**
  * Fibo 2.0. Dev creates, with the Turbo toggle adding the turbo LoRA; Edit

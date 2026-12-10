@@ -1,6 +1,6 @@
 import type { ModelType } from '@civitai/db-schema/enums';
 import type {
-  AcceleratorKind,
+  SamplingMode,
   GenerationSupportSettings,
   OutputType,
   Sampling,
@@ -135,32 +135,33 @@ export function getGeneratingBaseModels(outputType: OutputType): string[] {
 }
 
 /**
- * The accelerators a checkpoint of this base model can take, each with the sampling the
- * generation then uses: the target's, which a LoRA's own band overrides. Replaces
- * `getEcosystemTurboSettings`.
+ * The sampling modes a checkpoint of this base model can take, each with the sampling the
+ * generation then uses: the row's own band where it has one, else that of the base model it takes
+ * its sliders from, which a LoRA's own band overrides.
  */
-export function getAccelerators(
+export function getSamplingModes(
   checkpointKey: string
-): { kind: AcceleratorKind; target: string; sampling: Sampling | null }[] {
+): { mode: SamplingMode; slidersFrom: string; sampling: Sampling | null }[] {
   const c = getBaseModel(checkpointKey);
   if (!c) return [];
-  return data.accelerator
-    .filter((a) => a.fromBaseModelId === c.id)
-    .map((a) => ({
-      kind: a.kind,
-      target: catalogue.baseModel(a.toBaseModelId).key,
-      sampling: a.sampling ?? catalogue.sampling(a.toBaseModelId),
+  return data.samplingMode
+    .filter((m) => m.baseModelId === c.id)
+    .map((m) => ({
+      mode: m.mode,
+      slidersFrom: catalogue.baseModel(m.slidersFromBaseModelId).key,
+      sampling: m.sampling ?? catalogue.sampling(m.slidersFromBaseModelId),
     }));
 }
 
 /**
- * Whether this base model is another base model's accelerator target (Anima Turbo for Anima), so a
- * second accelerator would fight the first. A distilled base model no accelerator row targets
- * (ZImage Turbo, SDXL Lightning) answers false.
+ * Whether another base model's sampling mode takes its sliders from this one (Anima Turbo for
+ * Anima), so a second mode would fight the first. A distilled base model no mode takes its sliders
+ * from (ZImage Turbo, SDXL Lightning) answers false.
  */
-export function isAccelerated(checkpointKey: string): boolean {
+export function isSamplingModeTarget(checkpointKey: string): boolean {
   const c = getBaseModel(checkpointKey);
   return (
-    !!c && data.accelerator.some((a) => a.toBaseModelId === c.id && a.fromBaseModelId !== c.id)
+    !!c &&
+    data.samplingMode.some((m) => m.slidersFromBaseModelId === c.id && m.baseModelId !== c.id)
   );
 }

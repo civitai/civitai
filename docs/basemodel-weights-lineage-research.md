@@ -174,9 +174,9 @@ same thing. Where they agree, the agreement is worth more than any one proposal 
   navigation entry (presentation), and the settings profile. The in-flight migration plan's
   "Group" is still the overloaded ecosystem; split before the first schema applies, or the
   split is a second migration across the same tables.
-- Distilled is not a lineage and not an ecosystem. The catalogue models it as an accelerator
-  kind (`turbo`, `lightning`, `hyper`, `lcm`) plus an `accelerator` row saying where the kind
-  applies and what it samples as; a few-step build is its own base model
+- Distilled is not a lineage and not an ecosystem. The catalogue models it as a sampling
+  mode (`turbo`, `lightning`, `hyper`, `lcm`) plus a `samplingMode` row saying which base model
+  the mode applies to and whose sliders it samples with; a few-step build is its own base model
   (`docs/basemodel-catalogue-design.md`, decisions 5 and 6).
 - Compatibility is seeded verbatim from today and improved only by reviewed data changes.
 - The uploader should confirm, not know. Architecture can be read from the safetensors
@@ -197,16 +197,16 @@ same thing. Where they agree, the agreement is worth more than any one proposal 
   design doc, decision 3). A lineage derivation was prototyped
   as a review tool and removed; proposing rows for a new label is now `addLike` in
   `packages/civitai-shared/src/catalogue/explicit/authoring.ts`, which copies a sibling's rows.
-- _Label or version for the distilled flag._ Resolution: neither. A LoRA version names an
-  accelerator kind, an `accelerator` row gives the target it samples as, and a few-step
-  checkpoint is its own base model (design doc, decisions 5 and 6). Anima Turbo is a base model.
+- _Label or version for the distilled flag._ Resolution: neither. A LoRA version names a
+  sampling mode, a `samplingMode` row gives the base model whose sliders it samples with, and a
+  few-step checkpoint is its own base model (design doc, decisions 5 and 6). Anima Turbo is a base model.
 - _Pony and Illustrious._ The data modeller keeps them as lineages because their LoRAs do
   not transfer losslessly to SDXL; the survey calls that lineage, a declared parent pointer,
   and keeps it separate from architecture. Both agree the rules back to SDXL were never the
   smell; navigation forcing the ecosystem decision was.
 
 **What this means for the two branches.** Both are superseded: `variant` and `generation` on the
-label became per-base-model `sampling` and the accelerator rows, and Anima Turbo is a base model
+label became per-base-model `sampling` and the sampling mode rows, and Anima Turbo is a base model
 (design doc, decisions 5 and 6). The lineage mock-up was removed; `addLike` and `familyDrift`
 in `catalogue/explicit/authoring.ts` replace it.
 

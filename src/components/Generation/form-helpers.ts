@@ -50,7 +50,9 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
     // model.id rides along in form state (the output schema drops it); families key behaviour off it.
     model: { id: r.model?.id, type: r.model?.type } as ResourceData['model'],
     strength: r.strength,
-    ...(r.accelerator && { accelerator: r.accelerator }),
+    ...(r.samplingMode
+      ? { samplingMode: r.samplingMode }
+      : r.turbo && { samplingMode: 'turbo' as const }),
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
   };

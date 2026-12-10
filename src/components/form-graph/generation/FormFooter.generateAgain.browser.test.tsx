@@ -93,7 +93,7 @@ const EXT: GenerationCtx = {
 
 function imageStore() {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+  store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'a cat' });
   return store;
 }
 

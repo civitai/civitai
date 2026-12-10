@@ -2,7 +2,7 @@ import { defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
 import { SDXL_FULL_AR, SEED, comfySamplerAliases, selectDef } from '../defs';
 import { familyScope, makeTextBlock, versionModeOf, type FamilyExt } from '../shared';
-import { comfyResourceBlock } from '../accelerator';
+import { comfyResourceBlock } from '../sampling-mode';
 
 /**
  * Base and SFT share one ecosystem (their LoRAs are interchangeable), so the

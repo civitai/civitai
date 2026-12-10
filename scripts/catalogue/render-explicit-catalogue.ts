@@ -55,19 +55,19 @@ const t = tablesFromConstants(
   )
 );
 
-// Base models keep today's BM constant names; new ones (accelerator targets, few-step builds)
+// Base models keep today's BM constant names; new ones (turbo slider base models, few-step builds)
 // get a name from their key.
 const bmKey = new Map<number, string>(Object.entries(BM).map(([k, v]) => [v, k]));
-for (const a of t.accelerator)
-  if (!bmKey.has(a.toBaseModelId))
-    bmKey.set(a.toBaseModelId, `${bmKey.get(a.fromBaseModelId)}Turbo`);
+for (const m of t.samplingMode)
+  if (!bmKey.has(m.slidersFromBaseModelId))
+    bmKey.set(m.slidersFromBaseModelId, `${bmKey.get(m.baseModelId)}Turbo`);
 for (const b of t.baseModel)
   if (!bmKey.has(b.id)) bmKey.set(b.id, b.key.replace(/[^A-Za-z0-9]/g, ''));
 
 // Rows are grouped under today's ecosystem, for review; new base models sit with their source.
 const ecosystemOf = new Map<number, number>(baseModelRecords.map((b) => [b.id, b.ecosystemId]));
-for (const a of t.accelerator)
-  ecosystemOf.set(a.toBaseModelId, ecosystemOf.get(a.fromBaseModelId)!);
+for (const m of t.samplingMode)
+  ecosystemOf.set(m.slidersFromBaseModelId, ecosystemOf.get(m.baseModelId)!);
 for (const f of FEW_STEP_BUILDS) {
   const id = t.baseModel.find((b) => b.key === f.name)!.id;
   ecosystemOf.set(id, baseModelRecords.find((b) => b.name === f.source)!.ecosystemId);
@@ -162,8 +162,9 @@ const file = `/**
  * its children. A row nothing can read (a disabled base model, a type the source does not
  * generate, a target that does not generate) is left out.
  *
- * Turbo accelerator targets and the few-step builds are new base models, not parity: the
- * source's add-ons work on them with some loss; nothing is offered back.
+ * The generated turbo slider base models and the few-step builds are new base models, not parity:
+ * the source's add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo"
+ * base model keeps the rows it already has.
  *
  * To add a base model that shares a family's add-ons, use addLike in authoring.ts rather than
  * writing rows by hand; the family-drift test fails if a sibling's rows differ.
@@ -195,14 +196,14 @@ ${supportBlock}
 ${fitBlock}
   ],
 
-  accelerator: [
+  samplingMode: [
 ${rows(
-  t.accelerator.map((a) => ({
-    id: a.id,
-    kind: a.kind,
-    fromBaseModelId: B(a.fromBaseModelId),
-    toBaseModelId: B(a.toBaseModelId),
-    ...(a.sampling && { sampling: a.sampling }),
+  t.samplingMode.map((m) => ({
+    id: m.id,
+    mode: m.mode,
+    baseModelId: B(m.baseModelId),
+    slidersFromBaseModelId: B(m.slidersFromBaseModelId),
+    ...(m.sampling && { sampling: m.sampling }),
   }))
 )}
   ],

@@ -4,7 +4,7 @@ import type { BaseModelAttestation } from '~/shared/constants/base-model-attesta
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
 // The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
-import { acceleratorKinds } from '@civitai/shared/basemodel2/model';
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
@@ -357,8 +357,8 @@ export const recommendedRangeSchema = z
   });
 
 /**
- * A turbo LoRA's band as stored before `accelerator`. Read only: a save moves it to
- * `accelerator` and `sampling`.
+ * A turbo LoRA's band as the release before sampling modes reads it. A save of a turbo LoRA
+ * rewrites it beside `samplingMode` (`writeSamplingModeSettings`).
  */
 export const turboSettingsSchema = z.object({
   steps: recommendedRangeSchema,
@@ -376,13 +376,12 @@ const optionalRangeSchema = z
   )
   .optional();
 
-/** An accelerator LoRA's own band; a band left empty is the accelerator target's. */
+/** A sampling mode LoRA's own band; a band left empty is the mode's. */
 export const loraSamplingSchema = z.object({
   steps: optionalRangeSchema,
   cfgScale: optionalRangeSchema,
 });
 
-/** The model types an accelerator may be saved on. */
 export { TURBO_VARIANT_MODEL_TYPES };
 
 export type RecommendedSettingsSchema = z.infer<typeof recommendedSettingsSchema>;
@@ -390,10 +389,30 @@ export const recommendedSettingsSchema = z.object({
   minStrength: z.coerce.number().nullish(),
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
-  /** The accelerator recipe this LoRA is a variant of; refused where the base model has none. */
-  accelerator: z.enum(acceleratorKinds).nullish(),
+  /** The sampling mode this LoRA switches its checkpoint to; refused where the base model has none. */
+  samplingMode: z.enum(samplingModes).nullish(),
+  /** The earlier name of `samplingMode`, kept so stored settings parse, and a save moves it to `samplingMode`. */
+  accelerator: z.enum(samplingModes).nullish(),
   sampling: loraSamplingSchema.nullish(),
   turbo: turboSettingsSchema.nullish(),
+  /**
+   * A checkpoint's Turbo LoRA, which only the release before sampling modes reads. Accepted so a
+   * save keeps it for a rollback.
+   */
+  generation: z
+    .object({
+      turboLora: z
+        .object({
+          id: z.number().int().positive(),
+          strength: z.coerce
+            .number()
+            .min(LORA_STRENGTH_BOUNDS.min)
+            .max(LORA_STRENGTH_BOUNDS.max)
+            .nullish(),
+        })
+        .nullish(),
+    })
+    .nullish(),
 });
 
 export const linkedComponentSettingsSchema = z.object({

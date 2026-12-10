@@ -25,33 +25,30 @@ const filterFor = (overrides?: Partial<GetResourceSelectInput>) =>
     member: true,
   }) ?? '';
 
-describe('the picker’s accelerator filter', () => {
-  it('asks Meilisearch for accelerator versions of the kind', () => {
-    expect(filterFor({ filterAccelerator: 'lightning' })).toContain(
-      'versions.accelerator = "lightning"'
+describe('the picker’s sampling mode filter', () => {
+  it('asks Meilisearch for versions of the mode', () => {
+    expect(filterFor({ filterSamplingMode: 'lightning' })).toContain(
+      'versions.samplingMode = "lightning"'
     );
   });
 
-  // Mid-deploy, a client of the previous release still sends the boolean.
-  it('reads the previous release’s turbo filter as the turbo kind', () => {
-    expect(filterFor({ filterTurbo: true })).toContain('versions.accelerator = "turbo"');
+  // A previous-release client sends only the boolean; documents indexed before
+  // `versions.samplingMode` carry only the turbo flag.
+  it.each([
+    ['the boolean', { filterTurbo: true }],
+    ['the turbo mode', { filterSamplingMode: 'turbo' as const }],
+    ['both', { filterTurbo: true, filterSamplingMode: 'turbo' as const }],
+  ])('reads %s as the indexed turbo flag', (_, over) => {
+    const filter = filterFor(over);
+    expect(filter.match(/versions\.turbo = true/g)).toHaveLength(1);
+    expect(filter).not.toContain('versions.samplingMode');
   });
 
-  it('takes the kind over the previous release’s turbo filter', () => {
-    const filter = filterFor({ filterAccelerator: 'lightning', filterTurbo: true });
-    expect(filter).toContain('versions.accelerator = "lightning"');
-    expect(filter).not.toContain('versions.accelerator = "turbo"');
-  });
-
-  // The pin prepends official models whatever their kind, so a kind filter must turn it off.
+  // The pin prepends official models whatever their mode, so a mode filter must turn it off.
   it('turns the official pin off', () => {
     expect(isOfficialPinActive(input())).toBe(true);
-    expect(isOfficialPinActive(input({ filterAccelerator: 'turbo' }))).toBe(false);
+    expect(isOfficialPinActive(input({ filterSamplingMode: 'turbo' }))).toBe(false);
     expect(isOfficialPinActive(input({ filterTurbo: true }))).toBe(false);
-  });
-
-  it('asks for nothing of the kind when it is off', () => {
-    expect(filterFor()).not.toContain('versions.accelerator');
   });
 
   // Off the filterable list, Meili rejects the whole search and the picker shows nothing at all.
@@ -59,6 +56,6 @@ describe('the picker’s accelerator filter', () => {
     const { modelsFilterableAttributes } = await import(
       '~/server/search-index/filterable-attributes'
     );
-    expect(modelsFilterableAttributes).toContain('versions.accelerator');
+    expect(modelsFilterableAttributes).toContain('versions.samplingMode');
   });
 });

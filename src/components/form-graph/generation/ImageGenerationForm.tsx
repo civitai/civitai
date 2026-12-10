@@ -2,8 +2,11 @@ import { Checkbox, Stack, Switch } from '@mantine/core';
 import { SheetSelect } from '~/components/generation_v2/inputs/SheetSelect';
 import { AccordionLayout } from '~/components/generation_v2/AccordionLayout';
 import { Controller, MultiController } from 'form-graph/react';
-import { AcceleratorRow } from '~/components/form-graph/generation/AcceleratorRow';
-import { acceleratorMetaOf, additionalResources } from '~/shared/form-graph/generation/accelerator';
+import { SamplingModeRow } from '~/components/form-graph/generation/SamplingModeRow';
+import {
+  samplingModeMetaOf,
+  additionalResources,
+} from '~/shared/form-graph/generation/sampling-mode';
 
 import { ActiveWildcards } from '~/components/Generate/Input/ActiveWildcards';
 import { GenerationTextEditor } from '~/components/Generate/Input/GenerationTextEditor';
@@ -95,14 +98,16 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ meta, onChange: setResources }) => {
-          const accelerator = acceleratorMetaOf(meta);
-          if (!accelerator) return null;
+          const samplingMode = samplingModeMetaOf(meta);
+          if (!samplingMode) return null;
           return (
-            <AcceleratorRow
-              accelerator={accelerator}
+            <SamplingModeRow
+              samplingMode={samplingMode}
               onChange={(lora) =>
                 setResources(
-                  lora ? [...accelerator.withoutAccelerator, lora] : accelerator.withoutAccelerator
+                  lora
+                    ? [...samplingMode.withoutSamplingMode, lora]
+                    : samplingMode.withoutSamplingMode
                 )
               }
             />
@@ -113,7 +118,7 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ value, meta, onChange }) => {
-          const list = additionalResources(acceleratorMetaOf(meta), value, meta?.limit);
+          const list = additionalResources(samplingModeMetaOf(meta), value, meta?.limit);
           return (
             <ResourceSelectMultipleInput
               value={list.value}

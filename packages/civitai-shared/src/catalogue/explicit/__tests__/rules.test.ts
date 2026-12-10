@@ -47,20 +47,20 @@ describe('data rules', () => {
     expect(tableProblems(data)).toEqual([]);
     const anima = byName('Anima');
     const [fit] = data.fit;
-    const [accelerator] = data.accelerator;
+    const [samplingMode] = data.samplingMode;
     const [surface] = data.surface;
     const broken = {
       ...data,
       baseModel: data.baseModel.map((b) => (b.id === anima.id ? { ...b, licenceId: 9999 } : b)),
       fit: [...data.fit, fit],
-      accelerator: [...data.accelerator, { ...accelerator, id: 9999 }],
+      samplingMode: [...data.samplingMode, { ...samplingMode, id: 9999 }],
       surface: [...data.surface, { ...surface, id: 9999, defaultBaseModelId: 8888 }],
     };
     expect(tableProblems(broken)).toEqual(
       expect.arrayContaining([
         'Anima names licence 9999, which does not exist',
         expect.stringMatching(/^two fit rows for /),
-        expect.stringMatching(/^two accelerator rows for turbo from /),
+        expect.stringMatching(/^two sampling mode rows for turbo on /),
         `two surfaces keyed ${surface.key}`,
         `surface ${surface.key} names base model 8888, which does not exist`,
       ])
@@ -88,7 +88,7 @@ describe('data rules', () => {
     ]);
   });
 
-  it("an accelerator's source has a fit row to its target", () => {
+  it("a sampling mode's base model has a fit row to the one its sliders come from", () => {
     const anima = byName('Anima').id;
     const animaTurbo = byName('Anima Turbo').id;
     const broken = {
@@ -96,7 +96,7 @@ describe('data rules', () => {
       fit: data.fit.filter((f) => !(f.fromBaseModelId === anima && f.toBaseModelId === animaTurbo)),
     };
     expect(tableProblems(broken)).toEqual([
-      'turbo from Anima samples as Anima Turbo, but no fit row offers its add-ons there',
+      'turbo on Anima samples as Anima Turbo, but no fit row offers its add-ons there',
     ]);
   });
 });

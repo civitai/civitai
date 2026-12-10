@@ -1,46 +1,56 @@
 import { describe, expect, it } from 'vitest';
 import { scopeRecommendedSettings } from '~/components/Resource/Forms/model-version-settings';
+import { recommendedSettingsSchema } from '~/server/schema/model-version.schema';
 
 const range = { min: 4, max: 8, default: 8 };
 const sampling = { steps: range, cfgScale: { min: 1, max: 1, default: 1 } };
 
 describe('scopeRecommendedSettings', () => {
-  // A LoRA moved to a base model with no accelerator keeps its old choice in the form; sent along,
+  // A LoRA moved to a base model with no sampling mode keeps its old choice in the form; sent along,
   // the server refuses every later save of that version.
-  it('drops an accelerator the editor no longer renders, with its sampling', () => {
+  it('drops a sampling mode the editor no longer renders, with its sampling', () => {
     const scoped = scopeRecommendedSettings(
-      { strength: 1, accelerator: 'turbo', sampling },
-      { acceleratorSection: false }
+      { strength: 1, samplingMode: 'turbo', sampling },
+      { samplingModeSection: false }
     );
     expect(scoped).toEqual({
       strength: 1,
-      accelerator: undefined,
+      samplingMode: undefined,
       sampling: undefined,
       turbo: undefined,
     });
   });
 
   // The turbo block is rebuilt on submit; one loaded with the version must not ride along.
-  it('keeps an accelerator the editor rendered, with its sampling, and no loaded turbo block', () => {
+  it('keeps a sampling mode the editor rendered, with its sampling, and no loaded turbo block', () => {
     const scoped = scopeRecommendedSettings(
-      { accelerator: 'turbo', sampling, turbo: sampling },
-      { acceleratorSection: true }
+      { samplingMode: 'turbo', sampling, turbo: sampling },
+      { samplingModeSection: true }
     );
-    expect(scoped).toMatchObject({ accelerator: 'turbo', sampling });
+    expect(scoped).toMatchObject({ samplingMode: 'turbo', sampling });
     expect(scoped?.turbo).toBeUndefined();
   });
 
-  // Unticking the accelerator leaves the band inputs' values in the form; the server refuses a
-  // band on a LoRA that is no accelerator.
-  it('drops a band left over from an accelerator that was switched off', () => {
+  // Unticking the sampling mode leaves the band inputs' values in the form; the server refuses a
+  // band on a LoRA with no sampling mode.
+  it('drops a band left over from a sampling mode that was switched off', () => {
     const scoped = scopeRecommendedSettings(
-      { accelerator: null, sampling },
-      { acceleratorSection: true }
+      { samplingMode: null, sampling },
+      { samplingModeSection: true }
     );
     expect(scoped?.sampling).toBeUndefined();
   });
 
+  // Saves replace the whole settings JSON, and a rollback's generator reads this key.
+  it("keeps a checkpoint's stored Turbo LoRA through the form schema and the scope", () => {
+    const generation = { turboLora: { id: 7, strength: 0.8 } };
+    const parsed = recommendedSettingsSchema.parse({ strength: 1, generation });
+    expect(scopeRecommendedSettings(parsed, { samplingModeSection: false })?.generation).toEqual(
+      generation
+    );
+  });
+
   it('passes an absent settings object through', () => {
-    expect(scopeRecommendedSettings(null, { acceleratorSection: true })).toBeNull();
+    expect(scopeRecommendedSettings(null, { samplingModeSection: true })).toBeNull();
   });
 });

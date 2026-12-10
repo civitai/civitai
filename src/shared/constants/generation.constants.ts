@@ -159,7 +159,7 @@ export const DRAFT_WORKFLOW = 'txt2img:draft';
 type SliderRange = { min: number; max: number; default: number };
 
 /**
- * SD's `txt2img:draft`: an accelerator LoRA the server adds unseen, and the steps/CFG range and
+ * SD's `txt2img:draft`: a sampling mode LoRA the server adds unseen, and the steps/CFG range and
  * sampler it is trained for.
  */
 export type SdDraftMode = {

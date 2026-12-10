@@ -1,5 +1,5 @@
 import type { ModelVersionTerms } from '@civitai/buzz';
-import type { AcceleratorKind } from '@civitai/shared/basemodel2/model';
+import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import type { Range } from '~/shared/constants/basemodel.constants';
 import type { Availability, MediaType, ModelType } from '~/shared/utils/prisma/enums';
 
@@ -32,8 +32,10 @@ export type GenerationResourceBase = {
   availability?: Availability;
   epochNumber?: number;
   settings: ResourceSettings;
-  /** An accelerator LoRA's kind; its own band, where it has one, is in `recommendedSettings`. */
-  accelerator?: AcceleratorKind;
+  /** A sampling mode LoRA's mode; its own band, where it has one, is in `recommendedSettings`. */
+  samplingMode?: SamplingMode;
+  /** A turbo sampling mode, as the release before sampling modes reads it (`withLegacyTurbo`). */
+  turbo?: true;
   recommendedSettings?: RecommendedSettings;
   /** Whether the current user owns the model this resource belongs to (computed by server) */
   isOwnedByUser?: boolean;

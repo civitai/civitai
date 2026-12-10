@@ -12,7 +12,7 @@ const EXT: GenerationCtx = {
 
 const storeOn = (workflow: string, modelId: number) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'MiniMaxH3', prompt: 'x' });
+  store.set({ workflow, baseModel: 'MiniMax H3', prompt: 'x' });
   store.set({ model: { id: modelId } });
   return store;
 };
@@ -20,7 +20,7 @@ const storeOn = (workflow: string, modelId: number) => {
 describe('minimax H3 Max and HeyGen variants', () => {
   it('Max gets its own resolution set and an unset turbo, even after comfy turbo was on', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2vid', ecosystem: 'MiniMaxH3', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'MiniMax H3', prompt: 'x' });
     store.set({ turbo: true });
     store.set({ model: { id: minimaxVersionIds.max } });
 

@@ -57,7 +57,7 @@ const version = (id: number, baseModel: string, extra: Record<string, unknown> =
 
 const ctx = (overrides: Partial<LookupContext> = {}): LookupContext => ({
   resources: [{ type: 'LORA', baseModels: ['Pony', 'Illustrious'] }],
-  filters: { types: [], baseModels: [], loadedOnly: false, accelerator: undefined },
+  filters: { types: [], baseModels: [], loadedOnly: false, samplingMode: undefined },
   excludedIds: [],
   ...overrides,
 });
@@ -116,14 +116,14 @@ describe('resolveLookupHit', () => {
       types: [],
       baseModels: ['Illustrious'],
       loadedOnly: false,
-      accelerator: undefined,
+      samplingMode: undefined,
     };
     const { note } = resolveLookupHit(lora([version(1, 'Pony')]), ctx({ filters } as never));
     expect(note).toBe('“Ink Style” is hidden by your base model filter.');
   });
 
   it("names the viewer's own type filter", () => {
-    const filters = { types: ['VAE'], baseModels: [], loadedOnly: false, accelerator: undefined };
+    const filters = { types: ['VAE'], baseModels: [], loadedOnly: false, samplingMode: undefined };
     const { note } = resolveLookupHit(lora(), ctx({ filters } as never));
     expect(note).toBe('“Ink Style” is hidden by your type filter.');
   });
@@ -141,7 +141,7 @@ describe('resolveLookupHit', () => {
       types: [],
       baseModels: ['Illustrious'],
       loadedOnly: false,
-      accelerator: undefined,
+      samplingMode: undefined,
     };
     const model = lora([version(1, 'Pony'), version(3, 'Illustrious')]);
     const { versions, note } = resolveLookupHit(model, ctx({ filters } as never));
@@ -154,7 +154,7 @@ describe('resolveLookupHit', () => {
       types: [],
       baseModels: [],
       loadedOnly: false,
-      accelerator: undefined,
+      samplingMode: undefined,
       hidePaid: true,
     };
     const model = lora([
@@ -172,7 +172,7 @@ describe('resolveLookupHit', () => {
         types: [],
         baseModels: [],
         loadedOnly: false,
-        accelerator: undefined,
+        samplingMode: undefined,
         ...(filterOverrides as object),
       };
       const model = lora([version(1, 'Pony', versionExtra)]);
@@ -182,16 +182,21 @@ describe('resolveLookupHit', () => {
     }
   );
 
-  it('names the kind the picker is filtered to', () => {
-    const filters = { types: [], baseModels: [], loadedOnly: false, accelerator: 'turbo' as const };
-    const model = lora([version(1, 'Pony', { accelerator: 'lightning' })]);
+  it('names the sampling mode the picker is filtered to', () => {
+    const filters = {
+      types: [],
+      baseModels: [],
+      loadedOnly: false,
+      samplingMode: 'turbo' as const,
+    };
+    const model = lora([version(1, 'Pony', { samplingMode: 'lightning' })]);
     expect(resolveLookupHit(model, ctx({ filters })).note).toBe("“Ink Style” isn't a Turbo LoRA.");
   });
 
-  it('says an accelerator LoRA cannot be added where its kind is excluded', () => {
-    const model = lora([version(1, 'Pony', { accelerator: 'turbo' })]);
-    expect(resolveLookupHit(model, ctx({ excludeAccelerators: ['turbo'] })).note).toBe(
-      "“Ink Style” is an accelerator LoRA, which can't be added here."
+  it('says a sampling mode LoRA cannot be added where its mode is excluded', () => {
+    const model = lora([version(1, 'Pony', { samplingMode: 'turbo' })]);
+    expect(resolveLookupHit(model, ctx({ excludeSamplingModes: ['turbo'] })).note).toBe(
+      "“Ink Style” is a sampling mode LoRA, which can't be added here."
     );
   });
 

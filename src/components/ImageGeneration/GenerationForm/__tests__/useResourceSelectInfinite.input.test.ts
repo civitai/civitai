@@ -22,7 +22,7 @@ const filters = {
   types: ['LORA'],
   baseModels: ['SDXL 1.0'],
   hidePaid: true,
-  accelerator: 'turbo',
+  samplingMode: 'turbo',
 };
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -80,7 +80,7 @@ describe('useResourceSelectInfinite — the tRPC input', () => {
     expect(renderHook()).toMatchObject({
       filterTypes: ['LORA'],
       filterBaseModels: ['SDXL 1.0'],
-      filterAccelerator: 'turbo',
+      filterSamplingMode: 'turbo',
       filterTurbo: true,
     });
   });

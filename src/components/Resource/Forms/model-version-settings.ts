@@ -3,21 +3,20 @@ import type { ModelVersionUpsertInput } from '~/server/schema/model-version.sche
 type Settings = ModelVersionUpsertInput['settings'];
 
 /**
- * The accelerator block belongs to LoRA types on a base model with an accelerator row, and the
- * editor renders it only there. A value left in the form from a template, a stale
- * draft or a base-model change is a leftover, not a choice: sent as-is, the server refuses the
- * whole save, so the blocks the editor did not render are dropped here.
+ * Drops the settings blocks the editor did not render. A value left in the form by a template, a
+ * stale draft or a base-model change is a leftover, not a choice, and the server refuses the whole
+ * save on it.
  */
 export function scopeRecommendedSettings(
   settings: Settings,
-  rendered: { acceleratorSection: boolean }
+  rendered: { samplingModeSection: boolean }
 ): Settings {
   if (!settings) return settings;
-  const accelerator = rendered.acceleratorSection ? settings.accelerator : undefined;
+  const samplingMode = rendered.samplingModeSection ? settings.samplingMode : undefined;
   return {
     ...settings,
-    accelerator,
-    sampling: accelerator ? settings.sampling : undefined,
+    samplingMode,
+    sampling: samplingMode ? settings.sampling : undefined,
     turbo: undefined,
   };
 }

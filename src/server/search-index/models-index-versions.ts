@@ -9,7 +9,7 @@ import { getPartnerDisclosure } from '~/shared/constants/model-version-flags.con
 import { indexedVersionEligibility } from '~/shared/generation/coverage-fields';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { isGeneratorReady } from '~/shared/generation/generator-readiness';
-import { getLoraAccelerator } from '~/shared/utils/lora-accelerator';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 
 type IndexedModelVersion = Prisma.ModelGetPayload<{
   select: typeof modelSearchIndexSelect;
@@ -81,22 +81,25 @@ export function toIndexedVersions(
         ...x
       },
       i
-    ) => ({
-      ...x,
-      ...getPartnerDisclosure(flags),
-      // Keeps the column's name but holds readiness — the loaded-only filter reads this.
-      generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
-      // The picker's Turbo filter reads this.
-      turbo: getLoraAccelerator(settings)?.kind === 'turbo',
-      samplingMode: getLoraAccelerator(settings)?.kind ?? null,
-      pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
-      metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
-      hashes: hashes.map((hash) => hash.hash),
-      hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
-      ...eligibility[i],
-      settings: settings as RecommendedSettingsSchema,
-      baseModel: x.baseModel as BaseModel,
-    })
+    ) => {
+      const samplingMode = getLoraSamplingMode(settings)?.mode ?? null;
+      return {
+        ...x,
+        ...getPartnerDisclosure(flags),
+        // Keeps the column's name but holds readiness — the loaded-only filter reads this.
+        generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
+        // The turbo filter matches on this flag, not on samplingMode (resource-select.service.ts buildFilter).
+        turbo: samplingMode === 'turbo',
+        samplingMode,
+        pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
+        metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
+        hashes: hashes.map((hash) => hash.hash),
+        hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
+        ...eligibility[i],
+        settings: settings as RecommendedSettingsSchema,
+        baseModel: x.baseModel as BaseModel,
+      };
+    }
   );
 }
 

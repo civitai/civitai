@@ -347,20 +347,20 @@ describe('add-on options and defaults', () => {
 
   // Anima differs by decision: its turbo LoRAs sample as the Anima Turbo checkpoint does, not as
   // today's turbo preset; a LoRA whose owner set a band keeps it (design doc, decision 5).
-  // A base model that is itself an accelerator's target (Fibo 2.0 Turbo, an edit build) takes none.
-  it('the turbo accelerator samples as today’s turbo preset', () => {
+  // A base model that another base model's mode takes its sliders from (Fibo 2.0 Turbo, an edit build) takes none.
+  it('the turbo sampling mode samples as today’s turbo preset', () => {
     const targets = new Set(
-      records.flatMap((b) => next.getAccelerators(b.name).map((a) => a.target))
+      records.flatMap((b) => next.getSamplingModes(b.name).map((m) => m.slidersFrom))
     );
     for (const b of records.filter((r) => !targets.has(r.name))) {
       const today = old.getEcosystemTurboSettings(b.ecosystemId);
-      const derived = next.getAccelerators(b.name).find((a) => a.kind === 'turbo');
+      const derived = next.getSamplingModes(b.name).find((m) => m.mode === 'turbo');
       if (!today) {
         expect(derived).toBeUndefined();
         continue;
       }
       if (b.name === 'Anima') {
-        expect(derived?.target).toBe('Anima Turbo');
+        expect(derived?.slidersFrom).toBe('Anima Turbo');
         continue;
       }
       expect(derived?.sampling).toEqual({ cfgScale: today.cfgScale, steps: today.steps });

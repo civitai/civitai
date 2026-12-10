@@ -595,7 +595,7 @@ describe('ResourceItemContent (render)', () => {
   test('a turbo LoRA shows the Turbo badge and keeps its strength slider', async () => {
     const r = makeResource({
       model: { id: 1, name: 'M', type: 'LORA' },
-      accelerator: 'turbo',
+      samplingMode: 'turbo',
     });
     renderWithProviders(<ResourceItemContent resource={r} onStrengthChange={vi.fn()} />);
 
@@ -606,7 +606,7 @@ describe('ResourceItemContent (render)', () => {
   test("another kind's LoRA shows its own badge", async () => {
     const r = makeResource({
       model: { id: 1, name: 'M', type: 'LORA' },
-      accelerator: 'lightning',
+      samplingMode: 'lightning',
     });
     renderWithProviders(<ResourceItemContent resource={r} />);
     await expect.element(page.getByText('Lightning', { exact: true })).toBeInTheDocument();

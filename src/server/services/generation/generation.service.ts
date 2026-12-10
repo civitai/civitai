@@ -1,5 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
-import { getLoraAccelerator } from '~/shared/utils/lora-accelerator';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
@@ -1609,7 +1609,7 @@ export async function getResourceData(
     const isOwnedByUser = !!user.id && user.id === item.model.userId;
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
     const isPrivate = isRestrictedGenerationResource(item);
-    const accelerator = getLoraAccelerator(settings);
+    const samplingMode = getLoraSamplingMode(settings);
 
     const coverageAudienceFor = {
       member,
@@ -1681,10 +1681,18 @@ export async function getResourceData(
           default: settings?.strength ?? 1,
         },
         ...(clipSkip != null && { clipSkip }),
+        // The previous release starts its Turbo toggle on this.
+        ...(settings?.generation?.turboLora && {
+          turboLora: {
+            id: settings.generation.turboLora.id,
+            strength: settings.generation.turboLora.strength ?? undefined,
+          },
+        }),
       },
-      ...(accelerator && {
-        accelerator: accelerator.kind,
-        recommendedSettings: accelerator.sampling,
+      ...(samplingMode && {
+        samplingMode: samplingMode.mode,
+        ...(samplingMode.mode === 'turbo' && { turbo: true as const }),
+        recommendedSettings: samplingMode.sampling,
       }),
       hasAccess,
       canGenerate,

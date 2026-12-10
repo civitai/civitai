@@ -3,28 +3,32 @@
 > Status: **Superseded** (see the banner below). PR 1 (#6350) and PR 2 (#6463) merged; the rest of
 > this page records the design as it shipped.
 
-> **Superseded by the catalogue's accelerators** (`docs/catalogue-integration-plan.md`, steps 1–3),
-> on `feat/weights-lineage-mockup`, unreleased. What changes:
+> **Superseded by the catalogue's sampling modes** (`docs/catalogue-integration-plan.md`, steps
+> 1–3), on `feat/weights-lineage-mockup`, unreleased. What changes:
 >
-> - A LoRA names an accelerator kind (`settings.accelerator`: turbo, lightning, hyper, lcm)
->   with an optional own band (`settings.sampling`). The kinds offered are the catalogue
->   accelerator rows from the version's base model, not ecosystem opt-ins. A turbo block is still
->   written beside it until the release settles.
-> - The generator offers one accelerator option on the graphs that mount it (Anima base and
->   MOSS Image today), wherever the checkpoint's base model has an accelerator row: named by the kind, with a kind choice
->   where there are several. **No default LoRA**: switching it on opens the picker, and it is on
->   once a LoRA is chosen. On a checkpoint whose base model is itself an accelerator target (Anima
->   Turbo), the option is absent and the picker hides accelerator LoRAs. The checkpoint's
->   `settings.generation.turboLora` and the MOSS graph's default LoRA are removed.
-> - With an accelerator LoRA on, the sliders keep their range, widened where the target base
->   model's band (Anima Turbo's, MOSS Image Turbo's) reaches past it, and recommend the LoRA's own
->   band or else the target's. The ecosystem turbo presets no longer apply.
+> - A LoRA names the sampling mode it switches its checkpoint to (`settings.samplingMode`: turbo,
+>   lightning, hyper, lcm; `settings.accelerator` is its earlier name, still read) with an
+>   optional own band (`settings.sampling`). The modes offered are the catalogue sampling mode
+>   rows of the version's base model, not ecosystem opt-ins. A turbo block is still written
+>   beside it until the release settles.
+> - The generator offers one sampling mode option on the graphs that mount it (Anima base, Fibo 2.0 and
+>   MOSS Image today), wherever the checkpoint's base model has a sampling mode row: named by the
+>   mode, with a mode choice where there are several. **No default LoRA**: switching it on opens
+>   the picker, and it is on once a LoRA is chosen. On a checkpoint whose base model another
+>   base model's mode takes its sliders from (Anima Turbo), the option is absent and the picker
+>   hides sampling mode LoRAs. This release's generator ignores the checkpoint's
+>   `settings.generation.turboLora`. A save keeps it only while it names a Turbo LoRA that loads on
+>   the checkpoint by the fit rows, and otherwise clears it; resource data still serves it, for a
+>   rollback. The MOSS graph's default LoRA is removed.
+> - With a sampling mode LoRA on, the sliders keep their range, widened where the mode's band
+>   (Anima Turbo's, MOSS Image Turbo's; Fibo 2.0's row carries its own) reaches past it, and recommend the LoRA's own band or else the mode's. The ecosystem turbo presets no
+>   longer apply.
 >
 > The rest of this page records the turbo design as it shipped; its code references (`turbo.ts`,
 > `TurboRow`, the `turboLora` form field, `excludeTurbo`/`turboOnly`, `withExistingTurboLora`,
 > `recommendedGenerationSettingsSchema`) no longer exist. Current code:
-> `src/shared/form-graph/generation/accelerator.ts`, `AcceleratorRow.tsx`, and the picker's
-> `accelerator`/`excludeAccelerators` filter.
+> `src/shared/form-graph/generation/sampling-mode.ts`, `SamplingModeRow.tsx`, and the picker's
+> `samplingMode`/`excludeSamplingModes` filter.
 
 ## What was decided
 
@@ -113,9 +117,12 @@
   (`turboOnly`) hides the chip as well. Saving the version queues the model for
   reindex like any version edit.
 - **`versions.samplingMode`** (filterable) holds the sampling mode a LoRA version
-  switches its checkpoint to: the `accelerator` key where it is set, even to null,
-  otherwise `turbo` for a turbo block (`getLoraAccelerator`). It replaces
-  `versions.accelerator`. `queue-sampling-mode-models-reindex` queues the models
+  switches its checkpoint to: the first of `samplingMode` or `accelerator` (its
+  earlier name) that is set, even to null, otherwise `turbo` for a turbo block
+  (`getLoraSamplingMode`). It replaces `versions.accelerator`. The picker's
+  `filterSamplingMode` filters on it for every mode but turbo; turbo, like
+  `filterTurbo`, filters on `versions.turbo`, which every document carries, and the picker's
+  version check reads `versions.turbo` where a document has no `samplingMode` yet. `queue-sampling-mode-models-reindex` queues the models
   whose documents predate the field.
 
 ## Version editor

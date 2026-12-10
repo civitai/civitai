@@ -12,7 +12,7 @@ const EXT: GenerationCtx = {
 describe('minimax comfy steps under turbo', () => {
   it('turbo pins steps at 4; turning it off restores the standard value', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2vid', ecosystem: 'MiniMaxH3', prompt: 'x' });
+    store.set({ workflow: 'txt2vid', baseModel: 'MiniMax H3', prompt: 'x' });
 
     expect(store.getField('steps')?.value).toBe(30);
     store.set({ steps: 45 });
@@ -27,7 +27,7 @@ describe('minimax comfy steps under turbo', () => {
 
   it('a turbo remix carrying another step count submits 4', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2vid', ecosystem: 'MiniMaxH3', prompt: 'x', turbo: true });
+    store.set({ workflow: 'txt2vid', baseModel: 'MiniMax H3', prompt: 'x', turbo: true });
     store.set({ steps: 20 });
 
     expect(store.getField('steps')?.value).toBe(4);

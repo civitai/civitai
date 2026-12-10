@@ -20,7 +20,7 @@ import {
 import type { MediaType, ModelType } from '@civitai/db-schema/enums';
 import { fitUnreadable, type OutputType } from './model';
 import type {
-  AcceleratorRow,
+  SamplingModeRow,
   Sampling,
   BaseModelSettings,
   BaseModelSupportRow,
@@ -173,8 +173,8 @@ export type DeclaredDefaults = ReadonlyMap<
 
 /**
  * Few-step builds filed under their full base model, whose versions the graphs give their own
- * sliders by version id. Each becomes its own base model. Anima Turbo is also an accelerator
- * target.
+ * sliders by version id. Each becomes its own base model. Anima Turbo is also the base model
+ * Anima's turbo sampling mode takes its sliders from.
  */
 export const FEW_STEP_BUILDS: { name: string; source: string; versionIds: number[] }[] = [
   { name: 'Anima Turbo', source: 'Anima', versionIds: [3108589] },
@@ -287,23 +287,23 @@ export function tablesFromConstants(
     }
   }
 
-  // A hidden few-step target and an accelerator, per turbo preset.
-  const accelerator: AcceleratorRow[] = [];
+  // A hidden few-step sliders base model and a turbo sampling mode, per turbo preset.
+  const samplingMode: SamplingModeRow[] = [];
   let nextBaseModelId = Math.max(...baseModelRecords.map((b) => b.id)) + 1;
   for (const s of ecosystemSettings) {
     const preset = s.defaults?.turbo?.settings;
     const source = baseModelRecords.find((b) => b.ecosystemId === s.ecosystemId);
     if (!preset || !source) continue;
     const sampling = { cfgScale: { ...preset.cfgScale }, steps: { ...preset.steps } };
-    // A real base model of the target's name (Fibo 2.0 Turbo, an edit build) is the target itself.
-    // It keeps its own band, and the accelerator carries the preset the toggle applied.
+    // A real base model named "<source> Turbo" (Fibo 2.0 Turbo, an edit build) is the sliders base
+    // model itself. It keeps its own band, and the sampling mode carries the preset the toggle applied.
     const existing = baseModel.find((b) => b.key === `${source.name} Turbo`);
     if (existing) {
-      accelerator.push({
-        id: accelerator.length + 1,
-        kind: 'turbo',
-        fromBaseModelId: source.id,
-        toBaseModelId: existing.id,
+      samplingMode.push({
+        id: samplingMode.length + 1,
+        mode: 'turbo',
+        baseModelId: source.id,
+        slidersFromBaseModelId: existing.id,
         sampling,
       });
       continue;
@@ -338,15 +338,16 @@ export function tablesFromConstants(
       ...generationRowsToday(id, `${source.name} Turbo`, source.ecosystemId, declaredDefaults),
       ...auctionRowsToday(id, source.name)
     );
-    accelerator.push({
-      id: accelerator.length + 1,
-      kind: 'turbo',
-      fromBaseModelId: source.id,
-      toBaseModelId: id,
+    samplingMode.push({
+      id: samplingMode.length + 1,
+      mode: 'turbo',
+      baseModelId: source.id,
+      slidersFromBaseModelId: id,
     });
   }
 
-  // An accelerator target of the same name is reused and made visible.
+  // Every few-step build is listed: the hidden slider base model a turbo mode made is reused and
+  // shown, and the rest are created.
   const builds: { id: number; sourceId: number }[] = [];
   for (const build of FEW_STEP_BUILDS) {
     const source = baseModelRecords.find((b) => b.name === build.source);
@@ -447,10 +448,10 @@ export function tablesFromConstants(
     };
   });
   surface.push(...families);
-  // Few-step builds and accelerator targets are listed with the base model they are built from.
+  // Few-step builds and turbo slider base models are listed with the base model they are built from.
   for (const { id, sourceId } of [
     ...builds,
-    ...accelerator.map((a) => ({ id: a.toBaseModelId, sourceId: a.fromBaseModelId })),
+    ...samplingMode.map((m) => ({ id: m.slidersFromBaseModelId, sourceId: m.baseModelId })),
   ]) {
     const surfaceId = listedIn.get(sourceId);
     if (surfaceId && !listedIn.has(id)) listedIn.set(id, surfaceId);
@@ -480,7 +481,7 @@ export function tablesFromConstants(
     baseModelSupport,
     licence,
     fit,
-    accelerator,
+    samplingMode,
     surface,
     version: [],
   };

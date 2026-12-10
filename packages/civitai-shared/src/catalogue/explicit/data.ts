@@ -12,8 +12,9 @@
  * its children. A row nothing can read (a disabled base model, a type the source does not
  * generate, a target that does not generate) is left out.
  *
- * Turbo accelerator targets and the few-step builds are new base models, not parity: the
- * source's add-ons work on them with some loss; nothing is offered back.
+ * The generated turbo slider base models and the few-step builds are new base models, not parity:
+ * the source's add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo"
+ * base model keeps the rows it already has.
  *
  * To add a base model that shares a family's add-ons, use addLike in authoring.ts rather than
  * writing rows by hand; the family-drift test fails if a sibling's rows differ.
@@ -7861,16 +7862,16 @@ export const data: Tables = {
     },
   ],
 
-  accelerator: [
-    { id: 1, kind: 'turbo', fromBaseModelId: BM.Anima, toBaseModelId: BM.AnimaTurbo },
+  samplingMode: [
+    { id: 1, mode: 'turbo', baseModelId: BM.Anima, slidersFromBaseModelId: BM.AnimaTurbo },
     {
       id: 2,
-      kind: 'turbo',
-      fromBaseModelId: BM.Fibo2,
-      toBaseModelId: BM.Fibo2Turbo,
+      mode: 'turbo',
+      baseModelId: BM.Fibo2,
+      slidersFromBaseModelId: BM.Fibo2Turbo,
       sampling: { cfgScale: { min: 1, max: 1, default: 1 }, steps: { min: 4, max: 8, default: 8 } },
     },
-    { id: 3, kind: 'turbo', fromBaseModelId: BM.MossImage, toBaseModelId: BM.MossImageTurbo },
+    { id: 3, mode: 'turbo', baseModelId: BM.MossImage, slidersFromBaseModelId: BM.MossImageTurbo },
   ],
 
   surface: [

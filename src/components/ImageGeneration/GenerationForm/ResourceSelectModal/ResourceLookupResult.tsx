@@ -12,7 +12,7 @@ import { queryRetry, trpc } from '~/utils/trpc';
 import { ResourceSelectCard } from './ResourceSelectCard';
 
 export function ResourceLookupResult({ lookup }: { lookup: ResourceLookup }) {
-  const { selectSource, canGenerate, resources, filters, excludedIds, excludeAccelerators } =
+  const { selectSource, canGenerate, resources, filters, excludedIds, excludeSamplingModes } =
     useResourceSelectContext();
 
   const { data, isLoading, isError } = trpc.model.getResourceSelect.useQuery(
@@ -42,10 +42,10 @@ export function ResourceLookupResult({ lookup }: { lookup: ResourceLookup }) {
             canGenerate,
             coverageNext: data?.coverageNext,
             member: data?.member,
-            excludeAccelerators,
+            excludeSamplingModes,
           })
         : null,
-    [model, lookup, resources, filters, excludedIds, canGenerate, data, excludeAccelerators]
+    [model, lookup, resources, filters, excludedIds, canGenerate, data, excludeSamplingModes]
   );
 
   if (isLoading || loadingPreferences)

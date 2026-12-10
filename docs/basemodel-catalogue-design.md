@@ -9,7 +9,7 @@
 ## What the catalogue answers
 
 Which add-ons may be offered on a checkpoint, and at what level; how a generation is sampled;
-whether an accelerator (Turbo, Lightning) is offered and which LoRAs it lists; what a picker
+whether a sampling mode (Turbo, Lightning) is offered and which LoRAs it lists; what a picker
 entry shows. Each answer must equal today's `basemodel.constants.ts` on day one; changes the
 evidence supports (`docs/basemodel-weights-lineage-research.md`) are later, reviewed data
 edits.
@@ -119,29 +119,33 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    models that share add-ons fully but have different rows to anyone else. Two base models are
    family only when they are full both ways for every type both generate with, since `addLike`
    writes rows from that answer.
-5. **Accelerators: a kind, and where it applies.** The kind is a database enum
-   (`turbo`, `lightning`, `hyper`, `lcm`): the recipe needs a name, not a table. A row says
-   where the kind applies and what it samples as:
-   `accelerator { kind, fromBaseModelId, toBaseModelId }`, unique on (kind, fromBaseModelId).
-   A LoRA version names only the kind, `settings.accelerator = 'lightning'`, wherever it is
-   filed, so a Lightning LoRA filed under SDXL 1.0 samples as SDXL Lightning on a Pony
-   checkpoint through Pony's Lightning row (a later data edit: today only the three turbo rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a
+5. **Sampling modes: a mode, and where it applies.** A sampling mode is what a LoRA switches a
+   checkpoint's sampling to (fewer steps, other CFG); it is not a sampler. The mode is a
+   database enum (`turbo`, `lightning`, `hyper`, `lcm`): it needs a name, not a table. A row
+   says which base model the mode applies to and whose sliders it samples with:
+   `sampling_mode { mode, baseModelId, slidersFromBaseModelId }`, unique on (mode, baseModelId).
+   A LoRA version names only the mode,
+   `settings.samplingMode = 'lightning'` (`settings.accelerator` is the earlier key, still read),
+   wherever it is filed, so a Lightning LoRA filed under SDXL 1.0 samples as SDXL Lightning on a
+   Pony checkpoint through Pony's Lightning row (a later data edit: today only the three turbo rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a
    source-specific row only worked on the base model it was filed under.) With a LoRA of that
-   kind applied, the generation uses the target's sampling, under the LoRA's own band where its
-   uploader set one. There is no separate recipe band (decided 2026-10-28): the target's band is
-   the one its checkpoints use, and a LoRA that needs other settings carries its own. So Anima's
+   mode applied, the generation uses the sliders base model's sampling, under the LoRA's own band
+   where its uploader set one. A row has no band of its own (decided 2026-10-28) unless the base
+   model it takes its sliders from samples differently from it (today only Fibo 2.0's turbo row,
+   since Fibo 2.0 Turbo is a separate edit build); otherwise that base model's band is the one its
+   checkpoints use, and a LoRA that needs other settings carries its own. So Anima's
    turbo LoRAs sample as the Anima Turbo checkpoint does (steps 1–15, CFG 1–2), not as today's
-   turbo preset (steps 8–16, CFG 1–1.4). A new kind is an enum value (deploy the regenerated client before the
-   migration); a new base model for an existing kind is data. The display label comes from a
-   map in code (not built yet).
+   turbo preset (steps 8–16, CFG 1–1.4). A new mode is an enum value (deploy the regenerated client before the
+   migration); a new base model for an existing mode is data. The display label comes from a
+   map in code (`samplingModeNames` in `src/shared/utils/lora-sampling-mode.ts`).
 6. **Few-step builds are base models.** Anima Turbo, MOSS Image Turbo, ZImage Turbo and
    Flux.1 S are base models with their own bands. Ernie Turbo, Boogu Turbo, Lens Turbo and MageFlow
    Turbo join them (decided 2026-10-23): today the graphs give those versions their own
    sliders by version id while they are filed under the full label. They move to their own
    label by a relabel once the app knows it; Boogu's and MageFlow's edit turbos go with
    them. Differences that are not a few-step build (Boogu Edit, HiDream-O1 Full vs Dev, the
-   Krea 2 API versions) are version overrides of `sampling`, not base models. A few-step checkpoint offers no accelerator
-   because no accelerator row starts from it, so no "distilled" flag is needed. The base's
+   Krea 2 API versions) are version overrides of `sampling`, not base models. A few-step checkpoint offers no sampling mode
+   because no sampling mode row applies to it, so no "distilled" flag is needed. The base's
    add-ons work on the few-step build partially, and nothing is offered back.
 
    **What "turbo" means** (decided 2026-12-09). The word had covered three things: distilled
@@ -154,13 +158,13 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
      under a turbo label is such a LoRA (ZImage Turbo and Krea 2 Turbo each gained hundreds in
      the 30 days to 2026-12-09). Whether our trainer offers a turbo base model is a product choice the catalogue
      does not depend on.
-   - An accelerator LoRA, one that makes a normal checkpoint sample in fewer steps, is filed
-     under the normal base model and names its kind (`settings.accelerator`, decision 5). Filing
-     a LoRA under a turbo base model never makes it an accelerator.
-   - An accelerator is offered only on a checkpoint that is not accelerated already: two
-     distillations fight. No accelerator row starts from a turbo base model, so none offers the
-     option; one that is an accelerator's target (Anima Turbo) also hides accelerator LoRAs from
-     its picker (`isAccelerated`).
+   - A sampling mode LoRA, one that makes a normal checkpoint sample in fewer steps, is filed
+     under the normal base model and names its mode (`settings.samplingMode`, decision 5). Filing
+     a LoRA under a turbo base model never makes it a sampling mode LoRA.
+   - A sampling mode is offered only on a checkpoint that is not few-step already: two
+     distillations fight. No sampling mode row applies to a turbo base model, so none offers the
+     option; one another base model's mode takes its sliders from (Anima Turbo) also hides
+     sampling mode LoRAs from its picker (`isSamplingModeTarget`).
    - How add-ons cross between a turbo base model and its base is fit's, as for any pair.
 
 7. **Surfaces are navigation only.** A surface is a picker entry (key, name, default base
@@ -177,7 +181,7 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    entries: Grok is one entry that shows under both the image and the video filter. A join
    table replaces the column if one ever needs to be.
 8. **Versions are the existing `ModelVersion`.** Joined to a base model by `baseModel`, the key;
-   the catalogue reads only `settings.sampling` and `settings.accelerator`.
+   the catalogue reads only `settings.sampling` and `settings.samplingMode`.
 
 ## Evidence that each answer is preserved
 
@@ -199,7 +203,7 @@ full rows or all rows makes the compatibility comparison fail, so it is not pass
 
 - Moving the trainer onto the training row (its parameters, starting checkpoints, engines).
 - The generation graphs still branch on ecosystem keys and hard-coded version ids; moving them
-  to read base models, sampling and accelerators is the real migration work, family by family.
+  to read base models, sampling and sampling modes is the real migration work, family by family.
 
 ## Closing condition
 
