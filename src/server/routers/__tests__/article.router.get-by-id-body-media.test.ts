@@ -133,7 +133,7 @@ async function getById(user?: unknown, features: Record<string, boolean> = {}) {
   // Every image row by url, whoever owns it.
   const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
   dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: any) =>
-    rowUrls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))) as never);
+    rowUrls.filter((url) => where.OR[0].url.in.includes(url)).map((url) => ({ url }))) as never);
   // Only the fields the service selects come back, as from Prisma.
   dbMock.dbRead.imageConnection.findMany.mockImplementation((async (args: any) => {
     const fields = Object.keys(args.include.image.select);

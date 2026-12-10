@@ -79,6 +79,9 @@ const MONEY_SCOPES = [
   // merch.claimByKey grants Buzz for an order.
   'merch',
   'isThisAi',
+  // bounty.upsert charges the bounty's Buzz; awarding an entry pays it.
+  'bounty',
+  'bountyEntry',
 ];
 
 describe('claimRateLimitAttempt, money scopes, store unavailable', () => {

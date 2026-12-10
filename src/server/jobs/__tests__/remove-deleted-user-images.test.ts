@@ -431,6 +431,10 @@ function seed(next: Record<number, Fixture>) {
     }
     if (sql.includes('"hasPending"'))
       return Promise.resolve([{ hasPending: pendingImages(sql, values, fixture).length > 0 }]);
+    if (sql.includes('"ownerErasure"')) {
+      const by = (fixture.primaryMeta ?? fixture.meta)?.accountDeletedBy;
+      return Promise.resolve([{ ownerErasure: by === 'self' || by === 'erasure' }]);
+    }
     if (sql.includes('"stillDeleted"')) {
       const checks = (batchChecks[userId] = (batchChecks[userId] ?? 0) + 1);
       if (fixture.restoreAfterBatches != null && checks > fixture.restoreAfterBatches)

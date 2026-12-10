@@ -84,6 +84,7 @@ beforeAll(async () => {
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
     CREATE TABLE "Image" (
+      metadata jsonb NOT NULL DEFAULT '{}',
       "id"          integer PRIMARY KEY,
       "index"       integer,
       "postId"      integer,
