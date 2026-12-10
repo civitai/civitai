@@ -367,6 +367,36 @@ describe('topUpFeedPage', () => {
     }
   );
 
+  // The caller falls back to the DB on a failed first call; it must not read as an emptied page.
+  it('passes a failed first call through unchanged', async () => {
+    const { result, asked } = await run(2, {});
+    expect(asked).toEqual(['']);
+    expect(result).toMatchObject({ ok: false });
+    expect(result).not.toMatchObject({ reason: 'hydrate:empty' });
+  });
+
+  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions }])(
+    'passes a %o first page through unchanged',
+    async (mark) => {
+      const first = {
+        ok: true as const,
+        page: { data: [1], nextCursor: 'c1', feedMs: 5, ...mark },
+      };
+      const asked: unknown[] = [];
+      const result = await topUpFeedPage(
+        2,
+        'c0',
+        async (cursor) => {
+          asked.push(cursor);
+          return first;
+        },
+        3
+      );
+      expect(asked).toEqual(['c0']);
+      expect(result).toBe(first);
+    }
+  );
+
   it('answers hydrate:empty with the cursor when every call was emptied', async () => {
     const allTrees = {
       '': answer([30], { nextCursor: '1700000000000|30' }),

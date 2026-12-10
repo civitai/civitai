@@ -1713,7 +1713,7 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	if limit <= 0 {
 		limit = 100
 	}
-	limit = min(limit, 200)
+	limit = min(limit, feedsvc.MaxLimit)
 	items := []any{}
 	at := ""
 	// hydrateEmpty is Node's hydrate:empty answer: the empty page that keeps the feed's cursor.
