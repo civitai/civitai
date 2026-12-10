@@ -71,7 +71,7 @@ import {
   TurnstileWidget,
 } from '~/components/TurnstileWidget/TurnstileWidget';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { buzzAmountToUnitAmount, parseBuzzAmountParam } from '~/shared/utils/buzz-charge';
+import { buzzAmountToUnitAmount, resolveInitialBuzzSelection } from '~/shared/utils/buzz-charge';
 import { BuzzTypeSelector } from '~/components/Buzz/BuzzPurchase/BuzzTypeSelector';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { GreenEnvironmentRedirect } from '~/components/Purchase/GreenEnvironmentRedirect';
@@ -386,25 +386,23 @@ export const BuzzPurchaseImproved = ({
 
   useEffect(() => {
     let appliedInitial = false;
-    const initialAmount = minBuzzAmount
-      ? undefined
-      : parseBuzzAmountParam(initialBuzzAmount, {
-          min: effectiveMinCharge * 10,
-          max: buzzConstants.maxChargeAmount * 10,
-        });
-    if (packages.length && initialAmount && !appliedInitialAmount.current) {
+    const initial =
+      packages.length && !minBuzzAmount && !appliedInitialAmount.current
+        ? resolveInitialBuzzSelection(packages, initialBuzzAmount, {
+            minCharge: effectiveMinCharge,
+            maxCharge: buzzConstants.maxChargeAmount,
+          })
+        : undefined;
+    if (initial) {
       appliedInitialAmount.current = true;
       appliedInitial = true;
-      const match = packages.find(
-        (p) => p.unitAmount && (p.buzzAmount ?? p.unitAmount * 10) === initialAmount
-      );
-      if (match) {
-        setSelectedPrice(match);
+      if (initial.kind === 'package') {
+        setSelectedPrice(initial.pkg);
       } else {
         setSelectedPrice(null);
         setActiveControl('customAmount');
-        setCustomBuzzAmount(initialAmount);
-        setCustomAmount(buzzAmountToUnitAmount(initialAmount));
+        setCustomBuzzAmount(initial.buzzAmount);
+        setCustomAmount(initial.unitAmount);
       }
     }
 

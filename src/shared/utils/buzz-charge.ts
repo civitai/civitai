@@ -58,3 +58,30 @@ export function parseBuzzAmountParam(
   if (amount <= 0) return undefined;
   return Math.min(Math.max(amount, min), max);
 }
+
+type PackageLike = { id: string; unitAmount: number | null; buzzAmount?: number | null };
+
+/**
+ * Decide what `?amount=` preselects: the package that sells exactly that Buzz,
+ * else a custom amount (Buzz plus its ceiled USD cents). `undefined` for junk.
+ * `minCharge` and `maxCharge` are in USD cents.
+ */
+export function resolveInitialBuzzSelection<T extends PackageLike>(
+  packages: T[],
+  raw: unknown,
+  { minCharge, maxCharge }: { minCharge: number; maxCharge: number }
+):
+  | { kind: 'package'; pkg: T }
+  | { kind: 'custom'; buzzAmount: number; unitAmount: number }
+  | undefined {
+  const buzzAmount = parseBuzzAmountParam(raw, {
+    min: minCharge * BUZZ_PER_USD_CENT,
+    max: maxCharge * BUZZ_PER_USD_CENT,
+  });
+  if (!buzzAmount) return undefined;
+  const pkg = packages.find(
+    (p) => p.unitAmount && (p.buzzAmount ?? p.unitAmount * BUZZ_PER_USD_CENT) === buzzAmount
+  );
+  if (pkg) return { kind: 'package', pkg };
+  return { kind: 'custom', buzzAmount, unitAmount: buzzAmountToUnitAmount(buzzAmount) };
+}

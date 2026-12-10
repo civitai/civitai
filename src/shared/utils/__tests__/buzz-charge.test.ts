@@ -3,6 +3,7 @@ import {
   BUZZ_PER_USD_CENT,
   buzzAmountToUnitAmount,
   parseBuzzAmountParam,
+  resolveInitialBuzzSelection,
 } from '~/shared/utils/buzz-charge';
 
 describe('buzzAmountToUnitAmount', () => {
@@ -79,5 +80,59 @@ describe('parseBuzzAmountParam', () => {
     expect(parseBuzzAmountParam('500', { min: 1_000 })).toBe(1_000);
     expect(parseBuzzAmountParam('999999999', { max: 5_000 })).toBe(5_000);
     expect(parseBuzzAmountParam('15000', { min: 1_000, max: 20_000 })).toBe(15_000);
+  });
+});
+
+describe('resolveInitialBuzzSelection', () => {
+  const packages = [
+    { id: 'a', unitAmount: 500, buzzAmount: 5_000 },
+    { id: 'b', unitAmount: 1000, buzzAmount: 11_000 }, // package with bonus Buzz
+    { id: 'c', unitAmount: 2500, buzzAmount: null },
+  ];
+  const limits = { minCharge: 500, maxCharge: 99_999_999 };
+
+  it('selects the package that sells exactly that Buzz', () => {
+    expect(resolveInitialBuzzSelection(packages, '5000', limits)).toEqual({
+      kind: 'package',
+      pkg: packages[0],
+    });
+    // buzzAmount wins over unitAmount * 10 when a package carries bonus Buzz
+    expect(resolveInitialBuzzSelection(packages, '11000', limits)).toEqual({
+      kind: 'package',
+      pkg: packages[1],
+    });
+    // falls back to unitAmount * 10 when the package has no buzzAmount
+    expect(resolveInitialBuzzSelection(packages, '25000', limits)).toEqual({
+      kind: 'package',
+      pkg: packages[2],
+    });
+  });
+
+  it('prefills the custom amount for 15,000 Buzz, which is no package', () => {
+    expect(resolveInitialBuzzSelection(packages, '15000', limits)).toEqual({
+      kind: 'custom',
+      buzzAmount: 15_000,
+      unitAmount: 1_500,
+    });
+  });
+
+  it('ceils the USD cents for a Buzz amount that is not a multiple of 10', () => {
+    expect(resolveInitialBuzzSelection(packages, '15004', limits)).toMatchObject({
+      kind: 'custom',
+      unitAmount: 1_501,
+    });
+  });
+
+  it('clamps below the minimum charge and ignores junk', () => {
+    expect(resolveInitialBuzzSelection(packages, '1000', limits)).toMatchObject({
+      kind: 'package',
+      pkg: packages[0],
+    });
+    expect(resolveInitialBuzzSelection([], '1000', limits)).toEqual({
+      kind: 'custom',
+      buzzAmount: 5_000,
+      unitAmount: 500,
+    });
+    expect(resolveInitialBuzzSelection(packages, 'junk', limits)).toBeUndefined();
   });
 });
