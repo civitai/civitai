@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { besideChromePosition } from '~/components/Sticker/place-button-position';
 
-// A 60px ornament on a 390x800 phone screen, its cluster 140x120.
+// A 60px ornament on a 390x800 phone screen, its cluster 140x120. The page scrolls under a 60px
+// header, so the visible area starts at 60.
 const at = (left: number, top: number, size = 60) => ({
   left,
   top,
@@ -11,7 +12,7 @@ const at = (left: number, top: number, size = 60) => ({
 const base = {
   cluster: { width: 140, height: 120 },
   viewport: { width: 390, height: 800 },
-  clip: { left: 16, right: 374, top: 100, bottom: 500 },
+  visible: { left: 0, right: 390, top: 60, bottom: 800 },
   tray: null,
   rotation: 0,
   knobOffset: 0.3,
@@ -30,11 +31,11 @@ describe('besideChromePosition', () => {
     expect(p.hidden).toBe(false);
   });
 
-  test('goes left when the right would run off the screen, and is not cut off', () => {
+  test('goes left when the right would run off the screen, clear of the ornament', () => {
     const p = besideChromePosition({ ...base, sticker: at(300, 200) });
     expect(p.side).toBe('left');
-    expect(p.left + 140).toBeLessThanOrEqual(300 - 6);
-    expect(p.left).toBeGreaterThanOrEqual(8);
+    // ornament left edge 300 - outset 6 - gap 8
+    expect(p.left + 140).toBe(286);
   });
 
   test('keeps the side it is on while that still fits', () => {
@@ -47,30 +48,38 @@ describe('besideChromePosition', () => {
     );
   });
 
-  test('stays on screen when neither side fits', () => {
-    const p = besideChromePosition({
-      ...base,
-      viewport: { width: 200, height: 800 },
-      sticker: at(70, 200),
-    });
-    expect(p.left).toBeGreaterThanOrEqual(8);
-    expect(p.left + 140).toBeLessThanOrEqual(192);
+  test('when neither side fits, takes the roomier one and stays on screen', () => {
+    const narrow = { ...base, viewport: { width: 200, height: 800 } };
+    const nearLeft = besideChromePosition({ ...narrow, sticker: at(40, 200), side: 'left' });
+    expect(nearLeft.side).toBe('right');
+    expect(nearLeft.left + 140).toBeLessThanOrEqual(192);
+    const nearRight = besideChromePosition({ ...narrow, sticker: at(110, 200) });
+    expect(nearRight.side).toBe('left');
+    expect(nearRight.left).toBeGreaterThanOrEqual(8);
   });
 
-  test('stays above the tray and below the top of the screen', () => {
+  test('stays above a tray under it, and ignores one that is not', () => {
     const tray = { left: 0, right: 390, top: 700, bottom: 800 };
-    expect(besideChromePosition({ ...base, tray, sticker: at(60, 660) }).top).toBe(700 - 8 - 120);
-    expect(besideChromePosition({ ...base, sticker: at(60, -20) }).top).toBe(8);
+    expect(besideChromePosition({ ...base, tray, sticker: at(60, 620) }).top).toBe(700 - 8 - 120);
+    const aside = { left: 0, right: 100, top: 700, bottom: 800 };
+    expect(besideChromePosition({ ...base, tray: aside, sticker: at(60, 620) }).top).toBe(590);
+  });
+
+  test('never rides up over the header', () => {
+    const p = besideChromePosition({ ...base, sticker: at(60, 40) });
+    expect(p.top).toBe(60 + 8);
   });
 
   test('a rotated ornament pushes the cluster out past its corners', () => {
-    const level = besideChromePosition({ ...base, sticker: at(60, 200) }).left;
-    const turned = besideChromePosition({ ...base, rotation: 45, sticker: at(60, 200) }).left;
-    expect(turned).toBeGreaterThan(level);
+    // At 45deg the half-extent is (30 + 6 + 30 + 18) * cos45 = 59.4 from the centre at 90.
+    const p = besideChromePosition({ ...base, rotation: 45, sticker: at(60, 200) });
+    expect(p.left).toBeCloseTo(90 + 84 * Math.SQRT1_2 + 8, 5);
   });
 
-  test('hidden once the ornament is scrolled out of its card or off the screen', () => {
-    expect(besideChromePosition({ ...base, sticker: at(60, 40) }).hidden).toBe(true);
-    expect(besideChromePosition({ ...base, clip: null, sticker: at(60, 900) }).hidden).toBe(true);
+  test('hidden once the ornament is under the header, under the tray, or off the screen', () => {
+    expect(besideChromePosition({ ...base, sticker: at(60, 0) }).hidden).toBe(true);
+    const tray = { left: 0, right: 390, top: 700, bottom: 800 };
+    expect(besideChromePosition({ ...base, tray, sticker: at(60, 720) }).hidden).toBe(true);
+    expect(besideChromePosition({ ...base, sticker: at(60, 900) }).hidden).toBe(true);
   });
 });

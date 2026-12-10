@@ -333,14 +333,15 @@ const BESIDE_MARGIN = 8;
  * is on now is kept while it still fits, so a drag across the middle does not
  * swap it back and forth. When neither fits it takes the roomier one and is
  * pushed back on screen, over the sticker: cut off is worse than overlapping.
- * Vertically centred on the sticker and held between the top of the screen and
- * the tray. `hidden` once the sticker itself is out of view.
+ * Vertically centred on the sticker and held inside `visible` and above the tray,
+ * so it never paints over the site header. `hidden` once the sticker's centre
+ * is out of view.
  */
 export function besideChromePosition({
   sticker,
   cluster,
   viewport,
-  clip,
+  visible,
   tray,
   rotation,
   knobOffset,
@@ -353,8 +354,8 @@ export function besideChromePosition({
   /** The cluster's size. */
   cluster: { width: number; height: number };
   viewport: { width: number; height: number };
-  /** The box that clips the sticker, which the sticker has to be inside to be seen. */
-  clip: Box | null;
+  /** Where the sticker can be seen: every clipping ancestor and the viewport, intersected. */
+  visible: Box;
   tray: Box | null;
   rotation: number;
   knobOffset: number;
@@ -392,12 +393,13 @@ export function besideChromePosition({
     : 'left';
   const left = Math.min(Math.max(at[side], min), max - cluster.width);
 
-  const trayBelow =
-    tray && left < tray.right && left + cluster.width > tray.left ? tray.top : viewport.height;
-  const floor = Math.min(viewport.height, trayBelow) - BESIDE_MARGIN;
-  const top = Math.max(BESIDE_MARGIN, Math.min(cy - cluster.height / 2, floor - cluster.height));
-
-  const visibleTop = Math.max(0, clip?.top ?? 0);
-  const visibleBottom = Math.min(viewport.height, clip?.bottom ?? viewport.height, trayBelow);
-  return { left, top, side, hidden: cy < visibleTop || cy > visibleBottom };
+  const bottom = Math.min(
+    visible.bottom,
+    tray && left < tray.right && left + cluster.width > tray.left ? tray.top : Infinity
+  );
+  const top = Math.max(
+    visible.top + BESIDE_MARGIN,
+    Math.min(cy - cluster.height / 2, bottom - BESIDE_MARGIN - cluster.height)
+  );
+  return { left, top, side, hidden: cy < visible.top || cy > bottom };
 }

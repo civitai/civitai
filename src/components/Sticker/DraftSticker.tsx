@@ -118,12 +118,13 @@ const HANDLE_LOOK = {
  * live while keeping this walk — a `getComputedStyle` per ancestor, each forcing
  * a style recalc — off the pointermove path.
  */
-function nearestClipElement(element: HTMLElement): HTMLElement | null {
+function clipElements(element: HTMLElement): HTMLElement[] {
+  const found: HTMLElement[] = [];
   for (let node = element.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node);
-    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') return node;
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') found.push(node);
   }
-  return null;
+  return found;
 }
 
 const CORNERS = [
@@ -442,6 +443,9 @@ export function DraftSticker({
   frame.current = { flipped, lift, liftOverTray, knobFlips, knobBelow, rotation: draft.rotation };
 
   const clip = useRef<HTMLElement | null>(null);
+  // Every clipping ancestor, for the beside chrome: the app's scroll area sits under the fixed
+  // header, so the nearest one (the card) alone lets the bar ride up over the header.
+  const clips = useRef<HTMLElement[]>([]);
 
   const measure = useCallback(() => {
     const element = rootRef.current;
@@ -457,7 +461,18 @@ export function DraftSticker({
           sticker: element.getBoundingClientRect(),
           cluster: { width: button.offsetWidth, height: button.offsetHeight },
           viewport: { width: window.innerWidth, height: window.innerHeight },
-          clip: clipBox,
+          visible: clips.current.reduce(
+            (box, node) => {
+              const rect = node.getBoundingClientRect();
+              return {
+                top: Math.max(box.top, rect.top),
+                bottom: Math.min(box.bottom, rect.bottom),
+                left: Math.max(box.left, rect.left),
+                right: Math.min(box.right, rect.right),
+              };
+            },
+            { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
+          ),
           tray: tray?.getBoundingClientRect() ?? null,
           rotation,
           knobOffset: KNOB_OFFSET,
@@ -532,7 +547,9 @@ export function DraftSticker({
   }, [useStore, chromeBeside]);
 
   const remeasure = useCallback(() => {
-    clip.current = rootRef.current ? nearestClipElement(rootRef.current) : null;
+    const found = rootRef.current ? clipElements(rootRef.current) : [];
+    clip.current = found[0] ?? null;
+    clips.current = found;
     measure();
   }, [measure]);
 
@@ -569,19 +586,36 @@ export function DraftSticker({
     if (buttonRef.current) observer.observe(buttonRef.current);
     if (trayElement) observer.observe(trayElement);
     window.addEventListener('resize', remeasure);
-    // A fixed cluster has to follow the sticker through any scroll, the page's or a container's.
-    if (chromeBeside) window.addEventListener('scroll', measure, { capture: true, passive: true });
     remeasure();
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', remeasure);
-      window.removeEventListener('scroll', measure, { capture: true });
     };
     // No `selected` here: it decides z-order and nothing this measures. The
     // component only exists while its draft does, so the element is committed
-    // before this first runs. `measure` and `remeasure` are both permanently
-    // stable, so this still binds once.
-  }, [measure, remeasure, trayElement, chromeBeside]);
+    // before this first runs. `measure` and `remeasure` change only with
+    // `chromeBeside`, so this binds once per mode.
+  }, [measure, remeasure, trayElement]);
+
+  // A fixed cluster does not move with its card: not on a scroll, and not on a reflow that moves
+  // the card (a tree ahead of it ships), which fires nothing. So the sticker's place on screen
+  // is polled. One rect read a frame; `measure` runs only when it moved.
+  useEffect(() => {
+    if (!chromeBeside) return;
+    let frame = 0;
+    let last = '';
+    const tick = () => {
+      const rect = rootRef.current?.getBoundingClientRect();
+      const at = rect ? `${rect.left},${rect.top}` : '';
+      if (at !== last) {
+        last = at;
+        measure();
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [chromeBeside, measure]);
 
   // The cheap half, and the only one a gesture reaches: rect and offset reads,
   // no style recalc. Which ancestor clips is a property of the tree, not of the
@@ -1011,8 +1045,8 @@ export function DraftSticker({
         <div
           ref={buttonRef}
           // `w-max` and the floor together: an absolutely positioned child is
-          // shrink-to-fit against its containing block, which here is the sticker
-          // itself — so a small sticker was squeezing the button until its label
+          // shrink-to-fit against its containing block, which under the sticker is
+          // the sticker itself — so a small sticker was squeezing the button until its label
           // clipped and its currency badge lost its padding. The button's size
           // must not be a function of the sticker's.
           // `items-center` rather than text alignment: the caption can be wider
@@ -1035,19 +1069,29 @@ export function DraftSticker({
             // of the rotation range. Set from the same state as the class above,
             // never written to the node separately.
             ...(chromeBeside
-              ? { left: beside.left, top: beside.top, zIndex: 'var(--mantine-z-index-popover)' }
+              ? {
+                  left: beside.left,
+                  top: beside.top,
+                  // Over the page's chrome, and the selected draft's bar over its neighbour's,
+                  // as the root's z-index does for the bar under the sticker.
+                  zIndex: selected
+                    ? 'calc(var(--mantine-z-index-popover) + 1)'
+                    : 'var(--mantine-z-index-popover)',
+                }
               : flipped
               ? { marginBottom: above - lift }
               : { marginTop: below - lift }),
           }}
-          // Outside the rotated body but still inside the draft, and the layer
-          // starts a move from a press anywhere on it, so without this every press
-          // on the toolbar would also start a drag.
+          // Outside the rotated body but still inside the draft (in React, even
+          // when portalled), and the layer starts a move from a press anywhere on
+          // it, so without this every press on the toolbar would also start a drag.
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {/* Every control, in one bar, always underneath — the arrangement Justin
-            asked for on 2026-09-02, replacing two pills bracketing the sticker's
-            top corners.
+          {/* Every control, in one bar, underneath — the arrangement Justin asked
+            for on 2026-09-02, replacing two pills bracketing the sticker's top
+            corners. On a Tree Farm tree the whole cluster sits beside the
+            ornament instead (`chromeBeside`): under it, the bar covered the tree
+            and the card cut it off.
 
             Those pills were children of the rotated element, so they turned with
             the sticker and landed on the artwork; they were a fixed band while
@@ -1057,8 +1101,7 @@ export function DraftSticker({
             stale the first time a control was added. One bar outside the
             rotation has none of those failure modes.
 
-            Sits closest to the sticker in the cluster, so it stays under the
-            thing it acts on. */}
+            Sits closest to the sticker in the cluster. */}
           <div
             className="flex items-center gap-0.5 rounded-full bg-dark-7 px-1 py-0.5"
             onPointerDown={pressPanel}
@@ -1101,8 +1144,8 @@ export function DraftSticker({
               {/* Above the button in both states: this is who the press underneath it
             pays, so it reads as a label on the button rather than a footnote
             after the decision. Capped and truncated because the cluster is
-            `w-max`, and its width feeds the overlap test that decides whether
-            the button flips above the sticker. */}
+            `w-max`, and its width feeds the placement: the overlap test that
+            flips it above the sticker, or the side test beside it. */}
               {payout && (
                 <div className="max-w-[240px] truncate rounded-full bg-black/80 px-2 py-0.5 text-center">
                   <Text
