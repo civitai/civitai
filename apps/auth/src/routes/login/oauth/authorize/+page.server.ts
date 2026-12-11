@@ -143,10 +143,10 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   // single-account browser yields an empty list → no picker, current account auto-selected (unless
   // select_account asked for it, which always lists the signed-in account).
   // Display only — switching is authorized server-side against the device set (see the `switch` action).
-  const listed = await listChooserAccounts(locals, getDeviceId(cookies), {
+  const accounts = await listChooserAccounts(locals, getDeviceId(cookies), {
     includeActive: selectAccount,
+    minAccounts: selectAccount ? 0 : 2,
   });
-  const accounts = listed.length >= 2 || selectAccount ? listed : [];
 
   return {
     invalid: false as const,

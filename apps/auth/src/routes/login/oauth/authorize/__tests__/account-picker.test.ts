@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   bannedIds: new Set<number>(),
   invalidateImpersonationsBy: vi.fn(async (_moderatorId: number) => undefined),
   trackImpersonation: vi.fn(),
+  lookups: [] as number[],
 }));
 
 vi.mock('$lib/server/auth/registry', () => ({
@@ -49,11 +50,14 @@ vi.mock('$lib/server/auth/session', () => ({
   setSessionCookie: h.setSessionCookie,
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => ({
-    id,
-    username: `u${id}`,
-    ...(h.bannedIds.has(id) && { bannedAt: new Date('2026-01-01') }),
-  }),
+  getOrProduceSessionUser: async (id: number) => {
+    h.lookups.push(id);
+    return {
+      id,
+      username: `u${id}`,
+      ...(h.bannedIds.has(id) && { bannedAt: new Date('2026-01-01') }),
+    };
+  },
 }));
 
 import { REDIS_SYS_KEYS } from '@civitai/redis';
@@ -106,6 +110,7 @@ beforeEach(() => {
   h.invalidateImpersonationsBy.mockClear();
   h.trackImpersonation.mockClear();
   h.bannedIds.clear();
+  h.lookups.length = 0;
   const now = String(Date.now());
   h.sys.lua.setHash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`, { '100': now, '200': now });
 });
@@ -127,6 +132,12 @@ describe('consent screen account picker', () => {
 
   it('shows no picker to an account outside the list', async () => {
     expect((await loadAs(300)).accounts).toEqual([]);
+  });
+
+  it('shows no picker, and looks up no account, when the list holds only the signed-in account', async () => {
+    h.sys.lua.setHash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`, { '100': String(Date.now()) });
+    expect((await loadAs(100)).accounts).toEqual([]);
+    expect(h.lookups).toEqual([]);
   });
 });
 
@@ -159,6 +170,17 @@ describe('accounts signed out everywhere', () => {
   it('keeps the signed-in account, whose session is live', async () => {
     signedOutEverywhere(100, 1000);
     expect(await listed(100)).toEqual([100, 200]);
+  });
+
+  it('counts an account as signed out when the sign-out time cannot be read', async () => {
+    const get = h.sys.get.bind(h.sys);
+    h.sys.get = async (key: string) => {
+      if (key.startsWith(REDIS_SYS_KEYS.SESSION.USER_CUT)) throw new Error('store down');
+      return get(key);
+    };
+    expect(await listed(100)).toEqual([]); // one account left: no picker
+    expect(await switchAs(100, 200)).toBe(403);
+    expect(h.setSessionCookie).not.toHaveBeenCalled();
   });
 });
 
