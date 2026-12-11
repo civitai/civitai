@@ -127,7 +127,7 @@ describe('ingest-images parked rows', () => {
     await runJob(ingestImages);
 
     expect(
-      mockDbWrite.$queryRaw.mock.calls.some(([strings]) =>
+      (mockDbWrite.$queryRaw.mock.calls as unknown[][]).some(([strings]) =>
         (strings as unknown as string[]).join('').includes('withheldRefusedAt')
       )
     ).toBe(true);
