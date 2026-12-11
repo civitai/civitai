@@ -33,6 +33,11 @@ import {
   sessionImpersonation,
   type Impersonation,
 } from '~/server/services/blocks/impersonated-mint.service';
+import {
+  impersonatedMintScopes,
+  resolveStaffActAs,
+  type StaffActAsGrant,
+} from '~/server/services/blocks/staff-act-as.service';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
@@ -75,7 +80,6 @@ import {
 } from '~/server/services/blocks/block-oauth-scope';
 import {
   clampPrivateRunScopes,
-  clampImpersonatedScopes,
   clampTunnelDeclaredScopes,
   FORCED_SFW_CEILING,
   parseManifestBuzzBudget,
@@ -472,7 +476,8 @@ async function mintOauthAppToken(args: {
     import('~/server/services/blocks/oauth-consent-sync.service'),
     import('@civitai/auth'),
   ]);
-  if (impersonatedBy != null) throw new Error('block token: no OAuth app token under impersonation');
+  if (impersonatedBy != null)
+    throw new Error('block token: no OAuth app token under impersonation');
   const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes });
   if (!consent) return { outcome: 'consent_required', withheld: consentGatedScopes(scopes) };
   try {
@@ -1132,7 +1137,10 @@ async function tryPrivateRunMint(args: {
   }
   const clamped = clampPrivateRunScopes(app.approvedScopes, access.audience);
   const unmuted = access.viewerMuted ? withoutSpendScope(clamped) : clamped;
-  const granted = impersonation ? clampImpersonatedScopes(unmuted) : unmuted;
+  const staff = impersonation
+    ? await resolveStaffActAs({ ...impersonation, userId }, app.appBlockId)
+    : null;
+  const granted = impersonation ? impersonatedMintScopes(unmuted, staff) : unmuted;
   // BUDGET — the manifest's `page.buzzBudgetPerGen` clamped to the dev cap, defaulting
   // as every other non-public page path does. Only meaningful if `ai:write:budgeted`
   // survived the clamp, which it never does for an editor.
@@ -1159,7 +1167,9 @@ async function tryPrivateRunMint(args: {
     granted,
     buzzBudget,
     audience: access.audience,
-    impersonation: impersonation ?? undefined,
+    impersonation: impersonation
+      ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
+      : undefined,
   });
   if (
     impersonation &&
@@ -1173,6 +1183,7 @@ async function tryPrivateRunMint(args: {
       jti: result.jti,
       expiresAt: result.expiresAt,
       path: 'private_run',
+      staffActAs: staff !== null,
     }))
   ) {
     res.status(503).json({ error: 'Audit unavailable' });
@@ -1804,6 +1815,7 @@ const blockTokensHandler = withAxiom(async function handler(
     needsConsent = missingScopes.length > 0;
   }
 
+  let staff: StaffActAsGrant | null = null;
   if (impersonation) {
     if (
       manifestCanMintOauthToken(block.manifest, requestedScopes) &&
@@ -1812,7 +1824,12 @@ const blockTokensHandler = withAxiom(async function handler(
       refuseWhileImpersonating(session, res);
       return;
     }
-    manifestScopes = clampImpersonatedScopes(manifestScopes);
+    staff = userId != null ? await resolveStaffActAs({ ...impersonation, userId }, block.id) : null;
+    const staffScopes = staff ? requestedScopes.filter((s) => staff?.scopes.includes(s)) : [];
+    manifestScopes = impersonatedMintScopes(
+      [...manifestScopes, ...(subjectMuted ? withoutSpendScope(staffScopes) : staffScopes)],
+      staff
+    );
     missingScopes = [];
     needsConsent = false;
   }
@@ -1835,7 +1852,7 @@ const blockTokensHandler = withAxiom(async function handler(
     }
   }
 
-  if (manifestScopes.includes('ai:write:budgeted')) {
+  if (manifestScopes.includes('ai:write:budgeted') && !staff) {
     const budget = resolveBuzzBudget(
       manifestScopes,
       (install.settings ?? {}) as Record<string, unknown>
@@ -1846,10 +1863,12 @@ const blockTokensHandler = withAxiom(async function handler(
     }
   }
 
-  let buzzBudget = manifestScopes.includes('ai:write:budgeted')
-    ? resolveBuzzBudget(manifestScopes, (install.settings ?? {}) as Record<string, unknown>) ??
-      undefined
-    : undefined;
+  let buzzBudget = !manifestScopes.includes('ai:write:budgeted')
+    ? undefined
+    : staff
+    ? staff.budget
+    : resolveBuzzBudget(manifestScopes, (install.settings ?? {}) as Record<string, unknown>) ??
+      undefined;
 
   // M3 + M4: ctx is fully server-stamped except for the projected scalars
   // from slotContext. The client's slotId, if any, is dropped.
@@ -1988,7 +2007,9 @@ const blockTokensHandler = withAxiom(async function handler(
           domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
-          impersonation: impersonation ?? undefined,
+          impersonation: impersonation
+            ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
+            : undefined,
         });
   if (
     impersonation &&
@@ -2003,6 +2024,7 @@ const blockTokensHandler = withAxiom(async function handler(
       jti: 'jti' in result ? result.jti : '',
       expiresAt: result.expiresAt,
       path: 'page',
+      staffActAs: staff !== null,
     }))
   ) {
     res.status(503).json({ error: 'Audit unavailable' });

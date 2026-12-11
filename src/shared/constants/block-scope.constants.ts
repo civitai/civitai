@@ -1044,3 +1044,27 @@ export const IMPERSONATION_READ_SCOPES: ReadonlySet<string> = new Set([
   'collections:read:self',
   'collections:read:private',
 ]);
+
+/**
+ * The scopes a staff act-as token may carry beyond the read set. Exact strings; a grant or a
+ * manifest scope not named here is stripped at mint and refused at runtime.
+ */
+export const STAFF_ACT_AS_SCOPES: ReadonlySet<string> = new Set([
+  'ai:write:budgeted',
+  'apps:storage',
+  'apps:storage:write',
+]);
+
+/** Document-store operations an impersonated token may run. */
+export const IMPERSONATION_DOC_READ_OPS: ReadonlySet<string> = new Set([
+  'info',
+  'list',
+  'get',
+  'getMany',
+  'getMine',
+]);
+
+/** Whether an impersonated token may carry `scope`. */
+export function impersonatedScopeAllowed(scope: string, staffActAs: boolean): boolean {
+  return IMPERSONATION_READ_SCOPES.has(scope) || (staffActAs && STAFF_ACT_AS_SCOPES.has(scope));
+}

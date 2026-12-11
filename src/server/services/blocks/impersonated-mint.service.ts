@@ -71,6 +71,7 @@ export async function recordImpersonatedMint(args: {
   jti: string;
   expiresAt: string;
   path: 'page' | 'private_run';
+  staffActAs: boolean;
 }): Promise<boolean> {
   try {
     const rows = await trackModActivity(args.impersonation.impersonatedBy, {
@@ -86,6 +87,7 @@ export async function recordImpersonatedMint(args: {
         expiresAt: args.expiresAt,
         path: args.path,
         impId: args.impersonation.impId,
+        staffActAs: String(args.staffActAs),
       },
     });
     return rows === 1;

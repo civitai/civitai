@@ -4,7 +4,6 @@ import {
   BUZZ_BUDGET_DEFAULT,
   isKnownBlockScope,
   validateBlockScopesAgainstOauthClient,
-  IMPERSONATION_READ_SCOPES,
 } from '~/shared/constants/block-scope.constants';
 import {
   domainBrowsingCeiling,
@@ -743,11 +742,6 @@ export function clampPrivateRunScopes(
     granted = withoutSpendScope(granted);
   }
   return granted;
-}
-
-/** The scopes an impersonated session's token keeps: the read scopes only. */
-export function clampImpersonatedScopes(scopes: readonly string[]): string[] {
-  return scopes.filter((s) => IMPERSONATION_READ_SCOPES.has(s));
 }
 
 /**

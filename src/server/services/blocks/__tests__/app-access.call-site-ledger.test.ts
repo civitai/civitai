@@ -454,6 +454,12 @@ const GATE_LEDGER: Record<string, string> = {
     'and stopping every user’s runs of an app because one editor was banned would be a ' +
     'moderation action against one account taking down another account’s product, the rule ' +
     'publisher-ban-revocation already follows.',
+  'src/server/services/blocks/impersonated-mint.service.ts':
+    'Reads the app OWNER to decide whether the app is first-party. Collaborators are not ' +
+    'owners and do not count, by design: the question is who owns the app, not who may edit it.',
+  'src/server/services/blocks/staff-act-as.service.ts':
+    'Reads the app OWNER to decide whether the app is first-party. Collaborators are not ' +
+    'owners and do not count, by design: the question is who owns the app, not who may edit it.',
 };
 
 /**

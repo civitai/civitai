@@ -4,14 +4,9 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import type { NextApiRequest } from 'next';
-import {
-  IMPERSONATION_DOC_READ_OPS,
-  refuseImpersonatedDocOp,
-} from '~/server/middleware/block-scope.middleware';
-import {
-  matchStorageRoute,
-  storageEndpointLabel,
-} from '~/server/services/apps/doc-store-api';
+import { refuseImpersonatedDocOp } from '~/server/middleware/block-scope.middleware';
+import { IMPERSONATION_DOC_READ_OPS } from '~/shared/constants/block-scope.constants';
+import { matchStorageRoute, storageEndpointLabel } from '~/server/services/apps/doc-store-api';
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];
 const PATHS = [

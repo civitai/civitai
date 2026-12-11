@@ -316,3 +316,82 @@ describe('the document store under impersonation', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 });
+
+describe('a staff act-as token', () => {
+  const staff = (over: Record<string, unknown> = {}) => imp({ staffActAs: true, ...over });
+
+  it('verifies with the staff scopes and a spend budget', async () => {
+    const t = await handSign(
+      staff({
+        scopes: ['user:read:self', 'apps:storage:write', 'ai:write:budgeted'],
+        buzzBudget: 50,
+      })
+    );
+    expect(await verifyBlockToken(t)).not.toBeNull();
+  });
+
+  it.each(['social:tip:self', 'apps:storage:shared:write', 'goods:purchase:self'])(
+    'is refused carrying %s',
+    async (scope) => {
+      expect(await verifyBlockToken(await handSign(staff({ scopes: [scope] })))).toBeNull();
+    }
+  );
+
+  it('keeps its per-call Buzz ceiling', () => {
+    expect(
+      blockPerCallBudget(
+        { buzzBudget: 500, impersonatedBy: MOD, staffActAs: true },
+        { pricesAuthorFee: false }
+      )
+    ).toBe(500);
+  });
+
+  it('passes the binding for a staff scope and not for another write scope', async () => {
+    const { token } = await mint({ scopes: ['user:read:self'] });
+    const claims = { ...(await verifyBlockToken(token))!, staffActAs: true as const };
+    const { enforceContextBinding } = await import('../block-scope.middleware');
+    expect(() =>
+      enforceContextBinding(
+        { ...claims, scopes: ['apps:storage:write'] },
+        makeReq(token, 'POST', []),
+        'apps:storage:write'
+      )
+    ).not.toThrow();
+    expect(() =>
+      enforceContextBinding(
+        { ...claims, scopes: ['apps:storage:shared:write'] },
+        makeReq(token, 'POST', []),
+        'apps:storage:shared:write'
+      )
+    ).toThrow('impersonation_refused');
+  });
+
+  it.each([
+    ['create', 'POST', ['notes']],
+    ['put', 'PUT', ['notes', 'k1']],
+    ['delete', 'DELETE', ['notes', 'k1']],
+    ['putMine', 'PUT', ['notes', '@me']],
+  ] as const)('runs a %s on the document store', async (_op, method, path) => {
+    const { token } = await mint({
+      scopes: ['apps:storage'],
+      impersonation: { ...imp(), staffActAs: true } as never,
+    });
+    const { handler, wrapped } = route('apps:storage', storageDocOp);
+    const res = makeRes();
+    await wrapped(makeReq(token, method, [...path]), res);
+    expect(res.statusCode).toBe(200);
+    expect(handler).toHaveBeenCalled();
+  });
+
+  it('is refused a report mark on the document store', async () => {
+    const { token } = await mint({
+      scopes: ['apps:storage'],
+      impersonation: { ...imp(), staffActAs: true } as never,
+    });
+    const { handler, wrapped } = route('apps:storage', storageDocOp);
+    const res = makeRes();
+    await wrapped(makeReq(token, 'PUT', ['notes', 'k1', 'marks', 'report']), res);
+    expect(res.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});

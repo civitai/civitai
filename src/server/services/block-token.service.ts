@@ -146,7 +146,7 @@ export function getBlockTokenVerificationKeysByKid(): Map<string, KeyObject> {
 export interface SignBlockTokenInput {
   userId: number | null; // null → anonymous viewer
   /** A moderator's impersonation of `userId`; the token ends no later than it does. */
-  impersonation?: { impersonatedBy: number; impExp: number; impId: string };
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string; staffActAs?: true };
   blockId: string;
   appId: string;
   /**
@@ -454,6 +454,7 @@ export class BlockTokenService {
       claims.impersonatedBy = input.impersonation.impersonatedBy;
       claims.impExp = input.impersonation.impExp;
       claims.impId = input.impersonation.impId;
+      if (input.impersonation.staffActAs === true) claims.staffActAs = true;
     }
     // 🔴 THE `privateRun` + `dev` COMBINATION IS REFUSED AT THE SIGNER, NOT WARNED
     // ABOUT IN A COMMENT. The input docblock declares this a MUST-NEVER because

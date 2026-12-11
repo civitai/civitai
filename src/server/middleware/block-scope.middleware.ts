@@ -56,7 +56,8 @@ import {
   resolvePerCallBuzzBudget,
   isKnownBlockScope,
   isPrivateRunAudience,
-  IMPERSONATION_READ_SCOPES,
+  impersonatedScopeAllowed,
+  IMPERSONATION_DOC_READ_OPS,
   type PrivateRunAudience,
 } from '~/shared/constants/block-scope.constants';
 import {
@@ -278,7 +279,7 @@ function impersonationClaimsValid(claims: BlockTokenClaims): boolean {
   if (claims.privateRunAudience !== undefined && claims.privateRunAudience !== 'owner') {
     return false;
   }
-  return claims.scopes.every((s) => IMPERSONATION_READ_SCOPES.has(s));
+  return claims.scopes.every((s) => impersonatedScopeAllowed(s, claims.staffActAs === true));
 }
 
 /**
@@ -357,7 +358,10 @@ function impersonationClaimsValid(claims: BlockTokenClaims): boolean {
  * `typeof claims.buzzBudget !== 'number'` pre-check still fails CLOSED.
  */
 export function blockPerCallBudget(
-  claims: Pick<BlockTokenClaims, 'buzzBudget' | 'privateRunAudience' | 'impersonatedBy'>,
+  claims: Pick<
+    BlockTokenClaims,
+    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'staffActAs'
+  >,
   // Classification only, read by no branch today — see the note above. Kept in
   // the signature so each gate declares its population and the ledger can pin
   // that declaration against the fee call sites. The directive must stay on the
@@ -395,7 +399,7 @@ export function blockPerCallBudget(
   // `PRIVATE_RUN_AUDIENCES` set — so this equality test runs over three known values and
   // an unrecognised audience can never slip past it as an owner.
   if (claims.privateRunAudience === 'editor') return 0;
-  if (claims.impersonatedBy !== undefined) return 0;
+  if (claims.impersonatedBy !== undefined && claims.staffActAs !== true) return 0;
   if (typeof claims.buzzBudget !== 'number') return 0;
   return claims.buzzBudget;
 }
@@ -459,7 +463,12 @@ export type BlockQuoteGrantRefusal =
 export function blockQuoteGrantRefusal(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -500,7 +509,12 @@ export function blockQuoteGrantRefusal(
 export function blockTrainingRunCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockTrainingQuoteGrant,
   subjectUserId: number
@@ -532,7 +546,12 @@ export function blockTrainingRunCeiling(
 export function blockConfirmedStepCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -772,22 +791,25 @@ export type BlockScopeRefusalKind =
   | 'context_binding'
   | 'delegate_refused';
 
-/** Document-store operations an impersonated token may run. */
-export const IMPERSONATION_DOC_READ_OPS: ReadonlySet<string> = new Set([
-  'info',
-  'list',
-  'get',
-  'getMany',
-  'getMine',
+/** Document-store writes a staff act-as token may also run. */
+export const STAFF_ACT_AS_DOC_WRITE_OPS: ReadonlySet<string> = new Set([
+  'create',
+  'put',
+  'putMine',
+  'delete',
+  'deleteMine',
 ]);
 
-/** A refusal unless the token is not impersonated or `op` is a named read operation. */
+/** A refusal unless the token is not impersonated or `op` is one the token may run. */
 export function refuseImpersonatedDocOp(
-  claims: Pick<BlockTokenClaims, 'impersonatedBy'>,
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs'>,
   op: string | undefined
 ): BlockScopeRefusal | null {
   if (claims.impersonatedBy === undefined) return null;
   if (op !== undefined && IMPERSONATION_DOC_READ_OPS.has(op)) return null;
+  if (claims.staffActAs === true && op !== undefined && STAFF_ACT_AS_DOC_WRITE_OPS.has(op)) {
+    return null;
+  }
   return {
     kind: 'context_binding',
     status: 403,
@@ -1447,7 +1469,7 @@ export function enforceContextBinding(
 ): void {
   if (
     claims.impersonatedBy !== undefined &&
-    !IMPERSONATION_READ_SCOPES.has(requiredScope)
+    !impersonatedScopeAllowed(requiredScope, claims.staffActAs === true)
   ) {
     throw forbidden('impersonation_refused');
   }

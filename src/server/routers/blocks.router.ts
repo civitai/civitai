@@ -1718,6 +1718,87 @@ function privateRunBuzzCapKey(
  * (atomic INCRBY + first-write-EX + ttl<0 re-arm + self-unwind); fails CLOSED on a
  * Redis error (throws).
  */
+/** One ceiling per moderator acting as staff accounts, across every account and app. */
+function staffActAsCapKey(
+  moderatorId: number
+): `${typeof REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${number}` {
+  return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${moderatorId}`;
+}
+
+/** The daily budget a moderator granted an app while acting as `userId`. */
+function staffActAsBudgetKey(
+  moderatorId: number,
+  userId: number,
+  appBlockId: string
+): `${typeof REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${number}:${number}:${string}` {
+  return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${moderatorId}:${userId}:${appBlockId}`;
+}
+
+function refuseStaffActAsSpend(reason: string): never {
+  throw new TRPCError({ code: 'FORBIDDEN', message: `staff_act_as_cap: ${reason}` });
+}
+
+/**
+ * The spend reservation for an impersonated token. Only a staff act-as token on a staff-owned
+ * app with this impersonation's grant may spend. It reserves on the moderator's ceiling and on
+ * the grant's daily budget, and refuses (both counters unwound) when either would pass its
+ * limit. Its refusal is its own: the account's consent-limit state is never marked.
+ */
+async function reserveStaffActAsLegs(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number
+): Promise<BlockBuzzReservation> {
+  const moderatorId = claims.impersonatedBy as number;
+  if (claims.staffActAs !== true || claims.impExp === undefined || claims.impId === undefined) {
+    refuseStaffActAsSpend('this session cannot spend while viewing as another user');
+  }
+  const { isStaffActAsPair, isStaffOwnedApp, readStaffActAsGrant } = await import(
+    '~/server/services/blocks/staff-act-as.service'
+  );
+  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('not an allowlisted pair');
+  if (!(await isStaffOwnedApp(claims.appBlockId))) refuseStaffActAsSpend('not a staff-owned app');
+  const grant = await readStaffActAsGrant(
+    { impersonatedBy: moderatorId, userId, impExp: claims.impExp, impId: claims.impId },
+    claims.appBlockId
+  );
+  if (!grant || !grant.scopes.includes('ai:write:budgeted')) {
+    refuseStaffActAsSpend('no spend grant for this app in this session');
+  }
+
+  const capKey = staffActAsCapKey(moderatorId);
+  const budgetKey = staffActAsBudgetKey(moderatorId, userId, claims.appBlockId);
+  const total = await reserveCumulativeBuzzKey(capKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS);
+  let budgetTotal: number;
+  try {
+    budgetTotal = await reserveCumulativeBuzzKey(budgetKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS);
+  } catch (e) {
+    await refundBlockBuzzSpend(capKey, cost);
+    throw e;
+  }
+  if (total > PRIVATE_RUN_BUZZ_CAP || budgetTotal > grant.budget) {
+    await refundBlockBuzzSpend(capKey, cost);
+    await refundBlockBuzzSpend(budgetKey, cost);
+    refuseStaffActAsSpend(
+      total > PRIVATE_RUN_BUZZ_CAP
+        ? `the ${PRIVATE_RUN_BUZZ_CAP} Buzz ceiling for acting as staff accounts is reached`
+        : `the ${grant.budget} Buzz daily budget granted to this app is reached`
+    );
+  }
+  return {
+    total,
+    key: capKey,
+    cap: PRIVATE_RUN_BUZZ_CAP,
+    consent: {
+      total: budgetTotal,
+      key: budgetKey,
+      cap: grant.budget,
+      userId,
+      appBlockId: claims.appBlockId,
+    },
+  };
+}
+
 async function reservePrivateRunBuzzSpend(
   userId: number,
   appBlockId: string,
@@ -2118,6 +2199,8 @@ async function reservePlatformAndConsentLegs(
   userId: number,
   cost: number
 ): Promise<BlockBuzzReservation> {
+  // First, ahead of every other arm: an impersonated token never reaches the account's own caps.
+  if (claims.impersonatedBy !== undefined) return reserveStaffActAsLegs(claims, userId, cost);
   if (claims.reviewRunForReal === true) {
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);
     return { total, key, cap: REVIEW_RUN_FOR_REAL_BUZZ_CAP, consent: null };
@@ -4578,7 +4661,12 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
+      const staff =
+        ctx.impersonatedBy != null
+          ? await (
+              await import('~/server/services/blocks/staff-act-as.service')
+            ).admitStaffActAsGrant(ctx, input, APP_PERMISSIONS_REFUSED)
+          : null;
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4636,6 +4724,10 @@ export const blocksRouter = router({
           code: 'BAD_REQUEST',
           message: 'none of the requested scopes are within the app’s approved manifest',
         });
+      }
+      if (staff) {
+        const { grantStaffActAs } = await import('~/server/services/blocks/staff-act-as.service');
+        return grantStaffActAs(staff, input.appBlockId, toGrant);
       }
       // ── The consent budget only means anything alongside `ai:write:budgeted`:
       // that is the ONLY scope in the vocabulary that can spend Buzz, so a budget

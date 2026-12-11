@@ -55,6 +55,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { SessionUser } from '~/types/session';
+import { IMPERSONATION_DOC_READ_OPS } from '~/shared/constants/block-scope.constants';
 import type {
   BlockScopedNextApiRequest,
   BlockScopeRefusal,
@@ -884,15 +885,19 @@ function publishRefusal(access: StorageAccess): DocStoreError {
   );
 }
 
-/** The min-trust gate, on every viewer write into a shared collection. Returns the subject. */
-async function assertTrusted(uid: number): Promise<SessionUser> {
+/**
+ * The min-trust gate, on every viewer write into a shared collection. Returns the subject,
+ * de-moderated when a moderator is acting as it: a staff account's own moderator flag is no
+ * moderator power for the session acting as it.
+ */
+async function assertTrusted(uid: number, impersonated = false): Promise<SessionUser> {
   const user = (await sessionClient.getSessionUserById(uid)) as SessionUser | null;
   const linked = user ? await hasLinkedOAuthAccount(user) : false;
   const refusal = sharedWriteTrustRefusal(user, linked);
   if (refusal) {
     throw new DocStoreError('not_eligible', refusal.message, { reason: refusal.reason });
   }
-  return user as SessionUser;
+  return impersonated ? { ...(user as SessionUser), isModerator: false } : (user as SessionUser);
 }
 
 /**
@@ -1318,6 +1323,19 @@ async function run(
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
+  // A moderator acting as a staff account writes only that account's own data: a shared write
+  // would be shown to everyone under the account's name, with nothing naming the moderator.
+  if (
+    shared &&
+    !IMPERSONATION_DOC_READ_OPS.has(route.op) &&
+    (req as BlockScopedNextApiRequest).blockClaims?.impersonatedBy !== undefined
+  ) {
+    throw new DocStoreError(
+      'not_eligible',
+      'Shared collections are read-only while viewing as another user',
+      { reason: 'impersonated' }
+    );
+  }
   // THE READ HOOK (`doc-store-read-hook.ts`), on the three viewer reads below only, between the
   // store read and the presentation; a collection without a `readHook` never reaches it.
   const viewerRead = (docs: readonly (DocRecord | null)[]) =>
@@ -1489,7 +1507,10 @@ async function run(
         await charge('write', access, req);
         return write(null, () => undefined);
       }
-      const user = await assertTrusted(uid);
+      const user = await assertTrusted(
+        uid,
+        (req as BlockScopedNextApiRequest).blockClaims?.impersonatedBy !== undefined
+      );
       // A shared put that would change no stored row is free of the shared-write budget (FLAG:
       // `app-blocks-storage-unchanged-writes-free`, per app; off, this block is skipped). After
       // every check above, so it refuses exactly what any write does. Under the flag every shared
