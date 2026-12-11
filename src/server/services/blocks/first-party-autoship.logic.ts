@@ -77,7 +77,7 @@ export type AutoshipApp = {
   ownerUserId: number | null;
   approvedScopes: string[];
   contentRating: string | null;
-  /** The version of the newest approved request: what is live. */
+  /** The highest valid version among the app's approved requests. */
   highestApprovedVersion: string | null;
 };
 

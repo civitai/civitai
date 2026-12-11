@@ -134,8 +134,10 @@ const defaultDeps: AutoshipDeps = {
 
 /**
  * Approve a CivitaiOfficial upgrade without a moderator, when every rule in
- * `first-party-autoship.logic.ts` and the review queue's own fast-lane rule pass. Never throws:
- * any refusal or error leaves the request pending in the human queue.
+ * `first-party-autoship.logic.ts` and the review queue's own fast-lane rule pass. Never throws.
+ * A refusal, the hourly cap or an error before the approve commits leaves the request pending in
+ * the human queue. A hold placed during the approve leaves it pending with the app suspended; an
+ * approve that commits but cannot start its build stays approved, undeployed. Both are alerted.
  */
 export async function maybeAutoApproveFirstParty(
   publishRequestId: string,
@@ -283,7 +285,7 @@ async function decideAndApprove(
     .impersonatedBy as number;
   await deps.alert(
     'Official app auto-approve: starting',
-    `${what} (${publishRequestId}), submitted by moderator ${impersonatedBy} as CivitaiOfficial. A missing "done" alert means the approve stopped part-way.`
+    `${what} (${publishRequestId}), submitted by moderator ${impersonatedBy} as CivitaiOfficial. If no "done", "held" or failure alert follows, the approve stopped part-way.`
   );
   let result: Awaited<ReturnType<AutoshipDeps['approve']>>;
   try {
