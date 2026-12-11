@@ -35,7 +35,7 @@ export function QuantStudioEmbed({ view }: { view: QuantLocation['view'] }) {
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
-  const shareEnabled = useFeatureFlags().quantStudioShare;
+  const shareEnabled = !!useFeatureFlags().quantStudioShare;
 
   const { modelVersionId, format } = router.query;
   const location = useMemo<QuantLocation>(() => {
