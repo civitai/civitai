@@ -4,10 +4,10 @@ import { TEAM_REMIX_PROMPT, teamRemixApp } from '~/shared/constants/remix-apps.c
 import { auditPrompt } from '~/utils/metadata/audit';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server falls back to them. */
+/** The shipped lists, as the browser and the soft-block re-audit use them. */
 const SHIPPED = createProfanityFilter();
 
-// `checkProfanity` is on for civitai.com (green) and off for .red; the prompt must pass both.
+// The server's prompt gate runs no profanity list on any domain; the shipped list is still checked here so the prompt stays clean if it is reinstated.
 const DOMAINS = [
   ['civitai.com', true],
   ['civitai.red', false],

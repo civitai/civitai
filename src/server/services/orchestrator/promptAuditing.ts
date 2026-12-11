@@ -372,7 +372,7 @@ export interface PromptClassification {
 export interface ClassifyPromptOptions {
   prompt: string;
   negativePrompt?: string;
-  /** Carried on the classification so `auditPromptServer` reuses a handed-in one only on the same domain; the classifier itself does not read it. */
+  /** Not read: the verdict no longer depends on the domain. The same-domain reuse check is on `AuditPromptOptions.classified.isGreen`, which the caller sets. */
   isGreen: boolean;
   moderationSource?: ExternalModerationSource;
 }

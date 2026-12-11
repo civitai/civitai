@@ -8,7 +8,7 @@ import {
 import { ABSOLUTE_HANG_CEILING_MS, expectSubQuadraticScaling } from './redos-perf-helpers';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server falls back to them. */
+/** The shipped lists, as the browser and the soft-block re-audit use them. */
 const SHIPPED = createProfanityFilter();
 
 /**
