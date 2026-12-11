@@ -13,6 +13,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
@@ -121,68 +122,10 @@ func TestServeVisibilityGolden(t *testing.T) {
 			refused++
 		}
 		t.Run(fx.Name, func(t *testing.T) {
-			var mu sync.Mutex
-			used := map[string]int{}
-			on := func(pool string) *testkit.DB {
-				return &testkit.DB{Routes: []testkit.Route{{SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
-					mu.Lock()
-					defer mu.Unlock()
-					got := NormalizeSQL(NodeText(sql))
-					a := asJSON(t, args)
-					for _, st := range fx.Expect.Statements {
-						if NormalizeSQL(st.SQL) != got || !reflect.DeepEqual(a, asJSON(t, st.Args)) {
-							continue
-						}
-						used[st.Name]++
-						if st.Pool != pool {
-							t.Errorf("%s sent to the %s, Node sends it to the %s", st.Name, pool, st.Pool)
-						}
-						cols := visColumnsOf(st.Name)
-						rows := testkit.NewRows(cols)
-						for _, r := range st.Rows {
-							row := make([]any, len(cols))
-							for i, c := range cols {
-								v := r[c]
-								if (c == "settings" || c == "value") && v != nil {
-									raw, err := json.Marshal(v)
-									if err != nil {
-										return nil, err
-									}
-									v = string(raw)
-								}
-								row[i] = v
-							}
-							rows.Data = append(rows.Data, row)
-						}
-						return rows, nil
-					}
-					t.Errorf("a statement Node does not send (%s):\n%s\n%v", pool, sql, a)
-					return nil, errors.New("unexpected statement")
-				}}}}
-			}
-			rdb := testkit.NewRedis()
-			for k, v := range fx.Redis.Hosts {
-				raw, err := base64.StdEncoding.DecodeString(v.Packed)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rdb.SetString(k, raw)
-			}
-			raw, err := trpc.DecodeEnvelope([]byte(fx.Request.Input), trpc.DecodeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			in, err := ParseVisibilityInput(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			viewer := 0
-			if fx.Request.ViewerID != nil {
-				viewer = *fx.Request.ViewerID
-			}
-			d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb},
-				BlockedBy: fixtureBlockedBy{fx.BlockedBy}}
-			v, err := ServeVisibility(context.Background(), d, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer, Cap: fx.Expect.Cap})
+			// The owner's tier read as Node reads it (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on); the
+			// default, no tier read, is TestServeVisibilityGoldenTierOff.
+			d, used, req := visibilityFixtureDeps(t, fx, placement.TierKey)
+			v, err := ServeVisibility(context.Background(), d, req)
 			if fx.Expect.GoHandBack != "" {
 				if got := fallback.Reason(err); got != fx.Expect.GoHandBack {
 					t.Errorf("hand-back %q (%v), want %q", got, err, fx.Expect.GoHandBack)
@@ -212,6 +155,113 @@ func TestServeVisibilityGolden(t *testing.T) {
 	}
 	if refused < 4 {
 		t.Errorf("%d fixtures the router's host check refuses, want at least 4", refused)
+	}
+}
+
+// visibilityFixtureDeps are Deps over fx's statements (each answered from Node's rows after its text,
+// arguments and pool are checked; the count of each sent is in used) and hosts cache, reading the owner's
+// tier under tierKey, and fx's request.
+func visibilityFixtureDeps(t *testing.T, fx visFixture, tierKey string) (*Deps, map[string]int, VisibilityRequest) {
+	t.Helper()
+	var mu sync.Mutex
+	used := map[string]int{}
+	on := func(pool string) *testkit.DB {
+		return &testkit.DB{Routes: []testkit.Route{{SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			got := NormalizeSQL(NodeText(sql))
+			a := asJSON(t, args)
+			for _, st := range fx.Expect.Statements {
+				if NormalizeSQL(st.SQL) != got || !reflect.DeepEqual(a, asJSON(t, st.Args)) {
+					continue
+				}
+				used[st.Name]++
+				if st.Pool != pool {
+					t.Errorf("%s sent to the %s, Node sends it to the %s", st.Name, pool, st.Pool)
+				}
+				cols := visColumnsOf(st.Name)
+				rows := testkit.NewRows(cols)
+				for _, r := range st.Rows {
+					row := make([]any, len(cols))
+					for i, c := range cols {
+						v := r[c]
+						if (c == "settings" || c == "value") && v != nil {
+							raw, err := json.Marshal(v)
+							if err != nil {
+								return nil, err
+							}
+							v = string(raw)
+						}
+						row[i] = v
+					}
+					rows.Data = append(rows.Data, row)
+				}
+				return rows, nil
+			}
+			t.Errorf("a statement Node does not send (%s):\n%s\n%v", pool, sql, a)
+			return nil, errors.New("unexpected statement")
+		}}}}
+	}
+	rdb := testkit.NewRedis()
+	for k, v := range fx.Redis.Hosts {
+		raw, err := base64.StdEncoding.DecodeString(v.Packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdb.SetString(k, raw)
+	}
+	raw, err := trpc.DecodeEnvelope([]byte(fx.Request.Input), trpc.DecodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := ParseVisibilityInput(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := 0
+	if fx.Request.ViewerID != nil {
+		viewer = *fx.Request.ViewerID
+	}
+	d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb},
+		BlockedBy: fixtureBlockedBy{fx.BlockedBy}, TierKey: tierKey}
+	return d, used, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer, Cap: fx.Expect.Cap}
+}
+
+// tierFixtures are the fixtures whose answer the owner's tier changes: served reading the tier, the
+// remix-visibility-tier hand-back without.
+var tierFixtures = map[string]bool{"signed-in-blue-gold-tier": true}
+
+// Without the tier read (no key, the default), or under a key other than `tier` (TIER_METADATA_KEY set
+// otherwise: placement.CapTiers leaves the tier unknown), an answer the owner's tier changes is the
+// remix-visibility-tier hand-back.
+func TestServeVisibilityGoldenTierOff(t *testing.T) {
+	paths, err := filepath.Glob("../../testdata/golden/remix-visibility/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, p := range paths {
+		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this module's testdata
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fx visFixture
+		if err := json.Unmarshal(b, &fx); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if !tierFixtures[fx.Name] {
+			continue
+		}
+		seen++
+		for _, key := range []string{"", "level"} {
+			d, _, req := visibilityFixtureDeps(t, fx, key)
+			if _, err := ServeVisibility(context.Background(), d, req); fallback.Reason(err) != "remix-visibility-tier" {
+				t.Errorf("%s, tier key %q: %v, want the remix-visibility-tier hand-back", fx.Name, key, err)
+			}
+		}
+	}
+	if seen != len(tierFixtures) {
+		t.Fatalf("%d tier fixtures found, want %d", seen, len(tierFixtures))
 	}
 }
 
