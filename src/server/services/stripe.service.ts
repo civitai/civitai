@@ -1757,12 +1757,10 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
 };
 
 /**
- * Stripe refuses to delete an `incomplete` subscription "with an active checkout session". The
- * session it means is not always the subscription's own: in production the refusal held after the
- * subscription's session had expired, while another open subscription-mode session of the same
- * customer, linked to no subscription, was the only one left. So only after that refusal, and only
- * for an `incomplete` subscription (nothing collected), expire the customer's open subscription-mode
- * sessions that are this subscription's or no subscription's, and delete once more. A paid
+ * Stripe refuses to delete an `incomplete` subscription "with an active checkout session", and the
+ * session it means may be one of the customer's linked to no subscription. Only after that refusal,
+ * and only for an `incomplete` subscription (nothing collected), expire the customer's open
+ * subscription-mode sessions that are this subscription's or none's, and delete once more. A paid
  * subscription is never touched.
  */
 const deleteStripeSubscription = async (
@@ -1809,8 +1807,9 @@ const deleteStripeSubscription = async (
 };
 
 /**
- * Delete for a member who is leaving or restarting. A refusal Stripe keeps up on an `incomplete`
- * subscription does not hold them up: it collected nothing, and Stripe expires it within a day.
+ * Delete for a member who is leaving or restarting. If Stripe keeps refusing the delete of an
+ * `incomplete` subscription, void its unpaid first invoice instead: that ends the subscription
+ * (`incomplete_expired`) and leaves nothing that could still be paid.
  */
 const deleteSubscriptionForMember = async (
   stripe: Stripe,
@@ -1820,8 +1819,13 @@ const deleteSubscriptionForMember = async (
   try {
     await deleteStripeSubscription(stripe, subscriptionId);
   } catch (error) {
+    if ((error as { rawType?: string })?.rawType !== 'invalid_request_error') throw error;
     const live = await stripe.subscriptions.retrieve(subscriptionId).catch(() => null);
     if (live?.status !== 'incomplete') throw error;
+    const invoiceId =
+      typeof live.latest_invoice === 'string' ? live.latest_invoice : live.latest_invoice?.id;
+    if (!invoiceId) throw error;
+    await stripe.invoices.voidInvoice(invoiceId);
     logToAxiom({
       type: 'warning',
       name: 'stripe-incomplete-delete-refused',

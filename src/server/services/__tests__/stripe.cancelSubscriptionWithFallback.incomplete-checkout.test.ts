@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as SubscriptionUtils from '~/server/utils/subscription.utils';
 
 /**
@@ -13,6 +12,7 @@ const { stripe, invalidateSubscriptionCaches } = vi.hoisted(() => ({
   stripe: {
     subscriptions: { list: vi.fn(), del: vi.fn(), retrieve: vi.fn(), update: vi.fn() },
     customers: { retrieve: vi.fn() },
+    invoices: { voidInvoice: vi.fn() },
     prices: { retrieve: vi.fn(), list: vi.fn() },
     billingPortal: { sessions: { create: vi.fn() } },
     checkout: { sessions: { list: vi.fn(), expire: vi.fn(), create: vi.fn() } },
@@ -47,7 +47,12 @@ const openCheckoutRefusal = () =>
 const cancel = () => cancelSubscriptionWithFallback({ customerId: 'cus_1', userId: USER_ID });
 // The direct path (GDPR scrub) has no member tolerance: it must surface Stripe's own error.
 const cancelDirect = () => cancelSubscription({ subscriptionId: SUB_ID });
-const incomplete = { id: SUB_ID, status: 'incomplete', customer: 'cus_1' };
+const incomplete = {
+  id: SUB_ID,
+  status: 'incomplete',
+  customer: 'cus_1',
+  latest_invoice: 'in_first',
+};
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -116,21 +121,34 @@ describe('cancelSubscriptionWithFallback — incomplete subscription with an ope
     expect(row.delete).toHaveBeenCalledWith({ where: { id: SUB_ID } });
   });
 
-  it('cancels for the member when Stripe keeps refusing an incomplete subscription', async () => {
-    // Nothing was collected and Stripe expires it within a day, so the member is not left stuck.
+  it('voids the unpaid first invoice when Stripe keeps refusing, and cancels', async () => {
+    // Voiding ends the subscription and leaves no invoice that could still be paid.
     stripe.subscriptions.del.mockRejectedValue(openCheckoutRefusal());
     stripe.checkout.sessions.list.mockResolvedValue({
       data: [{ id: 'cs_own', status: 'expired', mode: 'subscription', subscription: SUB_ID }],
     });
 
     await expect(cancel()).resolves.toEqual({ type: 'direct' });
+    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith('in_first');
     expect(row.delete).toHaveBeenCalledWith({ where: { id: SUB_ID } });
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'stripe-incomplete-delete-refused',
-        payload: expect.objectContaining({ subscriptionId: SUB_ID }),
-      })
+  });
+
+  it('a failed void fails the cancel and keeps our row', async () => {
+    stripe.subscriptions.del.mockRejectedValue(openCheckoutRefusal());
+    stripe.invoices.voidInvoice.mockRejectedValue(new Error('invoice is paid'));
+
+    await expect(cancel()).rejects.toThrow('invoice is paid');
+    expect(row.delete).not.toHaveBeenCalled();
+  });
+
+  it('a network error on an incomplete subscription fails the cancel: nothing is voided', async () => {
+    stripe.subscriptions.del.mockRejectedValue(
+      Object.assign(new Error('connection reset'), { type: 'StripeConnectionError' })
     );
+
+    await expect(cancel()).rejects.toThrow('connection reset');
+    expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled();
+    expect(row.delete).not.toHaveBeenCalled();
   });
 
   it('still fails, keeping our row, when the refused subscription is no longer incomplete', async () => {
@@ -316,10 +334,12 @@ describe('createSubscribeSession — an incomplete first-payment subscription', 
       id: SUB_ID,
       status: 'incomplete',
       customer: 'customer_fixture',
+      latest_invoice: 'in_first',
     });
     stripe.checkout.sessions.list.mockResolvedValue({ data: [] });
 
     await expect(subscribe()).resolves.toMatchObject({ sessionId: 'checkout_session_fixture' });
+    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith('in_first');
   });
 
   it('control: a past_due member on the same price still goes to the portal', async () => {
