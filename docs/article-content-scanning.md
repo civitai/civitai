@@ -674,32 +674,9 @@ git push production main
 
 **Effect**: No behavior change, prepares system for migration
 
-#### Step 2: Run Image Migration
+#### Step 2: Backfill Existing Articles
 
-```bash
-# Migrate existing articles to populate ImageConnections (default mode=images)
-curl "https://civitai.com/api/admin/temp/migrate-article-images?dryRun=false&concurrency=2"
-```
-
-#### Step 2b: Run Text Moderation Migration
-
-```bash
-# Backfill text moderation for existing published articles
-curl "https://civitai.com/api/admin/temp/migrate-article-images?mode=text-moderation&dryRun=false&concurrency=2"
-
-# Or run both image and text moderation together
-curl "https://civitai.com/api/admin/temp/migrate-article-images?mode=both&dryRun=false&concurrency=2"
-```
-
-**Migration `mode` parameter**:
-- `images` (default) — Create Image entities and ImageConnections
-- `text-moderation` — Submit article text to xGuard (low priority)
-- `both` — Run image linking and text moderation together
-
-**Monitors**:
-- Progress tracking
-- Error count
-- Database load
+Existing articles were backfilled once, at rollout, by a one-off admin route (images, text moderation, or both). That route has since been removed.
 
 #### Step 3: Validate Migration
 
@@ -985,9 +962,6 @@ console.log('Article Image Scanning:', flags.articleImageScanning);
 - `src/server/services/feature-flags.service.ts` - Feature flag (`articleImageScanning`)
 - `prisma/schema.prisma` - Database schema
 - `src/env/server-schema.ts` - `TEXT_MODERATION_CALLBACK` env var
-
-### Migration
-- `src/server/api-routes/admin/temp/migrate-article-images.ts` - Migration webhook (supports `mode=images|text-moderation|both`)
 
 ---
 

@@ -6473,27 +6473,26 @@ export async function createImage({
    * each caller, because a predicate open-coded at N sites is wrong at N-1 of them. It
    * cannot live in the zod schema, because it needs IO.
    *
-   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Six write
+   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Five write
    * paths reach the `Image` table without passing through here, so their rows appear in
    * neither the numerator nor the denominator of anything this emits:
    *   1. `article.service.ts` `linkArticleContentImages` (`tx.image.createManyAndReturn`)
    *   2. `createEntityImages`, below in this file (`dbClient.image.createMany`)
    *   3. `updateEntityImages`, below in this file (`dbClient.image.createMany`)
    *   4. `blocks/app-listing-assets.service.ts` (`dbWrite.image.create`)
-   *   5. `server/api-routes/admin/temp/migrate-article-images.ts` (a one-off admin backfill)
-   *   6. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
+   *   5. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
    *      `INSERT INTO "Image" (…) SELECT … FROM "Image" i WHERE i.id = …` that re-owns an
    *      existing row's columns (`url` first among them) to another user, for the
    *      challenge cover.
    *
-   * 🔴 THIS LIST SAID FIVE UNTIL A ROUND-2 AUDIT FOUND (6), so treat it as a claim that
+   * 🔴 THIS LIST ONCE MISSED (5) UNTIL A ROUND-2 AUDIT FOUND IT, so treat it as a claim that
    * has already been wrong once. The population it asserts over is: every
    * `.image.(create|createMany|createManyAndReturn|upsert)` call and every raw
    * `INSERT INTO "Image"` under `src/`, excluding test files. Re-derive it, do not trust
-   * it — and note that (6) is the LOWER-risk shape of the two kinds here: its `url` is
+   * it — and note that (5) is the LOWER-risk shape of the two kinds here: its `url` is
    * copied from a row that already exists rather than freshly minted from a client
    * upload, so it can propagate an existing defective key but cannot create a new one.
-   * (1)–(5) all take their `url` from their INPUT rather than from an existing `Image`
+   * (1)–(4) all take their `url` from their INPUT rather than from an existing `Image`
    * row, so those are where a brand-new orphan key can enter. That is a claim about the
    * SHAPE of each write, not a ranking — nothing here has measured a per-path rate.
    *

@@ -95,8 +95,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>
     import('~/server/api-routes/admin/temp/merge-moss-image-base'),
-  'temp/migrate-article-images': () =>
-    import('~/server/api-routes/admin/temp/migrate-article-images'),
   'temp/migrate-model-description-images': () =>
     import('~/server/api-routes/admin/temp/migrate-model-description-images'),
   'temp/minor-hash-sweep': () => import('~/server/api-routes/admin/temp/minor-hash-sweep'),
