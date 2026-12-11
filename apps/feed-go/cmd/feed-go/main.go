@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/callerlimit"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/chread"
 	"github.com/civitai/civitai/apps/feed-go/internal/chwrite"
@@ -685,6 +686,39 @@ func wireKeyThrottle(ctx context.Context, cfg *config.Config, r *auth.Resolver, 
 		Window: cfg.APIKeyAuthWindow, Cooldown: cfg.APIKeyAuthCooldown,
 		Failure: metrics.CountAPIKeyAuthFailure, Throttled: metrics.CountAPIKeyAuthThrottled,
 		Error: metrics.CountAPIKeyAuthThrottleError, Log: log,
+	}, nil
+}
+
+// wireCallerLimit is the signed-in tRPC caller rate limit (server.CallerLimit) on the cache cluster
+// (cache, under prefix), read behind callerlimit.Flag in the background and counted in metrics (seeded at
+// 0): nil unless FEED_GO_TRPC_CALLER_LIMIT is on and FLIPT_URL is set, and never in eval mode nor with a
+// frozen clock (its requests are replays, and the windows must be the wall clock's). Flag read failures
+// are logged at most once a minute; a failed read keeps the last good value for flipt.DefaultMaxStale,
+// then the flag is unread (a counted caller's call is handed back).
+func wireCallerLimit(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*server.CallerLimit, error) {
+	if !cfg.TRPCCallerLimit || cache == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewVariantDetailSwitch(func(ctx context.Context) (flipt.VariantDetail, error) {
+		return fc.VariantDetail(ctx, callerlimit.Flag)
+	})
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", callerlimit.Flag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	metrics.SeedTRPCCallerLimit()
+	return &server.CallerLimit{
+		Limiter: &callerlimit.Limiter{Redis: cache, Prefix: prefix, EnforceDeadline: cfg.TRPCCallerLimitEnforceDeadline, Log: log},
+		Flag:    sw.Detail,
+		Count:   metrics.CountTRPCCallerLimit,
 	}, nil
 }
 
@@ -1944,6 +1978,19 @@ func run(log *slog.Logger) error {
 	if kt != nil {
 		// Deferred: the recordings in flight finish (each call is bounded) before the cache client closes.
 		defer kt.Wait()
+	}
+	// The signed-in tRPC caller rate limit, behind FEED_GO_TRPC_CALLER_LIMIT and the app's Flipt flag
+	// (before PublicMux, which puts it on every public tRPC route).
+	cl, err := wireCallerLimit(ctx, cfg, cache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	srv.CallerLimit = cl
+	log.Info("trpc caller limit", "FEED_GO_TRPC_CALLER_LIMIT", cfg.TRPCCallerLimit, "flag", callerlimit.Flag, "active", cl != nil,
+		"eval_mode", cfg.Eval.Mode, "TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS", cfg.TRPCCallerLimitEnforceDeadline.Milliseconds())
+	if cl != nil {
+		// Deferred: the counts and refunds in flight finish (each call is bounded) before the cache client closes.
+		defer cl.Wait()
 	}
 	public := server.PublicMux(srv)
 	log.Info("public image.getImagesAsPostsInfinite ports",

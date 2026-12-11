@@ -160,6 +160,10 @@ type Metrics struct {
 	// (SeedAPIKeyClientSignal).
 	APIKeyClientSignal        *prometheus.CounterVec
 	APIKeyClientSignalReports *prometheus.CounterVec
+	// TRPCCallerLimit counts the caller rate limit's decisions on the public tRPC routes
+	// (feed_go_trpc_caller_limit_total: feed_endpoint, mode, outcome; CallerLimitModes,
+	// CallerLimitOutcomes). Seeded only when the limit is wired (SeedTRPCCallerLimit).
+	TRPCCallerLimit *prometheus.CounterVec
 	// APIKeyAuthFailures counts the failed API-key authentications recorded here against a source
 	// (feed_go_api_key_auth_failures_total: bucket), APIKeyAuthThrottle the API-key requests from a
 	// source in cooldown (feed_go_api_key_auth_throttle_total: mode, bucket) and APIKeyAuthThrottleErrors
@@ -391,6 +395,23 @@ func (m *Metrics) CountAPIKeyAuthThrottleError(kind string) {
 	m.APIKeyAuthThrottleErrors.WithLabelValues(kind).Inc()
 }
 
+// CountTRPCCallerLimit is CallerLimit's Count.
+func (m *Metrics) CountTRPCCallerLimit(endpoint, mode, outcome string) {
+	m.TRPCCallerLimit.WithLabelValues(endpoint, mode, outcome).Inc()
+}
+
+// SeedTRPCCallerLimit creates the caller limit's series for every public tRPC endpoint, so a wired
+// process that has decided nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedTRPCCallerLimit() {
+	for e := range trpcProcedures {
+		for _, mode := range CallerLimitModes {
+			for _, o := range CallerLimitOutcomes {
+				m.TRPCCallerLimit.WithLabelValues(e, mode, o)
+			}
+		}
+	}
+}
+
 // SeedAPIKeyAuthThrottle creates the throttle's series, so a wired process that has counted nothing
 // reads 0 rather than an absent series.
 func (m *Metrics) SeedAPIKeyAuthThrottle() {
@@ -614,6 +635,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_api_key_client_signal_reports_total",
 			Help: "API-key client signal reports this service made (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by signal: multi_account (the app's civitai_api_key_multi_account_client_total: one address presented personal keys of API_KEY_CLIENT_ACCOUNTS_THRESHOLD accounts in a window) or rejected_client (the app's civitai_api_key_used_by_rejected_client_total: a personal key authenticated from an address with API_KEY_REJECTED_CLIENT_THRESHOLD privileged-route refusals in the window). Each window reports once across this service and the app: add the two.",
 		}, []string{"signal"}),
+		TRPCCallerLimit: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_trpc_caller_limit_total",
+			Help: "The signed-in tRPC caller rate limit's decisions on the calls this service answers (FEED_GO_TRPC_CALLER_LIMIT, the app's trpc-caller-rate-limit flag), by feed_endpoint, mode (log | enforce | unread: the flag could not be read) and outcome: counted (under every limit), over (log: over a limit, admitted), limited (enforce: refused with the app's 429, or handed back for the app to refuse when batched), handed_back (unread: handed to the app, which decides), refunded (counted, then handed back to the app, which counts it: taken back), error (the cache cluster failed or passed its deadline: admitted uncounted; or a background count or refund dropped or failed). The app's civitai_trpc_caller_limited_calls_total counts the calls it decides. UNSAMPLED.",
+		}, []string{EndpointLabel, "mode", "outcome"}),
 		APIKeyAuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_api_key_auth_failures_total",
 			Help: "Failed API-key authentications (a key presented that matched no ApiKey row) recorded by this service against a source, by bucket (ip | net), while the api-key-auth-throttle flag is shadow or enforce, for requests with an edge-attested client address that this service answered (a request handed back is counted by the app's civitai_app_api_key_auth_failures_total instead): add the two. UNSAMPLED.",
@@ -876,7 +901,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

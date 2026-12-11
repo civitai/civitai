@@ -1,0 +1,393 @@
+package server
+
+// The signed-in tRPC caller rate limit (callerlimit; the app's src/server/trpc/caller-rate-limit.ts) on
+// the public tRPC routes. The app runs it in publicProcedure after the origin, client-version and token
+// scope checks, so every procedure it answers is counted; a call this service answers never reaches
+// that chain, so it is counted here, into the same counters (DESIGN.md §4.2.4):
+//
+//   - withCallerLimit puts a callerRequest on each public tRPC request's context (only with
+//     Server.CallerLimit set: FEED_GO_TRPC_CALLER_LIMIT). Its gate (auth.WithResolveGate) sees the viewer
+//     the route resolves and decides the call once: the subject (callerSubjectOf: a session, an API key,
+//     an OAuth client; a moderator on a session or a full-scope key is exempt, a signed-out call is not
+//     counted), the mode (the app's flag), and the count.
+//   - log-only: counted in the background, never refused. enforce: the route waits on the count (bounded
+//     by TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS, failing open), and a call over a limit is turned into the
+//     ReasonCallerRateLimited fallback, which handBack answers with the app's own refusal
+//     (writeCallerLimited: TOO_MANY_REQUESTS, data.rateLimit, Retry-After), or, for a batched call whose
+//     envelope this service does not write, hands back for the app to refuse from the same counters.
+//   - The flag unreadable (never read, or stale past flipt.DefaultMaxStale): a counted caller's call is
+//     handed back (ReasonCallerLimitFlagUnread) so the app, which enforces, decides it; where the call
+//     cannot be handed back (hand-back off), it is counted log-only, the app's own reading of no answer.
+//   - A call counted here and then handed back to the app (any other fallback) is refunded
+//     (callerlimit.RefundScript) in the background, since the app counts it again: one count per call.
+//     A refused call is never refunded.
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/callerlimit"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
+)
+
+// The caller limit's fallback reasons: a call over a limit under enforce (answered with the app's 429,
+// or handed back when batched), and a counted caller's call while the flag cannot be read (handed back:
+// the app decides it).
+const (
+	ReasonCallerRateLimited     = "caller-rate-limited"
+	ReasonCallerLimitFlagUnread = "caller-limit-flag-unread"
+)
+
+// The outcomes of feed_go_trpc_caller_limit_total: counted (under every limit), over (log-only, over a
+// limit: the app's would-be refusal, admitted), limited (enforce: refused), handed_back (the flag
+// unreadable: handed to the app uncounted), refunded (counted, then handed back, and taken back), error
+// (the store failed or passed its deadline: admitted uncounted; or a background count or refund was
+// dropped or failed).
+const (
+	CallerLimitCounted    = "counted"
+	CallerLimitOver       = "over"
+	CallerLimitLimited    = "limited"
+	CallerLimitHandedBack = "handed_back"
+	CallerLimitRefunded   = "refunded"
+	CallerLimitError      = "error"
+)
+
+// CallerLimitOutcomes lists every outcome, for seeding.
+var CallerLimitOutcomes = []string{CallerLimitCounted, CallerLimitOver, CallerLimitLimited, CallerLimitHandedBack, CallerLimitRefunded, CallerLimitError}
+
+// CallerLimitModeUnread is the `mode` label of a call decided while the flag could not be read.
+const CallerLimitModeUnread = "unread"
+
+// CallerLimitModes lists every `mode` label value.
+var CallerLimitModes = []string{callerlimit.ModeLog, callerlimit.ModeEnforce, CallerLimitModeUnread}
+
+// MaxCallerLimitInFlight bounds the background counts and refunds one process runs at once; past it one
+// is dropped (outcome error).
+const MaxCallerLimitInFlight = 256
+
+// SystemUserID is constants.system.user.id: the internal system account, whose moderator rights the app
+// keeps on some of its scoped keys (withholdsModerator). Its scoped-key calls are not counted here.
+const SystemUserID = -1
+
+// CallerLimit is the caller rate limit's wiring.
+type CallerLimit struct {
+	Limiter *callerlimit.Limiter
+	// Flag is the app's flag's current evaluation and whether it is known (flipt.VariantSwitch.Detail).
+	Flag func() (flipt.VariantDetail, bool)
+	// Count counts one decision (feed_go_trpc_caller_limit_total: endpoint, mode, outcome); nil: not
+	// counted.
+	Count func(endpoint, mode, outcome string)
+
+	inFlight atomic.Int32
+	running  sync.WaitGroup
+}
+
+// Wait waits for the background counts and refunds started so far (a draining shutdown; tests).
+func (c *CallerLimit) Wait() {
+	if c != nil {
+		c.running.Wait()
+	}
+}
+
+func (c *CallerLimit) count(endpoint, mode, outcome string) {
+	if c.Count != nil {
+		c.Count(endpoint, mode, outcome)
+	}
+}
+
+// background runs f off the request path, at most MaxCallerLimitInFlight at once: false (and an error
+// counted) when dropped.
+func (c *CallerLimit) background(endpoint, mode string, f func()) bool {
+	if c.inFlight.Add(1) > MaxCallerLimitInFlight {
+		c.inFlight.Add(-1)
+		c.count(endpoint, mode, CallerLimitError)
+		return false
+	}
+	c.running.Add(1)
+	go func() {
+		defer c.running.Done()
+		defer c.inFlight.Add(-1)
+		f()
+	}()
+	return true
+}
+
+// viewerSubject is callerLimitSubject for the viewer a route's Resolve answered (a session, or a
+// full-scope personal key: auth.SessionUser.APIKey): counted unless it is a moderator (the app's
+// ctx.user.isModerator; a banned viewer is the app's ctx.bannedUser, which no moderator check reads, so
+// it is counted). A key's bucket is its row id: a key whose id this service did not read cannot be keyed
+// (keyed false). A signed-out call (nil) is not counted.
+func viewerSubject(u *auth.SessionUser) (s callerlimit.Subject, counted, keyed bool) {
+	if u == nil || (u.IsModerator && !u.Banned) {
+		return s, false, true
+	}
+	if u.APIKey {
+		if u.APIKeyID <= 0 {
+			return s, false, false
+		}
+		return callerlimit.APIKeySubject(u.ID, u.APIKeyID), true, true
+	}
+	return callerlimit.SessionSubject(u.ID), true, true
+}
+
+// scopedKeySubject is callerLimitSubject for a scoped key or an OAuth client's key a route admitted
+// (keyScopeViewer, after enforceTokenScope's check, as the app counts it after that check): its OAuth
+// client for its user, or its key. The app withholds moderator rights from such a key, so a moderator is
+// counted; the system account, whose rights it keeps on some keys, is not.
+func scopedKeySubject(k auth.ScopedKey) (s callerlimit.Subject, counted, keyed bool) {
+	if k.User == nil || k.User.ID == SystemUserID {
+		return s, false, true
+	}
+	if k.OAuthClient {
+		return callerlimit.OAuthSubject(k.User.ID, k.User.APIKeyID, k.ClientID), true, true
+	}
+	if k.User.APIKeyID <= 0 {
+		return s, false, false
+	}
+	return callerlimit.APIKeySubject(k.User.ID, k.User.APIKeyID), true, true
+}
+
+// ReasonCallerLimitUnkeyed is the hand-back of a counted caller this service cannot key (a key whose row
+// id it did not read): the app counts it.
+const ReasonCallerLimitUnkeyed = "caller-limit-unkeyed"
+
+// callerRequest is one public tRPC request's caller-limit state: decided once, by the first Resolve.
+type callerRequest struct {
+	c           *CallerLimit
+	endpoint    string
+	procedure   string
+	canHandBack bool
+
+	mu      sync.Mutex
+	decided bool
+	mode    string
+	// replaced is the fallback the gate answers every Resolve with once the call is refused or handed
+	// back; nil: Resolve's own answer.
+	replaced error
+	// retryAfter is the refusal's (ReasonCallerRateLimited) whole seconds; 0 when not refused.
+	retryAfter int64
+	// verdict is the count, once known; done is closed when it is (nil: nothing was counted).
+	verdict callerlimit.Verdict
+	done    chan struct{}
+	// refund is set when the request is handed back; refunded once the refund has started (once).
+	refund   atomic.Bool
+	refunded atomic.Bool
+}
+
+type callerRequestKey struct{}
+
+func callerRequestOf(ctx context.Context) *callerRequest {
+	cr, _ := ctx.Value(callerRequestKey{}).(*callerRequest)
+	return cr
+}
+
+// withCallerLimit is the caller limit on one public tRPC route (publicRoutes): h unchanged without
+// s.CallerLimit.
+func (s *Server) withCallerLimit(endpoint string, h http.Handler) http.Handler {
+	if s.CallerLimit == nil {
+		return h
+	}
+	procedure := trpcProcedures[endpoint]
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cr := &callerRequest{c: s.CallerLimit, endpoint: endpoint, procedure: procedure, canHandBack: !s.handBackOff(r, endpoint)}
+		ctx := context.WithValue(r.Context(), callerRequestKey{}, cr)
+		ctx = auth.WithResolveGate(ctx, cr.gate)
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// gate is the request's auth.ResolveGate: it decides the call by the first viewer Resolve answers. A
+// scoped key's hand-back (auth.ScopedKeyOf) is passed through undecided: a route that admits one decides
+// it then (admitScopedKey). Every other answer, signed out and fallbacks included, decides the call
+// uncounted.
+func (cr *callerRequest) gate(ctx context.Context, u *auth.SessionUser, err error) (*auth.SessionUser, error) {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.decided {
+		if cr.replaced != nil {
+			return nil, cr.replaced
+		}
+		return u, err
+	}
+	if err != nil {
+		if _, scoped := auth.ScopedKeyOf(err); !scoped {
+			cr.decided = true
+		}
+		return u, err
+	}
+	s, counted, keyed := viewerSubject(u)
+	if r := cr.decide(ctx, s, counted, keyed); r != nil {
+		return nil, r
+	}
+	return u, err
+}
+
+// admitScopedKey decides the call of a scoped key the route admitted (keyScopeViewer): nil to go on, or
+// the fallback the call is refused or handed back with. Once per request; nil-safe.
+func (cr *callerRequest) admitScopedKey(ctx context.Context, k auth.ScopedKey) error {
+	if cr == nil {
+		return nil
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.decided {
+		return cr.replaced
+	}
+	s, counted, keyed := scopedKeySubject(k)
+	return cr.decide(ctx, s, counted, keyed)
+}
+
+// decide decides the call (cr.mu held): nothing for an uncounted caller; a hand-back for one this
+// service cannot key, or while the flag is unread (where a hand-back is possible; otherwise the app's
+// reading of no answer, log-only); otherwise the count in the flag's mode, and the refusal of a call an
+// enforced limit takes over. Its answer is the fallback the call ends with, or nil.
+func (cr *callerRequest) decide(ctx context.Context, subject callerlimit.Subject, counted, keyed bool) error {
+	cr.decided = true
+	if !keyed {
+		if cr.canHandBack {
+			cr.replaced = fallback.New(ReasonCallerLimitUnkeyed)
+			cr.c.count(cr.endpoint, CallerLimitModeUnread, CallerLimitHandedBack)
+		}
+		return cr.replaced
+	}
+	if !counted {
+		return nil
+	}
+	detail, known := cr.c.Flag()
+	settings := cr.c.Limiter.SettingsOf(detail.Match, detail.Key, detail.Attachment)
+	if !known {
+		if cr.canHandBack {
+			cr.replaced = fallback.New(ReasonCallerLimitFlagUnread)
+			cr.c.count(cr.endpoint, CallerLimitModeUnread, CallerLimitHandedBack)
+			return cr.replaced
+		}
+		settings = callerlimit.DefaultSettings
+	}
+	cr.mode = settings.Mode
+	switch settings.Mode {
+	case callerlimit.ModeOff:
+		return nil
+	case callerlimit.ModeLog:
+		done := make(chan struct{})
+		bg := context.WithoutCancel(ctx)
+		if cr.c.background(cr.endpoint, cr.mode, func() {
+			v := cr.c.Limiter.Count(bg, subject, cr.procedure, callerlimit.ModeLog, settings.Limits)
+			cr.verdict = v
+			close(done)
+			cr.record(v)
+			if cr.refund.Load() {
+				cr.doRefund(bg)
+			}
+		}) {
+			cr.done = done
+		}
+		return nil
+	}
+	v := cr.c.Limiter.Count(ctx, subject, cr.procedure, callerlimit.ModeEnforce, settings.Limits)
+	cr.verdict = v
+	cr.done = make(chan struct{})
+	close(cr.done)
+	cr.record(v)
+	if v.Limited {
+		cr.retryAfter = v.RetryAfterSeconds
+		cr.replaced = fallback.New(ReasonCallerRateLimited)
+		return cr.replaced
+	}
+	return nil
+}
+
+// record counts a verdict: error (not counted), limited (enforce, over), over (log, over) or counted.
+func (cr *callerRequest) record(v callerlimit.Verdict) {
+	switch {
+	case !v.Counted:
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitError)
+	case v.Limited && cr.mode == callerlimit.ModeEnforce:
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitLimited)
+	case v.Limited:
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitOver)
+	default:
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitCounted)
+	}
+}
+
+// refusal is the request's refusal: the whole seconds until it may retry, 0 when not refused. Nil-safe.
+func (cr *callerRequest) refusal() int64 {
+	if cr == nil {
+		return 0
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	return cr.retryAfter
+}
+
+// handedBack takes back what the request counted, now it is handed to the app (which counts it): in the
+// background, after the count when that is still running. A refused or uncounted request takes nothing
+// back. Once per request. Nil-safe.
+func (cr *callerRequest) handedBack(ctx context.Context) {
+	if cr == nil {
+		return
+	}
+	cr.mu.Lock()
+	done, refused := cr.done, cr.retryAfter > 0
+	cr.mu.Unlock()
+	if done == nil || refused || !cr.refund.CompareAndSwap(false, true) {
+		return
+	}
+	select {
+	case <-done:
+	default:
+		// The background count is still running: it refunds when it finishes (it reads cr.refund).
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	cr.c.background(cr.endpoint, cr.mode, func() { cr.doRefund(bg) })
+}
+
+func (cr *callerRequest) doRefund(ctx context.Context) {
+	if !cr.verdict.Counted || !cr.refunded.CompareAndSwap(false, true) {
+		return
+	}
+	if err := cr.c.Limiter.Refund(ctx, cr.verdict); err != nil {
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitError)
+		return
+	}
+	cr.c.count(cr.endpoint, cr.mode, CallerLimitRefunded)
+}
+
+// writeCallerLimited writes the app's refusal of a call over its caller limit (runCallerRateLimit's
+// throwRateLimited) when the request on r was refused, and reports whether it did: TOO_MANY_REQUESTS,
+// 429, CALLER_RATE_LIMIT_MESSAGE and errorFormatter's `data.rateLimit`, in the request's write format,
+// with Retry-After and X-Feed-Go-Served: go. A batched call is not written here (false): it is handed
+// back, and the app refuses it from the same counters.
+func (s *Server) writeCallerLimited(w http.ResponseWriter, r *http.Request) bool {
+	cr := callerRequestOf(r.Context())
+	secs := cr.refusal()
+	if secs == 0 {
+		return false
+	}
+	if _, batched := r.URL.Query()["batch"]; batched {
+		return false
+	}
+	h := w.Header()
+	h.Set("Retry-After", strconv.FormatInt(secs, 10))
+	h.Set(ServedByHeader, ServedByGo)
+	trpc.WriteAppError(w, cr.procedure, &trpc.Error{
+		Code: "TOO_MANY_REQUESTS", HTTPStatus: http.StatusTooManyRequests, Message: callerlimit.Message,
+		RateLimit: trpc.RateLimitMetaFor(secs, s.callerLimitNow()),
+	}, s.WriteDevalue && trpc.CanDecodeDevalueResponse(r.Header))
+	return true
+}
+
+func (s *Server) callerLimitNow() time.Time {
+	if s.CallerLimit != nil && s.CallerLimit.Limiter != nil && s.CallerLimit.Limiter.Now != nil {
+		return s.CallerLimit.Limiter.Now()
+	}
+	return time.Now()
+}

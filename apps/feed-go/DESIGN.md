@@ -809,6 +809,51 @@ anything else, no match or an unreadable flag is off, and off makes no Redis cal
 - **Fail open**: a cache error is `feed_go_api_key_auth_throttle_errors_total{kind="redis"}` and the
   request is not throttled; past `auth.MaxKeyThrottleInFlight` recordings a failure is dropped (`busy`).
 
+### 4.2.4 Signed-in tRPC caller rate limit (`FEED_GO_TRPC_CALLER_LIMIT`, default off; Flipt variant `trpc-caller-rate-limit`)
+
+The app counts every signed-in tRPC call per API key, per OAuth client, per session and per account
+(`src/server/trpc/caller-rate-limit.ts`, `callerRateLimit` last in `publicProcedure`). A call this
+service answers never reaches that chain, so with the switch on it is counted here
+(`internal/callerlimit`, `internal/server/caller_limit.go`) into the same counters, with the same script,
+so one caller's calls answered by either side fill one budget.
+
+- **Counters** (fixed windows on the cache cluster, under `CACHE_KEY_NAMESPACE`):
+  `trpc:caller-limit:{u:<userId>}:<bucket>:<group>:<windowSeconds>:<window index>`, bucket `key:<id>`,
+  `oauth:<clientId>`, `session` or `account`; group `general`, plus `image_detail` for the image detail
+  procedures (`image.getGenerationData` among the Go-served ones). Limits are `CALLER_RATE_LIMITS`
+  (general: 6000/60 s and 1500/10 s per caller, 12000/60 s per account; image_detail: 600/60 s,
+  150/10 s, 1200/60 s), or the matched variant's attachment (malformed in any part: the defaults). TTL is
+  the window plus 10 s. One `EVAL` of `CALLER_LIMIT_SCRIPT` per call; a call that takes one of its
+  caller's counters over leaves the account's alone. Both sides are held to
+  `testdata/trpc-caller-limit/cases.json`; the Lua runs against the real cluster in the integration tier.
+- **Who.** A session, or a full-scope personal key, as the route's Resolve answers it (`auth.ResolveGate`);
+  a moderator is exempt, a banned viewer is counted (the app's `bannedUser`), a signed-out call is not.
+  A scoped key or an OAuth client's key is counted where the route admits it, after the token-scope check
+  (`keyScopeViewer`: image.getInfinite, model.getAll), as the app counts it after `enforceTokenScope`.
+- **Mode** is the variant's key, read for the global entity (`flipt.VariantDetail`; the app evaluates per
+  user and site, so only a rule answering all users alike is answered here as there): `off`/`off-…`
+  counts nothing; `enforce`/`enforce-…` waits on the count (`TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS`,
+  500 ms) and refuses a call over a limit with the app's 429 (TOO_MANY_REQUESTS,
+  `CALLER_RATE_LIMIT_MESSAGE`, `data.rateLimit`, Retry-After; a batched call is handed back
+  `caller-rate-limited` and the app refuses it); anything else, or no match, counts off the request
+  path and never refuses.
+- **Flag unreadable** (never read, or stale past `flipt.DefaultMaxStale`): a counted caller's call is
+  handed back uncounted (`caller-limit-flag-unread`) for the app, which keeps its last snapshot and
+  enforces, to decide; where it cannot be handed back (hand-back off), it is counted log-only, the app's
+  reading of no answer. A key whose row id was not read is handed back (`caller-limit-unkeyed`).
+- **One count per call.** A call counted here and then handed back to the app, which counts it again, is
+  refunded in the background (decrement of exactly the counters it added, never re-creating an expired
+  one). A refused call is not refunded. A call the app's thin forwarder sends here
+  (`X-Feed-Go-No-Handback`, client-settable, so never trusted to skip the count) was already counted
+  by the app: such calls count twice (the strict side).
+- **Fail open**: a cache failure or timeout admits the call uncounted. Every decision is on
+  `feed_go_trpc_caller_limit_total{feed_endpoint,mode,outcome}` (counted, over, limited, handed_back,
+  refunded, error).
+- **Not covered**: a call this service answers before it resolves the viewer (a malformed input, a
+  verified crawler; the app counts those too), the SSR serve endpoint (`/internal/serve/…`, whose
+  page-render calls the app's in-process path would count), and the REST routes (`/api/v1/*`), which the
+  app limits by another mechanism.
+
 ## 5. Wire format
 
 The client decodes with a format-sniffing union (`src/shared/utils/trpc-union-transformer.ts`): an

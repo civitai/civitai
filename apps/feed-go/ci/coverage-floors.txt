@@ -21,6 +21,8 @@ internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/authhub 80
 internal/browsing 98
+# callerlimit: 96.0% measured locally (go test -cover) before its first CI run; raise to the CI value.
+internal/callerlimit 95
 # checknotifications: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/checknotifications 85
 internal/chread 93

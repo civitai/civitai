@@ -175,6 +175,10 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 		}
 		a.admit(k.User.ID, k.ClientID)
 	}
+	// Admitted past enforceTokenScope: the app's callerRateLimit counts the call here (caller_limit.go).
+	if err := callerRequestOf(ctx).admitScopedKey(ctx, k); err != nil {
+		return nil, false, err
+	}
 	if k.User.IsModerator {
 		// withModeratorRightsFor: a moderator on any key but a full-scope personal one reads as its user
 		// without moderator rights (the flags and the domain cap read that user too). Its one exception,

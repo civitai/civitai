@@ -9,35 +9,54 @@ import (
 	"time"
 )
 
-// Variant evaluates a variant flag for the global entity with no context, as Node's
-// getFliptVariantDetailSync(flag) asks (entity id 'global', `{}`): the matched variant's key, or ""
-// when the evaluation matched no variant (Node's `match: false`, whose variantKey it reads as null).
-// Anything but a 200 whose body carries a boolean `match` is an error; an unknown flag (Flipt answers
-// it 404) is ErrFlagNotFound.
-func (c *Client) Variant(ctx context.Context, flag string) (string, error) {
+// VariantDetail is one variant evaluation as Node's getFliptVariantDetailSync answers it: whether a
+// rule matched, and the matched variant's key and attachment (both "" when Match is false, or when
+// the variant has none).
+type VariantDetail struct {
+	Match      bool
+	Key        string
+	Attachment string
+}
+
+// VariantDetail evaluates a variant flag for the global entity with no context, as Node's
+// getFliptVariantDetailSync(flag) asks (entity id 'global', `{}`). Anything but a 200 whose body
+// carries a boolean `match` is an error; an unknown flag (Flipt answers it 404) is ErrFlagNotFound.
+func (c *Client) VariantDetail(ctx context.Context, flag string) (VariantDetail, error) {
 	var out struct {
-		Match      *bool  `json:"match"`
-		VariantKey string `json:"variantKey"`
+		Match             *bool  `json:"match"`
+		VariantKey        string `json:"variantKey"`
+		VariantAttachment string `json:"variantAttachment"`
 	}
 	if err := c.evaluate(ctx, c.base+"/evaluate/v1/variant", flag, GlobalEntityID, nil, &out); err != nil {
-		return "", err
+		return VariantDetail{}, err
 	}
 	if out.Match == nil {
-		return "", fmt.Errorf("flipt: %s: no match field", flag)
+		return VariantDetail{}, fmt.Errorf("flipt: %s: no match field", flag)
 	}
 	if !*out.Match {
-		return "", nil
+		return VariantDetail{}, nil
 	}
-	return out.VariantKey, nil
+	return VariantDetail{Match: true, Key: out.VariantKey, Attachment: out.VariantAttachment}, nil
+}
+
+// Variant is VariantDetail's key: the matched variant's key, or "" when the evaluation matched no
+// variant (Node's `match: false`, whose variantKey it reads as null).
+func (c *Client) Variant(ctx context.Context, flag string) (string, error) {
+	d, err := c.VariantDetail(ctx, flag)
+	if err != nil {
+		return "", err
+	}
+	return d.Key, nil
 }
 
 // VariantSwitch is one global variant flag, read in the background so a request never waits on
 // Flipt: Switch's rules for a variant. Value is "" until the first read succeeds; a flag Flipt does
 // not know reads ""; after a good read a failed one keeps the last good value for up to MaxStale, past
-// which it reads "" (OnStale is told once per outage).
+// which it reads "" (OnStale is told once per outage). Detail also says whether the value is KNOWN, so
+// a caller can tell "no variant matched" from "the flag could not be read".
 type VariantSwitch struct {
-	read  func(ctx context.Context) (string, error)
-	value atomic.Value // string
+	read  func(ctx context.Context) (VariantDetail, error)
+	state atomic.Value // variantState: the detail and whether it is known, swapped together
 	// OnError, when set, sees every failed read.
 	OnError func(err error)
 	// OnStale, when set, is called once each time the last good value is dropped for being older
@@ -53,18 +72,42 @@ type VariantSwitch struct {
 	stale  bool
 }
 
-// NewVariantSwitch is a switch over read (Client.Variant of one flag, in production).
+// NewVariantSwitch is a switch over read (Client.Variant of one flag, in production): a non-empty key
+// is a match.
 func NewVariantSwitch(read func(ctx context.Context) (string, error)) *VariantSwitch {
+	return &VariantSwitch{read: func(ctx context.Context) (VariantDetail, error) {
+		v, err := read(ctx)
+		return VariantDetail{Match: v != "", Key: v}, err
+	}}
+}
+
+// NewVariantDetailSwitch is a switch over read (Client.VariantDetail of one flag, in production).
+func NewVariantDetailSwitch(read func(ctx context.Context) (VariantDetail, error)) *VariantSwitch {
 	return &VariantSwitch{read: read}
 }
 
 // Value is the current variant key ("" for none; see Refresh). Nil-safe.
 func (s *VariantSwitch) Value() string {
+	d, _ := s.Detail()
+	return d.Key
+}
+
+// Detail is the current evaluation and whether it is known: a read succeeded (or Flipt answered the
+// flag does not exist, which is a known no-match) and is not older than MaxStale. Unknown (never read,
+// or every read failing for longer than MaxStale) is the zero detail. Nil-safe: unknown.
+func (s *VariantSwitch) Detail() (VariantDetail, bool) {
 	if s == nil {
-		return ""
+		return VariantDetail{}, false
 	}
-	v, _ := s.value.Load().(string)
-	return v
+	st, _ := s.state.Load().(variantState)
+	return st.detail, st.known
+}
+
+// variantState is what Detail answers, stored as one value so a reader never sees a detail with
+// another read's known.
+type variantState struct {
+	detail VariantDetail
+	known  bool
 }
 
 // Refresh reads the flag once (Switch.Refresh's rules).
@@ -78,10 +121,13 @@ func (s *VariantSwitch) Refresh(ctx context.Context) {
 	defer s.mu.Unlock()
 	if err == nil || errors.Is(err, ErrFlagNotFound) {
 		if err != nil {
-			v = ""
+			v = VariantDetail{}
+		}
+		if !v.Match {
+			v = VariantDetail{}
 		}
 		s.lastOK, s.stale = now, false
-		s.value.Store(v)
+		s.state.Store(variantState{detail: v, known: true})
 		if err != nil && s.OnError != nil {
 			s.OnError(err)
 		}
@@ -91,7 +137,7 @@ func (s *VariantSwitch) Refresh(ctx context.Context) {
 		s.OnError(err)
 	}
 	if s.lastOK.IsZero() {
-		s.value.Store("")
+		s.state.Store(variantState{})
 		return
 	}
 	maxStale := s.MaxStale
@@ -99,7 +145,7 @@ func (s *VariantSwitch) Refresh(ctx context.Context) {
 		maxStale = DefaultMaxStale
 	}
 	if age := now.Sub(s.lastOK); age > maxStale {
-		s.value.Store("")
+		s.state.Store(variantState{})
 		if !s.stale {
 			s.stale = true
 			if s.OnStale != nil {
