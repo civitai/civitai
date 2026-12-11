@@ -31,6 +31,8 @@ import { patchUserSettings } from '~/server/services/user.service';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { OnboardingSteps } from '~/server/common/enums';
 import {
+  AUTO_HANG_OPT_OUT_KEY,
+  AUTO_HANG_SETTING,
   TREE_CAPACITY,
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
@@ -42,10 +44,6 @@ import { pickAutoHangSpot, type TreeSpot } from '~/shared/utils/tree-farm-spot';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
-/** `User.settings[AUTO_HANG_SETTING][event] = true`: Civchan hangs this player's ornaments. */
-export const AUTO_HANG_SETTING = 'treeFarmAutoHang';
-/** On every UserCosmetic row of an ornament Civchan must leave alone. Only `false` is ever stored. */
-export const AUTO_HANG_OPT_OUT_KEY = 'autoHang';
 /** More ornaments than this and Civchan is free to anyone; at or below it, members only. */
 export const AUTO_HANG_FREE_ABOVE = 10;
 
