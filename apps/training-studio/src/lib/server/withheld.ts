@@ -13,12 +13,11 @@ export const askerOf = ({ locals, request }: { locals: App.Locals; request: Requ
   userId: locals.user.id,
 });
 
-// The orchestrator's id charset; anything else (a comma would split the batch) is refused.
-
 /** The runs among `workflowIds` whose epoch data is withheld. With no answer from the main app,
  *  every one of them is: the rest of the page still renders. */
 export async function withheldRuns(asker: Asker, workflowIds: string[]): Promise<Set<string>> {
   if (workflowIds.length === 0) return new Set();
+  // Outside the id charset (a comma would split the batch): refused, as withheld.
   if (!workflowIds.every((id) => TRAINING_RUN_ID_PATTERN.test(id))) return new Set(workflowIds);
   try {
     return await mainAppWithheldRuns(asker, workflowIds);

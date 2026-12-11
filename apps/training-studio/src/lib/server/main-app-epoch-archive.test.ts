@@ -44,10 +44,14 @@ describe('mainAppEpochArchive', () => {
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunNotFoundError);
     answer(403, { error: "This training's files aren't available." });
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunWithheldError);
-    answer(502, {});
-    await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.not.toBeInstanceOf(
-      ArchiveRejectedError
-    );
+    // An outage is a retryable failure, never a refusal, a missing run or a withheld one.
+    for (const status of [500, 502, 503]) {
+      answer(status, {});
+      const err = await mainAppEpochArchive('')!('wf-1', parts).catch((e: unknown) => e);
+      expect(err, String(status)).toBeInstanceOf(Error);
+      for (const refusal of [ArchiveRejectedError, RunNotFoundError, RunWithheldError])
+        expect(err, String(status)).not.toBeInstanceOf(refusal);
+    }
   });
 
   it('has nothing to send in the dev-login preview, which has no session', () => {
