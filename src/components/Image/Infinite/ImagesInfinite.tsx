@@ -122,6 +122,8 @@ type ImagesInfiniteProps = {
   showAds?: boolean;
   showEmptyCta?: boolean;
   emptyMessage?: string;
+  /** Shown instead of the default empty state when the feed has nothing and no search is active. */
+  emptyState?: ReactNode;
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
@@ -199,6 +201,7 @@ function ImagesFeed({
   showAds,
   showEmptyCta,
   emptyMessage,
+  emptyState,
   disableStoreFilters = false,
   landscapeSpan,
   searchable: _searchable,
@@ -583,6 +586,8 @@ function ImagesFeed({
           )}
           {!hasNextPage && !isRetrying && showEof && !searching && <EndOfFeed />}
         </div>
+      ) : emptyState && !searching ? (
+        emptyState
       ) : (
         <NoContent
           py="lg"
