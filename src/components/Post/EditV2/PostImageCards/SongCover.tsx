@@ -9,7 +9,6 @@ import {
 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useRef, useState } from 'react';
-import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { Menu } from '~/components/MantineOverlays';
 import { usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
@@ -18,6 +17,7 @@ import {
   useSongCoverUpload,
 } from '~/components/Post/EditV2/PostImageCards/useSongCoverUpload';
 import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
+import { openGeneratorImageSelect } from '~/components/Training/Form/openGeneratorImageSelect';
 import type {
   PostEditImageDetail,
   SongCover as SongCoverRow,
@@ -214,12 +214,8 @@ function CoverPicker({
   // A press on the tile closes an open menu as a click outside it, before the tile's own click runs.
   const openOnPress = useRef<boolean | null>(null);
   const openGenerator = () =>
-    openDialog(() => import('~/components/Training/Form/ImageSelectModal'), {
+    openGeneratorImageSelect({
       title: 'Choose a cover from the generator',
-      selectSource: 'generation',
-      videoAllowed: false,
-      outputUse: 'post',
-      importedUrls: [],
       single: true,
       confirmLabel: 'Use as cover',
       onSelect: ([image]) => {
