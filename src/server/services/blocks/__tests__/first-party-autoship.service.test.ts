@@ -16,7 +16,8 @@ function deps(over: Partial<AutoshipDeps> = {}) {
     brakeOn: vi.fn(async () => true),
     gather: vi.fn(async () => autoshipTwin()),
     claim: vi.fn(async () => 'claimed' as const),
-    approve: vi.fn(async () => undefined),
+    approve: vi.fn(async (): Promise<{ lateHoldIds?: number[]; liveNote?: string }> => ({})),
+    statusAfterFailure: vi.fn(async (): Promise<string | null> => 'pending'),
     alert: vi.fn(async () => undefined),
     ...over,
   } satisfies AutoshipDeps;
@@ -100,6 +101,54 @@ describe('maybeAutoApproveFirstParty', () => {
     expect(titles(d)).toEqual([
       'Official app auto-approve: starting',
       'Official app auto-approve: refused at approve',
+    ]);
+  });
+
+  it('🔴 a hold placed during the approve is alerted as held, never as done', async () => {
+    const d = deps({
+      approve: vi.fn(async () => ({ lateHoldIds: [7], liveNote: 'v1.2.0 may still be serving.' })),
+    });
+    await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toEqual({
+      result: 'held',
+      holdIds: [7],
+    });
+    expect(titles(d)).toEqual([
+      'Official app auto-approve: starting',
+      'Official app auto-approve: held',
+    ]);
+    expect(d.alert.mock.calls[1][1]).toContain('v1.2.0 may still be serving.');
+  });
+
+  it('🔴 a throw after the approve committed is alerted as approved without a deploy', async () => {
+    const d = deps({
+      approve: vi.fn(async () => {
+        throw new Error('approved + committed, but the build trigger failed: 503');
+      }),
+      statusAfterFailure: vi.fn(async () => 'approved'),
+    });
+    await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toMatchObject({
+      result: 'approved-no-deploy',
+    });
+    expect(d.statusAfterFailure).toHaveBeenCalledWith('req_1');
+    expect(titles(d)).toEqual([
+      'Official app auto-approve: starting',
+      'Official app auto-approve: approved, deploy did not start',
+    ]);
+  });
+
+  it('🔴 a failed approve whose status cannot be read says so', async () => {
+    const d = deps({
+      approve: vi.fn(async () => {
+        throw new Error('connection reset');
+      }),
+      statusAfterFailure: vi.fn(async () => null),
+    });
+    await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toMatchObject({
+      result: 'error',
+    });
+    expect(titles(d)).toEqual([
+      'Official app auto-approve: starting',
+      'Official app auto-approve: failed, status unknown',
     ]);
   });
 });

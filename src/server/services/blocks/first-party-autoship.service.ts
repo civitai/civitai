@@ -28,6 +28,8 @@ export type AutoshipOutcome =
   | { result: 'refused'; reason: string }
   | { result: 'capped' }
   | { result: 'approved' }
+  | { result: 'approved-no-deploy'; reason: string }
+  | { result: 'held'; holdIds: number[] }
   | { result: 'error'; reason: string };
 
 type ClaimClient = {
@@ -86,7 +88,9 @@ export type AutoshipDeps = {
     publishRequestId: string;
     mediaSplit: 'split' | 'rate-mature';
     firstPartyAutoship: { impersonatedBy: number; version: string };
-  }): Promise<unknown>;
+  }): Promise<{ lateHoldIds?: number[]; liveNote?: string }>;
+  /** The request's status read from primary after a failed approve; null when it cannot be read. */
+  statusAfterFailure(publishRequestId: string): Promise<string | null>;
   alert(title: string, body: string): Promise<void>;
 };
 
@@ -108,6 +112,18 @@ const defaultDeps: AutoshipDeps = {
       approvalNotes: AUTOSHIP_APPROVAL_NOTES,
       agentReviewRequired: true,
     });
+  },
+  async statusAfterFailure(publishRequestId) {
+    try {
+      const { dbWrite } = await import('~/server/db/client');
+      const row = await dbWrite.appBlockPublishRequest.findUnique({
+        where: { id: publishRequestId },
+        select: { status: true },
+      });
+      return row?.status ?? null;
+    } catch {
+      return null;
+    }
   },
   alert,
 };
@@ -246,19 +262,42 @@ async function decideAndApprove(
     'Official app auto-approve: starting',
     `${what} (${publishRequestId}), submitted by moderator ${impersonatedBy} as CivitaiOfficial. A missing "done" alert means the approve stopped part-way.`
   );
+  let result: Awaited<ReturnType<AutoshipDeps['approve']>>;
   try {
-    await deps.approve({
+    result = await deps.approve({
       publishRequestId,
       mediaSplit: decision.mediaSplit,
       firstPartyAutoship: { impersonatedBy, version: row.version },
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 200) : String(err);
+    // The approve can throw after its commit (the build trigger), so the status says which.
+    const status = await deps.statusAfterFailure(publishRequestId);
+    if (status === 'approved') {
+      await deps.alert(
+        'Official app auto-approve: approved, deploy did not start',
+        `${what} (${publishRequestId}) is approved but will not go live until the build is re-triggered: ${reason}`
+      );
+      return { result: 'approved-no-deploy', reason };
+    }
     await deps.alert(
-      'Official app auto-approve: refused at approve',
-      `${what} (${publishRequestId}): ${reason}`
+      status
+        ? 'Official app auto-approve: refused at approve'
+        : 'Official app auto-approve: failed, status unknown',
+      `${what} (${publishRequestId}): ${reason}${
+        status ? '' : ' Check whether the request is still pending.'
+      }`
     );
     throw err;
+  }
+  if (result.lateHoldIds?.length) {
+    await deps.alert(
+      'Official app auto-approve: held',
+      `${what} (${publishRequestId}) was held during the approve and did not deploy; a moderator clears the hold.${
+        result.liveNote ? ` ${result.liveNote}` : ''
+      }`
+    );
+    return { result: 'held', holdIds: result.lateHoldIds };
   }
   await deps.alert('Official app auto-approve: done', `${what} (${publishRequestId}) is approved.`);
   return { result: 'approved' };
