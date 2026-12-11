@@ -497,6 +497,8 @@ export const updatePostHandler = async ({
             collectionId: collection.id,
             userId: ctx.user.id,
             imageIds: images.map((i) => i.id),
+            // createStorylinePlacement charges only this price; any other refuses unspent.
+            spentFirst: { amount: expectedPrice ?? 0, spendType: domainSpendType(ctx.features) },
           });
         }
       }

@@ -1,3 +1,4 @@
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -4049,27 +4050,28 @@ const findFeeChallenge = (collectionId: number) =>
 
 /**
  * Refuses, with the entry save's own message, a member whose balance cannot cover the entry fee
- * for `imageIds`. Writes and charges nothing; the save still charges, and decides a balance that
- * drops in between.
+ * for `imageIds`, plus `spentFirst` when that is charged to the same account before the save.
+ * Writes and charges nothing; the save still charges, and decides a balance that drops in between.
  */
 export const assertCanPayContestEntryFee = async ({
   collectionId,
   userId,
   imageIds,
+  spentFirst,
 }: {
   collectionId: number;
   userId: number;
   imageIds: number[];
+  spentFirst?: { amount: number; spendType: BuzzSpendType };
 }) => {
   if (imageIds.length === 0) return;
   const feeChallenge = await findFeeChallenge(collectionId);
   if (!feeChallenge || feeChallenge.entryFee <= 0) return;
+  const accountType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
   const { getUserBuzzAccount } = await import('~/server/services/buzz.service');
-  const [account] = await getUserBuzzAccount({
-    accountId: userId,
-    accountType: feeChallenge.buzzType === 'green' ? 'green' : 'yellow',
-  });
-  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length)
+  const [account] = await getUserBuzzAccount({ accountId: userId, accountType });
+  const alsoSpent = spentFirst?.spendType === accountType ? spentFirst.amount : 0;
+  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length + alsoSpent)
     throw throwInsufficientFundsError('You do not have enough Buzz to pay the entry fee.');
 };
 
