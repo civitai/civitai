@@ -49,24 +49,28 @@ export function TreeFarmCivchanSlice({
         options={{ width: 192, anim: false, optimized: true }}
         className="-mb-3 -mt-12 h-28 w-auto flex-none self-end drop-shadow-lg"
       />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <Text size="sm" fw={600}>
-          {LINES[state]}
-        </Text>
-        {state === 'on' && (
-          <Text size="xs" c="dimmed" data-testid="civchan-hung-today">
-            I hung {autoHang.hungByCivchanToday} of your {hers} today.
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 @sm:flex-row @sm:items-center @sm:gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <Text size="sm" fw={600}>
+            {LINES[state]}
           </Text>
-        )}
+          {state === 'on' && (
+            <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
+              I hung {autoHang.hungByCivchanToday} of your {hers} today.
+            </Text>
+          )}
+        </div>
+        <Switch
+          aria-label="Civchan hangs my ornaments"
+          checked={autoHang.on}
+          disabled={pending}
+          onChange={(e) => onChange(e.currentTarget.checked)}
+          color="pink"
+          size="lg"
+          onLabel="On"
+          offLabel="Off"
+        />
       </div>
-      <Switch
-        aria-label="Civchan hangs my ornaments"
-        checked={autoHang.on}
-        disabled={pending}
-        onChange={(e) => onChange(e.currentTarget.checked)}
-        color="red"
-        size="md"
-      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { IconCat, IconCheck, IconClock, IconGift } from '@tabler/icons-react';
+import { IconCheck, IconClock, IconGift, IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { TIERED } from '~/components/Events/ScoredEvent/EventHatTile';
@@ -68,10 +68,10 @@ export function TreeFarmOrnamentCard({
             disabled={civchan.disabled}
             className={clsx(
               'absolute right-8 top-2 z-[1] grid size-5 place-items-center rounded-full text-white',
-              civchan.hangs ? 'bg-red-6' : 'bg-gray-6 opacity-50'
+              civchan.hangs ? 'bg-[var(--mantine-color-pink-6)]' : 'bg-gray-6 opacity-50'
             )}
           >
-            <IconCat size={14} stroke={2.5} />
+            <IconSparkles size={14} stroke={2.5} />
           </button>
         </Tooltip>
       )}
