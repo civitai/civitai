@@ -21,6 +21,7 @@ import {
   bustSpotlight,
   isPublicCover,
   readSpotlight,
+  spotlightOrder,
 } from '~/server/services/landing-spotlight.service';
 import { withheldImageIds } from '~/server/services/moderator-withheld.service';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
@@ -76,9 +77,12 @@ function cardSkipReason(card: StoredCard): string | null {
   return null;
 }
 
-function toItem(card: StoredCard): SpotlightCardItem {
-  // cardSkipReason has already required the cover and a valid stored content.
-  const cover = card.coverImage!;
+type LiveCard = StoredCard & { coverImage: NonNullable<StoredCard['coverImage']> };
+const isLive = (card: StoredCard): card is LiveCard =>
+  card.enabled && cardSkipReason(card) === null;
+
+function toItem(card: LiveCard): SpotlightCardItem {
+  const cover = card.coverImage;
   const content = storedContentSchema.parse(card);
   return {
     id: card.id,
@@ -98,8 +102,7 @@ function toItem(card: StoredCard): SpotlightCardItem {
 }
 
 /** The cards the hero shows, from `cards` in position order: enabled, passing `cardSkipReason`, at most its size. */
-const heroCards = (cards: StoredCard[]) =>
-  cards.filter((card) => card.enabled && cardSkipReason(card) === null).slice(0, SPOTLIGHT_LIMIT);
+const heroCards = (cards: StoredCard[]) => cards.filter(isLive).slice(0, SPOTLIGHT_LIMIT);
 
 const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies object[];
 
@@ -414,10 +417,10 @@ export async function reorderSpotlightCards(
         orderBy: [...byPosition],
         select: { id: true },
       });
-      const known = new Set(cards.map((card) => card.id));
-      const first = [...new Set(orderedIds)].filter((id) => known.has(id));
-      const placed = new Set(first);
-      const order = [...first, ...cards.map((card) => card.id).filter((id) => !placed.has(id))];
+      const order = spotlightOrder(
+        cards.map((card) => card.id),
+        orderedIds
+      );
       for (const [position, id] of order.entries())
         await tx.landingSpotlightCard.update({ where: { id }, data: { position } });
       return order;

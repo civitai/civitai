@@ -27,7 +27,6 @@ import {
 import type { SpotlightRowAction } from '~/components/Moderation/Spotlight/useSpotlightWrites';
 import { useSpotlightWrites } from '~/components/Moderation/Spotlight/useSpotlightWrites';
 
-/** Spotlight v2: the surface's cards, with the same live-hero rules as rows. */
 export function SpotlightCardsEditor({ surface }: { surface: SpotlightSurface }) {
   const {
     data: cards = [],

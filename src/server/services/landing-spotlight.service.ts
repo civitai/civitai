@@ -709,6 +709,14 @@ export async function deleteSpotlight(
 }
 
 /** Puts `orderedIds` first, in that order; every other row keeps its relative place after them. */
+/** `orderedIds` that are in `currentIds` first, in that order, then every other id in its current order. */
+export function spotlightOrder(currentIds: number[], orderedIds: number[]) {
+  const known = new Set(currentIds);
+  const first = [...new Set(orderedIds)].filter((id) => known.has(id));
+  const placed = new Set(first);
+  return [...first, ...currentIds.filter((id) => !placed.has(id))];
+}
+
 export async function reorderSpotlights(
   {
     surface,
@@ -727,10 +735,10 @@ export async function reorderSpotlights(
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
       select: { id: true },
     });
-    const known = new Set(rows.map((row) => row.id));
-    const first = [...new Set(orderedIds)].filter((id) => known.has(id));
-    const placed = new Set(first);
-    const order = [...first, ...rows.map((row) => row.id).filter((id) => !placed.has(id))];
+    const order = spotlightOrder(
+      rows.map((row) => row.id),
+      orderedIds
+    );
     for (const [position, id] of order.entries())
       await tx.landingSpotlight.update({ where: { id }, data: { position } });
     return order;

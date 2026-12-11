@@ -329,7 +329,8 @@ async function recordTaggedUrl(
 }
 
 // Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
-// `edgeCacheIt`, so the TTL `edgeCacheIt` writes reaches the header (unlike `skipEdgeCache`'s copy).
+// `edgeCacheIt`, so its TTL reaches the header; a middleware that replaces `ctx.cache`
+// (model.router's `skipEdgeCache`) would lose it.
 export const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
   if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
   return next();

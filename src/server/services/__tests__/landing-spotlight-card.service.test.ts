@@ -16,6 +16,7 @@ import { createSpotlightCardSchema } from '~/server/schema/landing-spotlight-car
 import {
   createSpotlightCard,
   deleteSpotlightCard,
+  disableSpotlightCard,
   enableSpotlightCard,
   getSpotlightCards,
   listSpotlightCards,
@@ -231,6 +232,40 @@ describe('putting a card live', () => {
       'Card 2',
       'Card 1',
     ]);
+  });
+});
+
+describe('taking cards off and ordering them', () => {
+  it('lets an agent take a live card off the hero', async () => {
+    const live = await enable(await create());
+    await vi.waitFor(async () => expect(await shown()).toEqual(['Launch week']));
+
+    const off = await disableSpotlightCard({ id: live.id }, { csamReview: false }, { db });
+
+    expect(off).toMatchObject({ enabled: false, live: false, heroPosition: null });
+    await vi.waitFor(async () => expect(await shown()).toEqual([]));
+  });
+
+  it('puts the ids a session sends first, in that order, and keeps the rest after them', async () => {
+    const a = await enable(await create({ title: 'A' }));
+    const b = await enable(await create({ title: 'B' }));
+    const c = await enable(await create({ title: 'C' }));
+    await vi.waitFor(async () => expect(await shown()).toEqual(['C', 'B', 'A']));
+
+    await reorderSpotlightCards(
+      { surface: 'Models', orderedIds: [a.id, b.id] },
+      { caller: SESSION },
+      { db }
+    );
+
+    await vi.waitFor(async () => expect(await shown()).toEqual(['A', 'B', 'C']));
+    const list = await listSpotlightCards({ surface: 'Models', csamReview: false }, db);
+    expect(list.map((card) => [card.title, card.heroPosition])).toEqual([
+      ['A', 1],
+      ['B', 2],
+      ['C', 3],
+    ]);
+    expect(c.heroPosition).toBe(1);
   });
 });
 
