@@ -1,3 +1,4 @@
+import semver from 'semver';
 import { constants } from '~/server/common/constants';
 import { APP_SUB_LISTING_CONTENT_RATINGS } from '~/shared/constants/app-sub-listing.constants';
 import type { RequestCredential } from '~/server/auth/request-credential';
@@ -77,7 +78,7 @@ export type AutoshipApp = {
   approvedScopes: string[];
   contentRating: string | null;
   /** The version of the newest approved request: what is live. */
-  liveVersion: string | null;
+  highestApprovedVersion: string | null;
 };
 
 export type Refusal = { ok: false; reason: string };
@@ -98,9 +99,10 @@ export function identityVerdict(
   if (!app) return refuse('first version (no live app)');
   if (app.ownerUserId !== official) return refuse('app owner is not the official account');
   if (app.status !== 'approved') return refuse(`app is ${app.status}, not live`);
-  if (!app.liveVersion) return refuse('no live approved version');
-  if (compareSemver(row.version, app.liveVersion) !== 1)
-    return refuse('version is not greater than the live version');
+  if (!app.highestApprovedVersion) return refuse('no live approved version');
+  if (!semver.valid(row.version) || !semver.gt(row.version, app.highestApprovedVersion))
+    return refuse('version is not greater than every approved version');
+  if (semver.prerelease(row.version)) return refuse('a prerelease version');
 
   const fs = (row.fileSummary ?? {}) as Record<string, unknown>;
   if (fs.resetClone) return refuse('a reset re-pend of an approved version');
@@ -165,19 +167,6 @@ function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
   if (outside.length > 0)
     return refuse(`manifest field(s) outside the allowlist: ${outside.join(', ')}`);
   return OK;
-}
-
-/** -1 / 0 / 1; NaN-safe: an unparseable version compares as not-greater (0). */
-export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const parse = (v: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(v.trim())?.slice(1).map(Number);
-  const pa = parse(a);
-  const pb = parse(b);
-  if (!pa || !pb) return 0;
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] > pb[i]) return 1;
-    if (pa[i] < pb[i]) return -1;
-  }
-  return 0;
 }
 
 /** The review queue's signals for the row, as `readPendingReviewSignalsFromPrimary` returns them. */

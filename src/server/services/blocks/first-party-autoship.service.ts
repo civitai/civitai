@@ -8,6 +8,8 @@ import {
   type Refusal,
   type SubmitAuth,
 } from './first-party-autoship.logic';
+import type { PrismaClient } from '@prisma/client';
+import type { ApproveRequestParams } from './publish-request.service';
 
 /**
  * Approve a CivitaiOfficial upgrade without a moderator, when every rule in
@@ -94,6 +96,16 @@ export type AutoshipDeps = {
   alert(title: string, body: string): Promise<void>;
 };
 
+/** The approve as the system reviewer, with the agent-review gate on. */
+export function autoshipApproveParams(input: Parameters<AutoshipDeps['approve']>[0]) {
+  return {
+    ...input,
+    reviewerUserId: SYSTEM_REVIEWER,
+    approvalNotes: AUTOSHIP_APPROVAL_NOTES,
+    agentReviewRequired: true,
+  } satisfies ApproveRequestParams;
+}
+
 const defaultDeps: AutoshipDeps = {
   async brakeOn() {
     const { isFirstPartyAutoshipEnabled } = await import('~/server/services/app-blocks-flag');
@@ -106,16 +118,12 @@ const defaultDeps: AutoshipDeps = {
   },
   async approve(input) {
     const { approveRequest } = await import('./publish-request.service');
-    return approveRequest({
-      ...input,
-      reviewerUserId: SYSTEM_REVIEWER,
-      approvalNotes: AUTOSHIP_APPROVAL_NOTES,
-      agentReviewRequired: true,
-    });
+    return approveRequest(autoshipApproveParams(input));
   },
   async statusAfterFailure(publishRequestId) {
     try {
       const { dbWrite } = await import('~/server/db/client');
+      // primary: the approve that just failed may have committed.
       const row = await dbWrite.appBlockPublishRequest.findUnique({
         where: { id: publishRequestId },
         select: { status: true },
@@ -143,10 +151,17 @@ export async function maybeAutoApproveFirstParty(
   }
 }
 
-async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipInputs | Refusal> {
-  const { dbWrite } = await import('~/server/db/client');
-  // primary: the report and its checks were written moments ago.
-  const row = (await dbWrite.appBlockPublishRequest.findUnique({
+type SubjectDb = {
+  appBlockPublishRequest: Pick<PrismaClient['appBlockPublishRequest'], 'findUnique' | 'findMany'>;
+  appBlock: Pick<PrismaClient['appBlock'], 'findFirst'>;
+};
+
+/** The request and the live app it upgrades, read from `db` (primary in production). */
+export async function readAutoshipSubject(
+  db: SubjectDb,
+  publishRequestId: string
+): Promise<{ row: AutoshipRow; app: AutoshipApp | null } | null> {
+  const row = (await db.appBlockPublishRequest.findUnique({
     where: { id: publishRequestId },
     select: {
       status: true,
@@ -160,10 +175,9 @@ async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipI
       appBlockId: true,
     },
   })) as (AutoshipRow & { appBlockId: string | null }) | null;
-  if (!row) return { ok: false, reason: 'no such request' };
+  if (!row) return null;
 
-  // primary: the approve decision reads one consistent state.
-  const block = await dbWrite.appBlock.findFirst({
+  const block = await db.appBlock.findFirst({
     where: row.appBlockId ? { id: row.appBlockId } : { blockId: row.slug },
     select: {
       status: true,
@@ -172,21 +186,29 @@ async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipI
       app: { select: { userId: true } },
     },
   });
-  // primary: the live version guards an unattended approve.
-  const live = await dbWrite.appBlockPublishRequest.findFirst({
+  const approved = await db.appBlockPublishRequest.findMany({
     where: { slug: row.slug, status: 'approved' },
-    orderBy: { reviewedAt: 'desc' },
     select: { version: true },
   });
+  const { highestApproved } = await import('./app-platform-update-submit.plan');
   const app: AutoshipApp | null = block
     ? {
         status: block.status,
         ownerUserId: block.app?.userId ?? null,
         approvedScopes: block.approvedScopes,
         contentRating: block.contentRating,
-        liveVersion: live?.version ?? null,
+        highestApprovedVersion: highestApproved(approved.map((r) => r.version)) ?? null,
       }
     : null;
+  return { row, app };
+}
+
+async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipInputs | Refusal> {
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: the report and its checks were written moments ago, and this guards an unattended approve.
+  const subject = await readAutoshipSubject(dbWrite, publishRequestId);
+  if (!subject) return { ok: false, reason: 'no such request' };
+  const { row, app } = subject;
   const { env } = await import('~/env/server');
   const actors = parseAutoshipActors(env.FIRST_PARTY_AUTOSHIP_ACTORS);
   if (actors.error)

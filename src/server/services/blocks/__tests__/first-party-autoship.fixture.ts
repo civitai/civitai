@@ -38,7 +38,7 @@ export function autoshipTwin(): AutoshipInputs {
       ownerUserId: OFFICIAL,
       approvedScopes: ['user:read', 'images:read'],
       contentRating: 'pg13',
-      liveVersion: '1.2.0',
+      highestApprovedVersion: '1.2.0',
     },
     actors: [ACTOR],
     reviewTreeMatchesBundle: true,

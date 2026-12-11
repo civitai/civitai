@@ -75,11 +75,12 @@ describe('autoshipDecision (first-party upgrades, plan §5)', () => {
     ['an app another account owns', (i) => (i.app!.ownerUserId = 4242), /owner/],
     ['a suspended app', (i) => (i.app!.status = 'suspended'), /suspended/],
     ['a delisted app', (i) => (i.app!.status = 'delisted'), /delisted/],
-    ['an app with no live version', (i) => (i.app!.liveVersion = null), /no live/],
+    ['an app with no live version', (i) => (i.app!.highestApprovedVersion = null), /no live/],
     ['a reset clone of the live version', (i) => (fs(i).resetClone = true), /reset/],
     ['the live version re-pended', (i) => (i.row.version = '1.2.0'), /not greater/],
     ['an older version', (i) => (i.row.version = '1.1.9'), /not greater/],
-    ['an unparseable version', (i) => (i.row.version = '1.3.0-beta'), /not greater/],
+    ['an unparseable version', (i) => (i.row.version = '1.3'), /not greater/],
+    ['a prerelease version', (i) => (i.row.version = '1.3.0-beta'), /prerelease/],
     // Review state
     [
       'review repo HEAD moved after the review (tree differs from the bundle)',
