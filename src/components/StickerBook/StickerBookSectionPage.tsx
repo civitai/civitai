@@ -15,10 +15,10 @@ import { trpc } from '~/utils/trpc';
  * The "View all" behind one row of the book.
  *
  * A page rather than an expanded row, because it is the thing a creator lands on
- * from a link and has to be able to walk. It pages by offset — see the service
- * for why a cursor is not available on a grouped, max-ordered listing — and the
- * pages accumulate rather than replacing, so walking back up the feed does not
- * refetch what you already scrolled past.
+ * from a link and has to be able to walk. Each page starts at the `nextCursor`
+ * the one before it returned — a page skips past images the viewer may not see,
+ * so where page N starts cannot be computed from N — and Previous goes back
+ * through the cursors already walked.
  */
 export function StickerBookSectionPage({
   username,
@@ -29,9 +29,12 @@ export function StickerBookSectionPage({
 }) {
   // Sent for the same reason the tab sends it — see `StickerBookView`.
   const browsingLevel = useBrowsingLevelDebounced();
-  const [page, setPage] = useState(1);
+  // Where each page walked so far started; the last is the one on screen.
+  const [cursors, setCursors] = useState<number[]>([0]);
+  const cursor = cursors[cursors.length - 1];
+  const page = cursors.length;
   const { data, isLoading, isError, isFetching } = trpc.stickerBook.getSection.useQuery(
-    { username, side, page, browsingLevel },
+    { username, side, cursor, browsingLevel },
     // The accumulated pages are what is on screen, so a page that is refetching
     // must keep showing the one before it rather than blanking the feed.
     { placeholderData: (previous) => previous }
@@ -83,9 +86,9 @@ export function StickerBookSectionPage({
 
           <StickerBookGrid items={data.items} side={side} emptyMessage={copy.empty} />
 
-          {/* Two different empty states, because `hasMore` is decided before the
-          image filter runs: page 3 of a walk whose images were all unpublished
-          is legitimately empty with a working Next button, and the
+          {/* Two different empty states, because the server looks a bounded
+          distance past each page: page 3 of a walk whose images were all
+          unpublished is legitimately empty with a working Next button, and the
           nothing-here-yet copy would tell a creator with hundreds that they have
           none. */}
           {/* Page 2 and beyond only. The first page's empty states belong to the
@@ -100,7 +103,7 @@ export function StickerBookSectionPage({
 
           <Group>
             {page > 1 && (
-              <Button variant="default" onClick={() => setPage((current) => current - 1)}>
+              <Button variant="default" onClick={() => setCursors((walked) => walked.slice(0, -1))}>
                 Previous
               </Button>
             )}
@@ -108,7 +111,7 @@ export function StickerBookSectionPage({
               <Button
                 variant="default"
                 loading={isFetching}
-                onClick={() => setPage((current) => current + 1)}
+                onClick={() => setCursors((walked) => [...walked, data.nextCursor])}
               >
                 Next
               </Button>

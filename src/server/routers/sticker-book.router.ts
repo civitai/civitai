@@ -57,7 +57,7 @@ export const stickerBookRouter = router({
     return getStickerBookSection({
       username: input.username,
       side: input.side,
-      page: input.page,
+      cursor: input.cursor,
       browsingLevel: input.browsingLevel,
       user: ctx.user ?? undefined,
       isModerator: credentialViews(ctx).asModerator,

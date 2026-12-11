@@ -580,21 +580,7 @@ describe('getStickerBookSection — the drill-in page', () => {
     });
   });
 
-  it('offsets by whole pages', async () => {
-    await getStickerBookSection({
-      username: 'creator',
-      side: 'placer',
-      page: 3,
-      limit: 10,
-      ...viewer(CREATOR),
-      ...levels,
-    });
-
-    expect(placementGroupBy.mock.calls[0][0].skip).toBe(20);
-    expect(placementGroupBy.mock.calls[0][0].take).toBe(11);
-  });
-
-  it('starts at the top when no page is given', async () => {
+  it('starts at the top when no cursor is given', async () => {
     await getStickerBookSection({
       username: 'creator',
       side: 'placer',
@@ -603,6 +589,74 @@ describe('getStickerBookSection — the drill-in page', () => {
     });
 
     expect(placementGroupBy.mock.calls[0][0].skip).toBe(0);
+  });
+
+  it('fills every page past withheld images and walks the section exactly once', async () => {
+    // The reported defect: page 3 of a 190-entry section drew 29 cards because
+    // one image was in an unpublished post, and paging by `page * limit` could
+    // not look past it without repeating rows on the next page. With images
+    // withheld, a page that does not overfetch comes back short, and a cursor that counts the wrong rows repeats or skips them.
+    // Irregular on purpose: with a withheld image at every page boundary, a
+    // cursor one past the right place skips nothing anybody could see.
+    const COUNT = 50;
+    const LIMIT = 10;
+    manyStickeredImages(COUNT);
+    const WITHHELD = new Set([2, 5, 11, 12, 30, 31, 32, 47].map((i) => PLACED_BASE + i));
+    const withheld = (id: number) => WITHHELD.has(id);
+    allImages.mockImplementation(async ({ ids }: { ids?: number[] }) => ({
+      items: (ids ?? []).filter((id) => !withheld(id)).map((id) => ({ id, url: `url-${id}` })),
+      nextCursor: undefined,
+    }));
+
+    const pages: number[][] = [];
+    let cursor: number | undefined;
+    for (let guard = 0; guard < 10; guard++) {
+      const section = await getStickerBookSection({
+        username: 'creator',
+        side: 'placer',
+        cursor,
+        limit: LIMIT,
+        ...viewer(CREATOR),
+        ...levels,
+      });
+      pages.push(section.items.map((item) => item.imageId));
+      if (!section.hasMore) break;
+      cursor = section.nextCursor;
+    }
+
+    const visible = Array.from({ length: COUNT }, (_, i) => PLACED_BASE + i).filter(
+      (id) => !withheld(id)
+    );
+    // Every page but the last is full.
+    for (const page of pages.slice(0, -1)) expect(page).toHaveLength(LIMIT);
+    // In order, nothing twice, nothing missing.
+    expect(pages.flat()).toEqual(visible);
+  });
+
+  it('keeps walking past a page whose whole window was withheld', async () => {
+    // A page of 2 reads a window of 5. With all 5 withheld the page is empty,
+    // and the walk must still offer the next page rather than end there.
+    manyStickeredImages(10);
+    allImages.mockImplementation(async ({ ids }: { ids?: number[] }) => ({
+      items: (ids ?? []).filter((id) => id >= PLACED_BASE + 5).map((id) => ({ id, url: '' })),
+      nextCursor: undefined,
+    }));
+    const ask = (cursor?: number) =>
+      getStickerBookSection({
+        username: 'creator',
+        side: 'placer',
+        cursor,
+        limit: 2,
+        ...viewer(CREATOR),
+        ...levels,
+      });
+
+    const first = await ask();
+    expect(first.items).toEqual([]);
+    expect(first.hasMore).toBe(true);
+
+    const second = await ask(first.nextCursor);
+    expect(second.items.map((item) => item.imageId)).toEqual([PLACED_BASE + 5, PLACED_BASE + 6]);
   });
 
   it('reports another page from the lookahead row, not from what survived', async () => {

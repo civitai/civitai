@@ -21,25 +21,27 @@
  * short, which is the report this pair was written for. Multiplied rather than
  * written as 14 so the two cannot drift apart.
  *
- * 🔴 AND the tab's candidate window must stay inside the drill-in's first page:
- * `TAB_LIMIT * OVERFETCH + 1 <= PAGE_LIMIT`. Today that is 29 <= 30 — one row of
- * headroom. Break it and the tab can show cards that "View all" page 1 does not,
- * which surfaces as "nothing here yet" under a full row. Raising the columns or
- * the rows does NOT carry the page size with it; there is a test on this.
+ * 🔴 AND the drill-in's first page must hold the whole tab: `PAGE_LIMIT >=
+ * TAB_LIMIT`. Both run the same overfetch walk from the top, so page 1's window
+ * contains the tab's and its first PAGE_LIMIT survivors include the tab's first
+ * TAB_LIMIT. Break it and the tab can show cards that "View all" page 1 does not.
+ * Raising the columns or the rows does NOT carry the page size with it; there is
+ * a test on this.
  */
 export const STICKER_BOOK_MAX_COLUMNS = 7;
 export const STICKER_BOOK_TAB_ROWS = 2;
 export const STICKER_BOOK_TAB_LIMIT = STICKER_BOOK_MAX_COLUMNS * STICKER_BOOK_TAB_ROWS;
 
-/** One page of the "View all" drill-in. */
-export const STICKER_BOOK_PAGE_LIMIT = 30;
-
 /**
- * How far past the page a section looks so the image filter cannot under-fill
- * it. Lives here rather than in the service so the containment invariant below
- * can be asserted against the drill-in's page size.
+ * One page of the "View all" drill-in.
+ *
+ * Divisible by every column count from 1 to 6, so a full page ends on a whole
+ * row at any width short of the 7-column ceiling (where it is 4 short). 30 left
+ * a row of 2 at four columns. The drill-in cannot trim to whole rows the way
+ * the tab does: a trimmed card would sit behind the next page's cursor and
+ * never be shown. 60 is also the most a section serves (`MAX_SECTION_LIMIT`).
  */
-export const STICKER_BOOK_OVERFETCH = 2;
+export const STICKER_BOOK_PAGE_LIMIT = 60;
 
 export type StickerBookSettings = {
   hideStickerBook?: boolean;

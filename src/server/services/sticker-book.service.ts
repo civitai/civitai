@@ -9,7 +9,6 @@ import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import { PLACEMENT_OWNER_PAYOUT_KINDS } from '~/shared/utils/placement';
 import {
   stickerBookAccess,
-  STICKER_BOOK_OVERFETCH,
   STICKER_BOOK_PAGE_LIMIT,
   STICKER_BOOK_TAB_LIMIT,
 } from '~/shared/utils/sticker-book';
@@ -43,7 +42,7 @@ const MAX_SECTION_LIMIT = 60;
  * empty answer on an account whose images were all unpublished, so a section
  * whose overfetch is exhausted still comes back short rather than walking.
  */
-const SECTION_OVERFETCH = STICKER_BOOK_OVERFETCH;
+const SECTION_OVERFETCH = 2;
 
 /**
  * The most ids `imagesForBook` may hand the feed in one call.
@@ -97,11 +96,15 @@ async function getPlacementSection({
   side: 'placer' | 'owner';
   limit: number;
   /**
-   * Offset paging, on the GROUPS. A cursor would be better and is not available:
-   * the order is `max(createdAt)` per image, which is not a column and cannot be
-   * compared against a keyset. The cost is that a placement landing mid-walk can
-   * shift a row across a page boundary — visible as a repeat on a browse feed,
-   * which is what this is.
+   * Offset paging, on the GROUPS. A keyset cursor would be better and is not
+   * available: the order is `max(createdAt)` per image, which is not a column and
+   * cannot be compared against a keyset. The cost is that a placement landing
+   * mid-walk can shift a row across a page boundary — visible as a repeat on a
+   * browse feed, which is what this is.
+   *
+   * Pass the previous page's `nextCursor`, never `page * limit`: the walk below
+   * consumes a variable number of groups per page, so a computed offset repeats
+   * or skips the groups the image filter dropped.
    */
   skip?: number;
   /**
@@ -122,11 +125,8 @@ async function getPlacementSection({
    * SAME hydration the cards are drawn from — a second `getAllImages` beside it
    * is a second answer to "may this be seen", and the two can disagree.
    *
-   * Omitted by the paged drill-in, which cannot overfetch: its `skip` counts
-   * GROUPS, so consuming a variable number of them per page would repeat or
-   * skip rows across the boundary.
    */
-  resolveVisible?: (ids: number[]) => Promise<Map<number, unknown>>;
+  resolveVisible: (ids: number[]) => Promise<Map<number, unknown>>;
 }) {
   const blocked = blockedIds.length ? { notIn: blockedIds } : undefined;
   // Written out per side rather than with a computed key. A computed key that
@@ -149,9 +149,7 @@ async function getPlacementSection({
           placerId: blocked,
         };
 
-  const windowSize = resolveVisible
-    ? Math.min(limit * SECTION_OVERFETCH + 1, MAX_HYDRATED_IDS)
-    : limit + 1;
+  const windowSize = Math.min(limit * SECTION_OVERFETCH + 1, MAX_HYDRATED_IDS);
 
   const groups = await dbRead.placement.groupBy({
     by: ['targetId'],
@@ -162,41 +160,24 @@ async function getPlacementSection({
     skip,
   });
 
-  if (!groups.length) return { items: [], hasMore: false };
+  if (!groups.length) return { items: [], hasMore: false, nextCursor: skip };
 
-  let page = groups.slice(0, limit);
-  // Read off the row past the page, BEFORE the image filter drops anything. A
-  // page that came back short because its images were unpublished still has a
-  // next page, and deciding from what survived would end the walk early.
-  let hasMore = groups.length > limit;
-
-  if (resolveVisible) {
-    const visible = await resolveVisible(groups.map((group) => group.targetId));
-    const chosen: typeof groups = [];
-    // Walk in order, taking what survives until the page is full.
-    //
-    // 🔴 `hasMore` ON THIS BRANCH HAS NO READER, so nothing verifies it. The tab
-    // is the only caller that overfetches and it discards `hasMore`; the paged
-    // drill-in never takes this path. The reasoning below is why it is written
-    // this way, NOT a tested guarantee — anyone giving the tab a "load more"
-    // should write the test before trusting it. Kept rather than deleted because
-    // that caller is the obvious next step and the arithmetic is easy to get
-    // subtly wrong.
-    //
-    // `overran` means rows were left unconsumed, so there is definitely another
-    // page. Exhausting the whole window without filling the page also means
-    // more, since the window itself was the limit.
-    let overran = false;
-    for (const group of groups) {
-      if (chosen.length >= limit) {
-        overran = true;
-        break;
-      }
-      if (visible.has(group.targetId)) chosen.push(group);
-    }
-    page = chosen;
-    hasMore = overran || groups.length === windowSize;
+  const visible = await resolveVisible(groups.map((group) => group.targetId));
+  const page: typeof groups = [];
+  // Walk in order, taking what survives until the page is full. `consumed` is
+  // every group LOOKED AT, kept or dropped, so the next page starts after the
+  // dropped ones too and no group is read twice or passed over.
+  let consumed = 0;
+  for (const group of groups) {
+    if (page.length >= limit) break;
+    consumed++;
+    if (visible.has(group.targetId)) page.push(group);
   }
+  // Groups left unread mean another page for certain. Reading the whole window
+  // also means more when the window came back full, since the window itself
+  // was the limit — even if nothing in it survived the filter.
+  const hasMore = consumed < groups.length || groups.length === windowSize;
+  const nextCursor = skip + consumed;
 
   const targetIds = page.map((group) => group.targetId);
 
@@ -250,7 +231,7 @@ async function getPlacementSection({
     ];
   });
 
-  return { items, hasMore };
+  return { items, hasMore, nextCursor };
 }
 
 /**
@@ -373,25 +354,6 @@ function sectionImages(browsingLevel: number, user: SessionUser | undefined, vie
 }
 
 /**
- * Hydrate rows that were already chosen — the paged drill-in, which does not
- * overfetch and so has nothing to filter against first.
- *
- * Built on `sectionImages` rather than repeating its body: the decision to DROP
- * a withheld row rather than keep it is a product call, and encoded twice it
- * gets changed once and the tab and its drill-in start disagreeing.
- */
-async function withImages<T extends { imageId: number }>(
-  rows: T[],
-  browsingLevel: number,
-  user: SessionUser | undefined,
-  views: BookViews
-) {
-  const section = sectionImages(browsingLevel, user, views);
-  await section.resolveVisible(rows.map((row) => row.imageId));
-  return section.attach(rows);
-}
-
-/**
  * Whose book this is, and what this viewer may have of it.
  *
  * 🔴 SHARED BY EVERY ENTRY POINT, AND THAT IS THE POINT. The tab and the
@@ -438,14 +400,14 @@ async function resolveBookAccess({
 /**
  * One page of a single section, for the "View all" behind each row.
  *
- * The same query the tab runs, with an offset — deliberately not a second query
- * shaped for a bigger page. What differs between the row and the page is how
- * many, and nothing else.
+ * The same query and overfetch walk the tab runs, from an offset — deliberately
+ * not a second query shaped for a bigger page. What differs between the row and
+ * the page is how many and where it starts, and nothing else.
  */
 export async function getStickerBookSection({
   username,
   side,
-  page = 1,
+  cursor = 0,
   limit = STICKER_BOOK_PAGE_LIMIT,
   browsingLevel,
   user,
@@ -454,7 +416,8 @@ export async function getStickerBookSection({
 }: {
   username: string;
   side: 'placer' | 'owner';
-  page?: number;
+  /** The previous page's `nextCursor`; omitted for the first page. */
+  cursor?: number;
   limit?: number;
   browsingLevel: number;
   user?: SessionUser;
@@ -471,25 +434,24 @@ export async function getStickerBookSection({
 
   // The gate is re-asked here rather than assumed from the tab having rendered.
   // A procedure is a URL, and a hidden book must refuse this one on its own.
-  if (!access.canViewBook) return { items: [], hasMore: false, isOwner, access };
+  if (!access.canViewBook)
+    return { items: [], hasMore: false, nextCursor: cursor, isOwner, access };
 
   const sectionLimit = Math.min(Math.max(limit, 1), MAX_SECTION_LIMIT);
   const blockedIds = viewerId ? await getBlockedPairIds(viewerId) : [];
 
-  const { items, hasMore } = await getPlacementSection({
+  const images = sectionImages(browsingLevel, user, { asOwner, asModerator: isModerator });
+
+  const { items, hasMore, nextCursor } = await getPlacementSection({
     userId: subject.id,
     side,
     limit: sectionLimit,
-    skip: Math.max(page - 1, 0) * sectionLimit,
+    skip: Math.max(cursor, 0),
     blockedIds,
+    resolveVisible: images.resolveVisible,
   });
 
-  return {
-    items: await withImages(items, browsingLevel, user, { asOwner, asModerator: isModerator }),
-    hasMore,
-    isOwner,
-    access,
-  };
+  return { items: images.attach(items), hasMore, nextCursor, isOwner, access };
 }
 
 export async function getStickerBook({
