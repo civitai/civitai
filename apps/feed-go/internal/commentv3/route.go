@@ -39,8 +39,8 @@ const (
 	ReasonOwnerBlocked = "comment-owner-blocked"
 	// ReasonModelNotVisible: no such model, or not one the viewer may see (Node: NOT_FOUND).
 	ReasonModelNotVisible = "comment-model-not-visible"
-	// ReasonOwnerView: the viewer owns the section's entity (the rollout hands owner views back at
-	// first).
+	// ReasonOwnerView: the viewer owns the section's entity and Deps.ServeOwnerView is off (the rollout
+	// handed owner views back at first).
 	ReasonOwnerView = "comment-owner-view"
 	// ReasonPrefsMiss: one of the viewer's hidden, blocked or blocked-by lists is not cached (Node then
 	// reads the database and fills it).
@@ -206,6 +206,13 @@ type Deps struct {
 	Replica Querier
 	Prefs   Prefs
 	Authors Authors
+	// ServeOwnerView answers the viewer's own section (FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW, default
+	// off): their image (held ones included, as the visibility statement's ownerSeesHeld reads it), their
+	// draft or poi model. The owner's view differs from anyone else's in two places, both modelled: the
+	// visibility reads (the statement's owner branches, ModelVisibleTo's own-model rule) and
+	// isViewerContentOwner, which drops the blocked-by list from the excluded authors when it is not empty
+	// (BoundExcludedUserIDs). Off, the owner's view is the ReasonOwnerView hand-back.
+	ServeOwnerView bool
 }
 
 // Request is one call.
@@ -256,8 +263,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 		return nil, err
 	}
 	// The owner's view of their own section (their held image, their draft or poi model) is handed back
-	// in this cut, as the chosen rollout put it: moderator and owner views stay Node's at first.
-	if ownerID == req.ViewerID {
+	// unless Deps.ServeOwnerView: the rollout left owner views to Node at first.
+	if ownerID == req.ViewerID && !d.ServeOwnerView {
 		return nil, fallback.New(ReasonOwnerView)
 	}
 	// assertImageVisibleToViewer's owner block check (amIBlockedByUser, the blocked-by cache): the
@@ -265,9 +272,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if req.Input.Entity.Type == "image" && ownerID != req.ViewerID && slices.Contains(blockedBy, ownerID) {
 		return nil, fallback.New(ReasonOwnerBlocked)
 	}
-	// isViewerContentOwner (always false here while owner views are handed back, kept so lifting that
-	// hand-back needs no second change) reads the entity's owner only when the blocked-by list is not empty;
-	// getThreadEntityOwnerId reads the same row's userId the visibility read returned.
+	// isViewerContentOwner (true only with Deps.ServeOwnerView: otherwise the owner's view was handed back
+	// above) reads the entity's owner only when the blocked-by list is not empty; getThreadEntityOwnerId
+	// reads the same row's userId the visibility read returned (dbRead, the replica, for both image and
+	// model).
 	viewer := Viewer{
 		UserID:          req.ViewerID,
 		ExcludedUserIDs: BoundExcludedUserIDs(hidden, blockedBy, blocked, len(blockedBy) > 0 && ownerID == req.ViewerID),

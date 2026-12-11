@@ -86,8 +86,9 @@ var commentRouteHandBacks = map[string]string{
 	"model-missing":              commentv3.ReasonModelNotVisible,
 }
 
-// commentRouteOwnerViews are the cases Node serves and this route hands back: the viewer owns the
-// section's entity, and the rollout leaves owner views to Node at first.
+// commentRouteOwnerViews are the cases whose viewer owns the section's entity: served with the owner's
+// view on (commentv3.Deps.ServeOwnerView, as commentRouteServer builds the route), the comment-owner-view
+// hand-back with it off (TestCommentSectionGoldenOwnerViewOff).
 var commentRouteOwnerViews = map[string]bool{
 	"image-owner-newest-masking-on": true,
 	"model-owner-draft-cursor":      true,
@@ -104,8 +105,8 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 		t.Fatal(err)
 	}
 	// Positive control: the file holds the cases this test is written against, served and refused, on
-	// both surfaces, masking off and on.
-	served, refused, masked := 0, 0, 0
+	// both surfaces, masking off and on, the owner's view among the served.
+	served, refused, masked, owners := 0, 0, 0, 0
 	for _, c := range g.Cases {
 		if c.Error != "" {
 			refused++
@@ -115,16 +116,16 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 			continue
 		}
 		if commentRouteOwnerViews[c.Name] {
-			refused++
-			continue
+			owners++
 		}
 		served++
 		if c.Masking == "on-clean" {
 			masked++
 		}
 	}
-	if served < 7 || refused < 7 || masked < 2 {
-		t.Fatalf("%d served, %d handed back, %d masked cases; want at least 7, 7 and 2", served, refused, masked)
+	if served < 9 || refused < 5 || masked < 2 || owners != len(commentRouteOwnerViews) {
+		t.Fatalf("%d served, %d handed back, %d masked, %d owner cases; want at least 9, 5 and 2, and %d", served,
+			refused, masked, owners, len(commentRouteOwnerViews))
 	}
 	return g
 }
@@ -233,9 +234,10 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 		ServeCommentSection: true,
 		WriteDevalue:        true,
 		CommentSection: &commentv3.Deps{
-			Replica: replica,
-			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: rdb},
-			Authors: commentv3.HydrateAuthors{Sources: &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica}},
+			Replica:        replica,
+			Prefs:          &modelfeed.PackedHiddenPrefs{Redis: rdb},
+			Authors:        commentv3.HydrateAuthors{Sources: &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica}},
+			ServeOwnerView: true,
 		},
 		Music: &stubUserFlag{on: c.Music},
 		CommentProfanity: &profanity.Checker{Data: data, Flag: flag, Redis: searchRows{
@@ -295,15 +297,12 @@ func TestCommentSectionGolden(t *testing.T) {
 	g := loadCommentRouteGolden(t)
 	for _, c := range g.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			if c.Error != "" || commentRouteOwnerViews[c.Name] {
+			if c.Error != "" {
 				reg := prometheus.NewRegistry()
 				s, _, up, _ := commentRouteServer(t, reg, g, c)
 				w := httptest.NewRecorder()
 				PublicMux(s).ServeHTTP(w, commentRouteRequest(c.Input, c.Viewer.ID, nil))
 				want := commentRouteHandBacks[c.Name]
-				if commentRouteOwnerViews[c.Name] {
-					want = commentv3.ReasonOwnerView
-				}
 				if up.calls != 1 {
 					t.Fatalf("proxied %d times, want 1 (reasons %v)", up.calls, commentFallbackReasons(t, reg))
 				}
@@ -360,6 +359,35 @@ func TestCommentSectionGolden(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With the owner's view off (FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW's default), each case whose viewer
+// owns the entity is handed back as comment-owner-view and proxied to Node once, in both formats.
+func TestCommentSectionGoldenOwnerViewOff(t *testing.T) {
+	g := loadCommentRouteGolden(t)
+	seen := 0
+	for _, c := range g.Cases {
+		if !commentRouteOwnerViews[c.Name] {
+			continue
+		}
+		seen++
+		for _, headers := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+			reg := prometheus.NewRegistry()
+			s, _, up, _ := commentRouteServer(t, reg, g, c)
+			s.CommentSection.ServeOwnerView = false
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, commentRouteRequest(c.Input, c.Viewer.ID, headers))
+			if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
+				t.Errorf("%s: proxied %d times, served by %q; want handed back once", c.Name, up.calls, w.Header().Get(ServedByHeader))
+			}
+			if got := commentFallbackReasons(t, reg); !reflect.DeepEqual(got, []string{commentv3.ReasonOwnerView}) {
+				t.Errorf("%s: fallback reasons %v, want [%s]", c.Name, got, commentv3.ReasonOwnerView)
+			}
+		}
+	}
+	if seen != len(commentRouteOwnerViews) {
+		t.Fatalf("%d owner cases in the golden, want %d", seen, len(commentRouteOwnerViews))
 	}
 }
 

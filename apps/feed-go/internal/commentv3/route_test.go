@@ -334,11 +334,15 @@ func TestServeHandBacks(t *testing.T) {
 			t.Errorf("%s: %v, want the %s hand-back", c.name, err, c.reason)
 		}
 	}
-	// The viewer's own image is the owner's view: handed back, even with a blocked-by entry naming
-	// themselves (which is no block).
+	// The viewer's own image is the owner's view: handed back with ServeOwnerView off, even with a
+	// blocked-by entry naming themselves (which is no block); answered with it on.
 	if _, err := Serve(context.Background(), &Deps{Replica: imageDB(1), Prefs: &fakePrefs{ok: true, blockedBy: []int{1}}, Authors: fakeAuthors{}},
 		Request{Input: image, ViewerID: 1, Now: now}); fallback.Reason(err) != ReasonOwnerView {
 		t.Errorf("the viewer's own image: %v, want the %s hand-back", err, ReasonOwnerView)
+	}
+	if _, err := Serve(context.Background(), &Deps{Replica: imageDB(1), Prefs: &fakePrefs{ok: true, blockedBy: []int{1}}, Authors: fakeAuthors{}, ServeOwnerView: true},
+		Request{Input: image, ViewerID: 1, Now: now}); err != nil {
+		t.Errorf("the viewer's own image with ServeOwnerView: %v, want it answered", err)
 	}
 	// Someone else's image with an empty section reads, with no counts.
 	v, err := Serve(context.Background(), &Deps{Replica: imageDB(50), Prefs: &fakePrefs{ok: true}, Authors: fakeAuthors{}},
