@@ -2748,7 +2748,7 @@ function createCollectionCursor(seed: number, sortKey: number, id: number): stri
   return `${seed}:${sortKey}:${id}`;
 }
 
-function collectionItemSortKey(type: CollectionType, sort: CollectionItemSort) {
+function collectionItemSortKey(type: CollectionType | null, sort: CollectionItemSort) {
   const direction: 'ASC' | 'DESC' = sort === CollectionItemSort.Oldest ? 'ASC' : 'DESC';
   const byItem = { join: Prisma.empty, key: 'ci.id', tie: 'ci.id', direction };
   if (sort === CollectionItemSort.RecentlyAdded) return byItem;
@@ -2798,7 +2798,7 @@ export function collectionItemSortSql({
   cursorId,
   cursorScope,
 }: {
-  type: CollectionType;
+  type: CollectionType | null;
   sort: CollectionItemSort;
   cursorId?: number;
   cursorScope: Prisma.Sql;
