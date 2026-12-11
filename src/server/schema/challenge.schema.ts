@@ -820,7 +820,7 @@ export const playgroundGenerateContentSchema = z.object({
   aiModel: z.string().min(1).optional(),
 });
 
-/** OpenRouter routing pin for an experimental judge model; `dataCollection: 'deny'` keeps the host from logging prompts. */
+/** OpenRouter provider routing pin; `dataCollection: 'deny'` excludes hosts that may log or train on prompts. */
 export const openRouterProviderPinSchema = z.object({
   order: z.array(z.string()).min(1),
   allowFallbacks: z.boolean(),
