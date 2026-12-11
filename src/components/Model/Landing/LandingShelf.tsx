@@ -56,9 +56,12 @@ function ShelfRow({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="relative">
+      {/* A sideways scroller clips vertically too. The row takes the gap above it and a gutter's
+          width to its left as padding, and declares that room, so a card's hat moves in to fit and
+          does not grow out of it on hover. */}
       <div
         ref={setNode}
-        className="flex gap-4 overflow-x-auto scrollbar-none max-sm:gap-3"
+        className="-ml-4 -mt-4 flex gap-4 overflow-x-auto pl-4 pt-4 scrollbar-none [--event-decoration-allowance-top:16px] [--event-decoration-allowance:16px] [--event-decoration-grow:1] max-sm:-mt-3 max-sm:gap-3 max-sm:pt-3 max-sm:[--event-decoration-allowance-top:12px]"
         role="list"
       >
         {children}
