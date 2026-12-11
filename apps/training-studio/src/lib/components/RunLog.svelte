@@ -5,89 +5,32 @@
   import { browser } from '$lib/host';
   import type { EpochTrace } from '$lib/data/trainingRows';
   import { saveBlob } from '$lib/dataset-zip';
-  import { slugify } from '$lib/slug';
-  import {
-    followTrace,
-    interpretTraceLine,
-    traceLineNote,
-    traceLineText,
-    traceLogText,
-    tracePath,
-  } from '$lib/trace';
+  import { readRunLog, runLogFile, type LogSection } from '$lib/run-log';
+  import { interpretTraceLine, traceLineNote, traceLineText } from '$lib/trace';
 
   // The live panel only exists while training, so a finished run's log is read back from its epochs'
   // traces here.
-  let { traces, name }: { traces: EpochTrace[]; name: string } = $props();
-
-  interface Section {
-    epoch: number;
-    path: string;
-    lines: string[];
-    readable: boolean;
-  }
-
-  // The orchestrator holds a trace request open until its first byte, so an epoch that never started
-  // (a canceled run) would otherwise read forever.
-  const FIRST_LINE_TIMEOUT_MS = 15_000;
+  let { traces, name, base }: { traces: EpochTrace[]; name: string; base: string } = $props();
 
   const destroyed = new AbortController();
   $effect(() => () => destroyed.abort());
-
-  async function readSection(trace: EpochTrace): Promise<Section> {
-    const path = tracePath(trace.url);
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    destroyed.signal.addEventListener('abort', abort, { once: true });
-    const stall = setTimeout(abort, FIRST_LINE_TIMEOUT_MS);
-    const lines: string[] = [];
-    let failures = 0;
-    let readable = false;
-    try {
-      const attempt = await followTrace(
-        // Re-read per attempt: a poll re-signs the URL.
-        () => untrack(() => traces).find((t) => tracePath(t.url) === path)?.url ?? trace.url,
-        (line) => {
-          clearTimeout(stall);
-          lines.push(line);
-        },
-        controller.signal,
-        (attempt) => attempt === 'failed' && ++failures < 3
-      );
-      readable = attempt === 'complete';
-    } catch {
-      // aborted: stalled or the panel went away
-    } finally {
-      clearTimeout(stall);
-      destroyed.signal.removeEventListener('abort', abort);
-    }
-    return { epoch: trace.epoch, path, lines, readable };
-  }
-
-  // One epoch at a time: in order, and under the browser's per-host connection limit.
-  async function readLog(targets: EpochTrace[]): Promise<Section[]> {
-    const sections: Section[] = [];
-    for (const trace of targets) sections.push(await readSection(trace));
-    return sections;
-  }
 
   // Read only once the panel is first opened; `attempt` re-reads on Retry.
   let requested = $state(false);
   let attempt = $state(0);
   const log = $derived(
     browser && requested
-      ? (void attempt, readLog(untrack(() => traces)))
-      : new Promise<Section[]>(() => {})
+      ? (void attempt, readRunLog(() => untrack(() => traces), destroyed.signal))
+      : new Promise<LogSection[]>(() => {})
   );
 
   // Per-step loss readings are the loss graph's; on screen they'd bury every other line.
-  const visibleLines = (section: Section) =>
+  const visibleLines = (section: LogSection) =>
     section.lines.filter((l) => interpretTraceLine(l).kind !== 'loss').map(traceLineText);
 
-  function download(sections: Section[]) {
-    saveBlob(
-      new Blob([traceLogText(sections.filter((s) => s.lines.length))], { type: 'text/plain' }),
-      `${slugify(name, 'training')}-training-log.txt`
-    );
+  function download(sections: LogSection[]) {
+    const file = runLogFile(sections, name, base);
+    if (file) saveBlob(new Blob([file.text], { type: 'text/plain' }), file.fileName);
   }
 </script>
 

@@ -6,6 +6,7 @@ import {
   epochMeans,
   formatLoss,
   LEARNING_RATE,
+  lossCsv,
   metricKeys,
   metricSeries,
   recordReadings,
@@ -164,5 +165,36 @@ describe('formatLoss', () => {
     expect(formatLoss(0.00001)).toBe('1.00e-5');
     expect(formatLoss(12.34567)).toBe('12.346');
     expect(formatLoss(0)).toBe('0');
+  });
+});
+
+describe('lossCsv', () => {
+  const step = (step: number, loss: number, lr?: number) =>
+    JSON.stringify({ type: 'step', step, maxSteps: 100, loss, lr });
+
+  it('writes one row per step in step order, with its checkpoint and every logged metric', () => {
+    const csv = lossCsv([
+      { epoch: 2, lines: [step(11, 0.2, 1e-4), 'saving checkpoint'] },
+      {
+        epoch: 1,
+        lines: [
+          step(1, 0.5, 1e-4),
+          'job: 2%|2| 5/250 [00:02<01:40, 2.4it/s, lr: 1.0e-04 loss: 3.000e-01 fft_loss: 2.500e-02]',
+        ],
+      },
+    ]);
+    expect(csv).toBe(
+      [
+        'step,epoch,loss,fft_loss,lr',
+        '1,1,0.5,,0.0001',
+        '5,1,0.3,0.025,0.0001',
+        '11,2,0.2,,0.0001',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('is empty when the run logged no loss', () => {
+    expect(lossCsv([{ epoch: 1, lines: ['loading model'] }])).toBe('');
   });
 });
