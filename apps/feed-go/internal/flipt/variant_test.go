@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -102,5 +103,108 @@ func TestVariantSwitch(t *testing.T) {
 	var nilSwitch *VariantSwitch
 	if nilSwitch.Value() != "" {
 		t.Fatal("nil switch")
+	}
+}
+
+// Refresh reports every failed read to OnError (an unknown flag included, which still reads ""), and
+// tells OnStale once per outage when the last good value is dropped, with the default MaxStale and
+// the wall clock when neither is set.
+func TestVariantSwitchReportsErrorsAndStaleness(t *testing.T) {
+	var v string
+	var err error
+	s := NewVariantSwitch(func(context.Context) (string, error) { return v, err })
+	var errs []error
+	var stale []time.Duration
+	s.OnError = func(e error) { errs = append(errs, e) }
+	s.OnStale = func(age time.Duration) { stale = append(stale, age) }
+	ctx := context.Background()
+
+	err = ErrFlagNotFound
+	s.Refresh(ctx) // the wall clock (Now nil): a known answer, ""
+	if s.Value() != "" || len(errs) != 1 || !errors.Is(errs[0], ErrFlagNotFound) {
+		t.Fatalf("unknown flag: %q, errors %v", s.Value(), errs)
+	}
+
+	now := time.Unix(1_800_000_000, 0)
+	s.Now = func() time.Time { return now }
+	v, err = "shadow", nil
+	s.Refresh(ctx)
+	err = errors.New("down")
+	now = now.Add(DefaultMaxStale) // MaxStale unset: the default, not yet past it
+	s.Refresh(ctx)
+	if s.Value() != "shadow" || len(stale) != 0 {
+		t.Fatalf("at DefaultMaxStale: %q, stale %v; want the last good value", s.Value(), stale)
+	}
+	now = now.Add(time.Second)
+	s.Refresh(ctx)
+	now = now.Add(time.Second)
+	s.Refresh(ctx)
+	if s.Value() != "" || len(stale) != 1 || stale[0] != DefaultMaxStale+time.Second {
+		t.Fatalf("past DefaultMaxStale: %q, stale %v; want empty and one report of %v", s.Value(), stale, DefaultMaxStale+time.Second)
+	}
+	if len(errs) != 4 {
+		t.Fatalf("%d errors reported, want 4", len(errs))
+	}
+}
+
+// Run reads once at start and once per tick, until its context ends; Start runs it on its own
+// goroutine (its first read lands without a tick).
+func TestVariantSwitchRunAndStart(t *testing.T) {
+	var mu sync.Mutex
+	reads, answer := 0, "shadow"
+	read := func(context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		return answer, nil
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return reads
+	}
+	waitFor := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for count() < n {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d reads, want %d", count(), n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	s := NewVariantSwitch(read)
+	ticks := make(chan time.Time)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, ticks); close(done) }()
+	waitFor(1)
+	mu.Lock()
+	answer = "enforce"
+	mu.Unlock()
+	ticks <- time.Now()
+	ticks <- time.Now() // the first tick's read is taken once the next is accepted
+	waitFor(3)
+	if s.Value() != "enforce" {
+		t.Fatalf("after a tick: %q, want enforce", s.Value())
+	}
+	cancel()
+	<-done
+	if count() != 3 {
+		t.Fatalf("%d reads, want 3 (one at start, one per tick)", count())
+	}
+
+	started := NewVariantSwitch(read)
+	sctx, scancel := context.WithCancel(context.Background())
+	defer scancel()
+	started.Start(sctx)
+	waitFor(4)
+	deadline := time.Now().Add(5 * time.Second)
+	for started.Value() != "enforce" {
+		if time.Now().After(deadline) {
+			t.Fatalf("Start: %q, want enforce", started.Value())
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
