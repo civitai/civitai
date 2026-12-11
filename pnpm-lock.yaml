@@ -1585,8 +1585,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-flipt
       '@civitai/orchestration-client':
-        specifier: 0.3.3
-        version: 0.3.3
+        specifier: 0.3.4
+        version: 0.3.4
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
