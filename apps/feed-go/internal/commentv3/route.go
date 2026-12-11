@@ -52,6 +52,25 @@ const (
 	ReasonShowcaseWindow = "comment-showcase-window"
 )
 
+// OtherEntityTypes are CommentEntityType's members other than image and model (the Prisma enum
+// getCommentSectionSchema reads with z.enum), in the enum's order: the entity types ReasonEntityOther
+// hands back. EntityInvalid stands for any other value, which the schema refuses.
+var OtherEntityTypes = []string{"post", "article", "review", "bounty", "bountyEntry", "comicChapter", "challenge",
+	"model3d", "model3dReview", "appListing", "crucible", "storyline", "postText", "featurePage"}
+
+// EntityInvalid is OtherEntityTypeLabel's answer for an entity type outside the enum.
+const EntityInvalid = "invalid"
+
+// OtherEntityTypeLabel is the bounded label for the `entityType` a ReasonEntityOther hand-back read: the
+// value itself when it is one of OtherEntityTypes, else EntityInvalid (a string outside the enum, or
+// not a string).
+func OtherEntityTypeLabel(v any) string {
+	if s, ok := v.(string); ok && slices.Contains(OtherEntityTypes, s) {
+		return s
+	}
+	return EntityInvalid
+}
+
 // Input is getCommentSectionSchema's parse of the procedure's input, for an image or model section.
 type Input struct {
 	Entity Entity
