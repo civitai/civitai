@@ -148,7 +148,8 @@ export async function resolveAppTargetListing(
   ]);
   if (!listing) return refuse('not_found');
 
-  // Keep the scope check before any other refusal so a scope-hidden caller learns nothing more.
+  // Scope before the callers' status/blocked refusals: a distinguishable refusal ahead of it would
+  // tell a scope-hidden viewer the listing exists.
   const scope = narrowStoreScope(rawScope);
   if (!scopeAdmitsListingKind(scope, access.kind as StoreListingKind)) return refuse('scope');
 
