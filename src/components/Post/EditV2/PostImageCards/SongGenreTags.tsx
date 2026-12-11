@@ -60,6 +60,8 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   } = trpc.post.getSongGenreOptions.useQuery(
     { id },
     {
+      // Read fresh on each mount: the genre and tags it carries change as the owner edits them.
+      staleTime: 0,
       refetchInterval: (query) =>
         query.state.data?.pending && query.state.dataUpdateCount < TAGGING_POLL_LIMIT
           ? TAGGING_POLL_MS

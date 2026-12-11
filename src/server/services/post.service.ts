@@ -2808,7 +2808,7 @@ async function afterSongTagsChanged(song: { id: number; postId: number | null })
 export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { user: SessionUser }) {
   const song = await readEditableSong(id, user);
   if (song.genre === genre) return { genre, tags: await readOwnSongTags(song.id, genre) };
-  // The genre comes from the tagger: its owner may only move it to another of its suggestions.
+  // Once tagged, the owner may only move the genre to another of the tagger's suggestions.
   if (!genreOptionsFor(song, user).includes(genre))
     throw throwBadRequestError(SONG_GENRE_NOT_SUGGESTED_MESSAGE);
 
