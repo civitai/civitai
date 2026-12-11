@@ -9,7 +9,7 @@ describe('claimedWorkUrls', () => {
       'Contact me at artist@example.com or +1 (555) 010-7788.';
     const shown = claimedWorkUrls(work);
     expect(shown).toEqual(['https://portfolio.example/art/42', 'http://gallery.example']);
-    const all = shown.join(' ');
+    const all = (shown ?? []).join(' ');
     for (const leak of ['artist@example.com', '555', '010-7788']) expect(all).not.toContain(leak);
   });
 
@@ -29,7 +29,7 @@ describe('claimedWorkUrls', () => {
     expect(
       claimedWorkUrls('artist@example.com, ftp://files.example/x, javascript:alert(1)')
     ).toEqual([]);
-    expect(claimedWorkUrls(undefined)).toEqual([]);
-    expect(claimedWorkUrls({ work: 'https://x.example' })).toEqual([]);
+    expect(claimedWorkUrls(undefined)).toBeNull();
+    expect(claimedWorkUrls({ work: 'https://x.example' })).toBeNull();
   });
 });

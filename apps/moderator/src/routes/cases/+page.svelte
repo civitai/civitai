@@ -29,6 +29,10 @@
     partyEnded?: boolean;
   };
   const PANEL = 'rounded-xl border border-dark-4 bg-dark-6 p-5';
+  const NO_RUN_TEXT: Record<string, string> = {
+    near_copy: 'Near-copy (not removed)',
+    style_only: 'Style only (intake decides)',
+  };
   const result = $derived(form as Result | null);
 </script>
 
@@ -127,7 +131,10 @@
     </TableBody>
   </Table>
 
-  {#if data.verdictQueues}
+  {#if data.verdictQueuesError}
+    <h2 class="text-lg font-semibold text-white">Needs verdict</h2>
+    <ErrorAlert message="The verdict lists did not load: {data.verdictQueuesError}" />
+  {:else if data.verdictQueues}
     {@const q = data.verdictQueues}
     <h2 class="text-lg font-semibold text-white">Needs verdict</h2>
     <Table>
@@ -154,7 +161,7 @@
       </TableBody>
     </Table>
 
-    <h2 class="text-lg font-semibold text-white">Verdicts with no run yet</h2>
+    <h2 class="text-lg font-semibold text-white">Verdicts awaiting intake</h2>
     <Table>
       <TableHeader>
         <TableRow>
@@ -166,16 +173,19 @@
         </TableRow>
       </TableHeader>
       <TableBody>
-        {#each q.noRunYet as v (v.targetId)}
+        {#each q.awaitingIntake as v (v.targetId)}
           <TableRow>
-            <TableCell><a class={LINK_CLASS} href="/cases/{v.publicRef}">{v.publicRef}</a></TableCell>
+            <TableCell>
+              <a class={LINK_CLASS} href="/cases/{v.publicRef}">{v.publicRef}</a>
+              {#if v.isTest}<Badge variant="secondary">test</Badge>{/if}
+            </TableCell>
             <TableCell>{v.targetId}</TableCell>
-            <TableCell>{v.verdict === 'near_copy' ? 'Near-copy (not removed)' : 'Style only (kept)'}</TableCell>
+            <TableCell>{NO_RUN_TEXT[v.verdict] ?? v.verdict}</TableCell>
             <TableCell>{v.actorId ?? ''}</TableCell>
             <TableCell>{dateTime(v.at)}</TableCell>
           </TableRow>
         {:else}
-          <TableRow><TableCell colspan={5} class="text-dark-2">No verdicts wait on a run.</TableCell></TableRow>
+          <TableRow><TableCell colspan={5} class="text-dark-2">No verdicts wait on intake.</TableCell></TableRow>
         {/each}
       </TableBody>
     </Table>

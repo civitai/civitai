@@ -11,11 +11,12 @@ import { targetEntityType } from './cases-tables';
 
 /** Imported DMCA cases carry `dmca`; filed ones the form's key. */
 export const TAKEDOWN_PROCESSES = ['dmca', 'dmca-notice'] as const;
+const isTakedownProcess = (key: string) => (TAKEDOWN_PROCESSES as readonly string[]).includes(key);
 
 export const VERDICTS = ['near_copy', 'style_only', 'unsure'] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
-export const VERDICT_QUESTION = 'takedown.dmca.copy';
+export const TAKEDOWN_COPY_QUESTION = 'takedown.dmca.copy';
 
 /** A refusal the page shows as is. */
 export class CaseVerdictRefusedError extends Error {
@@ -24,10 +25,30 @@ export class CaseVerdictRefusedError extends Error {
   }
 }
 
-export type VerdictInput = { verdict: string; reason: string; note?: string | null };
+/**
+ * `seen` is the verdict event the reviewer's page showed (null: none). When given, a verdict recorded
+ * since then refuses this one, so a second reviewer never overrides a verdict unseen.
+ */
+export type VerdictInput = {
+  verdict: string;
+  reason: string;
+  note?: string | null;
+  seen?: number | null;
+};
 
 /** `mainDb` is the main-site writer, passed in as intake does, so this module never opens it at import. */
 type Deps = { actorId: number; origin: string; db?: CasesDb; mainDb: Kysely<DB> };
+
+/**
+ * Whether a target takes a verdict: only while Pending. Once intake has kept, removed or restored it,
+ * a verdict no longer applies. The /cases queues state the same rule in SQL.
+ */
+export const isOpenForVerdict = (state: string) => state === 'Pending';
+
+/** A label event answering the verdict event `e`, for a subquery aliased `l`. */
+const answersVerdict = sql`l.case_target_id = e.case_target_id
+          AND l.type IN ('label_saved', 'label_skipped')
+          AND (l.data->>'verdictEventId')::bigint = e.id`;
 
 export type LabelOutcome = 'saved' | 'skipped' | 'pending';
 
@@ -45,8 +66,11 @@ function checkInput({ verdict, reason, note }: VerdictInput) {
 
 /**
  * Records a moderator's copy verdict on one takedown target. The case_event is the record; the label
- * store gets a copy afterwards, so a label problem never loses or blocks a verdict. style_only keeps
- * the target; the other verdicts leave it Pending, since removal is a separate approved run.
+ * store gets a copy afterwards, so a label problem never loses or blocks a verdict.
+ *
+ * A verdict never changes the target or the case (Legal, 2026-12-11): style_only can support a decline
+ * but is never one. Intake reads the notice, records the decision, and can overrule the verdict or send
+ * it to Legal. Removal is likewise a separate approved run.
  */
 export async function recordVerdict(
   publicRef: string,
@@ -58,13 +82,18 @@ export async function recordVerdict(
   const recorded = await db.transaction().execute(async (tx) => {
     const c = await tx
       .selectFrom('case_record')
-      .select(['id', 'process_key'])
+      .select(['id', 'process_key', 'decision', 'is_test'])
       .where('public_ref', '=', publicRef)
       .forUpdate()
       .executeTakeFirst();
     if (!c) throw new CaseVerdictRefusedError('No such case.', 404);
-    if (!(TAKEDOWN_PROCESSES as readonly string[]).includes(c.process_key))
+    if (!isTakedownProcess(c.process_key))
       throw new CaseVerdictRefusedError('Only takedown cases take a copy verdict.', 409);
+    if (c.decision)
+      throw new CaseVerdictRefusedError(
+        'This case is decided; reopen it to record a verdict.',
+        409
+      );
     const t = await tx
       .selectFrom('case_target')
       .select(['id', 'state', 'entity_type', 'entity_id'])
@@ -74,9 +103,12 @@ export async function recordVerdict(
       .executeTakeFirst();
     if (!t) throw new CaseVerdictRefusedError('No such target on this case.', 404);
     const last = await latestVerdict(tx, t.id);
-    // Kept by anything other than a style_only verdict (a restore window, a counter-notice) is not ours to undo.
-    const open = t.state === 'Pending' || (t.state === 'Kept' && last?.verdict === 'style_only');
-    if (!open)
+    if (input.seen !== undefined && (last?.eventId ?? null) !== input.seen)
+      throw new CaseVerdictRefusedError(
+        'Someone recorded a verdict on this target since you loaded the page. Reload to see it.',
+        409
+      );
+    if (!isOpenForVerdict(t.state))
       throw new CaseVerdictRefusedError(
         `This target is ${t.state}; a verdict no longer applies.`,
         409
@@ -93,9 +125,6 @@ export async function recordVerdict(
       })
       .returning(['id', 'at'])
       .executeTakeFirstOrThrow();
-    const state = verdict === 'style_only' ? 'Kept' : 'Pending';
-    if (state !== t.state)
-      await tx.updateTable('case_target').set({ state }).where('id', '=', t.id).execute();
     if (verdict === 'unsure')
       await tx
         .insertInto('case_event')
@@ -107,27 +136,19 @@ export async function recordVerdict(
           data: JSON.stringify({ verdictEventId: Number(event.id) }),
         })
         .execute();
-    return { caseId: c.id, target: t, eventId: Number(event.id), at: new Date(event.at) };
+    return {
+      caseId: c.id,
+      isTest: c.is_test,
+      target: t,
+      eventId: Number(event.id),
+      at: new Date(event.at),
+    };
   });
 
-  const label = await labelVerdict(
-    {
-      caseId: recorded.caseId,
-      targetId: recorded.target.id,
-      entityType: recorded.target.entity_type,
-      entityId: recorded.target.entity_id,
-      eventId: recorded.eventId,
-      at: recorded.at,
-      verdict,
-      reason,
-      actorId,
-    },
-    { db, mainDb }
-  );
-
+  // The verdict is committed: nothing after this may fail the action, or the page would hide it.
   let legalMailed: boolean | null = null;
   if (verdict === 'unsure') {
-    legalMailed = await mailLegal(publicRef, origin);
+    legalMailed = await mailLegal(publicRef, origin, recorded.isTest);
     if (!legalMailed)
       await db
         .insertInto('case_event')
@@ -138,8 +159,39 @@ export async function recordVerdict(
           type: 'legal_mail_failed',
           data: JSON.stringify({ verdictEventId: recorded.eventId }),
         })
-        .execute();
+        .execute()
+        .catch((error) =>
+          logToAxiom({
+            name: 'cases.verdict.legal-mail-failed-unrecorded',
+            type: 'error',
+            payload: { publicRef, targetId, error: String(error) },
+          })
+        );
   }
+
+  const job: LabelJob = {
+    caseId: recorded.caseId,
+    targetId: recorded.target.id,
+    entityType: recorded.target.entity_type,
+    entityId: recorded.target.entity_id,
+    eventId: recorded.eventId,
+    at: recorded.at,
+    verdict,
+    reason,
+    actorId,
+  };
+  // A test case's target can be a real creator's image, and labels are permanent.
+  const label = await (recorded.isTest
+    ? skipLabel(db, job, 'test-case')
+    : labelVerdict(job, { db, mainDb })
+  ).catch((error): LabelOutcome => {
+    logToAxiom({
+      name: 'cases.verdict.label-error',
+      type: 'error',
+      payload: { targetId, eventId: recorded.eventId, error: String(error) },
+    });
+    return 'pending';
+  });
   logToAxiom({
     name: 'cases.verdict',
     payload: { publicRef, targetId, verdict, actorId, label, legalMailed },
@@ -192,9 +244,7 @@ async function latestVerdict(db: CasesDb, targetId: number) {
       sql<string>`e.data->>'reason'`.as('reason'),
       sql<boolean>`EXISTS (
         SELECT 1 FROM case_event l
-        WHERE l.case_target_id = e.case_target_id
-          AND l.type IN ('label_saved', 'label_skipped')
-          AND (l.data->>'verdictEventId')::bigint = e.id
+        WHERE ${answersVerdict}
       )`.as('labelled'),
     ])
     .where('e.case_target_id', '=', targetId)
@@ -235,14 +285,7 @@ export const verdictSourceRef = (targetId: number, eventId: number) =>
  * exists for the question, so these labels never become trainable.
  */
 async function labelVerdict(job: LabelJob, { db, mainDb }: { db: CasesDb; mainDb: Kysely<DB> }) {
-  const skip = async (reason: string): Promise<LabelOutcome> => {
-    await appendLabelEvent(db, job, 'label_skipped', { reason });
-    logToAxiom({
-      name: 'cases.verdict.label-skipped',
-      payload: { targetId: job.targetId, eventId: job.eventId, reason },
-    });
-    return 'skipped';
-  };
+  const skip = (reason: string) => skipLabel(db, job, reason);
   if (targetEntityType(job.entityType) !== 'Image' || job.entityId == null)
     return skip('not-an-image');
 
@@ -257,7 +300,7 @@ async function labelVerdict(job: LabelJob, { db, mainDb }: { db: CasesDb; mainDb
           p_subject_id => i."id"::text,
           p_content_hash => label_store.text_hash(i."url"),
           p_family => 'takedown',
-          p_question => ${VERDICT_QUESTION},
+          p_question => ${TAKEDOWN_COPY_QUESTION},
           p_value => ${job.verdict},
           p_labeller_kind => 'moderator',
           p_source_ref => ${ref},
@@ -308,6 +351,15 @@ async function labelVerdict(job: LabelJob, { db, mainDb }: { db: CasesDb; mainDb
   return 'pending';
 }
 
+async function skipLabel(db: CasesDb, job: LabelJob, reason: string): Promise<LabelOutcome> {
+  await appendLabelEvent(db, job, 'label_skipped', { reason });
+  logToAxiom({
+    name: 'cases.verdict.label-skipped',
+    payload: { targetId: job.targetId, eventId: job.eventId, reason },
+  });
+  return 'skipped';
+}
+
 function appendLabelEvent(
   db: CasesDb,
   job: LabelJob,
@@ -330,14 +382,14 @@ function appendLabelEvent(
  * Tells Legal's compliance inbox an Unsure verdict waits. The body is the case link and nothing else
  * (Legal, 2026-12-11): the notice and claimant details stay behind the case's own access.
  */
-async function mailLegal(publicRef: string, origin: string) {
+async function mailLegal(publicRef: string, origin: string, isTest: boolean) {
   const to = env.CASES_UNSURE_EMAIL;
   const link = `${origin}/cases/${publicRef}`;
   try {
     if (!to) throw new Error('CASES_UNSURE_EMAIL is not set');
     await sendEmailStrict({
       to,
-      subject: 'Takedown verdict: Unsure',
+      subject: `${isTest ? '[Test case] ' : ''}Takedown verdict: Unsure`,
       text: link,
       html: `<a href="${escapeHtml(link)}">${escapeHtml(link)}</a>`,
       tags: { template: 'cases-unsure', mailClass: 'transactional' },
@@ -354,6 +406,7 @@ async function mailLegal(publicRef: string, origin: string) {
 }
 
 export type TargetVerdict = {
+  eventId: number;
   verdict: Verdict;
   reason: string;
   note: string | null;
@@ -373,11 +426,10 @@ export async function loadTargetVerdicts(
 ) {
   const c = await db
     .selectFrom('case_record')
-    .select(['id', 'process_key', sql<unknown>`details->'work'`.as('work')])
+    .select(['id', 'process_key', 'decision', sql<unknown>`details->'work'`.as('work')])
     .where('public_ref', '=', publicRef)
     .executeTakeFirst();
-  if (!c || !(TAKEDOWN_PROCESSES as readonly string[]).includes(c.process_key))
-    return { takedown: false as const };
+  if (!c || !isTakedownProcess(c.process_key)) return { takedown: false as const };
   const rows = await db
     .selectFrom('case_event as e')
     .select([
@@ -390,9 +442,7 @@ export async function loadTargetVerdicts(
       sql<string | null>`e.data->>'note'`.as('note'),
       sql<string | null>`(
         SELECT l.type FROM case_event l
-        WHERE l.case_target_id = e.case_target_id
-          AND l.type IN ('label_saved', 'label_skipped')
-          AND (l.data->>'verdictEventId')::bigint = e.id
+        WHERE ${answersVerdict}
         ORDER BY l.id DESC LIMIT 1
       )`.as('labelType'),
       sql<boolean>`EXISTS (
@@ -411,6 +461,7 @@ export async function loadTargetVerdicts(
   for (const r of rows) {
     if (r.case_target_id == null) continue;
     verdicts[Number(r.case_target_id)] = {
+      eventId: Number(r.id),
       verdict: r.verdict,
       reason: r.reason,
       note: pii ? r.note : null,
@@ -426,7 +477,13 @@ export async function loadTargetVerdicts(
     };
   }
   // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
-  return { takedown: true as const, verdicts, claimedWork: pii ? null : claimedWorkUrls(c.work) };
+  // links is null when the case has no work answer at all: imports keep the claim in the original notice.
+  return {
+    takedown: true as const,
+    decided: c.decision != null,
+    verdicts,
+    claimedWork: pii ? null : { links: claimedWorkUrls(c.work) },
+  };
 }
 
 /** Rows per queue list; at a few targets a week, more means something is stuck. */
@@ -441,12 +498,12 @@ const latestVerdictSql = sql`LEFT JOIN LATERAL (
 
 /**
  * The two verdict lists on /cases. Needs verdict: open takedown cases with an image or model target
- * still Pending and no verdict, or an Unsure one. No run yet: near-copies still Pending and style-only
- * targets kept, so whoever approves a run, and anyone spot-checking a keep, sees each with its author.
+ * still Pending and no verdict, or an Unsure one. Awaiting intake: Pending targets with a near-copy or
+ * style-only verdict, which intake turns into a decision (or a removal run), with each verdict's author.
  */
 export async function listVerdictQueues({ db = casesDb() }: { db?: CasesDb } = {}) {
   const takedown = sql.join(TAKEDOWN_PROCESSES.map((p) => sql`${p}`));
-  const [needs, noRun] = await Promise.all([
+  const [needs, awaiting] = await Promise.all([
     sql<{ publicRef: string; receivedAt: Date; isTest: boolean; waiting: number; unsure: number }>`
       SELECT c.public_ref AS "publicRef", c.received_at AS "receivedAt", c.is_test AS "isTest",
         count(*)::int AS waiting, count(*) FILTER (WHERE lv.verdict = 'unsure')::int AS unsure
@@ -462,19 +519,19 @@ export async function listVerdictQueues({ db = casesDb() }: { db?: CasesDb } = {
     `.execute(db),
     sql<{
       publicRef: string;
+      isTest: boolean;
       targetId: number;
       verdict: Verdict;
       at: Date;
       actorId: number | null;
     }>`
-      SELECT c.public_ref AS "publicRef", t.id::int AS "targetId", lv.verdict, lv.at,
+      SELECT c.public_ref AS "publicRef", c.is_test AS "isTest", t.id::int AS "targetId", lv.verdict, lv.at,
         lv.actor_id AS "actorId"
       FROM case_record c
       JOIN case_target t ON t.case_id = c.id
       ${latestVerdictSql}
-      WHERE c.process_key IN (${takedown})
-        AND ((lv.verdict = 'near_copy' AND t.state = 'Pending')
-          OR (lv.verdict = 'style_only' AND t.state = 'Kept'))
+      WHERE c.process_key IN (${takedown}) AND c.decision IS NULL
+        AND t.state = 'Pending' AND lv.verdict IN ('near_copy', 'style_only')
       ORDER BY lv.at
       LIMIT ${VERDICT_QUEUE_LIMIT}
     `.execute(db),
@@ -484,6 +541,6 @@ export async function listVerdictQueues({ db = casesDb() }: { db?: CasesDb } = {
       ...r,
       receivedAt: new Date(r.receivedAt).toISOString(),
     })),
-    noRunYet: noRun.rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })),
+    awaitingIntake: awaiting.rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })),
   };
 }

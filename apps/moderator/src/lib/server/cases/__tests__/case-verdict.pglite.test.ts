@@ -96,7 +96,7 @@ const labels = async () =>
   ).rows;
 
 describe('recordVerdict', () => {
-  it('records the verdict, keeps a style_only target and copies it to the label store', async () => {
+  it('records the verdict and copies it to the label store', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     const out = await recordVerdict(
       ref,
@@ -106,7 +106,6 @@ describe('recordVerdict', () => {
     );
 
     expect(out.label).toBe('saved');
-    expect(await targetState(ids[0])).toBe('Kept');
     expect((await events(ids[0])).map((e) => e.type)).toEqual(['verdict_set', 'label_saved']);
     const [label] = await labels();
     expect(label).toMatchObject({
@@ -228,9 +227,101 @@ describe('recordVerdict', () => {
     expect((await events(ids[0])).map((e) => e.type)).toEqual([
       'verdict_set',
       'escalated_to_legal',
-      'label_saved',
       'legal_mail_failed',
+      'label_saved',
     ]);
+    const view = await loadTargetVerdicts(ref, { pii: false, db });
+    expect(view.takedown && view.verdicts[ids[0]].legalMailFailed).toBe(true);
+  });
+
+  it('records the failed mail when the compliance address is not set', async () => {
+    delete process.env.CASES_UNSURE_EMAIL;
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    const out = await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'unsure', reason: 'needs-legal', note: 'n' },
+      deps()
+    );
+    expect(out.legalMailed).toBe(false);
+    expect(sendEmailStrict).not.toHaveBeenCalled();
+    const view = await loadTargetVerdicts(ref, { pii: false, db });
+    expect(view.takedown && view.verdicts[ids[0]].legalMailFailed).toBe(true);
+  });
+
+  it('refuses a target intake has already kept', async () => {
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7, state: 'Kept' }]);
+    await expect(
+      recordVerdict(ref, ids[0], { verdict: 'near_copy', reason: 'copies-specific-work' }, deps())
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await events(ids[0])).toEqual([]);
+    expect(await targetState(ids[0])).toBe('Kept');
+  });
+
+  it('refuses a verdict on a decided case', async () => {
+    const { ref, caseId, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    await pg.query(`UPDATE case_record SET decision = 'withdrawn' WHERE id = $1`, [caseId]);
+    await expect(
+      recordVerdict(ref, ids[0], { verdict: 'near_copy', reason: 'copies-specific-work' }, deps())
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await events(ids[0])).toEqual([]);
+    expect(await labels()).toEqual([]);
+  });
+
+  it('refuses a verdict made against a stale page, so a double submit mails Legal once', async () => {
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    const input = { verdict: 'unsure', reason: 'needs-legal', note: 'n', seen: null };
+    const first = await recordVerdict(ref, ids[0], input, deps());
+    await expect(recordVerdict(ref, ids[0], input, deps())).rejects.toMatchObject({ status: 409 });
+    expect(sendEmailStrict).toHaveBeenCalledTimes(1);
+    // Control: the page that saw the first verdict may record the next.
+    await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'style_only', reason: 'style-only', seen: first.eventId },
+      deps()
+    );
+    expect((await events(ids[0])).filter((e) => e.type === 'verdict_set')).toHaveLength(2);
+  });
+
+  it('never closes, declines or keeps anything on a verdict alone: intake decides (Legal)', async () => {
+    const { ref, caseId, ids } = await seedCase('dmca-notice', [
+      { type: 'Image', id: 7 },
+      { type: 'Model', id: 99 },
+    ]);
+    const before = await pg.query('SELECT state, decision FROM case_record WHERE id = $1', [
+      caseId,
+    ]);
+    for (const id of ids)
+      await recordVerdict(ref, id, { verdict: 'style_only', reason: 'style-only' }, deps());
+    const after = await pg.query('SELECT state, decision FROM case_record WHERE id = $1', [caseId]);
+    expect(after.rows).toEqual(before.rows);
+    expect(after.rows[0]).toMatchObject({ decision: null });
+    for (const id of ids) expect(await targetState(id)).toBe('Pending');
+    const types = await pg.query<{ type: string }>(
+      'SELECT DISTINCT type FROM case_event WHERE case_id = $1',
+      [caseId]
+    );
+    expect(types.rows.map((r) => r.type).sort()).toEqual([
+      'label_saved',
+      'label_skipped',
+      'verdict_set',
+    ]);
+  });
+
+  it('writes no label for a test case, and marks its Legal mail as a test', async () => {
+    const { ref, caseId, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    await pg.query(`UPDATE case_record SET is_test = true WHERE id = $1`, [caseId]);
+    const out = await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'unsure', reason: 'needs-legal', note: 'n' },
+      deps()
+    );
+    expect(out.label).toBe('skipped');
+    expect(await labels()).toEqual([]);
+    expect((await events(ids[0])).at(-1)).toMatchObject({ data: { reason: 'test-case' } });
+    expect(sendEmailStrict.mock.calls[0][0].subject).toMatch(/^\[Test case\]/);
   });
 
   it('skips the label for a model target', async () => {
@@ -285,6 +376,35 @@ describe('recordVerdict', () => {
     expect((await labels())[0].sourceRef).toBe(verdictSourceRef(ids[0], out.eventId));
   });
 
+  it('records the failure when the label call raises, and keeps the verdict', async () => {
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    // A raise outside record_label's own handling, as a missing grant would be.
+    await main.exec(`DROP TABLE "Image"`);
+    const out = await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'near_copy', reason: 'copies-specific-work' },
+      deps()
+    );
+    expect(out.label).toBe('pending');
+    expect((await events(ids[0])).map((e) => e.type)).toEqual(['verdict_set']);
+    const failures = await main.query<{ sourceRef: string }>(
+      `SELECT "sourceRef" FROM label_store.record_failure`
+    );
+    expect(failures.rows.map((f) => f.sourceRef)).toEqual([verdictSourceRef(ids[0], out.eventId)]);
+  });
+
+  it('refuses a label retry with no verdict, or for a target on another case', async () => {
+    const a = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    const b = await seedCase('dmca-notice', [{ type: 'Image', id: 8 }]);
+    await expect(retryVerdictLabel(a.ref, a.ids[0], { db, mainDb })).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(retryVerdictLabel(a.ref, b.ids[0], { db, mainDb })).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
   it('appends label_saved when the label with that ref already exists', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     const out = await recordVerdict(
@@ -302,7 +422,7 @@ describe('recordVerdict', () => {
     expect((await events(ids[0])).map((e) => e.type)).toEqual(['verdict_set', 'label_saved']);
   });
 
-  it('gives a changed verdict a new label, and lets a style_only target be reopened', async () => {
+  it('gives a changed verdict a new label, and lets a later verdict overrule an earlier one', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     await recordVerdict(ref, ids[0], { verdict: 'style_only', reason: 'style-only' }, deps());
     await recordVerdict(
@@ -347,11 +467,21 @@ describe('the case page verdict view', () => {
 
     const view = await loadTargetVerdicts(ref, { pii: false, db });
     if (!view.takedown) throw new Error('expected a takedown case');
-    expect(view.claimedWork).toEqual(['https://portfolio.example/art']);
+    expect(view.claimedWork).toEqual({ links: ['https://portfolio.example/art'] });
     expect(view.verdicts[ids[0]]).toMatchObject({ verdict: 'unsure', note: null, label: 'saved' });
     // Control: with pii the note is there.
     const full = await loadTargetVerdicts(ref, { pii: true, db });
     expect(full.takedown && full.verdicts[ids[0]].note).toBe('my note');
+    expect(full.takedown && full.claimedWork).toBeNull();
+  });
+
+  it('says an imported case has no claimed-work answer, rather than no links', async () => {
+    const { ref, caseId } = await seedCase('dmca', [{ type: 'Image', id: 7 }]);
+    await pg.query(`UPDATE case_record SET details = '{"notices": ["n1"]}' WHERE id = $1`, [
+      caseId,
+    ]);
+    const view = await loadTargetVerdicts(ref, { pii: false, db });
+    expect(view.takedown && view.claimedWork).toEqual({ links: null });
   });
 
   it('keeps an Unsure target waiting, and a likeness claim out', async () => {
@@ -369,12 +499,24 @@ describe('the case page verdict view', () => {
 
   it('gives a withheld image no media, url or id, and its neighbour all three', async () => {
     const targets = [
-      { id: 1, url: 'https://civitai.com/images/7', entityType: 'Image', entityId: 7 },
-      { id: 2, url: 'https://civitai.com/images/8', entityType: 'Image', entityId: 8 },
+      {
+        id: 1,
+        state: 'Pending',
+        url: 'https://civitai.com/images/7',
+        entityType: 'Image',
+        entityId: 7,
+      },
+      {
+        id: 2,
+        state: 'Pending',
+        url: 'https://civitai.com/images/8',
+        entityType: 'Image',
+        entityId: 8,
+      },
     ];
     const views = await verdictTargetViews(
       targets,
-      {},
+      { verdicts: {}, decided: false },
       {
         mainDb,
         withheldIds: async () => new Set([7]),
@@ -384,6 +526,30 @@ describe('the case page verdict view', () => {
     expect(targets[0]).toMatchObject({ url: null, entityId: null });
     expect(views[2]).toMatchObject({ withheld: false, media: { id: 8, url: 'img-8.jpeg' } });
     expect(targets[1]).toMatchObject({ url: 'https://civitai.com/images/8', entityId: 8 });
+  });
+
+  it('fails closed when the main DB cannot be read, and offers no form on a decided case', async () => {
+    const targets = [
+      {
+        id: 1,
+        state: 'Pending',
+        url: 'https://civitai.com/images/7',
+        entityType: 'Image',
+        entityId: 7,
+      },
+    ];
+    const views = await verdictTargetViews(
+      targets,
+      { verdicts: {}, decided: true },
+      {
+        mainDb,
+        withheldIds: async () => {
+          throw new Error('replica down');
+        },
+      }
+    );
+    expect(views[1]).toMatchObject({ open: false, withheld: true, media: null });
+    expect(targets[0]).toMatchObject({ url: null, entityId: null });
   });
 });
 
@@ -422,7 +588,7 @@ describe('listVerdictQueues', () => {
     await recordVerdict(ref, ids[1], { verdict: 'style_only', reason: 'style-only' }, deps());
     const q = await listVerdictQueues({ db });
     expect(q.needsVerdict.map((r) => r.publicRef)).not.toContain(ref);
-    expect(q.noRunYet).toEqual([
+    expect(q.awaitingIntake).toEqual([
       expect.objectContaining({
         publicRef: ref,
         targetId: ids[0],
@@ -436,5 +602,31 @@ describe('listVerdictQueues', () => {
         actorId: MOD,
       }),
     ]);
+  });
+
+  it('lists nothing from a decided case, and no target of another entity type', async () => {
+    const decided = await seedCase('dmca-notice', [
+      { type: 'Image', id: 7 },
+      { type: 'Image', id: 8 },
+    ]);
+    await recordVerdict(
+      decided.ref,
+      decided.ids[0],
+      { verdict: 'near_copy', reason: 'copies-specific-work' },
+      deps()
+    );
+    const post = await seedCase('dmca-notice', [{ type: 'Post', id: 5 }]);
+    // Control: before the decision, the case is in both lists.
+    let q = await listVerdictQueues({ db });
+    expect(q.needsVerdict.map((r) => r.publicRef)).toContain(decided.ref);
+    expect(q.awaitingIntake.map((r) => r.publicRef)).toContain(decided.ref);
+
+    await pg.query(`UPDATE case_record SET decision = 'withdrawn' WHERE public_ref = $1`, [
+      decided.ref,
+    ]);
+    q = await listVerdictQueues({ db });
+    const listed = [...q.needsVerdict, ...q.awaitingIntake].map((r) => r.publicRef);
+    expect(listed).not.toContain(decided.ref);
+    expect(listed).not.toContain(post.ref);
   });
 });

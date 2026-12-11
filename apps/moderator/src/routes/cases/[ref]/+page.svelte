@@ -28,15 +28,20 @@
     () => {
       busy = targetId;
       return async ({ update }) => {
-        busy = null;
         await update();
+        busy = null;
       };
     };
   const VERDICT_TEXT = {
     near_copy: 'Near-copy. Removal is a separate approved run.',
-    style_only: 'Style only. Kept.',
+    style_only: 'Style only. Intake reads the notice and decides.',
     unsure: 'Unsure. Sent to Legal.',
   } as const;
+  // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
+  const rowError = (targetId: number) =>
+    form && 'error' in form && 'targetId' in form && form.targetId === targetId
+      ? String(form.error)
+      : null;
   const reasonLabel = (verdict: keyof typeof VERDICT_TEXT, reason: string) =>
     RESOLUTION_REASONS.takedown[verdict].find((r) => r.value === reason)?.label ?? reason;
   const c = $derived(data.detail);
@@ -121,17 +126,23 @@
     {#if view?.claimedWork}
       <section class="{PANEL} space-y-1 text-sm">
         <h2 class="font-semibold text-white">Claimed work</h2>
-        {#each view.claimedWork as url (url)}
-          <a class="{LINK_CLASS} block break-all" href={url} rel="noopener noreferrer" target="_blank"
-            >{url}</a
-          >
+        {#if view.claimedWork.links === null}
+          <p class="text-dark-2">
+            This case has no claimed-work answer. An imported case keeps it in the original notice.
+          </p>
         {:else}
-          <p class="text-dark-2">No web links in the claimed work.</p>
-        {/each}
+          {#each view.claimedWork.links as url (url)}
+            <a class="{LINK_CLASS} block break-all" href={url} rel="noopener noreferrer" target="_blank"
+              >{url}</a
+            >
+          {:else}
+            <p class="text-dark-2">No web links in the claimed work.</p>
+          {/each}
+        {/if}
       </section>
     {/if}
 
-    {#if form && 'error' in form && (form.scope === 'verdict' || form.scope === 'retryLabel')}
+    {#if form && 'error' in form && !('targetId' in form) && (form.scope === 'verdict' || form.scope === 'retryLabel')}
       <ErrorAlert message={String(form.error)} />
     {/if}
 
@@ -153,7 +164,12 @@
               {@const tv = view?.targets[t.id]}
               <TableCell class="break-all">
                 {#if tv?.media}
-                  <CdnOrRetractedMedia item={tv.media} width={240} class="mb-1 max-h-60 rounded" />
+                  <CdnOrRetractedMedia
+                    item={tv.media}
+                    width={240}
+                    alt="Target image {tv.media.id}"
+                    class="mb-1 max-h-60 rounded"
+                  />
                 {/if}
                 {#if tv?.withheld}
                   Withheld
@@ -173,7 +189,7 @@
                   {#if tv?.verdict}
                     {@const v = tv.verdict}
                     <p class="text-dark-0">
-                      {VERDICT_TEXT[v.verdict]}
+                      {VERDICT_TEXT[v.verdict] ?? v.verdict}
                       <span class="text-dark-2">
                         {reasonLabel(v.verdict, v.reason)} · {when(v.at)}{v.actorId != null
                           ? ` · by ${v.actorId}`
@@ -185,28 +201,42 @@
                       <p class="text-red-400">The email to Legal failed. Tell Legal about this case.</p>
                     {/if}
                     {#if v.label === 'pending'}
-                      <form method="POST" action="?/retryLabel" use:enhance class="flex items-center gap-2">
+                      <form
+                        method="POST"
+                        action="?/retryLabel"
+                        use:enhance={submitFor(t.id)}
+                        class="flex items-center gap-2"
+                      >
                         <input type="hidden" name="targetId" value={t.id} />
                         <span class="text-amber-400">Label not saved.</span>
-                        <Button type="submit" size="xs" variant="outline">Retry</Button>
+                        <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
+                          >{busy === t.id ? 'Retrying…' : 'Retry'}</Button
+                        >
                       </form>
                     {/if}
                   {/if}
-                  {#if t.state === 'Pending' || (t.state === 'Kept' && tv?.verdict?.verdict === 'style_only')}
-                    <RulingForm
-                      subject="takedown"
-                      choices={TAKEDOWN_RULING_CHOICES}
-                      action="?/verdict"
-                      enhancer={submitFor(t.id)}
-                      idPrefix="verdict-{t.id}"
-                      size="xs"
-                      busy={busy === t.id}
-                      disabled={busy !== null && busy !== t.id}
-                    >
-                      {#snippet hidden()}
-                        <input type="hidden" name="targetId" value={t.id} />
-                      {/snippet}
-                    </RulingForm>
+                  {#if rowError(t.id)}
+                    <ErrorAlert message={rowError(t.id) ?? ''} />
+                  {/if}
+                  {#if tv?.open}
+                    <!-- Remounted when a verdict lands, so the form starts empty for the next one. -->
+                    {#key tv.verdict?.eventId}
+                      <RulingForm
+                        subject="takedown"
+                        choices={TAKEDOWN_RULING_CHOICES}
+                        action="?/verdict"
+                        enhancer={submitFor(t.id)}
+                        idPrefix="verdict-{t.id}"
+                        size="xs"
+                        busy={busy === t.id}
+                        disabled={busy !== null && busy !== t.id}
+                      >
+                        {#snippet hidden()}
+                          <input type="hidden" name="targetId" value={t.id} />
+                          <input type="hidden" name="seen" value={tv.verdict?.eventId ?? ''} />
+                        {/snippet}
+                      </RulingForm>
+                    {/key}
                   {/if}
                 </TableCell>
               {/if}

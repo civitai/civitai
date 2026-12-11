@@ -616,6 +616,25 @@ describe('the batch', () => {
     expect(await notices()).toHaveLength(3);
   });
 
+  it('refuses to undo a batch once a target has a verdict, which the delete would orphan', async () => {
+    const target = await db
+      .selectFrom('case_target')
+      .select(['id', 'case_id'])
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('case_event')
+      .values({
+        case_id: target.case_id,
+        case_target_id: target.id,
+        actor_id: 1,
+        type: 'verdict_set',
+        data: JSON.stringify({ verdict: 'near_copy' }),
+      })
+      .execute();
+    await expect(undoImport('backlog-test', { actorId: 1, db })).rejects.toThrow(/verdicts/);
+    expect(await notices()).toHaveLength(3);
+  });
+
   it('holds the batch while it is out with the fallback, until its sent.jsonl comes back', async () => {
     expect(await exportState('backlog-test', { db })).toBe('never');
     await exportUnsent('backlog-test', { actorId: 1, db });
