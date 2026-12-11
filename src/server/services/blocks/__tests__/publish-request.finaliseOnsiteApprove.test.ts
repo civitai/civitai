@@ -326,6 +326,14 @@ describe('finaliseOnsiteApprove', () => {
       expect(JSON.stringify(auditWrites(tx)[0])).toContain('\\"impersonatedBy\\":\\"1\\"');
     });
 
+    it('🔴 a moderator approve writes no audit row', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, input);
+      expect(tx.appBlock.update).toHaveBeenCalled();
+      expect(auditWrites(tx)).toHaveLength(0);
+    });
+
     it('🔴 an audit insert that fails fails the approve, before the block is touched', async () => {
       resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
       const tx = fakeTx();
