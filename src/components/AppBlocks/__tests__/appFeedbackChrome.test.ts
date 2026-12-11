@@ -10,6 +10,8 @@ import {
   appFeedbackAttachmentNotice,
   appFeedbackEntryRequest,
   appFeedbackModalTitle,
+  appReportEntryTarget,
+  appReportRoute,
   appFeedbackCharacterCounter,
   appFeedbackSubmitErrorMessage,
   buildAppFeedbackCreateInput,
@@ -113,6 +115,60 @@ describe('appFeedbackEntryRequest — which host surfaces offer feedback', () =>
 
   it('a host that names no surface → null (fails closed)', () => {
     expect(ask(undefined)).toBeNull();
+  });
+});
+
+/**
+ * The chrome's Report item: signed-in viewers with store access, with `appBlocksChromeReport` on,
+ * on the Feedback hosts minus `private-run`. The browser suite (`ChromeReportEntry.browser.test.tsx`)
+ * drives the same cases through the real chrome; this is the node-tier copy of the rule.
+ */
+describe('appReportEntryTarget — who is offered "Report this app"', () => {
+  const target = { slug: 'pixel-forge' };
+  const ask = (over: Partial<Parameters<typeof appReportEntryTarget>[0]> = {}) =>
+    appReportEntryTarget({
+      isSignedIn: true,
+      hasStoreAccess: true,
+      flagOn: true,
+      hostSurface: 'page-run',
+      target,
+      ...over,
+    });
+
+  it('a signed-in viewer on the page run and the model slot → the target (positive control)', () => {
+    expect(ask()).toBe(target);
+    expect(ask({ hostSurface: 'model-slot' })).toBe(target);
+  });
+
+  // Mutation: reuse `APP_FEEDBACK_HOST_SURFACES` alone, which admits `private-run`.
+  it.each(['private-run', 'dev-tunnel', 'review-preview', undefined] as const)(
+    'host %s → null',
+    (hostSurface) => {
+      expect(ask({ hostSurface })).toBeNull();
+    }
+  );
+
+  it('signed out, no store access, or the flag off → null', () => {
+    expect(ask({ isSignedIn: false })).toBeNull();
+    expect(ask({ hasStoreAccess: false })).toBeNull();
+    expect(ask({ flagOn: false })).toBeNull();
+  });
+});
+
+describe('appReportRoute — the route a report carries', () => {
+  // Mutation: send the raw `appRoute` — the token would reach the report.
+  it('drops the query string and fragment', () => {
+    expect(appReportRoute('/editor/7?token=sk_live_abc#top')).toBe('/editor/7');
+  });
+
+  it('a route the server would refuse is left off rather than failing the report', () => {
+    expect(appReportRoute('/a//b')).toBeUndefined();
+    expect(appReportRoute(undefined)).toBeUndefined();
+  });
+
+  it('keeps a plain route, and the root', () => {
+    expect(appReportRoute('/gallery/42')).toBe('/gallery/42');
+    expect(appReportRoute('/')).toBe('/');
   });
 });
 

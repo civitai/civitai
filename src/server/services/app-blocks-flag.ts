@@ -1167,6 +1167,35 @@ export async function isAppBlocksWorkEnabled(opts: {
 }
 
 /**
+ * The app chrome's REPORT item: a report filed from a running app, by target
+ * (`appListings.reportListing` with `{ target }`). The server half of the brake, so hiding the
+ * button is not the only one; the listing-id report from the store page is not behind it.
+ *
+ * Mirrors `appBlocksChromeReport` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_CHROME_REPORT_FLAG = 'app-blocks-chrome-report';
+
+/**
+ * Whether reporting from the app chrome is on for `user`. Same posture as
+ * {@link isAppBlocksForkEnabled}: fail-closed for everyone, moderators included (an absent flag or
+ * an unreachable Flipt is `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksChromeReportEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (
+      (await isFlipt(APP_BLOCKS_CHROME_REPORT_FLAG, String(user.id), buildFliptContext(user))) ===
+      true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Dedicated fail-closed flag for App Blocks SHARED (app-global / cross-user)
  * storage — the FIRST surface that opens the per-app datastore to PUBLIC
  * cross-user writes (previously mod + app-dev-tester only). Mirrors

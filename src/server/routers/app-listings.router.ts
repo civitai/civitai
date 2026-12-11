@@ -1708,6 +1708,9 @@ export const appListingsRouter = router({
    * (`one_open_per_reporter`) dedups a duplicate open report → a friendly
    * CONFLICT via `mapOffsiteError`. Reporting a non-approved / missing listing →
    * NOT_REPORTABLE(BAD_REQUEST) / NOT_FOUND. Unexpected infra → INTERNAL (no leak).
+   *
+   * Input is `{ appListingId }` (the store's ⋮ menu) or `{ target, appRoute? }` (the running
+   * app's chrome, `reportListingFromFrame`); both write the same `AppListingReport` row.
    */
   reportListing: protectedProcedure
     .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
@@ -1722,8 +1725,19 @@ export const appListingsRouter = router({
     .input(reportListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
-      const { reportListing } = await import('~/server/services/blocks/offsite-moderation.service');
       try {
+        // From the app chrome: by target, behind its own flag, resolved through the
+        // access-checked target core. Same procedure, so the same rate limit and the same
+        // one-open-report-per-reporter dedup apply.
+        if ('target' in input) {
+          const { reportListingFromFrame } = await import(
+            '~/server/services/blocks/app-frame-report.service'
+          );
+          return await reportListingFromFrame({ user: ctx.user, input });
+        }
+        const { reportListing } = await import(
+          '~/server/services/blocks/offsite-moderation.service'
+        );
         return await reportListing({ input, userId: ctx.user.id });
       } catch (err) {
         throw mapOffsiteError(err);

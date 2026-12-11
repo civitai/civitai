@@ -178,7 +178,7 @@ export function hostRefusal(
 }
 
 /** The app-relative path of a NAVIGATE: no query, no fragment, no control characters, capped. */
-function appRelativeRoute(path: string): string {
+export function appRelativeRoute(path: string): string {
   const bare = path.split(/[?#]/, 1)[0].replace(CONTROL_CHARS, '').trim();
   return clampUnits(`/${bare.replace(/^\/+/, '')}`, APP_FEEDBACK_APP_ROUTE_MAX);
 }

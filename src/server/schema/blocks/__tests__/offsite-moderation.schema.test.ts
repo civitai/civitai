@@ -74,6 +74,53 @@ describe('reportListingSchema', () => {
   });
 });
 
+// The chrome's Report item: `{ target, appRoute? }`. Each case names the mutation it catches.
+describe('reportListingSchema — a report from the app chrome', () => {
+  const frame = { target: { slug: 'pixel-forge' }, reason: 'broken' as const };
+  const route = (appRoute: string) => reportListingSchema.safeParse({ ...frame, appRoute });
+
+  it('keeps a plain app route (positive control)', () => {
+    const parsed = route('/gallery/42');
+    expect(parsed.success && parsed.data).toEqual({ ...frame, appRoute: '/gallery/42' });
+  });
+
+  // Mutation: drop `.transform(stripAppRouteQuery)` — the token reaches the stored details.
+  it('drops the query string and fragment, so a token in the URL is never stored', () => {
+    const parsed = route('/editor/7?token=sk_live_abc#frag');
+    expect(parsed.success && parsed.data).toEqual({ ...frame, appRoute: '/editor/7' });
+  });
+
+  // Mutation: drop the `//` / leading-slash / backslash terms of `isSafeAppReportRoute`.
+  it.each([
+    ['//evil.example/x'],
+    ['/a//b'],
+    ['https://evil.example/x'],
+    ['javascript:alert(1)'],
+    ['gallery'],
+    ['/\\evil.example'],
+    ['?token=only'],
+  ])('refuses %s', (bad) => {
+    expect(route(bad).success).toBe(false);
+  });
+
+  // Mutation: drop `.max(APP_REPORT_ROUTE_MAX)` — a 201-character route is refused, not cut.
+  it('accepts a 200-character route and refuses a 201-character one', () => {
+    const at = `/${'r'.repeat(199)}`;
+    expect(at).toHaveLength(200);
+    expect(route(at).success).toBe(true);
+    expect(route(`${at}s`).success).toBe(false);
+  });
+
+  it('refuses a target that names both a slug and an AppBlock id', () => {
+    expect(
+      reportListingSchema.safeParse({
+        ...frame,
+        target: { slug: 'pixel-forge', appBlockId: 'ab_9' },
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('listListingReportsSchema', () => {
   it('accepts an empty query (defaults handled in the service)', () => {
     expect(listListingReportsSchema.safeParse({}).success).toBe(true);

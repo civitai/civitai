@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 
 /**
  * W13 P3b — off-site REPORT router AUTHZ + error-mapping + rate-limit wiring.
@@ -17,21 +18,29 @@ import { TRPCError } from '@trpc/server';
 
 const {
   mockReport,
+  mockReportFromFrame,
   mockListReports,
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
   rateLimitCalls,
+  rateLimitRuns,
 } = vi.hoisted(() => ({
   mockReport: vi.fn(async () => ({ reportId: 'alrp_1' })),
+  mockReportFromFrame: vi.fn(async () => ({ reportId: 'alrp_frame_2' })),
   mockListReports: vi.fn(async () => ({ items: [], nextCursor: null })),
   mockIsAppBlocksEnabled: vi.fn(),
   mockIsAppBlocksAuthorEnabled: vi.fn(),
   rateLimitCalls: [] as Array<{ limit?: number; period?: number }>,
+  /** Each REQUEST that went through the rate-limit middleware: its path and its limits. */
+  rateLimitRuns: [] as Array<{ path: string; limits: unknown }>,
 }));
 
 vi.mock('~/server/services/blocks/offsite-moderation.service', () => ({
   reportListing: mockReport,
   listListingReports: mockListReports,
+}));
+vi.mock('~/server/services/blocks/app-frame-report.service', () => ({
+  reportListingFromFrame: mockReportFromFrame,
 }));
 // The router also statically references the P3a service names via dynamic import
 // paths only, but the flag helpers are imported at module load — mock them.
@@ -40,7 +49,7 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
 }));
 vi.mock('~/server/services/feature-flags.service', async () => {
-  const actual = await vi.importActual<typeof import('~/server/services/feature-flags.service')>(
+  const actual = await vi.importActual<typeof FeatureFlagsService>(
     '~/server/services/feature-flags.service'
   );
   return {
@@ -57,7 +66,10 @@ vi.mock('~/server/middleware.trpc', async () => {
   return {
     rateLimit: (opts: { limit?: number; period?: number }) => {
       rateLimitCalls.push(opts);
-      return middleware(async ({ next }) => next());
+      return middleware(async ({ next, path }) => {
+        rateLimitRuns.push({ path, limits: opts });
+        return next();
+      });
     },
   };
 });
@@ -91,9 +103,15 @@ const mod = { id: 1, isModerator: true, tier: 'free', username: 'mod', onboardin
 const user = { id: 7, isModerator: false, tier: 'free', username: 'user', onboarding: 0x1f };
 
 const reportInput = { appListingId: 'apl_target', reason: 'spam' as const };
+const frameInput = {
+  target: { slug: 'pixel-forge' },
+  reason: 'broken' as const,
+  appRoute: '/gallery?token=sk_test_9',
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rateLimitRuns.length = 0;
   mockIsAppBlocksEnabled.mockImplementation((opts?: { user?: { isModerator?: boolean } }) =>
     Promise.resolve(!!opts?.user?.isModerator)
   );
@@ -210,6 +228,41 @@ describe('reportListing — protectedProcedure', () => {
 describe('reportListing — rate-limit wiring', () => {
   it('is guarded by its registry limit (report-spam guard, 20/3600 by default)', () => {
     expect(rateLimitCalls).toContainEqual({ usageLimitIds: ['apps.listing-reports'] });
+  });
+
+  // Mutation: serve the frame report from a procedure of its own without the limit. The 21st
+  // report refused is pinned against the real limiter in `middleware.trpc.test.ts`.
+  it('a report from the app chrome is charged to the same limit', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
+    await caller.reportListing(frameInput);
+    expect(rateLimitRuns).toEqual([
+      { path: 'reportListing', limits: { usageLimitIds: ['apps.listing-reports'] } },
+    ]);
+  });
+});
+
+describe('reportListing — a report from the app chrome', () => {
+  it('goes to reportListingFromFrame with the session user, never to the by-id path', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
+    await expect(caller.reportListing(frameInput)).resolves.toEqual({ reportId: 'alrp_frame_2' });
+    expect(mockReport).not.toHaveBeenCalled();
+    const call = mockReportFromFrame.mock.calls[0][0] as {
+      user: { id: number };
+      input: Record<string, unknown>;
+    };
+    expect(call.user.id).toBe(user.id);
+    expect(call.input).toMatchObject({ ...frameInput, appRoute: '/gallery' });
+  });
+
+  it('a refusal from the frame path maps like the by-id one (BAD_REQUEST, generic message)', async () => {
+    mockReportFromFrame.mockRejectedValueOnce(
+      offsiteModErr('NOT_REPORTABLE', 'This app can no longer be reported.')
+    );
+    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
+    await expect(caller.reportListing(frameInput)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This app can no longer be reported.',
+    });
   });
 });
 
