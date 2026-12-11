@@ -28,7 +28,11 @@ const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
 type ScanOutput = Partial<ImageScanningOutput>;
 
-export const NO_HUMAN_SKIP_REASON = 'no_human_detection';
+/** `no_human_recognition` is what the orchestrator sends; `no_human_detection` was the reason first assumed. */
+export const NO_HUMAN_SKIP_REASONS: readonly string[] = [
+  'no_human_recognition',
+  'no_human_detection',
+];
 export const NO_HUMAN_LABEL = 'no_human';
 
 /**
@@ -42,7 +46,7 @@ export function skippedForNoHuman(
   return (
     age.ran === false &&
     age.status === 'skipped' &&
-    age.skipReason === NO_HUMAN_SKIP_REASON &&
+    NO_HUMAN_SKIP_REASONS.includes(age.skipReason ?? '') &&
     !age.error &&
     (age.detections ?? []).length === 0 &&
     age.minorDetected !== true &&
