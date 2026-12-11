@@ -71,24 +71,26 @@ export const DOC_STORE_ACTION_COPY: Record<
   delete: {
     button: 'Delete',
     title: 'Delete this document permanently?',
-    body: 'The document and its reports are removed. This cannot be undone.',
+    body: 'The document and its reports are removed, and the app cannot create this key again until it is released. This cannot be undone.',
     done: 'Document deleted',
   },
 };
 
 /** How the action log names each audited action. */
-export const DOC_STORE_ACTION_LOG_LABEL: Record<DocStoreAction, string> = {
+export const DOC_STORE_ACTION_LOG_LABEL: Record<ModActionRow['action'], string> = {
   hide: 'Hidden',
   unhide: 'Unhidden',
   dismiss: 'Reports dismissed',
   delete: 'Deleted',
+  release: 'Key released',
 };
 
-const ACTION_LOG_COLOR: Record<DocStoreAction, string> = {
+const ACTION_LOG_COLOR: Record<ModActionRow['action'], string> = {
   hide: 'orange',
   unhide: 'teal',
   dismiss: 'gray',
   delete: 'red',
+  release: 'blue',
 };
 
 const targetInput = (t: DocStoreTarget) => ({
