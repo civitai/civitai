@@ -84,7 +84,7 @@ describe('boxActions', () => {
     availableTo: null,
     size: 2,
     guaranteedTierIds: [RARE],
-    owedGuarantees: 0,
+    owedGuaranteeBoxItemIds: [],
   };
   it.each([
     ['nothing held: buy', {}, { complete: false, canOpen: false, canBuy: true, covered: false }],
@@ -148,26 +148,50 @@ describe('boxActions', () => {
 });
 
 describe('packGuarantee', () => {
+  const pack = (owedGuaranteeBoxItemIds: string[] = []) => ({
+    guaranteedTierIds: [RARE],
+    owedGuaranteeBoxItemIds,
+  });
+
   it('names the guaranteed tiers while one has something left', () => {
-    const { tiers, fellBack } = packGuarantee(view({}), [RARE]);
-    expect(tiers.map((t) => t.tier.id)).toEqual([RARE]);
-    expect(fellBack).toBe(false);
+    expect(packGuarantee(view({}), pack())).toMatchObject({
+      fellBack: false,
+      contested: false,
+      promise: 'Rare',
+    });
   });
 
   it('falls to the rarest tier left once every guaranteed hat is owned', () => {
     const owned = view({ contents: [content(1, COMMON), content(3, RARE, false)] });
-    const { tiers, fellBack } = packGuarantee(owned, [RARE]);
-    expect(tiers.map((t) => t.tier.id)).toEqual([COMMON]);
-    expect(fellBack).toBe(true);
+    const guarantee = packGuarantee(owned, pack());
+    expect(guarantee.tiers.map((t) => t.tier.id)).toEqual([COMMON]);
+    expect(guarantee).toMatchObject({
+      fellBack: true,
+      promise: 'Common, the rarest you have left',
+    });
   });
 
-  // A second pack bought while one unopened pack already claims the last guaranteed hat must not
-  // promise that hat again: it pays for the fallback, so the copy has to say so.
-  it('falls back once unopened packs claim every guaranteed hat left', () => {
-    const lastRare = view({ contents: [content(1, COMMON), content(3, RARE)] });
-    expect(packGuarantee(lastRare, [RARE], 1)).toMatchObject({ fellBack: true });
-    expect(packGuarantee(lastRare, [RARE], 1).tiers.map((t) => t.tier.id)).toEqual([COMMON]);
-    expect(packGuarantee(lastRare, [RARE], 0)).toMatchObject({ fellBack: false });
+  // A second pack bought while an unopened pack's first box could take the last guaranteed hat must
+  // not promise that hat outright. Which pack gets it depends on which opens first (buy-and-open
+  // opens the new one at once), so the copy says so rather than naming either pack.
+  it('is contested while unopened pack first boxes could take every guaranteed hat left', () => {
+    const lastRare = view({
+      contents: [content(1, COMMON), content(3, RARE)],
+      heldBoxItemIds: ['501'],
+    });
+    expect(packGuarantee(lastRare, pack(['501']))).toMatchObject({
+      fellBack: false,
+      contested: true,
+      promise: 'Rare if one is still left when you open it, else the rarest you have left',
+    });
+    // An owed box already opened (no longer held) owes nothing.
+    expect(packGuarantee({ ...lastRare, heldBoxItemIds: [] }, pack(['501']))).toMatchObject({
+      contested: false,
+      promise: 'Rare',
+    });
+    // Two guaranteed hats left cover one owed box and the new pack.
+    const twoRare = { ...lastRare, contents: [...lastRare.contents, content(4, RARE)] };
+    expect(packGuarantee(twoRare, pack(['501']))).toMatchObject({ contested: false });
   });
 });
 

@@ -153,8 +153,7 @@ export function MysteryBoxPackCard({
   const pack = view.packListing;
   if (!pack) return null;
   const actions = boxActions(view);
-  const guarantee = packGuarantee(view, pack.guaranteedTierIds, pack.owedGuarantees);
-  const names = guarantee.tiers.map((t) => t.tier.name).join(' or ');
+  const guarantee = packGuarantee(view, pack);
   const freeBox = view.listing && pack.unitAmount === view.listing.unitAmount * (pack.size - 1);
   const show = (start?: 'buyPack') =>
     dialogStore.trigger({
@@ -188,9 +187,7 @@ export function MysteryBoxPackCard({
         </Text>
         <Text size="sm" c="dimmed">
           {pack.size} boxes for {numberWithCommas(pack.unitAmount)} Buzz. The first is guaranteed{' '}
-          {names}
-          {guarantee.fellBack && ', the rarest you have left'}; the other {pack.size - 1} use the
-          box&apos;s usual odds.
+          {guarantee.promise}; the other {pack.size - 1} use the box&apos;s usual odds.
         </Text>
       </Stack>
       <Stack gap="xs">

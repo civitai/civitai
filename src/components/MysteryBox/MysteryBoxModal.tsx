@@ -291,13 +291,14 @@ function PackOdds({
   const names = guaranteedTierSummaries(view, pack.guaranteedTierIds)
     .map((t) => t.tier.name)
     .join(' or ');
-  const guarantee = packGuarantee(view, pack.guaranteedTierIds, pack.owedGuarantees);
+  const guarantee = packGuarantee(view, pack);
   const nothingLeft = collectedCount(view).left === 0;
   return (
     <Stack gap={4} data-testid="box-pack-odds">
       <Text size="sm">
         <b>{pack.size}-pack</b> · {numberWithCommas(pack.unitAmount)} Buzz. You get {pack.size}{' '}
-        boxes. The first is guaranteed {names}; the other {pack.size - 1} use the odds above.
+        boxes. The first is guaranteed {guarantee.promise}; the other {pack.size - 1} use the odds
+        above.
       </Text>
       {nothingLeft ? (
         <Text size="xs" c="dimmed" data-testid="box-pack-nothing-left">
@@ -321,10 +322,15 @@ function PackGuaranteeOdds({
 }) {
   return (
     <>
+      {guarantee.contested && (
+        <Text size="xs" c="dimmed" data-testid="box-pack-contested">
+          Your unopened packs could take the last {names} {noun}: whichever guaranteed box opens
+          first gets it, and the others draw from the rarest you have left.
+        </Text>
+      )}
       {guarantee.fellBack && (
         <Text size="xs" c="dimmed" data-testid="box-pack-fell-back">
-          You own every {names} {noun}, or your unopened packs will get the ones left, so the
-          guaranteed box draws from the rarest you have left.
+          You own every {names} {noun}, so the guaranteed box draws from the rarest you have left.
         </Text>
       )}
       {guarantee.tiers.map((t) => (

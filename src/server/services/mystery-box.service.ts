@@ -475,8 +475,8 @@ export type MysteryBoxView = {
     size: number;
     /** The tiers the pack's first box draws from while any of them has something left. */
     guaranteedTierIds: number[];
-    /** The viewer's unopened pack first boxes: each still owes a guaranteed draw. */
-    owedGuarantees: number;
+    /** The viewer's unopened pack first boxes (`Item.id`s): each still owes a guaranteed draw. */
+    owedGuaranteeBoxItemIds: string[];
   } | null;
   tiers: {
     id: number;
@@ -805,9 +805,9 @@ export async function buildBoxViews(
               guaranteedTierIds: pack.pack.guaranteedTierIds,
               // shortcut: a pack still settling (a pending claim) is not counted; the view is
               // re-read once it lands.
-              owedGuarantees: heldOfBox.filter((item) =>
-                item.sourceKey.endsWith(packBoxSourceKey('', 1))
-              ).length,
+              owedGuaranteeBoxItemIds: heldOfBox
+                .filter((item) => item.sourceKey.endsWith(packBoxSourceKey('', 1)))
+                .map((item) => item.id.toString()),
             }
           : null,
       });

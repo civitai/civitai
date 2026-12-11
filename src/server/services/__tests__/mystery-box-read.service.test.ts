@@ -591,7 +591,7 @@ describe('getMysteryBoxesForEvent', () => {
 
     const [view] = await read();
 
-    expect(view.packListing).toMatchObject({ shopItemId: 43, owedGuarantees: 1 });
+    expect(view.packListing).toMatchObject({ shopItemId: 43, owedGuaranteeBoxItemIds: ['501'] });
   });
 
   it("keeps each box's listing, tiers and held boxes to itself", async () => {

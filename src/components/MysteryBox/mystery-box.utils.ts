@@ -86,28 +86,34 @@ export function guaranteedTierSummaries<C extends OddsContent>(
 }
 
 /**
- * What a new pack's guaranteed box draws from for this viewer: its guaranteed tiers, or the rarest
- * tier they still have something left in (`fellBack`) once those are owned, or claimed by the first
- * boxes of packs they hold unopened (`owedGuarantees`).
+ * What a new pack's guaranteed box draws from for this viewer: its guaranteed tiers, or once they own
+ * all of those, the rarest tier they still have something left in (`fellBack`). `contested` when the
+ * first boxes of packs they hold unopened could take every guaranteed item left: whichever
+ * guaranteed box opens first gets one, and the rest fall back.
  */
 export function packGuarantee<C extends OddsContent>(
-  view: OddsView<C>,
-  guaranteedTierIds: number[],
-  owedGuarantees = 0
+  view: OddsView<C> & { heldBoxItemIds: string[] },
+  pack: { guaranteedTierIds: number[]; owedGuaranteeBoxItemIds: string[] }
 ) {
+  const { guaranteedTierIds } = pack;
   const left = view.contents.filter((c) => c.left);
-  const guaranteedLeft = left.filter((c) => guaranteedTierIds.includes(c.tierId)).length;
-  const tierIds = packGuaranteeTierIds(
-    view.tiers,
-    guaranteedLeft > owedGuarantees
-      ? left
-      : left.filter((c) => !guaranteedTierIds.includes(c.tierId)),
-    guaranteedTierIds
-  );
+  const tierIds = packGuaranteeTierIds(view.tiers, left, guaranteedTierIds);
   const fellBack = tierIds.length > 0 && !tierIds.some((id) => guaranteedTierIds.includes(id));
+  const guaranteedLeft = left.filter((c) => guaranteedTierIds.includes(c.tierId)).length;
+  const owed = pack.owedGuaranteeBoxItemIds.filter((id) => view.heldBoxItemIds.includes(id)).length;
+  const tiers = guaranteedTierSummaries(view, fellBack ? tierIds : guaranteedTierIds);
+  const names = tiers.map((t) => t.tier.name).join(' or ');
+  const contested = !fellBack && guaranteedLeft > 0 && guaranteedLeft <= owed;
   return {
-    tiers: guaranteedTierSummaries(view, fellBack ? tierIds : guaranteedTierIds),
+    tiers,
     fellBack,
+    contested,
+    /** Follows "The first is guaranteed". */
+    promise: fellBack
+      ? `${names}, the rarest you have left`
+      : contested
+      ? `${names} if one is still left when you open it, else the rarest you have left`
+      : names,
   };
 }
 
