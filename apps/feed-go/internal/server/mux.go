@@ -38,13 +38,14 @@ import (
 // `/api/search/`, computed only with ServeSearch (FEED_GO_SERVE_SEARCH), else proxied to SearchFallback
 // (a path the port does not answer, `/api/search/token` among them, falls back: `search-path`). Nothing
 // else. It never carries a debug route, whatever the pprof toggle says. Every answer it writes, a
-// route's own, a hand-back's or the mux's 404, carries VersionHeader (withVersion).
+// route's own, a hand-back's or the mux's 404, carries VersionHeader (withVersion). Every request
+// passes the failed-API-key throttle first (withKeyThrottle).
 func PublicMux(s *Server) http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range publicRoutes(s) {
 		mux.Handle(rt.pattern, rt.handler)
 	}
-	return withVersion(mux, s.Version)
+	return withVersion(s.withKeyThrottle(mux), s.Version)
 }
 
 // VersionHeader names the feed-go release that handled a public request (Server.Version), on every

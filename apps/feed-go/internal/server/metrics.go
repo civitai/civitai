@@ -160,6 +160,15 @@ type Metrics struct {
 	// (SeedAPIKeyClientSignal).
 	APIKeyClientSignal        *prometheus.CounterVec
 	APIKeyClientSignalReports *prometheus.CounterVec
+	// APIKeyAuthFailures counts the failed API-key authentications recorded here against a source
+	// (feed_go_api_key_auth_failures_total: bucket), APIKeyAuthThrottle the API-key requests from a
+	// source in cooldown (feed_go_api_key_auth_throttle_total: mode, bucket) and APIKeyAuthThrottleErrors
+	// its failed cache calls and dropped recordings (feed_go_api_key_auth_throttle_errors_total: kind),
+	// behind the app's api-key-auth-throttle flag. Seeded only when the throttle is wired
+	// (SeedAPIKeyAuthThrottle).
+	APIKeyAuthFailures       *prometheus.CounterVec
+	APIKeyAuthThrottle       *prometheus.CounterVec
+	APIKeyAuthThrottleErrors *prometheus.CounterVec
 	// PersonalKeyAuth counts public requests whose personal API key was read here
 	// (feed_go_personal_key_auth_total: transport, key_format, route_group, ua_family; every value a
 	// fixed set in auth/keytransport.go) and PersonalKeyQueryHLL their daily HyperLogLog adds
@@ -365,6 +374,35 @@ func (m *Metrics) ObserveAPIKeyClientSignal(result string) {
 // ReportAPIKeyClientSignal is auth.ClientSignals' Report.
 func (m *Metrics) ReportAPIKeyClientSignal(signal string) {
 	m.APIKeyClientSignalReports.WithLabelValues(signal).Inc()
+}
+
+// CountAPIKeyAuthFailure is auth.KeyThrottle's Failure.
+func (m *Metrics) CountAPIKeyAuthFailure(bucket string) {
+	m.APIKeyAuthFailures.WithLabelValues(bucket).Inc()
+}
+
+// CountAPIKeyAuthThrottled is auth.KeyThrottle's Throttled.
+func (m *Metrics) CountAPIKeyAuthThrottled(mode, bucket string) {
+	m.APIKeyAuthThrottle.WithLabelValues(mode, bucket).Inc()
+}
+
+// CountAPIKeyAuthThrottleError is auth.KeyThrottle's Error.
+func (m *Metrics) CountAPIKeyAuthThrottleError(kind string) {
+	m.APIKeyAuthThrottleErrors.WithLabelValues(kind).Inc()
+}
+
+// SeedAPIKeyAuthThrottle creates the throttle's series, so a wired process that has counted nothing
+// reads 0 rather than an absent series.
+func (m *Metrics) SeedAPIKeyAuthThrottle() {
+	for _, b := range auth.ThrottleBuckets {
+		m.APIKeyAuthFailures.WithLabelValues(b)
+		for _, mode := range auth.ThrottleModes {
+			m.APIKeyAuthThrottle.WithLabelValues(mode, b)
+		}
+	}
+	for _, k := range auth.KeyThrottleErrors {
+		m.APIKeyAuthThrottleErrors.WithLabelValues(k)
+	}
 }
 
 // SeedAPIKeyClientSignal creates both client-signal counters' series, so a process with the switch on
@@ -576,6 +614,18 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_api_key_client_signal_reports_total",
 			Help: "API-key client signal reports this service made (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by signal: multi_account (the app's civitai_api_key_multi_account_client_total: one address presented personal keys of API_KEY_CLIENT_ACCOUNTS_THRESHOLD accounts in a window) or rejected_client (the app's civitai_api_key_used_by_rejected_client_total: a personal key authenticated from an address with API_KEY_REJECTED_CLIENT_THRESHOLD privileged-route refusals in the window). Each window reports once across this service and the app: add the two.",
 		}, []string{"signal"}),
+		APIKeyAuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_failures_total",
+			Help: "Failed API-key authentications (a key presented that matched no ApiKey row) recorded by this service against a source, by bucket (ip | net), while the api-key-auth-throttle flag is shadow or enforce, for requests with an edge-attested client address that this service answered (a request handed back is counted by the app's civitai_app_api_key_auth_failures_total instead): add the two. UNSAMPLED.",
+		}, []string{"bucket"}),
+		APIKeyAuthThrottle: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_throttle_total",
+			Help: "Public API-key requests from a source in its failed-authentication cooldown, by mode (shadow: would have been refused; enforce: refused with 429 here, or handed back for the app to refuse) and bucket (ip | net, the more specific when both are throttled). The app's civitai_app_api_key_auth_throttle_total counts the requests it decides; a request decided here and handed back is counted by both. UNSAMPLED.",
+		}, []string{"mode", "bucket"}),
+		APIKeyAuthThrottleErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_throttle_errors_total",
+			Help: "Failed-API-key throttle calls that failed open, by kind: redis (a cache-cluster call failed or passed its deadline: the request treated as not throttled, or the failure not counted) or busy (too many recordings in flight: the failure dropped).",
+		}, []string{"kind"}),
 		PersonalKeyAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_personal_key_auth_total",
 			Help: "Public requests whose personal (User) API key was read here, once per request, while the personal-key-auth-metrics flag is on: by transport (header | query | other), key_format (legacy32hex | prefixed | other), route_group (download | api_v1 | trpc | other) and ua_family (an allowlist of client families, everything else other). The app's civitai_personal_key_auth_total counts the requests it answers; a request this service reads a key for and then hands back is counted by both.",
@@ -826,7 +876,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

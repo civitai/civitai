@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
@@ -232,6 +233,22 @@ type Error struct {
 	Code       string // TRPC_ERROR_CODE_KEY, e.g. BAD_REQUEST
 	HTTPStatus int
 	Message    string
+	// RateLimit is the refusal's retry metadata (the app's `cause.rateLimit`, rateLimitMetaFor), which
+	// its errorFormatter lifts into `data.rateLimit`; nil for an error carrying none.
+	RateLimit *RateLimitMeta
+}
+
+// RateLimitMeta is rateLimitMetaFor's RateLimitMeta (src/server/utils/rate-limit-error.ts):
+// `retryAfterSeconds`, and `retryAt`, Date.toISOString of now plus that many seconds.
+type RateLimitMeta struct {
+	RetryAfterSeconds int64
+	RetryAt           string
+}
+
+// RateLimitMetaFor is rateLimitMetaFor(secs) at now: retryAt in UTC with milliseconds.
+func RateLimitMetaFor(secs int64, now time.Time) *RateLimitMeta {
+	return &RateLimitMeta{RetryAfterSeconds: secs,
+		RetryAt: now.Add(time.Duration(secs) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")}
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -251,15 +268,25 @@ var jsonRPCCode = map[string]int{
 
 // errorShape is getErrorShape's default shape (@trpc/server) for e on path, in a production build:
 // `{message, code, data: {code, httpStatus, path}}`, no `data.stack` (isDev is off).
+//
+// With e.RateLimit, errorFormatter's `{ ...formatted, data: { ...formatted.data, rateLimit } }`: the
+// meta last in `data`.
 func errorShape(path string, e *Error) superjson.Object {
+	data := superjson.Object{
+		{Key: "code", Val: e.Code},
+		{Key: "httpStatus", Val: e.HTTPStatus},
+		{Key: "path", Val: path},
+	}
+	if e.RateLimit != nil {
+		data = append(data, superjson.Field{Key: "rateLimit", Val: superjson.Object{
+			{Key: "retryAfterSeconds", Val: e.RateLimit.RetryAfterSeconds},
+			{Key: "retryAt", Val: e.RateLimit.RetryAt},
+		}})
+	}
 	return superjson.Object{
 		{Key: "message", Val: e.Message},
 		{Key: "code", Val: jsonRPCCode[e.Code]},
-		{Key: "data", Val: superjson.Object{
-			{Key: "code", Val: e.Code},
-			{Key: "httpStatus", Val: e.HTTPStatus},
-			{Key: "path", Val: path},
-		}},
+		{Key: "data", Val: data},
 	}
 }
 

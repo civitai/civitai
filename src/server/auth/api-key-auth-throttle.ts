@@ -136,10 +136,19 @@ export function throttleSources(req: unknown): ApiKeyAuthThrottleSource[] {
     : [{ bucket: 'ip', id: ip }];
 }
 
-const cooldownKey = ({ bucket, id }: ApiKeyAuthThrottleSource) =>
+/**
+ * The source's cooldown key and its failure count's key in `window` (failureWindow). Exported for the
+ * cross-language test: the Go feed service reads and writes the same keys
+ * (apps/feed-go/internal/auth/keythrottle.go; both held to
+ * apps/feed-go/testdata/api-key-auth-throttle/cases.json).
+ */
+export const cooldownKey = ({ bucket, id }: ApiKeyAuthThrottleSource) =>
   `${REDIS_KEYS.CACHES.API_KEY_AUTH_COOLDOWN}:${bucket}:${id}` as RedisKeyTemplateCache;
-const failureKey = ({ bucket, id }: ApiKeyAuthThrottleSource, window: number) =>
+export const failureKey = ({ bucket, id }: ApiKeyAuthThrottleSource, window: number) =>
   `${REDIS_KEYS.CACHES.API_KEY_AUTH_FAILURES}:${bucket}:${window}:${id}` as RedisKeyTemplateCache;
+/** The fixed window `nowMs` falls in, counted from the epoch. */
+export const failureWindow = (nowMs: number, windowSeconds: number) =>
+  Math.floor(nowMs / (windowSeconds * 1000));
 
 type Decision = { mode: ApiKeyAuthThrottleMode; refusal: ApiKeyAuthRefusal | null };
 const OFF: Decision = { mode: 'off', refusal: null };
@@ -207,7 +216,7 @@ export async function recordApiKeyAuthFailure(req: unknown): Promise<void> {
     if (sources.length === 0) return;
     const limits = readLimits();
     const now = Date.now();
-    const window = Math.floor(now / (limits.windowSeconds * 1000));
+    const window = failureWindow(now, limits.windowSeconds);
     await Promise.all(
       sources.map(async (source) => {
         try {

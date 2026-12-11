@@ -886,6 +886,14 @@ type Config struct {
 	// one-hour window; otherwise a whole number of minutes from 60 to 3600, or Load fails), read only
 	// with RecordAPIKeyClientSignal.
 	APIKeyClientAccountsWindow time.Duration
+	// APIKeyAuthIPThreshold, APIKeyAuthNetThreshold, APIKeyAuthWindow and APIKeyAuthCooldown are the
+	// failed-API-key-authentication throttle's limits (auth.KeyThrottle), the app's variables
+	// API_KEY_AUTH_FAILURE_IP_THRESHOLD (30), _NET_THRESHOLD (100), _WINDOW_SECONDS (600) and
+	// _COOLDOWN_SECONDS (1800), read as its server schema reads them (unset or empty: the default;
+	// otherwise an integer of at least 1, or Load fails). The throttle itself is the app's Flipt flag
+	// api-key-auth-throttle, read only with FLIPT_URL and FEED_GO_BEARER_AUTH; never in eval mode.
+	APIKeyAuthIPThreshold, APIKeyAuthNetThreshold int
+	APIKeyAuthWindow, APIKeyAuthCooldown          time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
@@ -1321,6 +1329,34 @@ func Load() (*Config, error) {
 		if c.APIKeyClientAccountsWindow, err = signalWindow("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS"); err != nil {
 			return nil, err
 		}
+	}
+	for _, l := range []struct {
+		key string
+		def int
+		n   *int
+	}{
+		{"API_KEY_AUTH_FAILURE_IP_THRESHOLD", 30, &c.APIKeyAuthIPThreshold},
+		{"API_KEY_AUTH_FAILURE_NET_THRESHOLD", 100, &c.APIKeyAuthNetThreshold},
+	} {
+		n, err := appIntString(l.key, l.def)
+		if err != nil {
+			return nil, err
+		}
+		*l.n = n
+	}
+	for _, l := range []struct {
+		key string
+		def int
+		d   *time.Duration
+	}{
+		{"API_KEY_AUTH_FAILURE_WINDOW_SECONDS", 600, &c.APIKeyAuthWindow},
+		{"API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS", 1800, &c.APIKeyAuthCooldown},
+	} {
+		n, err := appIntString(l.key, l.def)
+		if err != nil {
+			return nil, err
+		}
+		*l.d = time.Duration(n) * time.Second
 	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
@@ -1776,6 +1812,21 @@ func signalThreshold(k string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 2 {
 		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
+	}
+	return n, nil
+}
+
+// appIntString is the app's `intString(1).default(def)` schema (src/env/server-schema.ts) for k: unset
+// or empty is def; otherwise ASCII digits only (`/^\d+$/`) for an integer of at least 1, or an error
+// naming k.
+func appIntString(k string, def int) (int, error) {
+	raw := os.Getenv(k)
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || strings.Trim(raw, "0123456789") != "" {
+		return 0, fmt.Errorf("%s must be an integer of at least 1, got %q", k, raw)
 	}
 	return n, nil
 }

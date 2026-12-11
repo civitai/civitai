@@ -715,6 +715,9 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_apikey_session_hub_total": true,
 		// An API key's client signals are recorded while resolving it, likewise.
 		"feed_go_api_key_client_signal_total": true, "feed_go_api_key_client_signal_reports_total": true,
+		// So is the failed-API-key throttle, decided before any route runs.
+		"feed_go_api_key_auth_failures_total": true, "feed_go_api_key_auth_throttle_total": true,
+		"feed_go_api_key_auth_throttle_errors_total": true,
 		// So are an API key's personal-key auth metrics.
 		"feed_go_personal_key_auth_total": true, "feed_go_personal_key_query_hll_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.

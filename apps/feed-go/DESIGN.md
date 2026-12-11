@@ -780,6 +780,35 @@ PFADD caches:personal-key-query-keys:<UTC YYYY-MM-DD> <apiKeyId>; EXPIRE … 259
 Wired when the service resolves API keys and `FLIPT_URL` is set (never in eval mode or with a frozen
 clock); the flag is read in the background every `flipt.RefreshInterval`.
 
+### 4.2.3 Failed-API-key throttle (Flipt variant `api-key-auth-throttle`, default off)
+
+The app throttles repeated failed API-key authentication per client (`src/server/auth/api-key-auth-throttle.ts`).
+This service applies the same throttle to the requests it answers (`internal/auth/keythrottle.go`,
+`internal/server/key_throttle.go`), on the same keys of the cache cluster, so a source over its limit on
+either side is throttled on both. The flag is the only switch, as in the app: `shadow` or `enforce`;
+anything else, no match or an unreadable flag is off, and off makes no Redis call.
+
+- **Sources.** The edge-attested address (`EdgeClientIP`; none: neither counted nor throttled) and its
+  network (`a.b.c.0/24`; the first 48 bits of IPv6 as unpadded hex groups, `2001:db8:0::/48`; an
+  IPv4-mapped address is its IPv4 address). Keys `caches:api-key-auth-failures:<ip|net>:<window>:<id>`
+  (`SET 0 NX EX <window>` then `INCR`, one MULTI) and `caches:api-key-auth-cooldown:<ip|net>:<id>` (the
+  end in epoch ms, `SET NX EX <cooldown>`), under `CACHE_KEY_NAMESPACE`. Limits are the app's variables
+  (`API_KEY_AUTH_FAILURE_IP_THRESHOLD` 30, `_NET_THRESHOLD` 100, `_WINDOW_SECONDS` 600,
+  `_COOLDOWN_SECONDS` 1800). Both sides are held to `testdata/api-key-auth-throttle/cases.json`.
+- **Decision**, once per request, in front of every public route (`PublicMux` → `withKeyThrottle`):
+  a request carrying an API key (readRequestBearerCredential's token, holding no `:` or `.`) from a
+  source in cooldown is counted on `feed_go_api_key_auth_throttle_total{mode,bucket}`; under `enforce`
+  it gets the app's 429 here (tRPC: TOO_MANY_REQUESTS with `data.rateLimit`; REST: sendRestRateLimited's
+  body; Retry-After either way), its key never read. A batched tRPC call is not written: the lookup
+  (`readPrincipalUnmarked`, every key lookup's one entry) refuses it `api-key-auth-throttled`, and the
+  app refuses the hand-back from the same cooldown.
+- **Failures.** A key the primary has no row for (`bearer-key-unknown`) is noted by the lookup and
+  recorded after the request (`feed_go_api_key_auth_failures_total{bucket}`; one log line per cooldown
+  started) unless the request was handed back, where the app's own lookup counts it: each failure is
+  counted once, by the service that answered. Every other miss is handed back and counted by the app.
+- **Fail open**: a cache error is `feed_go_api_key_auth_throttle_errors_total{kind="redis"}` and the
+  request is not throttled; past `auth.MaxKeyThrottleInFlight` recordings a failure is dropped (`busy`).
+
 ## 5. Wire format
 
 The client decodes with a format-sniffing union (`src/shared/utils/trpc-union-transformer.ts`): an

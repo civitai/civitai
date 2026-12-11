@@ -654,6 +654,40 @@ func wirePersonalKeyAuth(ctx context.Context, cfg *config.Config, r *auth.Resolv
 	return true, nil
 }
 
+// wireKeyThrottle is the failed-API-key-authentication throttle (auth.KeyThrottle) on the cache cluster
+// (cache, under prefix), with the app's limits (cfg.APIKeyAuth*), counted in metrics (seeded at 0) and
+// read behind auth.APIKeyAuthThrottleFlag in the background: nil unless r resolves API keys and
+// FLIPT_URL is set, and never in eval mode nor with a frozen clock (its requests are replays, and the
+// window must be the wall clock's). The flag is the only switch, as in the app: off (its default), the
+// throttle makes no Redis call. Flag read failures are logged at most once a minute; a failed read
+// keeps the last good value for flipt.DefaultMaxStale, then reads off.
+func wireKeyThrottle(ctx context.Context, cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*auth.KeyThrottle, error) {
+	if r == nil || r.APIKeys == nil || cache == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewVariantSwitch(func(ctx context.Context) (string, error) { return fc.Variant(ctx, auth.APIKeyAuthThrottleFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", auth.APIKeyAuthThrottleFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	metrics.SeedAPIKeyAuthThrottle()
+	return &auth.KeyThrottle{
+		Redis: cache, Prefix: prefix, Mode: sw.Value,
+		IPThreshold: cfg.APIKeyAuthIPThreshold, NetThreshold: cfg.APIKeyAuthNetThreshold,
+		Window: cfg.APIKeyAuthWindow, Cooldown: cfg.APIKeyAuthCooldown,
+		Failure: metrics.CountAPIKeyAuthFailure, Throttled: metrics.CountAPIKeyAuthThrottled,
+		Error: metrics.CountAPIKeyAuthThrottleError, Log: log,
+	}, nil
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -1895,6 +1929,22 @@ func run(log *slog.Logger) error {
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 
+	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
+	// puts it in front of every public route).
+	kt, err := wireKeyThrottle(ctx, cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	srv.KeyThrottle = kt
+	log.Info("api key auth throttle", "flag", auth.APIKeyAuthThrottleFlag, "active", kt != nil, "eval_mode", cfg.Eval.Mode,
+		"API_KEY_AUTH_FAILURE_IP_THRESHOLD", cfg.APIKeyAuthIPThreshold,
+		"API_KEY_AUTH_FAILURE_NET_THRESHOLD", cfg.APIKeyAuthNetThreshold,
+		"API_KEY_AUTH_FAILURE_WINDOW_SECONDS", int(cfg.APIKeyAuthWindow.Seconds()),
+		"API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS", int(cfg.APIKeyAuthCooldown.Seconds()))
+	if kt != nil {
+		// Deferred: the recordings in flight finish (each call is bounded) before the cache client closes.
+		defer kt.Wait()
+	}
 	public := server.PublicMux(srv)
 	log.Info("public image.getImagesAsPostsInfinite ports",
 		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
