@@ -6921,9 +6921,9 @@ int4; an enum `domain` is accepted and ignored, as the middleware overwrites it,
 `authed` the web client adds to every signed-in browser's input, which zod strips), on a host with no
 port, for a row on the replica whose metadata (a clone's: its source's, read from a fresh
 system-metadata entry with one GET) has no `featureFlag` member, of type Feed, Leaderboard,
-FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1` or a clone of a system
-block, whose shared entry is present (a clone's identifier is its `sourceId`, or the resolved
-collection id). The answer is the entry's object with the row's `id`, `type`, `userId` and `sourceId`
+FeaturedModelVersion, FeaturedCollections, Collection with `userId -1` or a clone of a system
+block, or CosmeticShop with `FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP` on (§21.6), whose shared entry is
+present (a clone's identifier is its `sourceId`, or the resolved collection or shop section id). The answer is the entry's object with the row's `id`, `type`, `userId` and `sourceId`
 (the clone's own) and the resolved `metadata` assigned in place (appended when the entry lacks one),
 in JS own-key order, written as
 superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
@@ -6950,19 +6950,21 @@ Handed back, each under its own reason:
 | `home-block-metadata`                                                         | a metadata that is not an object                                                                                                                                                               |
 | `home-block-gated`                                                            | a `featureFlag` member (any value): per-viewer, and kept off the edge; handed back for every viewer                                                                                            |
 | `home-block-event`                                                            | an Event block: its access is the event's own (`getEventAccess`), not ported                                                                                                                   |
-| `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type`      | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type                                                        |
+| `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type`      | kept off the edge; CosmeticShop with its switch off (§21.6); Social (no identifier) or an unknown type                                                                                         |
+| `home-block-cosmetic-shop-rotation`                                           | a CosmeticShop entry holding a section, for a block whose metadata section is `random`: rotated per request in Node, not ported (§21.6)                                                        |
 | `home-block-collection-audience`                                              | a user's own Collection block: its audience reads the collection and may be this viewer only. A system block's, and a clone of one (`fromSystem`), is `shared` without a read, so it is served |
-| `home-block-identifier`                                                       | a Collection with no collection id, or one that is not a positive integer                                                                                                                      |
+| `home-block-identifier`                                                       | a Collection with no collection id, or a CosmeticShop with no section id, or one that is not a positive integer                                                                                |
 | `home-block-cache-miss`, `home-block-cache-failed`, `home-block-cache-decode` | Node builds (and writes) the entry; a failed read is Node's miss; an entry that is not a msgpack object                                                                                        |
 | `home-block-value`                                                            | a value superjson writes otherwise than the writer here: NaN, ±Infinity, -0, a Date finer than a millisecond or outside four-digit years, a Buffer, a `__proto__` member                       |
 
-The entries and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface. No
-rotation check is needed: CosmeticShop is handed back before any entry is read, and an entry's key
-carries its type, so no other type's entry holds a shop section.
+The entries and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface. Only a
+CosmeticShop entry is checked for the rotation (§21.6): an entry's key carries its type, so no other
+type's entry holds a shop section.
 
 ### 21.3 Flags and settings
 
-`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5; the web client's `feedGoTransportHomeBlock` flag (Flipt key
+`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5, and
+`FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP` (default off) §21.6; the web client's `feedGoTransportHomeBlock` flag (Flipt key
 `feed-go-transport-home-block`, dark) sends a signed-in browser's call to
 `/api/trpc-go/homeBlock.getHomeBlock`, which needs an exact-path edge route to reach this service (as
 `model.getAll`'s does).
@@ -6978,7 +6980,8 @@ client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
 
 `testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
 FeaturedModelVersion, a FeaturedCollections and a system Collection block, and to a user's clone of the
-Feed and of the Collection block, each with Dates (the Feed block and the Collection clone also asked
+Feed and of the Collection block, and three CosmeticShop blocks (an empty section, an empty section
+marked `random`, a section with items that does not rotate), each with Dates (the Feed block and the Collection clone also asked
 with the client's `authed: true`, which the generator checks is Node's same answer byte for byte), written by
 `gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
 `getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key, `edgeCacheIt`'s
@@ -7022,12 +7025,37 @@ or answers NOT_FOUND).
 Not ported, and handed back for every viewer, signed in or not: a `featureFlag` block
 (`home-block-gated`: canViewHomeBlock decides it per viewer through Flipt, and the controller keeps the
 answer off the edge), an Event block (`home-block-event`: the event's own access), Announcements,
-CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
+CosmeticShop with its switch off (or a rotating section, §21.6), a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
 pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
 
 `testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
 signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks, the
 signed-in ones also with the client's `authed: true`.
+
+### 21.6 CosmeticShop (`FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP`, default off)
+
+A CosmeticShop block's entry is keyed by its section (getHomeBlockIdentifier:
+`metadata.cosmeticShopSection.id`, the resolved metadata's for a clone), so every block and clone of
+one section shares it. With the switch on, the block is answered from that entry as every other type
+is, `{ ...cached, ...row, metadata }`, with two shapes:
+
+- a section with nothing to show: getHomeBlockData builds null, and getHomeBlockCached stores the row
+  and its metadata with no `cosmeticShopSection`. getHomeBlockById returns a block with no section
+  as it is, so it is served whether or not the metadata asks for `random`;
+- a section holding items whose metadata section has no truthy `random`: served as it is.
+
+Handed back: `home-block-cosmetic-shop` (the switch off, before any read), `home-block-identifier` (no
+section id, or one that is not a positive integer), `home-block-cache-miss` (Node builds and writes
+the entry, as for every type), and `home-block-cosmetic-shop-rotation`: an entry holding a truthy
+`cosmeticShopSection` for a block whose metadata section has a truthy `random` (JS truthiness).
+getHomeBlockById then reorders the section's items per request (`rotateShopSectionItems`, a seeded
+shuffle over a time window) and keeps three rows of them; that is not ported.
+
+An empty section is written to its entry only by a Node app whose getHomeBlockCached caches a
+CosmeticShop null (before that, an empty section was rebuilt on every call and its entry never
+existed, so every request here is `home-block-cache-miss`). The goldens (§21.4) pin the empty, the
+empty `random` and the non-rotating shapes; `internal/homeblock/cosmeticshop_test.go` the key, the
+truthiness of `random` and every hand-back.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 

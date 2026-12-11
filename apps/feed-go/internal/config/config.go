@@ -119,6 +119,11 @@ type Config struct {
 	// read is answered from the shared entry (DESIGN.md §21.5). Off, it is the
 	// `home-block-collection-audience` hand-back, as before.
 	HomeBlockServeUserCollections bool
+	// HomeBlockServeCosmeticShop is FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP (default off; inert without
+	// FEED_GO_SERVE_HOME_BLOCK): a CosmeticShop block is answered from its section's shared entry
+	// unless the entry holds a section that rotates per request (DESIGN.md §21.6). Off, it is the
+	// `home-block-cosmetic-shop` hand-back, as before.
+	HomeBlockServeCosmeticShop bool
 	// RemixGalleryServeCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
 	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
 	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
@@ -1064,6 +1069,7 @@ func Load() (*Config, error) {
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
 		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
+		HomeBlockServeCosmeticShop:       boolEnv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),

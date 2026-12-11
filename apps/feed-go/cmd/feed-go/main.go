@@ -1449,7 +1449,8 @@ func run(log *slog.Logger) error {
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		// homeBlock.getHomeBlock reads the replica and the cache cluster, never writes either.
 		HomeBlock: &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix,
-			ServeUserCollections: cfg.HomeBlockServeUserCollections},
+			ServeUserCollections: cfg.HomeBlockServeUserCollections,
+			ServeCosmeticShop:    cfg.HomeBlockServeCosmeticShop},
 		ServeHomeBlock: cfg.ServeHomeBlock,
 		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
 		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
@@ -1852,7 +1853,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock,
-		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections)
+		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections,
+		"FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", cfg.HomeBlockServeCosmeticShop)
 	log.Info("public placement.getRemixGalleryVisibility", "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", cfg.RemixGalleryServeVisibility)
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)

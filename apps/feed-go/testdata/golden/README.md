@@ -361,7 +361,8 @@ re-derived from feed-go's. `internal/server/sitesearch_unknown_key_test.go` hold
 
 `homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
 Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, and a user's
-clone of the Feed and of the Collection block, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+clone of the Feed and of the Collection block, and three CosmeticShop blocks: an empty section, an empty
+section marked `random`, and a section with items that does not rotate, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata

@@ -1,0 +1,44 @@
+{
+  "name": "cosmetic-shop-empty-random-unscoped",
+  "description": "An empty CosmeticShop section whose block is marked `random`, on a host with no board color (the key's `unscoped` segment): getHomeBlockById rotates only a block holding a section, so it returns this one as it is.",
+  "request": {
+    "host": "unknown.example.test",
+    "input": "{\"json\":{\"id\":108}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 108,
+      "metadata": "{\"title\": \"Shop\", \"cosmeticShopSection\": {\"id\": 24, \"random\": true, \"rotateHours\": 3}}",
+      "type": "CosmeticShop",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:CosmeticShop:24:unscoped",
+    "packed": "3gAFomlkbKhtZXRhZGF0Yd4AAqV0aXRsZaRTaG9ws2Nvc21ldGljU2hvcFNlY3Rpb27eAAOiaWQYpnJhbmRvbcOrcm90YXRlSG91cnMDpHR5cGWsQ29zbWV0aWNTaG9wpnVzZXJJZP+oc291cmNlSWTA",
+    "value": {
+      "id": 108,
+      "metadata": {
+        "title": "Shop",
+        "cosmeticShopSection": {
+          "id": 24,
+          "random": true,
+          "rotateHours": 3
+        }
+      },
+      "type": "CosmeticShop",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":108,\"metadata\":{\"title\":\"Shop\",\"cosmeticShopSection\":{\"id\":24,\"random\":true,\"rotateHours\":3}},\"type\":\"CosmeticShop\",\"userId\":-1,\"sourceId\":null}}}}"
+  }
+}
