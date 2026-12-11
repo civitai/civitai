@@ -79,12 +79,7 @@ import { trpc } from '~/utils/trpc';
  *  - Manage listings — the full all-status lifecycle table (reset/relist/claim/purge).
  *  - Sub-listings — store items inside apps, and staged edits to them.
  *  - App feedback — users' private feedback to app developers, with hide/unhide.
- *  - App content — shared documents in the App Blocks document store (`apps.mod.docStore.*`),
- *               in two views (`?view=`): Reported (default) — viewer-reported documents across
- *               apps (`AppDocStoreReportsQueue`); By app (`&app=<AppBlock.id>`) — one collection
- *               of one app, newest updated first, with an author filter + bulk hide and the
- *               app's moderation log (`AppDocStoreBrowse`), opened from "Moderate this app" in
- *               the app chrome. Both share the review dialog and hide/unhide/dismiss/delete.
+ *  - App content — shared app documents: `view=reported` or `view=app&app=<AppBlock.id>`.
  *  - Access requests — "Request access" submissions from `/apps/build`; approving grants builder
  *               access (`AppAccessRequestsQueue`). Its old home, `/moderator/app-access-requests`,
  *               redirects here.
@@ -366,8 +361,6 @@ export default function ReviewQueuePage() {
     return 'pending';
   }, [router.query.tab, replies]);
   const threadId = typeof router.query.thread === 'string' ? router.query.thread : null;
-  // App content (`tab=storage-reports`): `view=reported` (default) or `view=app` with
-  // `app=<AppBlock.id>`, which "Moderate this app" in the app chrome links to.
   const contentView: 'reported' | 'app' = router.query.view === 'app' ? 'app' : 'reported';
   const storageAppId =
     typeof router.query.app === 'string' && router.query.app ? router.query.app : null;

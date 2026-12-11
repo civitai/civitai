@@ -492,8 +492,6 @@ export function AppBlockChrome({
   // returns null for anon → not a reviewer.
   const currentUser = useCurrentUser();
   const isModerator = isAppReviewer(currentUser);
-  // A moderator impersonating someone is not offered "Moderate this app" (the session's
-  // `impersonatedBy` claim, as `ImpersonateButton` reads it).
   const impersonating = !!useSession().data?.impersonatedBy;
   // Per-app "Permissions & activity" drawer open state (only reachable when
   // appBlockId was threaded through).
@@ -747,9 +745,8 @@ export function AppBlockChrome({
       >
         My builds
       </ChromeSurfaceItem>
-      {/* Moderators only (`isAppReviewer`). With the running app known it is "Moderate this
-          app": that app's shared documents in `/apps/review` (App content → By app), withheld
-          while the session is an impersonation. Without one, the plain review queue. */}
+      {/* Moderators only: "Moderate this app" when the app is known (not while impersonating),
+          else the review queue. */}
       {isModerator &&
         (appBlockId ? (
           !impersonating && <ChromeModerateMenuItem appBlockId={appBlockId} />
