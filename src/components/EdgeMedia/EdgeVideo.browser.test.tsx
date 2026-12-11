@@ -586,8 +586,6 @@ describe('EdgeVideo — scrolled past in a feed', () => {
   });
 
   describe('dropped frames', () => {
-    // Chrome counts frames it decodes but does not paint as dropped, so a background tab reports
-    // nearly all of them: measured at 98% in Chromium with the window minimised.
     const frames = { totalVideoFrames: 0, droppedVideoFrames: 0 };
     const setVisibility = (state: 'visible' | 'hidden') => {
       Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
