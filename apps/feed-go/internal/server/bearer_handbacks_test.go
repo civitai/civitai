@@ -240,7 +240,7 @@ func v1IDResponse(t *testing.T, s *Server, authorization string) *httptest.Respo
 
 // v1IDServer is serveV1Server with the `[id]` credential read on over v1BearerResolver, a primary
 // answering every key the cache does not hold with row (nil: no row), and the unknown-key answer on.
-func v1IDServer(t *testing.T, reg *prometheus.Registry, row []any) (*Server, *v1Upstream, *testkit.DB) {
+func v1IDServer(t *testing.T, reg *prometheus.Registry, row []any) (*Server, *v1Upstream) {
 	t.Helper()
 	s, up, _ := serveV1Server(t, reg, true)
 	resolver, _ := v1BearerResolver(t)
@@ -260,7 +260,7 @@ func v1IDServer(t *testing.T, reg *prometheus.Registry, row []any) (*Server, *v1
 	}}
 	resolver.APIKeys.Primary = db
 	s.Resolver, s.V1BearerAuth, s.V1AnswerUnknownKey, s.V1ModelsIDServeBearerSpace = resolver, true, true, true
-	return s, up, db
+	return s, up
 }
 
 // FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1 and FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY on the public `[id]`
@@ -290,7 +290,7 @@ func TestServeV1ModelsIDLatin1AndOAuthKey(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			s, up, _ := v1IDServer(t, reg, c.row)
+			s, up := v1IDServer(t, reg, c.row)
 			s.V1ModelsIDServeBearerLatin1, s.V1ModelsIDServeOAuthKey = c.latin1, c.oauth
 			w := v1IDResponse(t, s, c.authorization)
 			if c.reason != "" {
@@ -300,7 +300,7 @@ func TestServeV1ModelsIDLatin1AndOAuthKey(t *testing.T) {
 				}
 				return
 			}
-			ref, refUp, _ := v1IDServer(t, prometheus.NewRegistry(), nil)
+			ref, refUp := v1IDServer(t, prometheus.NewRegistry(), nil)
 			want := v1IDResponse(t, ref, "Bearer k-read")
 			if want.Code != 200 || refUp.count() != 0 {
 				t.Fatalf("reference: code %d proxied %d, want a served 200", want.Code, refUp.count())
