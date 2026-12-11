@@ -14,8 +14,9 @@ const STAFF = 22;
 const COLLECTION_ID = 33;
 const IMAGE_ID = 44;
 
-const { mockUpdatePost, fakeDb, mockBulkSave } = vi.hoisted(() => ({
+const { mockUpdatePost, fakeDb, mockBulkSave, mockValidateContestEntry } = vi.hoisted(() => ({
   mockUpdatePost: vi.fn(),
+  mockValidateContestEntry: vi.fn(),
   fakeDb: { post: { findFirst: vi.fn() }, postTag: { findMany: vi.fn() } },
   // Stands in for bulkSaveItems' visibility check: the image is only open to staff here.
   mockBulkSave: vi.fn(
@@ -65,6 +66,7 @@ vi.mock('~/server/services/collection.service', async (importOriginal) => ({
     metadata: {},
   })),
   bulkSaveItems: mockBulkSave,
+  validateContestCollectionEntry: mockValidateContestEntry,
 }));
 
 import type * as PostService from '~/server/services/post.service';
@@ -248,5 +250,184 @@ describe('updatePostHandler publishing into a capped collection', () => {
     await publish();
     expect(dbMock.dbWrite.collectionItem.count).not.toHaveBeenCalled();
     expect(mockUpdatePost).toHaveBeenCalled();
+  });
+});
+
+describe('updatePostHandler publishing into a contest collection', () => {
+  // The entry fee is Buzz that is never refunded, so it is charged by the entry save after the
+  // publish (bulkSaveItems), never by the check before it: a publish that fails would keep it.
+  beforeEach(() => {
+    vi.mocked(getCollectionById).mockImplementation((async () => ({
+      id: COLLECTION_ID,
+      type: 'Image',
+      mode: 'Contest',
+      tags: [],
+      metadata: {},
+    })) as never);
+  });
+  afterEach(() => {
+    vi.mocked(getCollectionById).mockImplementation((async () => ({
+      id: COLLECTION_ID,
+      type: 'Image',
+      mode: null,
+      tags: [],
+      metadata: {},
+    })) as never);
+  });
+
+  it('checks the entry before the publish, and leaves the fee to the entry save', async () => {
+    await updatePostHandler({
+      input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+      ctx,
+    } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    expect(mockValidateContestEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ imageIds: [IMAGE_ID], deferEntryFeeCharge: true })
+    );
+    const [checked] = mockValidateContestEntry.mock.invocationCallOrder;
+    const [published] = mockUpdatePost.mock.invocationCallOrder;
+    const [saved] = mockBulkSave.mock.invocationCallOrder;
+    expect(checked).toBeLessThan(published);
+    expect(published).toBeLessThan(saved);
+  });
+
+  describe("when the post continues someone else's storyline", () => {
+    // updatePost charges the continuation (createStorylinePlacement) before the entry save
+    // charges the fee, and the take-back restores only the post, so a contributor who cannot pay
+    // the fee is refused before updatePost runs.
+    // The continuation is charged from the same (yellow) account as the fee, before it.
+    const ENTRY_FEE = 50;
+    const PLACEMENT_PRICE = 20;
+    const contributor = {
+      ...ctx,
+      user: { id: POST_OWNER, isModerator: false },
+      features: { storylines: true },
+    } as unknown as ProtectedContext;
+    const publish = () =>
+      updatePostHandler({
+        input: {
+          id: 1,
+          publishedAt: new Date(),
+          collectionId: COLLECTION_ID,
+          expectedPrice: PLACEMENT_PRICE,
+        },
+        ctx: contributor,
+      } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    beforeEach(() => {
+      dbMock.dbWrite.storylinePendingChapter.findUnique.mockResolvedValue({
+        userId: POST_OWNER,
+        parentChapterId: 7,
+        storyline: { userId: 99 },
+      } as never);
+      dbMock.dbWrite.challenge.findFirst.mockResolvedValue({
+        id: 5,
+        entryFee: ENTRY_FEE,
+        buzzType: 'yellow',
+      } as never);
+      mockBulkSave.mockResolvedValue({ imageIds: [IMAGE_ID] });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    // The Buzz service's balance read, over HTTP.
+    const balance = (amount: number) =>
+      vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(
+          new Response(JSON.stringify({ id: POST_OWNER, balance: amount, lifetimeBalance: amount }))
+        );
+
+    it('refuses a contributor who cannot pay the placement and the fee before the publish spends anything', async () => {
+      balance(ENTRY_FEE + PLACEMENT_PRICE - 1);
+
+      await expect(publish()).rejects.toThrow('You do not have enough Buzz to pay the entry fee.');
+      expect(mockUpdatePost).not.toHaveBeenCalled();
+      expect(mockBulkSave).not.toHaveBeenCalled();
+    });
+
+    it('publishes a contributor who can pay the placement and the fee', async () => {
+      const read = balance(ENTRY_FEE + PLACEMENT_PRICE);
+
+      await publish();
+      expect(String(read.mock.calls[0]?.[0])).toMatch(new RegExp(`/account/\\w+/${POST_OWNER}$`));
+      expect(mockUpdatePost).toHaveBeenCalled();
+    });
+  });
+
+  describe('when the entry save refuses the fee', () => {
+    const pg = { db: null as unknown as PGlite };
+    const readPost = async () =>
+      (await pg.db.query(`SELECT "publishedAt" FROM "Post" WHERE id = 1`)).rows[0];
+    const publish = () =>
+      updatePostHandler({
+        input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+        ctx,
+      } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    beforeAll(async () => {
+      pg.db = await PGlite.create();
+      await pg.db.exec(
+        `CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), metadata jsonb)`
+      );
+    });
+    afterAll(async () => {
+      await pg.db.close();
+    });
+    beforeEach(async () => {
+      await pg.db.exec(`TRUNCATE "Post"`);
+      await pg.db.query(
+        `INSERT INTO "Post" (id, "userId", "publishedAt", metadata) VALUES (1, $1, now(), '{}')`,
+        [POST_OWNER]
+      );
+      dbMock.dbWrite.$queryRaw.mockImplementation((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const q = Prisma.sql(strings, ...(values as never[]));
+        if (!/"Post"/.test(q.text)) return [];
+        return (await pg.db.query(q.text, q.values as unknown[])).rows;
+      }) as never);
+    });
+
+    it.each([
+      [
+        'no Buzz for it',
+        new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'You do not have enough Buzz to pay the entry fee.',
+        }),
+      ],
+      ['a charge that threw', new Error('buzz service down')],
+    ])('takes the publish back on %s', async (_label, error) => {
+      mockBulkSave.mockRejectedValueOnce(error);
+
+      await expect(publish()).rejects.toThrow(error.message);
+      expect(await readPost()).toEqual({ publishedAt: null });
+    });
+
+    it('keeps the post published when the entry read fails', async () => {
+      mockBulkSave.mockRejectedValueOnce(new Error('buzz service down'));
+      dbMock.dbWrite.collectionItem.findFirst.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(publish()).rejects.toThrow('buzz service down');
+      expect(await readPost()).toEqual({ publishedAt: expect.any(Date) });
+    });
+
+    it('keeps the post published when a paid entry survived a partial payment', async () => {
+      mockBulkSave.mockRejectedValueOnce(new Error('You ran out of Buzz partway through'));
+      dbMock.dbWrite.collectionItem.findFirst.mockResolvedValueOnce({ id: 1 } as never);
+
+      await expect(publish()).rejects.toThrow('partway through');
+      expect(await readPost()).toEqual({ publishedAt: expect.any(Date) });
+      expect(dbMock.dbWrite.collectionItem.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            collectionId: COLLECTION_ID,
+            OR: [{ imageId: { in: [IMAGE_ID] } }, { postId: { in: [] } }],
+          }),
+        })
+      );
+    });
   });
 });
