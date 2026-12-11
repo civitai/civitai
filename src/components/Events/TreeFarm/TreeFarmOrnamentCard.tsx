@@ -18,7 +18,7 @@ export function TreeFarmOrnamentCard({
   /** When a hung ornament is ready again. */
   resetLabel: string;
   /** Present only while Civchan's master switch is on. */
-  civchan?: { hangs: boolean; onToggle: () => void };
+  civchan?: { hangs: boolean; onToggle: () => void; disabled?: boolean };
 }) {
   const { hungToday } = ornament;
   const tier = ornamentTierRank(ornament.tier);
@@ -65,6 +65,7 @@ export function TreeFarmOrnamentCard({
             aria-pressed={civchan.hangs}
             aria-label="Civchan hangs this one"
             onClick={civchan.onToggle}
+            disabled={civchan.disabled}
             className={clsx(
               'absolute right-8 top-2 z-[1] grid size-5 place-items-center rounded-full text-white',
               civchan.hangs ? 'bg-red-6' : 'bg-gray-6 opacity-50'

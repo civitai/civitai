@@ -200,6 +200,7 @@ export function useTreeFarmAutoHangToggles() {
     setOn: (on: boolean) => master.mutate({ on }),
     setOrnament: (cosmeticId: number, on: boolean) => ornament.mutate({ cosmeticId, on }),
     pending: master.isPending,
+    ornamentPending: ornament.isPending,
   };
 }
 

@@ -102,6 +102,7 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
                   autoHang?.on && autoHang.eligible
                     ? {
                         hangs: !optedOut.has(o.cosmeticId),
+                        disabled: civchan.ornamentPending,
                         onToggle: () =>
                           civchan.setOrnament(o.cosmeticId, optedOut.has(o.cosmeticId)),
                       }

@@ -187,14 +187,25 @@ export async function getMyAutoHangOptOuts(userId: number) {
   return new Set(rows.map((r) => r.cosmeticId));
 }
 
-/** getMyTreeFarm plus Civchan's state; `autoHang` is null while her UI flag is off for this user. */
+/**
+ * getMyTreeFarm plus Civchan's state; `autoHang` is null while her UI flag is off for this user,
+ * unless they have her on: the job does not read that flag, so they must keep the off switch.
+ */
 export async function getMyTreeFarmWithAutoHang(userId: number, uiFlagOn: boolean) {
+  const showSlice = uiFlagOn ? Promise.resolve(true) : isAutoHangOnFor(userId);
   const [mine, autoHang, optedOut] = await Promise.all([
     getMyTreeFarm(userId),
-    uiFlagOn ? getMyAutoHang(userId) : null,
-    uiFlagOn ? getMyAutoHangOptOuts(userId) : null,
+    showSlice.then((show) => (show ? getMyAutoHang(userId) : null)),
+    showSlice.then((show) => (show ? getMyAutoHangOptOuts(userId) : null)),
   ]);
   return { ...mine, autoHang: autoHang && optedOut && { ...autoHang, optedOut: [...optedOut] } };
+}
+
+async function isAutoHangOnFor(userId: number) {
+  const [row] = await dbWrite.$queryRaw<{ on: boolean }[]>`
+    SELECT ${autoHangOnSql()} IS TRUE AS on FROM "User" u WHERE u.id = ${userId}
+  `;
+  return !!row?.on;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -357,7 +368,9 @@ const REFUSAL_CLASS: Record<HangRefusalCode, RefusalClass> = {
   notOwned: 'ornament',
   full: 'tree',
   notOnLine: 'tree',
+  optedOut: 'ornament',
   notPlayer: 'user',
+  autoHangOff: 'user',
   eventClosed: 'event',
 };
 

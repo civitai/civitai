@@ -31,6 +31,8 @@ import { EVENT_WAIVER } from '~/server/services/placement-count-predicates';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { canPlayEvent } from '~/shared/constants/event-access.constants';
 import {
+  AUTO_HANG_OPT_OUT_KEY,
+  AUTO_HANG_SETTING,
   ORNAMENT_NOTES_PER_HOUR,
   TREE_CAPACITY,
   TREE_FARM_2026_EVENT,
@@ -97,7 +99,9 @@ export type HangRefusalCode =
   | 'ratingRefused'
   | 'notOnLine'
   | 'full'
-  | 'hungToday';
+  | 'hungToday'
+  | 'autoHangOff'
+  | 'optedOut';
 
 export class HangRefusal extends Error {
   constructor(readonly code: HangRefusalCode) {
@@ -231,6 +235,18 @@ export async function placeOrnament({
   const result = await dbWrite.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_FARM_PLACER_LOCK}::int, ${placerId}::int)`;
+    // Re-read here: the tick read these up to wallMs ago, and an "off" since then must win.
+    if (botHang) {
+      const [civchan] = await tx.$queryRaw<{ on: boolean; optedOut: boolean }[]>`
+        SELECT ((u.settings -> ${AUTO_HANG_SETTING}) ->> ${EVENT}) = 'true' AS on,
+          EXISTS (SELECT 1 FROM "UserCosmetic" uc
+                  WHERE uc."userId" = u.id AND uc."cosmeticId" = ${data.cosmeticId}
+                    AND uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} = 'false') AS "optedOut"
+        FROM "User" u WHERE u.id = ${placerId}
+      `;
+      if (!civchan?.on) refuse('autoHangOff', 'Civchan is off for this player');
+      if (civchan.optedOut) refuse('optedOut', 'This ornament is not for Civchan to hang');
+    }
 
     const [tree] = await tx.$queryRaw<{ id: number; status: EventTreeStatus; kind: string }[]>`
       SELECT id, status, kind FROM "EventTree"

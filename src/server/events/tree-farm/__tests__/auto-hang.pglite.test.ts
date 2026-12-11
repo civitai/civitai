@@ -51,6 +51,7 @@ const {
   autoHangOnSql,
   autoHangsPerHourKey,
   getMyAutoHangOptOuts,
+  getMyTreeFarmWithAutoHang,
   runAutoHangTick,
   setAutoHang,
   setOrnamentAutoHang,
@@ -426,6 +427,47 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
 
     expect(r.refusedByCode).toEqual({ hungToday: 1 });
     expect((await botHangs()).map((p) => p.cosmeticId - ORNAMENT_BASE)).toEqual([1]);
+  });
+
+  // The tick reads switches once; a player who switches her off mid-tick must not be hung after.
+  function afterFirstHang(fn: () => Promise<unknown>) {
+    const incr = redisMock.redis.hIncrBy.getMockImplementation()!;
+    redisMock.redis.hIncrBy.mockImplementationOnce((async (...args: Parameters<typeof incr>) => {
+      await fn();
+      return incr(...args);
+    }) as never);
+  }
+
+  it('stops hanging for players who turn her off during the tick', async () => {
+    for (const id of range(3, 1)) await player(id, range(11));
+    await lineTree(1);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1000 });
+    afterFirstHang(() => Promise.all(range(3, 1).map((id) => setAutoHang(id, false))));
+
+    const r = await tick();
+
+    expect({ hung: r.hung, bot: (await botHangs()).length }).toEqual({ hung: 1, bot: 1 });
+    expect(r.refusedByCode).toEqual({ autoHangOff: 3 });
+  });
+
+  it('skips ornaments opted out during the tick', async () => {
+    for (const id of range(3, 1)) await player(id, range(11));
+    await lineTree(1);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1000 });
+    afterFirstHang(() => h.pg.exec(`UPDATE "UserCosmetic" SET data = '{"autoHang": false}'`));
+
+    const r = await tick();
+
+    expect({ hung: r.hung, bot: (await botHangs()).length }).toEqual({ hung: 1, bot: 1 });
+    expect(Object.keys(r.refusedByCode)).toEqual(['optedOut']);
+  });
+
+  it('keeps the off switch for a player who has her on after her UI flag stops covering them', async () => {
+    await player(1, range(11));
+    await player(2, range(11), { on: false });
+    const slice = async (id: number) => (await getMyTreeFarmWithAutoHang(id, false)).autoHang;
+    expect((await slice(1))?.on).toBe(true);
+    expect(await slice(2)).toBeNull();
   });
 
   it('hangs nothing with the run flag off, then hangs with it on', async () => {
