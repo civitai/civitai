@@ -42,6 +42,7 @@ import {
   sortByRarity,
   tierColor,
   guaranteedTierSummaries,
+  packGuarantee,
   tierSummaries,
 } from '~/components/MysteryBox/mystery-box.utils';
 import type { OpenPhase } from '~/components/MysteryBox/useMysteryBoxOpen';
@@ -274,7 +275,10 @@ function BoxSummary({
   );
 }
 
-/** The odds of a pack's guaranteed box, which draws only from the pack's guaranteed tiers. */
+/**
+ * The odds of a pack's guaranteed box: the pack's guaranteed tiers, or once the viewer owns all of
+ * those, the rarest tier they have left.
+ */
 function PackOdds({
   view,
   noun,
@@ -284,36 +288,59 @@ function PackOdds({
   noun: string;
   pack: NonNullable<MysteryBoxView['packListing']>;
 }) {
-  const guaranteed = guaranteedTierSummaries(view, pack.guaranteedTierIds);
-  const names = guaranteed.map((t) => t.tier.name).join(' or ');
-  const anyLeft = guaranteed.some((t) => t.left > 0);
+  const names = guaranteedTierSummaries(view, pack.guaranteedTierIds)
+    .map((t) => t.tier.name)
+    .join(' or ');
+  const guarantee = packGuarantee(view, pack.guaranteedTierIds);
+  const nothingLeft = collectedCount(view).left === 0;
   return (
     <Stack gap={4} data-testid="box-pack-odds">
       <Text size="sm">
         <b>{pack.size}-pack</b> · {numberWithCommas(pack.unitAmount)} Buzz. You get {pack.size}{' '}
         boxes. The first is guaranteed {names}; the other {pack.size - 1} use the odds above.
       </Text>
-      {anyLeft ? (
-        guaranteed.map((t) => (
-          <Group key={t.tier.id} justify="space-between" wrap="nowrap">
-            <Text size="xs" c="dimmed">
-              Guaranteed box: {t.tier.name} (nothing owned)
-            </Text>
-            <Text size="xs">
-              <b>{formatChance(t.probability, 1)}</b>
-            </Text>
-          </Group>
-        ))
+      {nothingLeft ? (
+        <Text size="xs" c="dimmed" data-testid="box-pack-nothing-left">
+          You own everything in this box, so the pack isn&apos;t offered.
+        </Text>
       ) : (
-        <Text size="xs" c="dimmed">
-          You own every {names} {noun}, so the pack isn&apos;t offered.
+        <PackGuaranteeOdds guarantee={guarantee} names={names} noun={noun} />
+      )}
+    </Stack>
+  );
+}
+
+function PackGuaranteeOdds({
+  guarantee,
+  names,
+  noun,
+}: {
+  guarantee: ReturnType<typeof packGuarantee>;
+  names: string;
+  noun: string;
+}) {
+  return (
+    <>
+      {guarantee.fellBack && (
+        <Text size="xs" c="dimmed" data-testid="box-pack-fell-back">
+          You own every {names} {noun}, so the guaranteed box draws from the rarest you have left.
         </Text>
       )}
+      {guarantee.tiers.map((t) => (
+        <Group key={t.tier.id} justify="space-between" wrap="nowrap">
+          <Text size="xs" c="dimmed">
+            Guaranteed box: {t.tier.name} (nothing owned)
+          </Text>
+          <Text size="xs">
+            <b>{formatChance(t.probability, 1)}</b>
+          </Text>
+        </Group>
+      ))}
       <Text size="xs" c="dimmed">
-        If you own every {names} {noun} by the time you open the guaranteed box, it uses the odds
-        above.
+        If you own every {names} {noun} by the time you open the guaranteed box, it draws from the
+        rarest you have left.
       </Text>
-    </Stack>
+    </>
   );
 }
 

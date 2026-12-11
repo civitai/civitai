@@ -4,6 +4,7 @@ import {
   drawFromOdds,
   drawWithRolls,
   MAX_BOX_WEIGHT,
+  packGuaranteeTierIds,
   type BoxOdds,
   type BoxOddsEntryInput,
   type BoxOddsTierInput,
@@ -227,5 +228,26 @@ describe('computeBoxOdds refuses a box it cannot draw honestly', () => {
 
   it('a reward in a tier the box does not have', () => {
     expect(() => computeBoxOdds(TIERS, [{ contentId: 1, tierId: 99 }])).toThrow('unknown tier');
+  });
+});
+
+describe('packGuaranteeTierIds', () => {
+  const tiers = [
+    { id: 1, sortOrder: 0 },
+    { id: 2, sortOrder: 1 },
+    { id: 4, sortOrder: 2 },
+    { id: 3, sortOrder: 2 },
+  ];
+  it('keeps the guaranteed tiers while one has something left', () => {
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 3 }], [3, 4])).toEqual([3, 4]);
+  });
+  it('falls to the rarest tier left: highest sortOrder, then highest id', () => {
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 2 }], [5])).toEqual([2]);
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 3 }, { tierId: 4 }], [5])).toEqual(
+      [4]
+    );
+  });
+  it('is empty when nothing is left', () => {
+    expect(packGuaranteeTierIds(tiers, [], [3])).toEqual([]);
   });
 });

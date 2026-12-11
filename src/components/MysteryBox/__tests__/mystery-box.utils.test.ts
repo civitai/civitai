@@ -4,6 +4,7 @@ import type { MysteryBoxView } from '~/components/MysteryBox/mystery-box.utils';
 import {
   afterOpen,
   boxActions,
+  packGuarantee,
   boxNoun,
   collectedCount,
   formatChance,
@@ -125,7 +126,7 @@ describe('boxActions', () => {
       { complete: false, canOpen: true, canBuy: true, covered: false, canBuyPack: false },
     ],
     [
-      'a pack with nothing left in its guaranteed tiers',
+      'a pack with nothing left in its guaranteed tiers still sells',
       {
         packListing: pack,
         contents: [
@@ -135,13 +136,28 @@ describe('boxActions', () => {
           content(3, RARE, false),
         ],
       },
-      { complete: false, canOpen: false, canBuy: true, covered: false, canBuyPack: false },
+      { complete: false, canOpen: false, canBuy: true, covered: false, canBuyPack: true },
     ],
   ])('%s', (_, overrides, expected) => {
     expect(boxActions(view(overrides as Partial<MysteryBoxView>))).toEqual({
       canBuyPack: false,
       ...expected,
     });
+  });
+});
+
+describe('packGuarantee', () => {
+  it('names the guaranteed tiers while one has something left', () => {
+    const { tiers, fellBack } = packGuarantee(view({}), [RARE]);
+    expect(tiers.map((t) => t.tier.id)).toEqual([RARE]);
+    expect(fellBack).toBe(false);
+  });
+
+  it('falls to the rarest tier left once every guaranteed hat is owned', () => {
+    const owned = view({ contents: [content(1, COMMON), content(3, RARE, false)] });
+    const { tiers, fellBack } = packGuarantee(owned, [RARE]);
+    expect(tiers.map((t) => t.tier.id)).toEqual([COMMON]);
+    expect(fellBack).toBe(true);
   });
 });
 

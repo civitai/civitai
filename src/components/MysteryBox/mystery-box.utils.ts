@@ -1,5 +1,5 @@
 import type { BoxOdds } from '@civitai/shared/box-odds';
-import { computeBoxOdds } from '@civitai/shared/box-odds';
+import { computeBoxOdds, packGuaranteeTierIds } from '@civitai/shared/box-odds';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 
@@ -85,6 +85,26 @@ export function guaranteedTierSummaries<C extends OddsContent>(
   });
 }
 
+/**
+ * What a pack's guaranteed box draws from for this viewer: its guaranteed tiers, or once they own all
+ * of those, the rarest tier they still have something left in (`fellBack`).
+ */
+export function packGuarantee<C extends OddsContent>(
+  view: OddsView<C>,
+  guaranteedTierIds: number[]
+) {
+  const tierIds = packGuaranteeTierIds(
+    view.tiers,
+    view.contents.filter((c) => c.left),
+    guaranteedTierIds
+  );
+  const fellBack = tierIds.length > 0 && !tierIds.some((id) => guaranteedTierIds.includes(id));
+  return {
+    tiers: guaranteedTierSummaries(view, fellBack ? tierIds : guaranteedTierIds),
+    fellBack,
+  };
+}
+
 export function collectedCount(view: Pick<MysteryBoxView, 'contents'>) {
   const left = view.contents.filter((c) => c.left).length;
   return { collected: view.contents.length - left, left, total: view.contents.length };
@@ -106,11 +126,8 @@ export function boxActions(
     complete: left === 0,
     canOpen: held > 0 && left > 0,
     canBuy: !!view.listing && left > held,
-    /** A pack needs its size left beyond the held boxes, and something left in its guaranteed tiers. */
-    canBuyPack:
-      !!pack &&
-      left >= held + pack.size &&
-      view.contents.some((c) => c.left && pack.guaranteedTierIds.includes(c.tierId)),
+    /** A pack needs its size left beyond the held boxes. */
+    canBuyPack: !!pack && left >= held + pack.size,
     /** Held boxes already cover everything left. */
     covered: !!view.listing && held > 0 && left > 0 && left <= held,
   };

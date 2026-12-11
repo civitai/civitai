@@ -13,7 +13,7 @@ import {
   collectedCount,
   MYSTERY_BOX_FALLBACK_DESCRIPTION,
   MYSTERY_PACK_FALLBACK_DESCRIPTION,
-  guaranteedTierSummaries,
+  packGuarantee,
   tierSummaries,
 } from '~/components/MysteryBox/mystery-box.utils';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -153,8 +153,8 @@ export function MysteryBoxPackCard({
   const pack = view.packListing;
   if (!pack) return null;
   const actions = boxActions(view);
-  const guaranteed = guaranteedTierSummaries(view, pack.guaranteedTierIds);
-  const names = guaranteed.map((t) => t.tier.name).join(' or ');
+  const guarantee = packGuarantee(view, pack.guaranteedTierIds);
+  const names = guarantee.tiers.map((t) => t.tier.name).join(' or ');
   const freeBox = view.listing && pack.unitAmount === view.listing.unitAmount * (pack.size - 1);
   const show = (start?: 'buyPack') =>
     dialogStore.trigger({
@@ -188,7 +188,9 @@ export function MysteryBoxPackCard({
         </Text>
         <Text size="sm" c="dimmed">
           {pack.size} boxes for {numberWithCommas(pack.unitAmount)} Buzz. The first is guaranteed{' '}
-          {names}; the other {pack.size - 1} use the box&apos;s usual odds.
+          {names}
+          {guarantee.fellBack && ', the rarest you have left'}; the other {pack.size - 1} use the
+          box&apos;s usual odds.
         </Text>
       </Stack>
       <Stack gap="xs">

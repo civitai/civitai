@@ -135,3 +135,20 @@ export function drawFromOdds(odds: BoxOdds, randomInt: RandomInt): BoxDraw {
   const itemRoll = randomInt(tierForRoll(odds, tierRoll).contentIds.length);
   return drawWithRolls(odds, { tierRoll, itemRoll });
 }
+
+/**
+ * The tiers a pack's guaranteed box draws from: its guaranteed tiers while any has something left
+ * for the holder, else the rarest tier that does (last in draw order). Empty only when nothing is left.
+ */
+export function packGuaranteeTierIds(
+  tiers: readonly Pick<BoxOddsTierInput, 'id' | 'sortOrder'>[],
+  pool: readonly Pick<BoxOddsEntryInput, 'tierId'>[],
+  guaranteedTierIds: readonly number[]
+): number[] {
+  const left = new Set(pool.map((entry) => entry.tierId));
+  if (guaranteedTierIds.some((id) => left.has(id))) return [...guaranteedTierIds];
+  const rarest = tiers
+    .filter((tier) => left.has(tier.id))
+    .sort((a, b) => b.sortOrder - a.sortOrder || b.id - a.id)[0];
+  return rarest ? [rarest.id] : [];
+}

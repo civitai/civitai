@@ -95,25 +95,6 @@ export function listHeldItemsBySourcePrefix(
   });
 }
 
-/** How many of one definition this user holds whose `sourceKey` ends with `sourceSuffix`. */
-export function countHeldItemsBySourceSuffix(
-  client: Prisma.TransactionClient,
-  {
-    itemDefinitionId,
-    userId,
-    sourceSuffix,
-  }: { itemDefinitionId: number; userId: number; sourceSuffix: string }
-) {
-  return client.item.count({
-    where: {
-      itemDefinitionId,
-      holderType: USER_HOLDER,
-      holderId: userId,
-      sourceKey: { endsWith: sourceSuffix },
-    },
-  });
-}
-
 /** The held item a grant with this `sourceKey` made, if this user still holds it. */
 export function findHeldItemBySource(
   client: Prisma.TransactionClient,
