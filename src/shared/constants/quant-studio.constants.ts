@@ -5,6 +5,8 @@
 
 /** The access flag shared by the site and the Studio. Off for a user: no entry point, and `Quantize` answers no. */
 export const QUANT_STUDIO_FLIPT_FLAG = 'quantStudio';
+/** Whether the Studio offers Share; read by both apps. */
+export const QUANT_STUDIO_SHARE_FLIPT_FLAG = 'quantStudioShare';
 
 export const QUANT_STUDIO_URL = 'https://quant.civitai.com';
 /** The civitai.com route that hosts the Studio's element. */

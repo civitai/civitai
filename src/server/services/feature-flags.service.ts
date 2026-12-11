@@ -11,7 +11,10 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
-import { QUANT_STUDIO_FLIPT_FLAG } from '~/shared/constants/quant-studio.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -992,6 +995,8 @@ const featureFlags = createFeatureFlags({
   // Quant Studio's access flag, shared with apps/quant-studio: the model page entry, the Community
   // quants section, `permission=Quantize` and sharing. Moderators when Flipt has no answer.
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the embedded Studio offers Share, the same flag apps/quant-studio reads.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

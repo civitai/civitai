@@ -84,14 +84,20 @@ export async function forwardToStudio({
   search,
   body,
   sessionCookies,
+  origin = studioOrigin(),
+  failures = { unconfirmed: UNCONFIRMED, notStarted: NOT_STARTED },
 }: {
   route: string;
   method: string;
   search: string;
   body?: unknown;
   sessionCookies: string;
+  /** Another spoke's origin (Quant Studio); the Training Studio's by default. */
+  origin?: string;
+  /** The answers written when the spoke's own answer can't be passed on. */
+  failures?: { unconfirmed: StudioForwardResult; notStarted: StudioForwardResult };
 }): Promise<StudioForwardResult> {
-  const url = `${studioOrigin()}/api/${route}${search}`;
+  const url = `${origin}/api/${route}${search}`;
   let res: Response;
   try {
     res = await outboundFetch(url, {
@@ -106,7 +112,7 @@ export async function forwardToStudio({
       timeoutMs: FORWARD_TIMEOUT_MS,
     });
   } catch {
-    return { ...UNCONFIRMED, upstreamStatus: null };
+    return { ...failures.unconfirmed, upstreamStatus: null };
   }
   if ((res.status >= 300 && res.status < 400) || res.status === 401)
     return { status: 401, body: { message: 'Sign in again to continue.' } };
@@ -114,6 +120,9 @@ export async function forwardToStudio({
   // No readable JSON. The Studio answers 403 only before anything is submitted (its closed-beta
   // page, a withheld run); any other status, a 2xx included, may follow a submit that landed.
   if (json === null)
-    return { ...(res.status === 403 ? NOT_STARTED : UNCONFIRMED), upstreamStatus: res.status };
+    return {
+      ...(res.status === 403 ? failures.notStarted : failures.unconfirmed),
+      upstreamStatus: res.status,
+    };
   return { status: res.status, body: json };
 }
