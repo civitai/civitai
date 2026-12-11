@@ -554,6 +554,26 @@ describe('authorize — prompt=select_account and the hub account chooser', () =
     expect(chooser(await start({ prompt: 'select_account' }))).toBe(true);
   });
 
+  it('keeps the consent page picker for a registered app that also asks for prompt=consent', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    const res = await start({ prompt: 'consent select_account' });
+    expect(res.location).toContain('/login/oauth/authorize?');
+  });
+
+  it('sends a pick that names another account back to the chooser, issuing nothing', async () => {
+    h.chooserFlag = true;
+    const res = await start({ account: '8' }); // picked 8, but no pick reached /authorize
+    expect(chooser(res)).toBe(true);
+    expect(new URL(res.location!, 'https://x').searchParams.get('account')).toBeNull();
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('issues the code when the pick names the account it is for', async () => {
+    const res = await start({ account: '7' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
   it('keeps the consent page picker for a registered app with a consent screen', async () => {
     h.chooserFlag = true;
     h.isFirstParty = false;

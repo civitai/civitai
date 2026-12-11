@@ -19,11 +19,11 @@ import { resolveAuthorizingUser } from '$lib/server/auth/pending-authz';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import {
-  ACCOUNT_CHOOSER_FLAG,
+  choosesOnHub,
   hubPath,
+  isChooserOn,
   skipsConsentScreen,
 } from '$lib/server/oauth/account-chooser';
-import { isUserFlagOn } from '$lib/server/flipt';
 import { accountChooserTotal } from '$lib/server/metrics';
 import {
   carriesNonUserScope,
@@ -213,13 +213,15 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   const { user } = authorizing;
   const lineage = authorizing.lineage;
 
-  // The consent page names the account it showed. An approval that would go to another (its pick expired,
-  // or the hub session was switched in another tab) goes back to the consent page to show it again.
-  if (isApproval && params.account !== undefined && params.account !== String(user.id)) {
-    const consentParams = Object.fromEntries(
+  // The consent page's Approve and the chooser's pick name the account chosen. A request that would issue for
+  // another (its pick expired or was lost, or the hub session was switched in another tab) goes back to where
+  // the choice was made. The field is only compared, never used as the account.
+  if (params.account !== undefined && params.account !== String(user.id)) {
+    accountChooserTotal.inc({ outcome: 'account_mismatch' });
+    const request = Object.fromEntries(
       Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
     );
-    redirect(303, hubPath('/login/oauth/authorize', consentParams));
+    redirect(303, hubPath(isApproval ? '/login/oauth/authorize' : '/choose', request));
   }
 
   // Rate limit by user id.
@@ -349,11 +351,11 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // with the pick. A request that carries a pick, or a hand-off from a fresh sign-in, has already chosen.
   if (
     prompt.has('select_account') &&
-    noConsentScreen &&
+    choosesOnHub(client, redirectUri, prompt) &&
     !lineage &&
     locals.user &&
     user.id === locals.user.id &&
-    (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, locals.impersonatedBy ?? locals.user.id))
+    (await isChooserOn(locals))
   ) {
     accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
     redirect(303, hubPath('/choose', params));

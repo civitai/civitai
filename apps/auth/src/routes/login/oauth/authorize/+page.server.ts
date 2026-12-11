@@ -9,24 +9,15 @@ import {
   scopeLabelEntries,
 } from '$lib/server/oauth/scope';
 import { getGrantedScope } from '$lib/server/oauth/granted-scope';
-import { isGlobalFlagOn, isUserFlagOn } from '$lib/server/flipt';
+import { isGlobalFlagOn } from '$lib/server/flipt';
 import { DEFAULT_CAP_FLAG } from '$lib/server/oauth/constants';
 import { parsePrompt } from '$lib/server/oauth/prompt';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
 import { getDeviceId } from '$lib/server/auth/device';
-import {
-  listChooserAccounts,
-  resolveSwitchTarget,
-  switchToLinkedAccount,
-} from '$lib/server/auth/account-switch';
-import {
-  clearChooserAuthz,
-  issueChooserAuthz,
-  peekChooserAuthz,
-} from '$lib/server/auth/pending-authz';
-import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
-import { ACCOUNT_CHOOSER_FLAG, consumePickRateLimit } from '$lib/server/oauth/account-chooser';
+import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
+import { clearChooserAuthz, peekChooserAuthz } from '$lib/server/auth/pending-authz';
+import { isChooserOn, pickAccountForApp, principalOf } from '$lib/server/oauth/account-chooser';
 import { NO_FRAMING } from '$lib/server/auth/same-origin';
 import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import {
@@ -95,9 +86,12 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
 
   // The account this page shows and approves as: the one picked on it (flag `hub-account-chooser`), else
   // the signed-in account. Approve names it, and /authorize spends the pick.
-  const principal = locals.impersonatedBy ?? locals.user.id;
-  const picked = (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal))
-    ? await peekChooserAuthz(cookies, { clientId, session: locals.session, principal })
+  const picked = (await isChooserOn(locals))
+    ? await peekChooserAuthz(cookies, {
+        clientId,
+        session: locals.session,
+        principal: principalOf(locals),
+      })
     : null;
   const viewer = picked ?? locals.user.id;
   const scope = requested.scope | TokenScope.UserRead;
@@ -205,22 +199,20 @@ export const actions: Actions = {
     const targetUserId = Number(data.get('userId'));
     if (!deviceId || !Number.isFinite(targetUserId)) return fail(400, { switchError: true });
 
-    const principal = locals.impersonatedBy ?? locals.user.id;
-    if (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal)) {
-      const session = locals.session;
-      if (!session || isUnconfirmedSession(session)) return fail(503, { switchError: true });
-      const limit = await consumePickRateLimit(principal);
-      if (!limit.ok) return fail(429, { switchError: true, retryAfter: limit.retryAfter });
-      if (targetUserId === locals.user.id) {
-        clearChooserAuthz(cookies);
-      } else {
-        const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
-        if (!target.ok) return fail(target.status, { switchError: true });
-        const clientId = String(data.get('client_id') ?? '');
-        const pick = { userId: targetUserId, clientId, principal, session };
-        if (!clientId || !(await issueChooserAuthz(cookies, pick, { consentPage: true })))
-          return fail(503, { switchError: true });
-      }
+    if (await isChooserOn(locals)) {
+      const clientId = String(data.get('client_id') ?? '');
+      if (!clientId) return fail(400, { switchError: true });
+      const picked = await pickAccountForApp({
+        cookies,
+        locals,
+        deviceId,
+        targetUserId,
+        clientId,
+        consentPage: true,
+      });
+      if (!picked.ok && 'retryAfter' in picked)
+        return fail(429, { switchError: true, retryAfter: picked.retryAfter });
+      if (!picked.ok) return fail(picked.status, { switchError: true });
     } else if (targetUserId !== locals.user.id) {
       const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
       if (!result.ok) return fail(result.status, { switchError: true });
@@ -236,7 +228,9 @@ export const actions: Actions = {
 
   // Deny — bounce to the client with access_denied. Re-validate redirect_uri against the client so a
   // tampered hidden field can't turn this into an open redirect.
-  deny: async ({ request }) => {
+  deny: async ({ request, cookies }) => {
+    // A pick made on this page ends with the decision; it must not sign the app in on its next request.
+    clearChooserAuthz(cookies);
     const data = await request.formData();
     const clientId = String(data.get('client_id') ?? '');
     const redirectUri = String(data.get('redirect_uri') ?? '');

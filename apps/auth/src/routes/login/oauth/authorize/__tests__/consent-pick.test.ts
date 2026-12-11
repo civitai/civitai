@@ -149,6 +149,20 @@ describe('consent page picker with the account chooser on', () => {
     expect((await loadPage()).account).toBe(100);
   });
 
+  it('Deny drops the pick, so the app’s next sign-in cannot spend it', async () => {
+    await switchTo(200);
+    const body = new FormData();
+    body.set('client_id', 'game-frame');
+    body.set('redirect_uri', 'https://games.example.com/cb');
+    await Promise.resolve(
+      actions.deny({
+        request: new Request(`https://auth.civitai.com${CONSENT}?/deny`, { method: 'POST', body }),
+        cookies: cookiesAt(CONSENT),
+      } as never)
+    ).catch(() => undefined); // Deny redirects back to the app
+    expect(h.jar.size).toBe(0);
+  });
+
   it('spending the pick at /authorize stops both copies of its cookie being sent', async () => {
     await switchTo(200);
     expect(h.jar.size).toBe(2);

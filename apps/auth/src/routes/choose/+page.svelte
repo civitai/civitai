@@ -18,11 +18,26 @@
   const isUrl = (s: string | undefined) => !!s && /^https?:\/\//.test(s);
   const initial = (username: string | undefined) => (username ?? '?').charAt(0).toUpperCase();
 
+  // Remove mode ends by itself once no other account is left to remove.
+  const canRemove = $derived(data.invalid ? false : data.accounts.some((a) => !a.active));
+  const removeMode = $derived(removing && canRemove);
+  let removeBusy = $state(false);
+  let toggleButton = $state<HTMLButtonElement>();
+
   async function remove(userId: number) {
+    if (removeBusy) return;
+    removeBusy = true;
     removeError = false;
-    const res = await fetch(`/api/auth/accounts?userId=${userId}`, { method: 'DELETE' });
-    if (!res.ok) removeError = true;
+    try {
+      const res = await fetch(`/api/auth/accounts?userId=${userId}`, { method: 'DELETE' });
+      if (!res.ok) removeError = true;
+    } catch {
+      removeError = true;
+    } finally {
+      removeBusy = false;
+    }
     await invalidateAll();
+    toggleButton?.focus();
   }
 </script>
 
@@ -57,6 +72,8 @@
         <p class="error" role="alert">
           {form.pickError === 'invalid'
             ? "That request isn't valid."
+            : 'retryAfter' in form && form.retryAfter
+            ? `Too many attempts. Try again in ${form.retryAfter} seconds.`
             : "Couldn't use that account just now. Try again."}
         </p>
       {/if}
@@ -71,7 +88,7 @@
               method="POST"
               action="?/pick"
               onsubmit={(e) => {
-                if (submitting || removing) e.preventDefault();
+                if (submitting || removeMode) e.preventDefault();
                 else submitting = true;
               }}
             >
@@ -79,7 +96,7 @@
                 <input type="hidden" {name} {value} />
               {/each}
               <input type="hidden" name="userId" value={acc.userId} />
-              <button type="submit" class="account-option" disabled={submitting || removing}>
+              <button type="submit" class="account-option" disabled={submitting || removeMode}>
                 <span class="avatar">
                   {#if isUrl(acc.image)}
                     <img src={acc.image} alt="" />
@@ -99,10 +116,11 @@
                 </span>
               </button>
             </form>
-            {#if removing && !acc.active}
+            {#if removeMode && !acc.active}
               <button
                 type="button"
                 class="remove"
+                disabled={removeBusy}
                 aria-label={`Remove ${acc.username ?? `User #${acc.userId}`} from this browser`}
                 onclick={() => remove(acc.userId)}
               >
@@ -120,9 +138,18 @@
       </ul>
 
       <div class="footer">
-        {#if data.accounts.some((a) => !a.active)}
-          <button type="button" class="link" onclick={() => (removing = !removing)}>
-            {removing ? 'Done' : 'Remove an account'}
+        {#if canRemove}
+          <button
+            type="button"
+            class="link"
+            aria-pressed={removeMode}
+            bind:this={toggleButton}
+            onclick={() => {
+              removing = !removeMode;
+              removeError = false;
+            }}
+          >
+            {removeMode ? 'Done' : 'Remove an account'}
           </button>
         {/if}
         <form method="POST" action="/logout">
@@ -132,8 +159,8 @@
 
       {#if data.appName}
         <p class="note">
-          Choosing an account here signs you in to {data.appName} only. civitai.com stays on the account
-          it's using.
+          Choosing an account here signs you in to {data.appName} only; civitai.com stays on the account
+          it's using. Signing in to another account also makes it the active account on civitai.com.
         </p>
       {/if}
     {/if}

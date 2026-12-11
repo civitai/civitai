@@ -98,9 +98,7 @@ const signedIn = (userId: number, impersonatedBy?: number) => ({
   impersonatedBy,
 });
 
-async function settle(
-  p: Promise<unknown>
-): Promise<{ status: number; location?: string; data?: unknown }> {
+async function settle(p: unknown): Promise<{ status: number; location?: string; data?: unknown }> {
   try {
     const r = (await p) as { status?: number; data?: unknown } | undefined;
     return { status: r?.status ?? 200, data: r?.data ?? r };
@@ -204,7 +202,9 @@ describe('/choose pick for an app', () => {
     const res = await pick(200);
     expect(res.status).toBe(303);
     expect(res.location).toMatch(/^\/api\/auth\/oauth\/authorize\?/);
-    expect(new URL(res.location!, 'https://x').searchParams.get('prompt')).toBeNull();
+    const sent = new URL(res.location!, 'https://x').searchParams;
+    expect(sent.get('prompt')).toBeNull();
+    expect(sent.get('account')).toBe('200');
     expect(pickCookieSet(res.cookies)).toBe(true);
     expect(h.setSessionCookie).not.toHaveBeenCalled();
   });

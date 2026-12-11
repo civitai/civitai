@@ -2,28 +2,25 @@ import { fail, redirect } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import type { Actions, PageServerLoad } from './$types';
 import { db } from '$lib/server/db/db';
-import { isUserFlagOn } from '$lib/server/flipt';
 import { accountChooserTotal } from '$lib/server/metrics';
 import { getDeviceId } from '$lib/server/auth/device';
-import {
-  listChooserAccounts,
-  resolveSwitchTarget,
-  switchToLinkedAccount,
-} from '$lib/server/auth/account-switch';
-import { clearChooserAuthz, issueChooserAuthz } from '$lib/server/auth/pending-authz';
+import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
 import { buildPostLoginRedirect } from '$lib/server/auth/redirect';
 import { NO_FRAMING } from '$lib/server/auth/same-origin';
 import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 import {
-  ACCOUNT_CHOOSER_FLAG,
+  choosesOnHub,
   consumePickRateLimit,
   hubPath,
-  skipsConsentScreen,
+  isChooserOn,
+  pickAccountForApp,
+  principalOf,
   withoutSelectAccount,
 } from '$lib/server/oauth/account-chooser';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
 import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
 import { resolveClientLite } from '$lib/server/oauth/model';
+import { parsePrompt } from '$lib/server/oauth/prompt';
 import { redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 
 // "Choose an account": the accounts signed in on this browser, to pick one for an app (reached from
@@ -31,7 +28,7 @@ import { redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 // to switch the hub to one (the civitai.com switcher, on the hub). Behind the per-user flag
 // `hub-account-chooser`; off, the page is the add-account sign-in.
 //
-// An app pick is handed to /authorize as a single-use record (issueChooserAuthz) and leaves the hub session
+// An app pick is handed to /authorize as a single-use record (pickAccountForApp) and leaves the hub session
 // alone. When it can't be recorded the pick is refused: the session's own account is never a stand-in.
 
 type ChooserRequest =
@@ -41,14 +38,14 @@ type ChooserRequest =
 
 /**
  * What the page was opened for. An app request must name a client whose redirect_uri is registered and
- * that has no consent screen (those apps pick on the consent page instead).
+ * that won't show the consent screen (those apps pick on the consent page instead).
  */
 async function readChooserRequest(
   source: Iterable<[string, FormDataEntryValue]>
 ): Promise<ChooserRequest> {
   const params: Record<string, string> = {};
   for (const [key, value] of source) if (typeof value === 'string') params[key] = value;
-  const { returnUrl, userId: _userId, ...authorize } = params;
+  const { returnUrl, userId: _userId, account: _account, ...authorize } = params;
   if (!authorize.client_id) return { kind: 'switch', returnUrl: returnUrl ?? '' };
 
   const clientId = authorize.client_id;
@@ -58,7 +55,7 @@ async function readChooserRequest(
   if (
     !client ||
     !redirectUriMatches(client.redirectUris, redirectUri) ||
-    !skipsConsentScreen(client, redirectUri)
+    !choosesOnHub(client, redirectUri, parsePrompt(authorize.prompt))
   )
     return { kind: 'invalid' };
   return {
@@ -99,10 +96,9 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   setHeaders(NO_FRAMING);
   const here = url.pathname + url.search;
   if (!locals.user) redirect(303, `/login?returnUrl=${encodeURIComponent(here)}`);
-  const principal = locals.impersonatedBy ?? locals.user.id;
 
   const chooser = await readChooserRequest(url.searchParams.entries());
-  if (!(await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal))) {
+  if (!(await isChooserOn(locals))) {
     accountChooserTotal.inc({ outcome: 'flag_off' });
     redirect(303, switchAccountsLogin(chooser));
   }
@@ -117,7 +113,8 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     impersonating: locals.impersonatedBy != null,
     // Posted back with the pick: the app's authorize request, or where a switch returns to.
     fields: chooser.kind === 'app' ? chooser.params : { returnUrl: chooser.returnUrl },
-    // The add-account sign-in, which doesn't bounce a signed-in browser and returns here.
+    // The add-account sign-in, which doesn't bounce a signed-in browser and returns here. Signing in there
+    // makes the new account the hub's (civitai.com's) active account.
     addAccountUrl: `/login?prompt=select_account&returnUrl=${encodeURIComponent(here)}`,
   };
 };
@@ -127,62 +124,54 @@ export const actions: Actions = {
   pick: async ({ request, cookies, locals, url }) => {
     if (!locals.user || !locals.session)
       redirect(303, `/login?returnUrl=${encodeURIComponent(url.pathname)}`);
-    const principal = locals.impersonatedBy ?? locals.user.id;
     const data = await request.formData();
     const chooser = await readChooserRequest(data.entries());
-    if (!(await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal)))
-      redirect(303, switchAccountsLogin(chooser));
+    if (!(await isChooserOn(locals))) redirect(303, switchAccountsLogin(chooser));
     if (chooser.kind === 'invalid') return fail(400, { pickError: 'invalid' as const });
 
+    const targetUserId = Number(data.get('userId'));
+    if (!Number.isInteger(targetUserId)) return fail(400, { pickError: 'invalid' as const });
+    const deviceId = getDeviceId(cookies);
+
+    if (chooser.kind === 'app') {
+      const picked = await pickAccountForApp({
+        cookies,
+        locals,
+        deviceId,
+        targetUserId,
+        clientId: chooser.clientId,
+      });
+      if (!picked.ok && 'retryAfter' in picked)
+        return fail(429, { pickError: 'retry' as const, retryAfter: picked.retryAfter });
+      if (!picked.ok) return fail(picked.status, { pickError: 'retry' as const });
+      // Names the picked account: /authorize issues for no other, so a pick lost on the way comes back here.
+      redirect(
+        303,
+        hubPath('/api/auth/oauth/authorize', { ...chooser.params, account: String(targetUserId) })
+      );
+    }
+
+    // No app: switch the hub session, as the civitai.com switcher does.
     const refuse = (status: number, outcome: string) => {
       accountChooserTotal.inc({ outcome });
       return fail(status, { pickError: 'retry' as const });
     };
-    // A session the hub accepted without reading the session store can't vouch for the pick.
     if (isUnconfirmedSession(locals.session)) return refuse(503, 'unconfirmed');
-    const limit = await consumePickRateLimit(principal);
+    const limit = await consumePickRateLimit(principalOf(locals));
     if (!limit.ok) {
       accountChooserTotal.inc({ outcome: 'rate_limited' });
       return fail(429, { pickError: 'retry' as const, retryAfter: limit.retryAfter });
     }
-
-    const targetUserId = Number(data.get('userId'));
-    if (!Number.isInteger(targetUserId)) return fail(400, { pickError: 'invalid' as const });
-    const isSessionAccount = targetUserId === locals.user.id;
-    const deviceId = getDeviceId(cookies);
-
-    if (chooser.kind === 'switch') {
-      if (!isSessionAccount) {
-        if (!deviceId) return refuse(403, 'pick_refused');
-        const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
-        if (!result.ok) return refuse(result.status, 'pick_refused');
-      }
-      accountChooserTotal.inc({ outcome: 'switched' });
-      const isAllowedOrigin = await buildPostLoginOriginCheck();
-      redirect(
-        303,
-        buildPostLoginRedirect(chooser.returnUrl, null, url.origin, dev, isAllowedOrigin)
-      );
+    if (targetUserId !== locals.user.id) {
+      if (!deviceId) return refuse(403, 'pick_refused');
+      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
+      if (!result.ok) return refuse(result.status, 'pick_refused');
     }
-
-    const authorizeUrl = hubPath('/api/auth/oauth/authorize', chooser.params);
-    if (isSessionAccount) {
-      // The signed-in account (with its impersonation, if any) is what /authorize uses with no pick; drop
-      // any earlier pick still in flight so it isn't spent instead.
-      clearChooserAuthz(cookies);
-      accountChooserTotal.inc({ outcome: 'picked_session' });
-      redirect(303, authorizeUrl);
-    }
-    if (!deviceId) return refuse(403, 'pick_refused');
-    const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
-    if (!target.ok) return refuse(target.status, 'pick_refused');
-    const recorded = await issueChooserAuthz(cookies, {
-      userId: targetUserId,
-      clientId: chooser.clientId,
-      principal,
-      session: locals.session,
-    });
-    if (!recorded) return refuse(503, 'pick_refused');
-    redirect(303, authorizeUrl);
+    accountChooserTotal.inc({ outcome: 'switched' });
+    const isAllowedOrigin = await buildPostLoginOriginCheck();
+    redirect(
+      303,
+      buildPostLoginRedirect(chooser.returnUrl, null, url.origin, dev, isAllowedOrigin)
+    );
   },
 };
