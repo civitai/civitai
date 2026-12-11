@@ -9,18 +9,20 @@ import { HomeBlockType } from '~/shared/utils/prisma/enums';
  * and its entry never existed).
  */
 
-const { getHomeBlockData } = vi.hoisted(() => ({ getHomeBlockData: vi.fn() }));
-vi.mock('~/server/services/home-block.service', () => ({
-  getHomeBlockData,
-  resolveHomeBlockMetadata: vi.fn(async () => ({})),
-}));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 
 import {
   getHomeBlockCached,
   resetHomeBlockL1ForTests,
 } from '~/server/services/home-block-cache.service';
-import * as homeBlockSource from '~/server/services/home-block.service';
+import type { HomeBlockSource } from '~/server/services/home-block-cache.service';
+
+// The source is passed in (`HomeBlockSource`), so the test hands it a builder directly.
+const getHomeBlockData = vi.fn();
+const homeBlockSource = {
+  getHomeBlockData,
+  resolveHomeBlockMetadata: vi.fn(async () => ({})),
+} as unknown as HomeBlockSource;
 
 // A fake Redis: values go through a JSON round trip, as a real store's encode/decode would.
 const store = new Map<string, string>();
