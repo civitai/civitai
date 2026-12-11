@@ -84,6 +84,9 @@ hidden user or with a hidden tag) drops out.
 
 ### Featured
 
+While `landingSpotlightCards` is on and a Music card is live, the hero shows spotlight v2 cards
+instead (`models-landing.md`, Spotlight v2). Otherwise:
+
 Hand-picked songs at the top of `/music`, from the `LandingSpotlight` table the /models hero also
 reads (rows on `surface` Music, `entityType` Image; see `models-landing.md`, Spotlight). A row is any
 creator's song, published, open to a signed-out viewer with `music` on, rated PG and not removed or

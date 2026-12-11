@@ -82,5 +82,30 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   for good at the first interaction, and never advances under `prefers-reduced-motion`. Hidden when
   nothing is live.
 
-Code: `src/components/Model/Landing/`, `src/server/services/model-landing.service.ts`,
-`src/server/services/landing-spotlight.service.ts`.
+## Spotlight v2 (cards)
+
+- Behind `landingSpotlightCards` (Flipt key `landing-spotlight-cards`). On, `/models` and `/music`
+  show the live cards of their surface in the hero; they show the v1 hero above while the flag is
+  off, the read fails or no card is live.
+- Cards live in the `LandingSpotlightCard` table, per `surface`, with no featured entity: a title, a
+  hook, a cover (an image or video uploaded through `/api/v1/image-upload`, or an existing one a
+  moderator or the official account uploaded), an optional link for the whole card, up to 2 buttons
+  (each with a link, an optional style `filled | light | outline | white` and colour; by default the
+  first is filled and the second light, blue) and up to 3 badges (text and colour). A link is a site
+  path, resolved on the viewer's domain, or an `https://` URL, opened behind the leaving-the-site
+  warning.
+- Read: `landingSpotlight.getCards({ surface })`, empty while the flag is off for the viewer. The
+  first 7 enabled cards by position whose cover is scanned, visible and rated PG; cached per surface
+  (`CacheTTL.sm`), busted on every write, edge-cached for signed-out callers.
+- Writes: `/api/mod/landing-spotlight-card/{list,create,update,delete,reorder,enable,disable}`.
+  `create` adds a card first in order, disabled; any edit disables it. Any moderator credential may
+  create, edit and enable (`enable` takes the `updatedAt` reviewed and answers CONFLICT if the card
+  changed since); `reorder` and deleting a live card take a signed-in moderator session. Every write
+  returns the card with `live` and `skipReason`. People use the Cards (v2) tab on
+  `/moderator/spotlight`; agents use `spotlight.mjs card …` (mod-actions skill).
+- Layout: `SpotlightLayout`, as v1. A small tile with a card link goes there; one without brings its
+  card into the hero, where its buttons are.
+
+Code: `src/components/Model/Landing/`, `src/components/Landing/SpotlightCards.tsx`,
+`src/server/services/model-landing.service.ts`, `src/server/services/landing-spotlight.service.ts`,
+`src/server/services/landing-spotlight-card.service.ts`.
