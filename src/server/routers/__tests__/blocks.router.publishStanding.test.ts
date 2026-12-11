@@ -134,6 +134,11 @@ redisMock.redis.set.mockImplementation(async () => undefined);
 redisMock.redis.incr.mockImplementation(async () => 1);
 redisMock.redis.expire.mockImplementation(async () => true);
 redisMock.redis.ttl.mockImplementation(async () => -1);
+// The workflows each token submitted, at the Redis boundary (key `…:<jti>`).
+const mountSets = new Map<string, Set<string>>();
+redisMock.redis.smIsMember.mockImplementation((async (key: string, ids: string[]) =>
+  ids.map((id) => mountSets.get(key)?.has(id) ?? false)) as never);
+const mountKey = (jti: string) => `blocks:standing-mount-workflows:${jti}`;
 
 const VIEWER = 42;
 const APP_ID = 'oac_01JQ8XG7YV2K4M6P8R0T2W4Y6B';
@@ -232,6 +237,9 @@ beforeEach(() => {
   mockOptInPublishStanding.mockResolvedValue(true);
   mockRecordPublishStandingChange.mockResolvedValue(undefined);
   mockClaimStandingPublishImages.mockResolvedValue(true);
+  // By default this page load submitted the workflow it publishes.
+  mountSets.clear();
+  mountSets.set(mountKey('jti_test'), new Set([OWN_ID]));
   mockOptOutPublishStanding.mockResolvedValue(true);
   mockListPublishStanding.mockResolvedValue([APP_BLOCK_ID]);
   dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ status: 'approved' });
@@ -307,6 +315,33 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     await expect(standing()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.blockScopeInvocation.create).not.toHaveBeenCalled();
+  });
+
+  // 🔴 RED CONTROL for "only outputs this page submitted", held by the server.
+  it('refuses an older workflow this page load did not submit, which still publishes with a confirm', async () => {
+    mountSets.set(mountKey('jti_test'), new Set(['some-other-workflow']));
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'only outputs this page made can publish without asking',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    expect(mockClaimStandingPublishSlot).not.toHaveBeenCalled();
+    await expect(
+      caller().publishGenerationOutputs({ blockToken: 'tok', workflowId: OWN_ID })
+    ).resolves.toEqual({ imageIds: [901, 902] });
+  });
+
+  it('refuses a workflow submitted under another token (another tab or page load)', async () => {
+    mountSets.clear();
+    mountSets.set(mountKey('jti_other_tab'), new Set([OWN_ID]));
+    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the record of this page load cannot be read', async () => {
+    redisMock.redis.smIsMember.mockRejectedValueOnce(new Error('redis down'));
+    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
 
   it('refuses the 6th publish in the window: the burst bucket is the bound', async () => {

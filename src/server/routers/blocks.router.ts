@@ -7456,6 +7456,17 @@ export const blocksRouter = router({
       ) {
         refuse("you have not chosen to publish this app's outputs without asking");
       }
+      // Only outputs of workflows submitted through this page load's token; older outputs of the
+      // same viewer and app publish through the confirm.
+      const requested = (
+        input.items ? input.items.map((item) => item.workflowId) : [input.workflowId]
+      ).filter((id): id is string => typeof id === 'string');
+      const { allSubmittedOnMount } = await import(
+        '~/server/services/blocks/standing-mount-workflows'
+      );
+      if (!(await allSubmittedOnMount(claims, [...new Set(requested)]))) {
+        refuse('only outputs this page made can publish without asking');
+      }
       if (!(await rateLimit.claimBlockStandingPublishSlot(userId, claims.appBlockId))) {
         throwAppRateLimited(
           'apps.standing-publish',
@@ -9944,6 +9955,7 @@ export const blocksRouter = router({
             blockInstanceId: claims.blockInstanceId,
             userId,
             status: snapshot.status,
+            mountToken: { jti: claims.jti, exp: claims.exp },
           });
         })().catch(() => {
           /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -13091,6 +13103,7 @@ async function submitCustomComfyWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: { jti: claims.jti, exp: claims.exp },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -14695,6 +14708,7 @@ async function submitStepWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
+        mountToken: { jti: claims.jti, exp: claims.exp },
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -15490,6 +15504,7 @@ async function submitPassThroughStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: { jti: claims.jti, exp: claims.exp },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -16191,6 +16206,7 @@ async function submitMultiStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: { jti: claims.jti, exp: claims.exp },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -17292,6 +17308,7 @@ async function submitConfirmedQuoteWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
+        mountToken: { jti: claims.jti, exp: claims.exp },
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */

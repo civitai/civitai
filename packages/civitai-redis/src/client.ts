@@ -3091,6 +3091,9 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',
+    // Workflow ids submitted through the bridge under one block token (`:<jti>`), for the
+    // publish-without-confirm path. TTL: the token's remaining life plus a margin.
+    STANDING_MOUNT_WORKFLOWS: 'blocks:standing-mount-workflows',
     // Per-blockInstanceId revocation marker; block-scope middleware 403s when present.
     // TTL is MAX_BLOCK_TOKEN_LIFETIME_SECONDS — the longest token it must outlive
     // (the dev token), NOT 15 minutes as this line said until 2026-09-16.
