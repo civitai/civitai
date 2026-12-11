@@ -12,7 +12,6 @@
     correct: 'Rightly judged',
     wrong: 'Not quite',
     inconclusive: 'Set aside',
-    forfeited: 'Forfeited by the career reset',
   } as const;
 
   const FILTERS = [
@@ -21,7 +20,6 @@
     ['wrong', 'Wrong'],
     ['pending', 'Pending'],
     ['inconclusive', 'Inconclusive'],
-    ['forfeited', 'Forfeited'],
     ['smites', 'Smites'],
   ] as const;
 </script>
