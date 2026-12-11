@@ -787,6 +787,19 @@ describe('Your private trees', () => {
     expect(await getMyPrivateTrees({ viewerId: STRANGER })).toEqual([]);
   });
 
+  it('gives the invite code to the planter only, not to a friend who joined', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${id}, ${SPONSOR}), (${id}, ${FRIEND})`
+    );
+    const code = async (viewerId: number) =>
+      (await getMyPrivateTrees({ viewerId })).map((t) => t.inviteCode);
+    expect({ sponsor: await code(SPONSOR), friend: await code(FRIEND) }).toEqual({
+      sponsor: ['CODE1000'],
+      friend: [null],
+    });
+  });
+
   it('leaves out a tree while moderation has its image pulled', async () => {
     const { id, imageId } = await privateTree('private_open');
     await h.pg.exec(

@@ -45,7 +45,7 @@ export const PRIVATE_TREE_MEMBER_CAP = TREE_CAPACITY;
 export const PRIVATE_PLANTS_PER_DAY = 50;
 /** Ready trees of the current band kept for the line: a plant is refused at or under this. */
 export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
-/** 16 characters of 32 letters: 80 bits, so a link can't be guessed. */
+/** 16 characters of a 32-character alphabet: 80 bits, so a link can't be guessed. */
 const INVITE_CODE_LENGTH = 16;
 
 export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;

@@ -114,7 +114,8 @@ export async function getMyPrivateTrees({ viewerId }: { viewerId: number }) {
   const trees = await Promise.all(
     rows.map(async (row) => ({
       sponsorId: row.sponsorId,
-      inviteCode: row.inviteCode,
+      // Only the planter shares the link.
+      inviteCode: row.sponsorId === viewerId ? row.inviteCode : null,
       createdAt: row.createdAt,
       memberIds: members.get(row.id) ?? [],
       memberCap: PRIVATE_TREE_MEMBER_CAP,

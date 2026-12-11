@@ -111,7 +111,7 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
               </Badge>
             )}
           </Group>
-          {isSponsor && memberIds.length < memberCap && (
+          {inviteCode && memberIds.length < memberCap && (
             <CopyButton
               value={`${
                 typeof window === 'undefined' ? '' : window.location.origin

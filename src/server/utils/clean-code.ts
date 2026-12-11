@@ -1,7 +1,7 @@
 import { randomInt } from 'crypto';
 import { isUsernamePermitted } from '~/server/services/user.service';
 
-/** No 0/O or 1/I/L: 32 letters, so each character is 5 bits. */
+/** No 0/O or 1/I: 32 characters, so each is 5 bits. */
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const randomCode = (length: number) =>
