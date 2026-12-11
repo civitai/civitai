@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Cookies } from '@sveltejs/kit';
 import { cookiePrefix, isSecureCookie } from '@civitai/auth';
 import { REDIS_SYS_KEYS } from '@civitai/redis';
-import { getSysRedis } from '../redis';
+import { evalSys, getSysRedis } from '../redis';
 import { registrableDomainOfUrl } from './domain';
 import { crossDomainHandoffTotal, crossDomainHandoffConsumeTotal } from '../metrics';
 
@@ -78,6 +78,7 @@ export async function issuePendingAuthz(
 ): Promise<boolean> {
   const sys = getSysRedis();
   if (!sys) {
+    clearPendingAuthz(cookies);
     crossDomainHandoffTotal.inc({ outcome: 'fell_back' });
     return false;
   }
@@ -87,7 +88,10 @@ export async function issuePendingAuthz(
       EX: TTL_S,
     });
   } catch {
-    // redis blip — the caller degrades to the hub session cookie rather than failing the login
+    // redis blip — the caller degrades to the hub session cookie rather than failing the login. A cookie
+    // left by an earlier attempt goes too: its record names whoever signed in THEN, and once the store is
+    // back /authorize would prefer it over the session this login is about to write.
+    clearPendingAuthz(cookies);
     crossDomainHandoffTotal.inc({ outcome: 'fell_back' });
     return false;
   }
@@ -97,102 +101,178 @@ export async function issuePendingAuthz(
 }
 
 /**
- * Consume the pending identity for THIS authorization, if the request carries one. Returns the userId only
+ * What a request's pending cookie amounts to:
+ *   none     — no record for this flow (no cookie, expired, unparseable, or minted for another spoke): use
+ *              the session. An unparseable record names no domain, so it cannot be told apart from another
+ *              spoke's; it is deleted along with the cookie.
+ *   matched  — the identity the user just signed in as, now spent
+ *   refused  — the request carries a cookie for this flow but yields no identity: the store is unreadable,
+ *              the record was already spent (by a concurrent request or a repeat of this one), or its userId
+ *              is unreadable. The session is NOT an acceptable stand-in: it may hold the account the user is
+ *              switching away from.
+ */
+export type PendingAuthzResult =
+  | { status: 'none' }
+  | { status: 'matched'; userId: number }
+  | { status: 'refused' };
+
+// What a claimed record becomes for the rest of its TTL. It keeps the domain so a repeat of the same flow is
+// recognised as spent (refused) while another spoke's authorization still sees "not ours" (none). It has no
+// userId, so it can never be read back as an identity.
+interface SpentMarker {
+  spent: true;
+  domain: string;
+}
+
+// Compare-and-swap: replace the record with the spent marker only if it still holds the value this request
+// read, so of two requests presenting the same cookie exactly one spends it. KEEPTTL leaves the record's
+// remaining lifetime in place.
+const CLAIM_SCRIPT = `
+  if redis.call('GET', KEYS[1]) == ARGV[1] then
+    redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+    return 1
+  end
+  return 0
+`;
+
+/**
+ * Consume the pending identity for THIS authorization, if the request carries one. Yields the userId only
  * when the redirect_uri being authorized is on the domain the record was minted for.
  *
- * Single-use ON MATCH: the record is deleted and the cookie cleared before the caller acts on it, so a replay
- * (a re-run of /authorize, a back button) finds nothing.
+ * Single-use ON MATCH: the record is atomically swapped for a spent marker and the cookie cleared before the
+ * caller acts on it. A repeat of the same flow that still carries the cookie (a re-run of /authorize, a back
+ * button, a concurrent request) finds the marker and is refused, never handed the session's account.
  *
- * On a MISMATCH the record and cookie are left ALONE — deliberately. The cookie is path-scoped to this
- * endpoint, but this endpoint also serves every third-party authorization, so a concurrent authorize in
+ * On a MISMATCH the record (or marker) and cookie are left ALONE — deliberately. The cookie is path-scoped to
+ * this endpoint, but this endpoint also serves every third-party authorization, so a concurrent authorize in
  * another tab would otherwise burn a record it has no claim to and strand the login it belonged to. A
  * mismatch yields no identity, so leaving it grants nothing: an id is only useful on the domain it was minted
  * for, and reaching this code at all already requires the browser that holds the HttpOnly cookie.
  *
- * A refusal is not a lockout: /authorize bounces to /login with a hub-RELATIVE returnUrl, which is
- * same-scope, so that second login writes the hub session normally and the flow completes — at the cost of
- * one extra round-trip that lands on the pre-fix behaviour.
+ * When the store cannot be read the cookie is kept, so an attempt after the store recovers can still spend
+ * it. Every other refusal clears it.
+ *
+ * What a refusal costs the user is decided by /authorize (see resolveAuthorizingUser), not here.
  */
 export async function consumePendingAuthz(
   cookies: Cookies,
   redirectUri: string | undefined
-): Promise<number | undefined> {
+): Promise<PendingAuthzResult> {
   const id = cookies.get(COOKIE);
-  if (!id) return undefined;
+  if (!id) return { status: 'none' };
 
   const sys = getSysRedis();
   if (!sys) {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
-    return undefined;
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    return { status: 'refused' };
   }
   let raw: string | null;
   try {
     raw = await sys.get<string>(key(id));
   } catch {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
-    return undefined;
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    return { status: 'refused' };
   }
   if (!raw) {
-    clearPendingAuthz(cookies); // expired or already spent — stop sending it
+    clearPendingAuthz(cookies); // expired or deleted (a spent record reads as its marker, below) — stop sending it
     crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
-    return undefined;
+    return { status: 'none' };
   }
 
-  let record: PendingAuthz;
+  let parsed: unknown;
   try {
-    record = JSON.parse(raw) as PendingAuthz;
+    parsed = JSON.parse(raw);
   } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
     clearPendingAuthz(cookies);
     await sys.del(key(id)).catch(() => undefined);
     crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
-    return undefined;
+    return { status: 'none' };
   }
+  const record = parsed as PendingAuthz | SpentMarker;
 
   const target = redirectUri ? registrableDomainOfUrl(redirectUri) : undefined;
   if (!target || target !== record.domain) {
     // Not ours — leave the record and cookie for the flow they belong to.
     crossDomainHandoffConsumeTotal.inc({ outcome: 'domain_mismatch' });
-    return undefined;
+    return { status: 'none' };
   }
 
+  if ('spent' in record) {
+    clearPendingAuthz(cookies);
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
+    return { status: 'refused' };
+  }
+
+  const marker = JSON.stringify({ spent: true, domain: record.domain } satisfies SpentMarker);
+  let claimed: boolean;
+  try {
+    claimed = Number(await evalSys(CLAIM_SCRIPT, [key(id)], [raw, marker])) === 1;
+  } catch {
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    return { status: 'refused' };
+  }
   clearPendingAuthz(cookies);
-  await sys.del(key(id)).catch(() => undefined);
+  if (!claimed) {
+    // Spent by a concurrent request between our read and our claim.
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
+    return { status: 'refused' };
+  }
   // A record whose userId didn't survive the round trip is a corrupt record, not a hand-off — counting it as
   // `matched` would inflate the very number the operator reads against `issued` to tell if this is working.
   if (!Number.isFinite(record.userId)) {
     crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
-    return undefined;
+    return { status: 'refused' };
   }
   crossDomainHandoffConsumeTotal.inc({ outcome: 'matched' });
-  return record.userId;
+  return { status: 'matched', userId: record.userId };
 }
 
 /**
  * WHO this authorization is for: the pending record if one was minted for this spoke, otherwise the hub
  * session.
  *
+ *   user       — issue the code for this account
+ *   signed_out — no hand-off and no session: an ordinary sign-in
+ *   refused    — a hand-off for this spoke that yields no account
+ *
  * 🔴 Preferring the record over the session is the whole point. The record only exists because the hub cookie
  * was deliberately left pointing at the PREVIOUS user, so on the one flow where both are present — "add
  * account" on civitai.red while signed in on civitai.com as someone else — using the cookie issues the code
  * for the account the user just switched AWAY from.
  *
- * 🔴 And it FAILS CLOSED. Once a record has been spent, `sessionUser` is no longer an acceptable answer: it
- * is by construction the account being switched away from. If the record's user cannot be resolved (a db
- * blip, a deleted row) the caller gets `undefined` and must send the browser back to /login — which recovers
- * correctly, because that second login carries a hub-relative returnUrl, writes the hub session normally and
- * completes. Falling back to the session instead would silently issue the code for the wrong account.
+ * 🔴 And it FAILS CLOSED. Once the request carries a record that was minted for this spoke, or one that cannot
+ * be read, `sessionUser` is no longer an acceptable answer: it is by construction the account being switched
+ * away from. If the record's user cannot be resolved (a store or db blip, a deleted row) the result is
+ * `refused`, and the caller must show the sign-in form, NOT bounce through a /login that redirects a signed-in
+ * browser straight back. That bounce either loops (the store is still down and the kept cookie is refused
+ * again) or, once the cookie is gone, returns as the session's account: the same wrong-account outcome by
+ * one more hop. Signing in on that form writes the hub session for the account the user picks (the
+ * returnUrl is hub-relative, so no hand-off), which is the pre-fix behaviour for this one flow.
  */
 export async function resolveAuthorizingUser<User>(opts: {
   cookies: Cookies;
   redirectUri: string | undefined;
   sessionUser: User | undefined;
   resolveUser: (userId: number) => Promise<User | null>;
-}): Promise<User | undefined> {
+}): Promise<AuthorizingUser<User>> {
   const { cookies, redirectUri, sessionUser, resolveUser } = opts;
-  const pendingUserId = await consumePendingAuthz(cookies, redirectUri);
-  if (pendingUserId === undefined) return sessionUser; // no record for this flow — ordinary session request
-  return (await resolveUser(pendingUserId).catch(() => null)) ?? undefined;
+  const pending = await consumePendingAuthz(cookies, redirectUri);
+  if (pending.status === 'none') {
+    // no record for this flow — ordinary session request
+    return sessionUser ? { status: 'user', user: sessionUser } : { status: 'signed_out' };
+  }
+  if (pending.status === 'refused') return { status: 'refused' };
+  const user = await resolveUser(pending.userId).catch(() => null);
+  return user ? { status: 'user', user } : { status: 'refused' };
 }
+
+export type AuthorizingUser<User> =
+  | { status: 'user'; user: User }
+  | { status: 'signed_out' }
+  | { status: 'refused' };
 
 function clearPendingAuthz(cookies: Cookies): void {
   cookies.delete(COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
