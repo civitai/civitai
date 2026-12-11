@@ -7315,6 +7315,11 @@ A session's answer is never cacheable, so it carries no TTL.
 
 `X-Feed-Go-No-Handback` changes none of these.
 
+`feed_go_comment_section_entity_other_total{entity_type}` counts the `comment-entity-other` hand-backs by
+the entity type named: one of `CommentEntityType`'s fourteen other members, or `invalid` for any other
+string (the label set is the enum, held to the Prisma schema by `TestOtherEntityTypesAreTheEnum`). It is
+the sizing input for porting the other surfaces, each with its own visibility rule.
+
 ### 24.3 Flags and settings
 
 `FEED_GO_SERVE_COMMENT_SECTION` (default off); `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (default off:
