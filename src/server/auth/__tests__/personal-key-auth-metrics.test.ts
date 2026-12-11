@@ -1,134 +1,58 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/redis.mock';
-import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import {
   createPersonalKeyAuthRecorder,
-  keyFormat,
-  PERSONAL_KEY_AUTH_LABELS,
-  PERSONAL_KEY_QUERY_TTL_SECONDS,
-  personalKeyQueryKeys,
-  routeGroup,
-  UA_FAMILIES,
-  uaFamily,
   type PersonalKeyAuthLabels,
 } from '~/server/auth/personal-key-auth-metrics';
-import { readRequestBearerCredential } from '~/server/auth/request-bearer-token';
-import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 
-/**
- * apps/feed-go/testdata/personal-key-auth/cases.json holds hand-written expectations. This test holds
- * the app's classifiers to them; keytransport_test.go holds the Go service's to the same file, so the
- * two classify every request the same way, and a change on either side fails there.
- */
+// The recorder recordPersonalApiKeyAuthentication calls (personal-key-auth-metrics.ts). The
+// classification it labels with is held to the feed-go fixture in
+// personal-key-auth-metrics.feed-go-parity.test.ts.
 
-type Fixture = {
-  flag: string;
-  hll: {
-    keysPrefix: string;
-    usersPrefix: string;
-    ttlSeconds: number;
-    days: { nowMs: number; day: string }[];
-  };
-  webhookToken: string;
-  transports: string[];
-  keyFormats: string[];
-  routeGroups: string[];
-  uaFamilies: string[];
-  credentialCases: {
-    name: string;
-    authorization?: string;
-    url: string;
-    transport: string | null;
-    token: string | null;
-  }[];
-  keyFormatCases: { token: string | null; format: string }[];
-  uaCases: { ua: string | null; family: string }[];
-  routeCases: { url: string; group: string }[];
-};
-
-const fixture: Fixture = JSON.parse(
-  readFileSync(join(process.cwd(), 'apps/feed-go/testdata/personal-key-auth/cases.json'), 'utf8')
-);
-
-beforeEach(() => {
-  resetEnv();
-  setEnv({ WEBHOOK_TOKEN: fixture.webhookToken });
-});
-
-describe('personal-key auth classification: this app and feed-go agree', () => {
-  it('reads a fixture with every kind of case', () => {
-    // A fixture that loaded nothing would pass every loop below.
-    expect(fixture.credentialCases.length).toBe(22);
-    expect(fixture.keyFormatCases.length).toBe(14);
-    expect(fixture.uaCases.length).toBe(25);
-    expect(fixture.routeCases.length).toBe(11);
-  });
-
-  it('uses the flag, label sets and key prefixes the fixture pins', () => {
-    expect(FLIPT_FEATURE_FLAGS.PERSONAL_KEY_AUTH_METRICS).toBe(fixture.flag);
-    expect([...PERSONAL_KEY_AUTH_LABELS.transport]).toEqual(fixture.transports);
-    expect([...PERSONAL_KEY_AUTH_LABELS.keyFormat]).toEqual(fixture.keyFormats);
-    expect([...PERSONAL_KEY_AUTH_LABELS.routeGroup]).toEqual(fixture.routeGroups);
-    expect([...UA_FAMILIES]).toEqual(fixture.uaFamilies);
-    expect(PERSONAL_KEY_QUERY_TTL_SECONDS).toBe(fixture.hll.ttlSeconds);
-  });
-
-  for (const c of fixture.credentialCases) {
-    it(`reads the credential: ${c.name}`, () => {
-      const headers = c.authorization === undefined ? {} : { authorization: c.authorization };
-      expect(readRequestBearerCredential({ headers, url: c.url })).toEqual({
-        transport: c.transport ?? undefined,
-        token: c.token ?? undefined,
-      });
-    });
-  }
-
-  it('classifies key formats', () => {
-    const got = fixture.keyFormatCases.map((c) => ({ token: c.token, format: keyFormat(c.token) }));
-    expect(got).toEqual(fixture.keyFormatCases);
-  });
-
-  it('classifies user agents', () => {
-    const got = fixture.uaCases.map((c) => ({ ua: c.ua, family: uaFamily(c.ua) }));
-    expect(got).toEqual(fixture.uaCases);
-  });
-
-  it('classifies route groups', () => {
-    const got = fixture.routeCases.map((c) => ({ url: c.url, group: routeGroup(c.url) }));
-    expect(got).toEqual(fixture.routeCases);
-  });
-
-  it('names the daily HyperLogLog keys by UTC day', () => {
-    for (const d of fixture.hll.days) {
-      expect(personalKeyQueryKeys(d.nowMs)).toEqual({
-        keys: `${fixture.hll.keysPrefix}:${d.day}`,
-        users: `${fixture.hll.usersPrefix}:${d.day}`,
-      });
-    }
-  });
-});
+// 2025-12-10T23:59:59.999Z, and the next UTC day's first millisecond.
+const DAY1_MS = 1765411199999;
+const DAY1 = '2025-12-10';
+const DAY2_MS = 1765411200000;
+const DAY2 = '2025-12-11';
+const KEYS_PREFIX = 'caches:personal-key-query-keys';
+const USERS_PREFIX = 'caches:personal-key-query-users';
+const TTL_SECONDS = 259200;
 
 describe('createPersonalKeyAuthRecorder', () => {
-  const NOW = fixture.hll.days[0].nowMs;
-  const DAY = fixture.hll.days[0].day;
+  const NOW = DAY1_MS;
+  const DAY = DAY1;
   const LEGACY = '0123456789abcdef0123456789abcdef';
 
-  function setup(enabled = true) {
+  type SetupOptions = {
+    enabled?: boolean;
+    /** What each write answers (default: landed). */
+    write?: () => Promise<boolean>;
+    seenCapacity?: number;
+    maxInFlight?: number;
+  };
+
+  function setup({ enabled = true, write, seenCapacity, maxInFlight }: SetupOptions = {}) {
     const counts: PersonalKeyAuthLabels[] = [];
     const adds: [string, string, number][] = [];
+    const clock = { now: NOW };
     const record = createPersonalKeyAuthRecorder({
       enabled: () => enabled,
       count: (labels) => counts.push(labels),
-      addToDay: async (key, member, ttl) => {
+      addToDay: (key, member, ttl) => {
         adds.push([key, member, ttl]);
+        return write ? write() : Promise.resolve(true);
       },
-      now: () => NOW,
+      now: () => clock.now,
+      seenCapacity,
+      maxInFlight,
     });
-    return { record, counts, adds };
+    return { record, counts, adds, clock };
   }
+
+  const queryReq = () => ({ url: `/api/download/models/1?token=${LEGACY}`, headers: {} });
+  /** Lets the recorder's write callbacks (then/finally) run. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   const who = { userId: 501, apiKeyId: 77 };
 
@@ -165,8 +89,8 @@ describe('createPersonalKeyAuthRecorder', () => {
       },
     ]);
     expect(adds).toEqual([
-      [`${fixture.hll.keysPrefix}:${DAY}`, '77', fixture.hll.ttlSeconds],
-      [`${fixture.hll.usersPrefix}:${DAY}`, '501', fixture.hll.ttlSeconds],
+      [`${KEYS_PREFIX}:${DAY}`, '77', TTL_SECONDS],
+      [`${USERS_PREFIX}:${DAY}`, '501', TTL_SECONDS],
     ]);
   });
 
@@ -186,7 +110,7 @@ describe('createPersonalKeyAuthRecorder', () => {
   });
 
   it('records nothing with the flag off', () => {
-    const { record, counts, adds } = setup(false);
+    const { record, counts, adds } = setup({ enabled: false });
     record({ url: `/api/download/models/1?token=${LEGACY}`, headers: {} }, who);
     expect(counts).toEqual([]);
     expect(adds).toEqual([]);
@@ -199,8 +123,74 @@ describe('createPersonalKeyAuthRecorder', () => {
       addToDay: () => Promise.reject(new Error('down')),
       now: () => NOW,
     });
-    expect(() =>
-      failing({ url: `/api/download/models/1?token=${LEGACY}`, headers: {} }, who)
-    ).not.toThrow();
+    expect(() => failing(queryReq(), who)).not.toThrow();
+  });
+
+  it('labels a double-space Bearer header by the token that authenticated', () => {
+    // withBlockScope, the blocks endpoints and the moderator endpoints authenticate
+    // `authorization.slice('bearer '.length).trim()` and pass that token; split(' ')[1] reads ''.
+    const { record, counts } = setup();
+    const req = () => ({
+      url: '/api/v1/blocks/submit-version',
+      headers: { authorization: `Bearer  ${LEGACY}` },
+    });
+    record(req(), who, { token: LEGACY, transport: 'header' });
+    record(req(), who);
+    expect(counts.map((c) => c.key_format)).toEqual(['legacy32hex', 'other']);
+  });
+
+  it('writes a member once per day per process, and again the next day', async () => {
+    const { record, adds, clock } = setup();
+    record(queryReq(), who);
+    await settle();
+    record(queryReq(), who);
+    record(queryReq(), { userId: 501, apiKeyId: 78 });
+    await settle();
+    expect(adds.map(([key, member]) => [key.split(':').at(-2), member])).toEqual([
+      ['personal-key-query-keys', '77'],
+      ['personal-key-query-users', '501'],
+      ['personal-key-query-keys', '78'],
+    ]);
+    clock.now = DAY2_MS;
+    record(queryReq(), who);
+    await settle();
+    expect(adds.slice(3).map(([key, member]) => [key, member])).toEqual([
+      [`${KEYS_PREFIX}:${DAY2}`, '77'],
+      [`${USERS_PREFIX}:${DAY2}`, '501'],
+    ]);
+  });
+
+  it('writes a member again when its write did not land', async () => {
+    const { record, adds } = setup({ write: () => Promise.resolve(false) });
+    record(queryReq(), who);
+    await settle();
+    record(queryReq(), who);
+    await settle();
+    expect(adds.length).toBe(4);
+  });
+
+  it('forgets the least recently used member past its capacity', async () => {
+    const { record, adds } = setup({ seenCapacity: 2 });
+    record(queryReq(), { userId: 9, apiKeyId: 1 }); // holds k1, u9
+    record(queryReq(), { userId: 9, apiKeyId: 2 }); // adds k2, drops k1; u9 used again
+    record(queryReq(), { userId: 9, apiKeyId: 1 }); // k1 again: written; u9 still held
+    await settle();
+    expect(adds.map(([, member]) => member)).toEqual(['1', '9', '2', '1']);
+  });
+
+  it('runs at most maxInFlight writes at once and drops the rest', async () => {
+    const pending: ((landed: boolean) => void)[] = [];
+    const { record, adds } = setup({
+      maxInFlight: 3,
+      write: () => new Promise<boolean>((resolve) => pending.push(resolve)),
+    });
+    record(queryReq(), { userId: 1, apiKeyId: 11 });
+    record(queryReq(), { userId: 2, apiKeyId: 12 });
+    expect(adds.map(([, member]) => member)).toEqual(['11', '1', '12']);
+    for (const resolve of pending) resolve(true);
+    await settle();
+    // The dropped member was never claimed, so the next request writes it.
+    record(queryReq(), { userId: 2, apiKeyId: 12 });
+    expect(adds.map(([, member]) => member)).toEqual(['11', '1', '12', '2']);
   });
 });

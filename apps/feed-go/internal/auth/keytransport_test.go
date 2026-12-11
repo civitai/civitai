@@ -14,8 +14,8 @@ import (
 )
 
 // The personal-key auth metrics (keytransport.go). testdata/personal-key-auth/cases.json holds
-// hand-written expectations that personal-key-auth-metrics.test.ts holds the app to as well, so the
-// app and this service classify every request the same way. Every key below is a fake.
+// hand-written expectations that personal-key-auth-metrics.feed-go-parity.test.ts holds the app to as
+// well, so the app and this service classify every request the same way. Every key below is a fake.
 
 type personalKeyAuthFixture struct {
 	Flag string `json:"flag"`
@@ -119,6 +119,10 @@ func TestPersonalKeyAuthClassifiesAsTheApp(t *testing.T) {
 			want := BearerCredential{Token: deref(c.Token), HasToken: c.Token != nil, Transport: deref(c.Transport)}
 			if got != want {
 				t.Fatalf("got %+v, want %+v", got, want)
+			}
+			// Every request a token is read from is one withKeyAuthRequest keeps.
+			if got.HasToken && !mayCarryKey(req) {
+				t.Fatalf("mayCarryKey false for a request carrying %+v", got)
 			}
 		})
 	}
@@ -301,5 +305,43 @@ func TestPersonalKeyAuthNeverChangesTheAnswer(t *testing.T) {
 				f.r.PersonalKeyAuth.Wait()
 			}
 		})
+	}
+}
+
+// Wired, the metrics add no allocation to a public request with the flag off, nor to a cookie or
+// anonymous request with it on: only a request that carries an API credential, with the flag on,
+// keeps anything for later, and its labels are read only once its key is known to be personal.
+func TestPersonalKeyAuthAddsNoAllocations(t *testing.T) {
+	cases := []struct {
+		name    string
+		on      bool
+		target  string
+		headers [][2]string
+	}{
+		{"flag off, header key", false, "/api/v1/models", [][2]string{authz("Bearer " + legacyFakeKey), {"User-Agent", "curl/8.5.0"}}},
+		{"flag off, query key", false, "/api/download/models/1?token=" + legacyFakeKey, [][2]string{{"User-Agent", "SwarmUI/0.9"}}},
+		{"flag on, cookie", true, "/api/trpc/image.getInfinite?input=%7B%7D", [][2]string{{"Cookie", "__Secure-civ-token=t"}, {"User-Agent", "Mozilla/5.0"}}},
+		{"flag on, anonymous", true, "/api/v1/images?limit=2&sort=Newest", [][2]string{{"User-Agent", "python-requests/2.31.0"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, _ := restFixture(t)
+			on := c.on
+			withPersonalKeyAuth(f, &on)
+			req := restRequest(c.target, c.headers...)
+			ctx := req.Context()
+			if n := testing.AllocsPerRun(200, func() { _ = f.r.withSignalClient(ctx, req) }); n != 0 {
+				t.Fatalf("%v allocations per request, want 0", n)
+			}
+		})
+	}
+	// Control: the measurement sees the one request that is kept (flag on, a key in the header).
+	f, _ := restFixture(t)
+	on := true
+	withPersonalKeyAuth(f, &on)
+	req := restRequest("/api/v1/models", authz("Bearer "+legacyFakeKey))
+	ctx := req.Context()
+	if n := testing.AllocsPerRun(200, func() { _ = f.r.withSignalClient(ctx, req) }); n == 0 {
+		t.Fatal("0 allocations for a kept request: the measurement sees nothing")
 	}
 }

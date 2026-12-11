@@ -1,7 +1,8 @@
 import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 import { personalKeyAuthCounter } from '~/server/prom/api-key-client-signals.metrics';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
-import { boundedClusterCall } from '~/server/utils/cluster-window-count';
+import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
+import { CLUSTER_CALL_DEADLINE_MS } from '~/server/utils/cluster-window-count';
 import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
 import { readFliptSwitch } from '~/server/utils/otel-withspan-gate';
 import { reportClientSignalError } from './client-address-window';
@@ -141,19 +142,78 @@ export function personalKeyAuthLabels(
 export type PersonalKeyAuthDeps = {
   enabled: () => boolean;
   count: (labels: PersonalKeyAuthLabels) => void;
-  /** PFADD `member` to `key` and set its TTL. */
-  addToDay: (key: string, member: string, ttlSeconds: number) => Promise<unknown>;
+  /** PFADD `member` to `key` and set its TTL; resolves whether it landed. Never rejects. */
+  addToDay: (key: string, member: string, ttlSeconds: number) => Promise<boolean>;
   now: () => number;
+  /** The HyperLogLog writes one process runs at once; past it a write is dropped (default 8). */
+  maxInFlight?: number;
+  /** How many members per day this process remembers as already added (default 4096). */
+  seenCapacity?: number;
 };
+
+export const PERSONAL_KEY_QUERY_MAX_IN_FLIGHT = 8;
+export const PERSONAL_KEY_QUERY_SEEN_CAPACITY = 4096;
+
+/**
+ * The members this process has added to the current UTC day's HyperLogLogs, so a repeat skips the
+ * store. Least recently used first out past `capacity`; emptied when the day changes.
+ */
+function createDaySeen(capacity: number) {
+  let day = '';
+  const seen = new Set<string>();
+  return {
+    /** Claims `id` for `today`: false when it is already held (added, or being added). */
+    claim(today: string, id: string): boolean {
+      if (today !== day) {
+        day = today;
+        seen.clear();
+      }
+      if (seen.has(id)) {
+        // Most recently used: move it to the back.
+        seen.delete(id);
+        seen.add(id);
+        return false;
+      }
+      seen.add(id);
+      if (seen.size > capacity) seen.delete(seen.values().next().value as string);
+      return true;
+    },
+    /** Gives up a claim whose write did not land, so a later request tries again. */
+    release(today: string, id: string) {
+      if (today === day) seen.delete(id);
+    },
+  };
+}
 
 /**
  * Builds the recorder `recordPersonalApiKeyAuthentication` calls for a personal key that
  * authenticated. `credential` is the token and transport the caller authenticated; without it the
  * request's own reading (readRequestBearerCredential) is used. A request is counted once, however
- * many lookups it makes. Never throws and never waits.
+ * many lookups it makes. A HyperLogLog member already added today by this process is not written
+ * again, and at most `maxInFlight` writes run at once (past it a write is dropped). Never throws and
+ * never waits.
  */
 export function createPersonalKeyAuthRecorder(deps: PersonalKeyAuthDeps) {
   const counted = new WeakSet<object>();
+  const daySeen = createDaySeen(deps.seenCapacity ?? PERSONAL_KEY_QUERY_SEEN_CAPACITY);
+  const maxInFlight = deps.maxInFlight ?? PERSONAL_KEY_QUERY_MAX_IN_FLIGHT;
+  let inFlight = 0;
+
+  const add = (day: string, key: string, member: string, id: string) => {
+    if (inFlight >= maxInFlight) return;
+    if (!daySeen.claim(day, id)) return;
+    inFlight++;
+    void deps
+      .addToDay(key, member, PERSONAL_KEY_QUERY_TTL_SECONDS)
+      .catch(() => false)
+      .then((landed) => {
+        if (!landed) daySeen.release(day, id);
+      })
+      .finally(() => {
+        inFlight--;
+      });
+  };
+
   return (
     req: unknown,
     who: { userId: number; apiKeyId: number },
@@ -175,15 +235,11 @@ export function createPersonalKeyAuthRecorder(deps: PersonalKeyAuthDeps) {
       const labels = personalKeyAuthLabels(r, cred);
       deps.count(labels);
       if (labels.transport !== 'query') return;
-      const { keys, users } = personalKeyQueryKeys(deps.now());
-      for (const [key, member] of [
-        [keys, String(who.apiKeyId)],
-        [users, String(who.userId)],
-      ] as const) {
-        void deps
-          .addToDay(key, member, PERSONAL_KEY_QUERY_TTL_SECONDS)
-          .catch((error) => reportClientSignalError('personal-key-auth-metrics', error));
-      }
+      const nowMs = deps.now();
+      const day = personalKeyQueryDay(nowMs);
+      const { keys, users } = personalKeyQueryKeys(nowMs);
+      add(day, keys, String(who.apiKeyId), `k:${who.apiKeyId}`);
+      add(day, users, String(who.userId), `u:${who.userId}`);
     } catch (error) {
       reportClientSignalError('personal-key-auth-metrics', error);
     }
@@ -197,10 +253,13 @@ export const recordPersonalKeyAuth = createPersonalKeyAuthRecorder({
     readFliptSwitch(() => FLIPT_FEATURE_FLAGS.PERSONAL_KEY_AUTH_METRICS)
   ),
   count: (labels) => personalKeyAuthCounter.inc(labels),
-  // One key per MULTI: the two days' keys can sit on different cluster slots.
+  // A best-effort write: a failure is counted and swallowed by the guard. One key per MULTI: the two
+  // days' keys can sit on different cluster slots.
   addToDay: (key, member, ttlSeconds) =>
-    boundedClusterCall(PERSONAL_KEY_AUTH_GUARD_FN, () =>
-      redis.multi().pfAdd(key, member).expire(key, ttlSeconds).exec()
+    clusterCacheGuard.writeBestEffort(
+      PERSONAL_KEY_AUTH_GUARD_FN,
+      () => redis.multi().pfAdd(key, member).expire(key, ttlSeconds).exec(),
+      { deadlineMs: CLUSTER_CALL_DEADLINE_MS }
     ),
   now: Date.now,
 });

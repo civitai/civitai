@@ -272,23 +272,70 @@ func (p *PersonalKeyAuth) observe(result string) {
 
 type keyAuthRequestKey struct{}
 
-// keyAuthRequest is a public request's labels, read once, and whether it has been counted: a request
-// is counted once, however many times its key is read.
+// keyAuthRequest is a public request that may carry an API key, kept for noteKeyAuth, and whether it
+// has been counted: a request is counted once, however many times its key is read. Its labels are
+// read only when it is counted.
 type keyAuthRequest struct {
-	labels  PersonalKeyAuthLabels
+	req     *http.Request
 	counted atomic.Bool
 }
 
-// withKeyAuthRequest puts the request's labels on ctx, where noteKeyAuth reads them, when the metrics
-// are wired. Called by withSignalClient, so only for public requests.
+// withKeyAuthRequest keeps the request on ctx, where noteKeyAuth reads it, when the metrics are wired,
+// the flag is on and the request may carry an API key (mayCarryKey). Called by withSignalClient, so
+// only for public requests. Anything else, the flag off or a cookie or anonymous request included,
+// costs no allocation.
 func (r *Resolver) withKeyAuthRequest(ctx context.Context, req *http.Request) context.Context {
-	if r.PersonalKeyAuth == nil {
+	p := r.PersonalKeyAuth
+	if p == nil || p.On == nil || !p.On() || !mayCarryKey(req) {
 		return ctx
 	}
 	if _, ok := ctx.Value(keyAuthRequestKey{}).(*keyAuthRequest); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, keyAuthRequestKey{}, &keyAuthRequest{labels: LabelsFor(req)})
+	return context.WithValue(ctx, keyAuthRequestKey{}, &keyAuthRequest{req: req})
+}
+
+// mayCarryKey reports, without allocating, whether the request has an Authorization header or a query
+// pair whose key reads `token` (as firstQueryValue decodes it, whatever its value): every request
+// RequestBearerCredential reads a token from, and a few it does not.
+func mayCarryKey(req *http.Request) bool {
+	if req.Header.Get("Authorization") != "" {
+		return true
+	}
+	raw := req.URL.RawQuery
+	for raw != "" {
+		var pair string
+		if i := strings.IndexByte(raw, '&'); i >= 0 {
+			pair, raw = raw[:i], raw[i+1:]
+		} else {
+			pair, raw = raw, ""
+		}
+		k, _, _ := strings.Cut(pair, "=")
+		if unescapesTo(k, "token") {
+			return true
+		}
+	}
+	return false
+}
+
+// unescapesTo reports whether lenientUnescape(s) == want, without building the unescaped string.
+func unescapesTo(s, want string) bool {
+	j := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '+':
+			c = ' '
+		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
+			c = unhex(s[i+1])<<4 | unhex(s[i+2])
+			i += 2
+		}
+		if j >= len(want) || want[j] != c {
+			return false
+		}
+		j++
+	}
+	return j == len(want)
 }
 
 // noteKeyAuth counts a public request whose personal key was read (noteKey's arguments), once per
@@ -313,10 +360,11 @@ func (r *Resolver) noteKeyAuth(ctx context.Context, apiKey *cachedAPIKey, read b
 	if !q.counted.CompareAndSwap(false, true) {
 		return
 	}
+	labels := LabelsFor(q.req)
 	if p.Count != nil {
-		p.Count(q.labels)
+		p.Count(labels)
 	}
-	if q.labels.Transport != TransportQuery || p.Redis == nil {
+	if labels.Transport != TransportQuery || p.Redis == nil {
 		return
 	}
 	if p.inFlight.Add(1) > MaxPersonalKeyQueryInFlight {
