@@ -65,7 +65,6 @@ describe('/api/og?type=tree-invite', () => {
     dbMock.dbWrite.image.findFirst.mockResolvedValue(null);
     await render(CODE);
 
-    // The line check ran, and its refusal stopped the read.
     expect(dbMock.dbWrite.image.findFirst).toHaveBeenCalled();
     expect(dbMock.dbRead.image.findFirst).not.toHaveBeenCalled();
   });

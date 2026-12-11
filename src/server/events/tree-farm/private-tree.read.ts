@@ -1,11 +1,11 @@
-import { blockMarkerText } from '@civitai/db-queries/profile-picture-clear';
 import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { servableProfilePictureSql } from '~/server/services/profile-picture.sql';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { TREE_CAPACITY, TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { treeImagePasses } from './line.service';
 import { ornamentOnImageSql } from './ornament-row';
-import { PRIVATE_TREE_MEMBER_CAP } from './private-tree.service';
+import { PRIVATE_STATUSES, PRIVATE_TREE_MEMBER_CAP } from './private-tree.service';
 import { shipsAt } from './tree-farm.service';
 import { getLoadInMs } from './tuning';
 
@@ -139,8 +139,7 @@ type PrivateTreeInviteRow = {
 /**
  * What an invite link's preview may show: the inviter's name and picture and how far along the tree
  * is. Read without a viewer or the private flag, so it carries nothing the link holder cannot already
- * learn from the person who sent it. The picture takes the milestone card's moderation filter; the
- * og card filters it again as it does every image it draws.
+ * learn from the person who sent it.
  */
 export async function getPrivateTreeInviteCard(code: string) {
   const [row] = await dbRead.$queryRaw<PrivateTreeInviteRow[]>`
@@ -149,20 +148,19 @@ export async function getPrivateTreeInviteCard(code: string) {
        WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments,
       (SELECT COUNT(*)::int FROM "EventTreeMember" m
        WHERE m."treeId" = t.id AND m."removedAt" IS NULL) AS members,
-      pic.id AS "pictureId"
+      i.id AS "pictureId"
     FROM "EventTree" t
     -- A banned or muted inviter's name and picture are not shown to the public.
     JOIN "User" u ON u.id = t."sponsorId"
       AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL AND NOT u.muted
-    LEFT JOIN "Image" pic ON pic.id = u."profilePictureId"
-      AND pic.ingestion = 'Scanned' AND NOT pic."tosViolation" AND pic."needsReview" IS NULL
-      AND NOT ${Prisma.raw(blockMarkerText('pic'))}
+    LEFT JOIN "Image" i ON i.id = u."profilePictureId"
+      AND ${servableProfilePictureSql} AND NOT i."tosViolation"
     WHERE t."inviteCode" = ${code} AND t.event = ${TREE_FARM_2026_EVENT} AND t.kind = 'private'
   `;
   if (!row) return null;
   return {
     username: row.username,
-    open: row.status === 'private_open' || row.status === 'private_full',
+    open: (PRIVATE_STATUSES as readonly string[]).includes(row.status),
     imageId: row.imageId,
     ornaments: row.ornaments,
     capacity: TREE_CAPACITY,

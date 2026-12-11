@@ -8,9 +8,9 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 
 type Props = { code: string; inviter: string | null; available: boolean };
 
-// Link previews are fetched signed out, where the private flag is off. So the page answers every
-// fetch with its preview tags, and only the body waits on the flag; every read and the join check
-// the flag themselves.
+// Link previews are fetched signed out, where the private flag is off, so an open tree's preview
+// tags render regardless of the flag; only the body waits on it. Every read and the join check the
+// flag themselves.
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   resolver: async ({ ctx, features }) => {

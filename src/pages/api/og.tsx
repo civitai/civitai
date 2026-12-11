@@ -772,7 +772,6 @@ async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
     creatorAvatarUrl: avatar
       ? buildOgCoverEdgeUrl(avatar, { width: INVITE_AVATAR_SIZE, height: INVITE_AVATAR_SIZE })
       : null,
-    // No tree picture to draw: the inviter's picture takes its place.
     ...buildEntityImage(getSafeImage(treeImage) ?? avatar),
     stats: [
       { value: `${card.ornaments} / ${card.capacity}`, label: 'ornaments' },
@@ -1332,14 +1331,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // already null and no prefetch ran, so coverFetchFailed stays false → those
     // permanent placeholders correctly keep the long edge cache).
     let coverFetchFailed = false;
-    if (data?.imageUrl) {
-      const dataUri = await fetchImageAsDataUri(data.imageUrl);
-      coverFetchFailed = dataUri === null;
-      data.imageUrl = dataUri;
-    }
-    if (data?.creatorAvatarUrl) {
+    if (data) {
+      const [cover, avatar] = await Promise.all([
+        data.imageUrl ? fetchImageAsDataUri(data.imageUrl) : undefined,
+        data.creatorAvatarUrl ? fetchImageAsDataUri(data.creatorAvatarUrl) : undefined,
+      ]);
+      if (cover !== undefined) {
+        coverFetchFailed = cover === null;
+        data.imageUrl = cover;
+      }
       // A missing avatar only drops the small picture: no reason to shorten the cache.
-      data.creatorAvatarUrl = await fetchImageAsDataUri(data.creatorAvatarUrl);
+      if (avatar !== undefined) data.creatorAvatarUrl = avatar;
     }
 
     const element = data ? <OgCard data={data} /> : <FallbackCard />;
