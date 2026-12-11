@@ -1,4 +1,5 @@
 import { Container, MantineProvider } from '@mantine/core';
+import { Notifications } from '@mantine/notifications';
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderAtViewport } from '../../../../test/geometry-setup';
@@ -25,12 +26,16 @@ const shopOf = (usedToday: boolean, soldOut: boolean) => [
   },
 ];
 
-const answersFor = (usedToday: boolean, soldOut: boolean): Record<string, unknown> => ({
+const answersFor = (
+  usedToday: boolean,
+  soldOut: boolean,
+  blueBalance = 5000
+): Record<string, unknown> => ({
   'cosmeticShop.getShop': shopOf(usedToday, soldOut),
   'event.getAccess': 'open',
   'treeFarm.getMine': { starterCosmeticId: null, ornaments: [], readyToday: 0, nextResetAt: null },
   // Funded, so the button draws enabled as a player who can buy sees it.
-  'buzz.getBuzzAccount': { blue: 5000, yellow: 5000, green: 5000 },
+  'buzz.getBuzzAccount': { blue: blueBalance, yellow: 5000, green: 5000 },
 });
 
 // The narrowest column at each grid step (cols change at Mantine's xs/sm/md/lg), plus the two
@@ -40,12 +45,20 @@ const VIEWPORTS = [360, 390, 576, 768, 992, 1200, 1280].map((width) => ({ width,
 async function renderShelf(
   viewport: { width: number; height: number },
   usedToday = false,
-  soldOut = false
+  soldOut = false,
+  { blueBalance, sent }: { blueBalance?: number; sent?: { path: string; input: unknown }[] } = {}
 ) {
-  const answers = answersFor(usedToday, soldOut);
+  const answers = answersFor(usedToday, soldOut, blueBalance);
   await renderAtViewport(
     <MantineProvider theme={theme}>
-      <ScriptedTrpcNetwork staleTime={Infinity} answer={(path) => answers[path]}>
+      <Notifications />
+      <ScriptedTrpcNetwork
+        staleTime={Infinity}
+        answer={(path, input) => {
+          sent?.push({ path, input });
+          return answers[path];
+        }}
+      >
         <FixedSessionProvider user={{ id: 1, username: 'me' }}>
           <AppProvider
             {...({
@@ -134,5 +147,36 @@ describe('the Blue buy button on an ornament tile', () => {
     await renderShelf(VIEWPORTS[0], false, true);
     await expect.element(page.getByText('Sold out').first()).toBeVisible();
     expect(document.querySelectorAll('[data-testid="ornament-buy-blue"]').length).toBe(0);
+  });
+
+  test('spends Blue on this item at its price', async () => {
+    const sent: { path: string; input: unknown }[] = [];
+    await renderShelf(VIEWPORTS[0], false, false, { sent });
+    const blueButton = page.getByTestId('ornament-buy-blue').first();
+    await expect.element(blueButton).toBeEnabled();
+    await blueButton.click();
+    await expect
+      .poll(() => sent.filter((op) => op.path === 'cosmeticShop.purchaseShopItem'))
+      .toEqual([
+        {
+          path: 'cosmeticShop.purchaseShopItem',
+          input: expect.objectContaining({
+            shopItemId: 1,
+            payWith: 'blue',
+            expectedUnitAmount: 500,
+          }),
+        },
+      ]);
+  });
+
+  // Yellow and green are funded here: only the Blue balance may count toward the Blue buy.
+  test('sends no purchase when Blue is short, whatever the other balances', async () => {
+    const sent: { path: string; input: unknown }[] = [];
+    await renderShelf(VIEWPORTS[0], false, false, { blueBalance: 100, sent });
+    const blueButton = page.getByTestId('ornament-buy-blue').first();
+    await expect.element(blueButton).toBeEnabled();
+    await blueButton.click();
+    await expect.element(page.getByText('Not enough Buzz')).toBeVisible();
+    expect(sent.map((op) => op.path)).not.toContain('cosmeticShop.purchaseShopItem');
   });
 });
