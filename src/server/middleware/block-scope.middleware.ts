@@ -818,6 +818,35 @@ export function refuseImpersonatedDocOp(
   };
 }
 
+/**
+ * A staff act-as document write is admitted on its signed claim, then re-checked at use: the pair
+ * still on both allowlists and the impersonation brake still on, as a staff spend is.
+ */
+async function refuseRevokedStaffActAsDocWrite(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>,
+  op: string | undefined
+): Promise<BlockScopeRefusal | null> {
+  if (claims.impersonatedBy === undefined || claims.staffActAs !== true) return null;
+  if (op === undefined || !STAFF_ACT_AS_DOC_WRITE_OPS.has(op)) return null;
+  const { isImpersonationBrakeOn, isStaffActAsPair } = await import(
+    '~/server/services/blocks/staff-act-as.service'
+  );
+  const userId = parseSubjectUserId(claims.sub);
+  if (
+    userId !== null &&
+    isStaffActAsPair(claims.impersonatedBy, userId) &&
+    (await isImpersonationBrakeOn(claims.impersonatedBy))
+  ) {
+    return null;
+  }
+  return {
+    kind: 'context_binding',
+    status: 403,
+    error: 'impersonation_refused',
+    code: 'impersonation_refused',
+  };
+}
+
 export type BlockScopeRefusal = {
   kind: BlockScopeRefusalKind;
   status: number;
@@ -2441,7 +2470,9 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     }
 
     if (opts.requiredScope === APP_STORAGE_BASE_SCOPE) {
-      const refusal = refuseImpersonatedDocOp(claims, opts.docOp?.(req));
+      const op = opts.docOp?.(req);
+      const refusal =
+        refuseImpersonatedDocOp(claims, op) ?? (await refuseRevokedStaffActAsDocWrite(claims, op));
       if (refusal) {
         sendRefusal(req, res, opts, refusal);
         return;

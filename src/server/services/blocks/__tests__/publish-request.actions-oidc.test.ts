@@ -345,6 +345,17 @@ describe('submitVersion — ownerOnly (a staff account acted as by a moderator)'
     expect(m.putObject).not.toHaveBeenCalled();
   });
 
+  it('the owner may submit under ownerOnly', async () => {
+    editorOfExistingApp();
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
+      ownerOnly: true,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
   it('the same editor without ownerOnly may submit', async () => {
     editorOfExistingApp();
     const result = await submitVersion({

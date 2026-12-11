@@ -93,6 +93,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === 'app-blocks-storage-index-backfill') {
       return context === undefined && h.indexBackfillApps.has(entityId ?? '');
     }
+    // The impersonation brake, ON: a staff act-as write is admitted at use.
+    if (flag === 'app-blocks-impersonation') return true;
     // The removed publish routes' old flag, ON: they must be unknown routes whatever it says.
     if (flag === 'app-blocks-storage-publish') return true;
     if (flag === 'app-blocks-storage-viewer-keyed-open') {
@@ -2107,6 +2109,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     );
 
     it('the staff act-as refusal is the document store’s own, after the token is accepted', async () => {
+      envMock.set({ STAFF_ACT_AS_MODERATORS: [5], STAFF_ACT_AS_ACCOUNTS: [VIEWER_IDS.v3] });
       const { A } = freshApps();
       const token = await mint({
         app: A,

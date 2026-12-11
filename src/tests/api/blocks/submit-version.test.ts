@@ -289,6 +289,17 @@ describe('POST /api/blocks/submit-version', () => {
       });
     });
 
+    it('a staff account that is itself a moderator still submits with no moderator override', async () => {
+      mockSession.value = { ...STAFF, user: { ...STAFF.user, isModerator: true } };
+      const res = makeRes();
+      await invoke(makeReq({ body: { bundleBase64 } }), res);
+      expect(res._status).toBe(200);
+      expect(mockSubmitVersion.mock.calls[0][0]).toMatchObject({
+        submitterIsModerator: false,
+        ownerOnly: true,
+      });
+    });
+
     it('an audit row that does not land submits nothing', async () => {
       dbMock.dbWrite.$executeRaw.mockResolvedValue(0 as never);
       const res = makeRes();

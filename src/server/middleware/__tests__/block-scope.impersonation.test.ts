@@ -2,11 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/setup';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import type * as FliptClient from '~/server/flipt/client';
 
-const { isFliptMock } = vi.hoisted(() => ({
+const { isFliptMock, brakeMock } = vi.hoisted(() => ({
   isFliptMock: vi.fn(async (flag: string) => flag === 'app-blocks-runtime-enabled'),
+  brakeMock: vi.fn(async (): Promise<boolean | null> => true),
 }));
-vi.mock('~/server/flipt/client', () => ({ isFlipt: isFliptMock }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  FLIPT_FEATURE_FLAGS: (await importOriginal<typeof FliptClient>()).FLIPT_FEATURE_FLAGS,
+  isFlipt: isFliptMock,
+  readFliptBoolean: brakeMock,
+}));
 
 import { blockPerCallBudget, verifyBlockToken, withBlockScope } from '../block-scope.middleware';
 import { BlockTokenService } from '~/server/services/block-token.service';
@@ -366,12 +373,35 @@ describe('a staff act-as token', () => {
     ).toThrow('impersonation_refused');
   });
 
+  const staffWrite = async () => {
+    const { token } = await mint({
+      scopes: ['apps:storage'],
+      impersonation: { ...imp(), staffActAs: true } as never,
+    });
+    const { handler, wrapped } = route('apps:storage', storageDocOp);
+    const res = makeRes();
+    await wrapped(makeReq(token, 'PUT', ['notes', 'k1']), res);
+    return { status: res.statusCode, ran: handler.mock.calls.length > 0 };
+  };
+
+  it.each([
+    ['the brake is off', () => brakeMock.mockResolvedValueOnce(false)],
+    ['the brake is unreadable', () => brakeMock.mockResolvedValueOnce(null)],
+    ['the moderator is off the list', () => setEnv({ STAFF_ACT_AS_MODERATORS: [] })],
+    ['the account is off the list', () => setEnv({ STAFF_ACT_AS_ACCOUNTS: [] })],
+  ])('a document write is refused at use when %s', async (_n, arrange) => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
+    arrange();
+    expect(await staffWrite()).toEqual({ status: 403, ran: false });
+  });
+
   it.each([
     ['create', 'POST', ['notes']],
     ['put', 'PUT', ['notes', 'k1']],
     ['delete', 'DELETE', ['notes', 'k1']],
     ['putMine', 'PUT', ['notes', '@me']],
   ] as const)('runs a %s on the document store', async (_op, method, path) => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
     const { token } = await mint({
       scopes: ['apps:storage'],
       impersonation: { ...imp(), staffActAs: true } as never,
