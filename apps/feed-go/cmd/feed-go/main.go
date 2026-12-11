@@ -1464,6 +1464,9 @@ func run(log *slog.Logger) error {
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER: the host's owner answered (one more replica
+			// read, their listable pending count); off, handed back.
+			ServeOwnerView: cfg.RemixGalleryVisibilityServeOwner,
 		},
 		ServeRemixCards:      cfg.RemixGalleryServeCards,
 		ServeRemixVisibility: cfg.RemixGalleryServeVisibility,

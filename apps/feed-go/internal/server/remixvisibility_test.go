@@ -109,6 +109,8 @@ func TestRemixVisibilityStateHandBacks(t *testing.T) {
 		fx := visibilityFixtureNamed(t, fixture)
 		c.mutate(&fx)
 		s, _, _, db := visibilityServer(t, prometheus.NewRegistry(), fx)
+		// The owner's view off, the default this test's "owner" case describes.
+		s.RemixGallery.ServeOwnerView = false
 		r := visibilityRequest(fx.Request.Host, fx.Request.Input, &c.viewer, nil)
 		_, err := s.computeRemixVisibility(r.Context(), r)
 		if got := fallback.Reason(err); got != c.reason {

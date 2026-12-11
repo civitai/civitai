@@ -128,6 +128,10 @@ type Config struct {
 	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
 	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
 	RemixGalleryServeVisibility bool
+	// RemixGalleryVisibilityServeOwner is FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER (default off): answer
+	// the host's owner on the visibility (their listable pending count, the ceiling their gallery accepts;
+	// DESIGN.md §25). Off, the owner is the `remix-visibility-owner` fallback.
+	RemixGalleryVisibilityServeOwner bool
 	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
 	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
 	// answered from the replica and nothing is written.
@@ -1062,6 +1066,7 @@ func Load() (*Config, error) {
 		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),

@@ -95,7 +95,17 @@ func asJSON(t *testing.T, v any) any {
 	return out
 }
 
-func TestServeVisibilityGolden(t *testing.T) {
+func TestServeVisibilityGolden(t *testing.T) { serveVisibilityGolden(t, true) }
+
+// ownerFixtures are the fixtures asked by the host's owner.
+var ownerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true, "signed-in-owner-green-r-host": true}
+
+// With the owner's view off (the default), each owner fixture is the remix-visibility-owner hand-back.
+func TestServeVisibilityGoldenOwnerOff(t *testing.T) { serveVisibilityGolden(t, false) }
+
+// serveVisibilityGolden runs every fixture (ownerView), or only the owner fixtures with the owner's view
+// off (!ownerView).
+func serveVisibilityGolden(t *testing.T, ownerView bool) {
 	paths, err := filepath.Glob("../../testdata/golden/remix-visibility/*.json")
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +114,7 @@ func TestServeVisibilityGolden(t *testing.T) {
 	if len(paths) < 11 {
 		t.Fatalf("%d remix-visibility fixtures, want at least 11", len(paths))
 	}
-	refused := 0
+	refused, owners := 0, 0
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this module's testdata
 		if err != nil {
@@ -114,8 +124,11 @@ func TestServeVisibilityGolden(t *testing.T) {
 		if err := json.Unmarshal(b, &fx); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
-		if fx.Request.Moderator {
+		if fx.Request.Moderator || (!ownerView && !ownerFixtures[fx.Name]) {
 			continue
+		}
+		if ownerFixtures[fx.Name] {
+			owners++
 		}
 		if fx.Expect.GoHandBack == "remix-visibility-host-not-visible" {
 			refused++
@@ -180,9 +193,17 @@ func TestServeVisibilityGolden(t *testing.T) {
 			if fx.Request.ViewerID != nil {
 				viewer = *fx.Request.ViewerID
 			}
+			// The owner's view on (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER): the owner fixtures are
+			// served; off, TestServeVisibilityGoldenOwnerOff.
 			d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb},
-				BlockedBy: fixtureBlockedBy{fx.BlockedBy}}
+				BlockedBy: fixtureBlockedBy{fx.BlockedBy}, ServeOwnerView: ownerView}
 			v, err := ServeVisibility(context.Background(), d, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer, Cap: fx.Expect.Cap})
+			if !ownerView {
+				if fallback.Reason(err) != "remix-visibility-owner" {
+					t.Errorf("owner view off: %v, want the remix-visibility-owner hand-back", err)
+				}
+				return
+			}
 			if fx.Expect.GoHandBack != "" {
 				if got := fallback.Reason(err); got != fx.Expect.GoHandBack {
 					t.Errorf("hand-back %q (%v), want %q", got, err, fx.Expect.GoHandBack)
@@ -210,8 +231,11 @@ func TestServeVisibilityGolden(t *testing.T) {
 			}
 		})
 	}
-	if refused < 4 {
+	if ownerView && refused < 4 {
 		t.Errorf("%d fixtures the router's host check refuses, want at least 4", refused)
+	}
+	if owners != len(ownerFixtures) {
+		t.Errorf("%d owner fixtures, want %d", owners, len(ownerFixtures))
 	}
 }
 
