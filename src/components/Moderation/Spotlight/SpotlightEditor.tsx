@@ -2,11 +2,10 @@ import { Alert, Button, Group, Loader, SegmentedControl, Stack, Text, Title } fr
 import { IconPlus } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/router';
-import { useState } from 'react';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
+import { SpotlightCardsEditor } from '~/components/Moderation/Spotlight/SpotlightCardsEditor';
 import { SpotlightForm } from '~/components/Moderation/Spotlight/SpotlightForm';
-import type { SpotlightRowAction } from '~/components/Moderation/Spotlight/SpotlightRowCard';
 import { SpotlightRowCard } from '~/components/Moderation/Spotlight/SpotlightRowCard';
 import type { SpotlightSurface } from '~/components/Moderation/Spotlight/spotlight.api';
 import {
@@ -19,19 +18,14 @@ import {
   moveSpotlight,
   updateSpotlight,
 } from '~/components/Moderation/Spotlight/spotlight.api';
-import { showErrorNotification } from '~/utils/notifications';
+import { useSpotlightWrites } from '~/components/Moderation/Spotlight/useSpotlightWrites';
 
 const LANDING_PATH: Record<SpotlightSurface, string> = { Models: '/models', Music: '/music' };
 
 export function SpotlightEditor() {
   const router = useRouter();
   const surface: SpotlightSurface = router.query.surface === 'Music' ? 'Music' : 'Models';
-  // The write in flight, if any: one at a time, so a reorder never races an edit.
-  const [pending, setPending] = useState<{ rowId: number; action: SpotlightRowAction } | null>(
-    null
-  );
-  const [adding, setAdding] = useState(false);
-
+  const cards = router.query.kind === 'cards';
   const {
     data: rows = [],
     isLoading,
@@ -40,40 +34,10 @@ export function SpotlightEditor() {
   } = useQuery({
     queryKey: ['mod-landing-spotlight', surface],
     queryFn: () => listSpotlights(surface),
+    enabled: !cards,
   });
 
-  const write = async (failure: string, action: () => Promise<unknown>) => {
-    try {
-      await action();
-      return true;
-    } catch (e) {
-      showErrorNotification({ title: failure, error: e as Error });
-      return false;
-    } finally {
-      await refetch();
-    }
-  };
-  const writeRow = async (
-    rowId: number,
-    rowAction: SpotlightRowAction,
-    action: () => Promise<unknown>
-  ) => {
-    setPending({ rowId, action: rowAction });
-    try {
-      return await write('Could not save the row', action);
-    } finally {
-      setPending(null);
-    }
-  };
-  const add = async (values: Parameters<typeof createSpotlight>[1]) => {
-    setAdding(true);
-    try {
-      return await write('Could not add the row', () => createSpotlight(surface, values));
-    } finally {
-      setAdding(false);
-    }
-  };
-  const busy = !!pending || adding;
+  const { busy, pendingFor, writeRow, add } = useSpotlightWrites(refetch);
 
   const openAdd = () =>
     openContentDialog({
@@ -84,7 +48,7 @@ export function SpotlightEditor() {
           surface={surface}
           submitLabel="Add"
           onSubmit={async (values) => {
-            const ok = await add(values);
+            const ok = await add(() => createSpotlight(surface, values));
             if (ok) close();
             return ok;
           }}
@@ -92,8 +56,8 @@ export function SpotlightEditor() {
       ),
     });
 
-  const setSurface = (value: string) =>
-    router.replace({ query: { ...router.query, surface: value } }, undefined, { shallow: true });
+  const setQuery = (key: 'surface' | 'kind', value: string) =>
+    router.replace({ query: { ...router.query, [key]: value } }, undefined, { shallow: true });
 
   return (
     <Stack gap="lg">
@@ -105,24 +69,37 @@ export function SpotlightEditor() {
             checks, in this order. New and edited rows are off until you enable them.
           </Text>
         </Stack>
-        <Button
-          leftSection={<IconPlus size={16} />}
-          onClick={openAdd}
-          disabled={busy}
-          className="shrink-0"
-        >
-          Add
-        </Button>
+        {!cards && (
+          <Button
+            leftSection={<IconPlus size={16} />}
+            onClick={openAdd}
+            disabled={busy}
+            className="shrink-0"
+          >
+            Add
+          </Button>
+        )}
       </Group>
 
-      <SegmentedControl
-        className="self-start"
-        value={surface}
-        onChange={setSurface}
-        data={[...SPOTLIGHT_SURFACES]}
-      />
+      <Group gap="sm">
+        <SegmentedControl
+          value={surface}
+          onChange={(value) => setQuery('surface', value)}
+          data={[...SPOTLIGHT_SURFACES]}
+        />
+        <SegmentedControl
+          value={cards ? 'cards' : 'rows'}
+          onChange={(value) => setQuery('kind', value)}
+          data={[
+            { value: 'rows', label: 'Rows' },
+            { value: 'cards', label: 'Cards (v2)' },
+          ]}
+        />
+      </Group>
 
-      {isLoading ? (
+      {cards ? (
+        <SpotlightCardsEditor surface={surface} />
+      ) : isLoading ? (
         <Loader className="self-center" />
       ) : error ? (
         <Alert color="red" title="Could not load the rows">
@@ -145,7 +122,7 @@ export function SpotlightEditor() {
               isFirst={index === 0}
               isLast={index === rows.length - 1}
               busy={busy}
-              pending={pending?.rowId === row.id ? pending.action : null}
+              pending={pendingFor(row.id)}
               onSave={(values) =>
                 writeRow(row.id, 'save', () => updateSpotlight(row.id, surface, values))
               }

@@ -10,8 +10,7 @@ import type {
   SpotlightRow,
   SpotlightSurface,
 } from '~/components/Moderation/Spotlight/spotlight.api';
-
-export type SpotlightRowAction = 'save' | 'enable' | 'disable' | 'delete' | 'up' | 'down';
+import type { SpotlightRowAction } from '~/components/Moderation/Spotlight/useSpotlightWrites';
 
 type Props = {
   surface: SpotlightSurface;
@@ -105,30 +104,13 @@ export function SpotlightRowCard({
               </Text>
             )}
           </Stack>
-          <Group gap={4} wrap="nowrap">
-            <Tooltip label="Move up">
-              <ActionIcon
-                variant="default"
-                aria-label="Move up"
-                loading={pending === 'up'}
-                disabled={busy || isFirst}
-                onClick={() => onMove('up')}
-              >
-                <IconArrowUp size={16} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label="Move down">
-              <ActionIcon
-                variant="default"
-                aria-label="Move down"
-                loading={pending === 'down'}
-                disabled={busy || isLast}
-                onClick={() => onMove('down')}
-              >
-                <IconArrowDown size={16} />
-              </ActionIcon>
-            </Tooltip>
-          </Group>
+          <SpotlightOrderButtons
+            pending={pending}
+            busy={busy}
+            isFirst={isFirst}
+            isLast={isLast}
+            onMove={onMove}
+          />
         </Group>
 
         {editing ? (
@@ -144,49 +126,22 @@ export function SpotlightRowCard({
             onCancel={() => setEditing(false)}
           />
         ) : (
-          <Group gap="xs">
-            {row.enabled ? (
-              <Button
-                size="xs"
-                variant="default"
-                loading={pending === 'disable'}
-                disabled={busy}
-                onClick={onDisable}
-              >
-                Disable
-              </Button>
-            ) : (
-              <Button
-                size="xs"
-                color="green"
-                loading={pending === 'enable'}
-                disabled={busy}
-                onClick={onEnable}
-              >
-                Enable
-              </Button>
-            )}
-            <Button size="xs" variant="default" disabled={busy} onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-            <Button
-              size="xs"
-              variant="subtle"
-              color="red"
-              loading={pending === 'delete'}
-              disabled={busy}
-              onClick={onDelete}
-            >
-              Delete
-            </Button>
-          </Group>
+          <SpotlightRowButtons
+            enabled={row.enabled}
+            pending={pending}
+            busy={busy}
+            onEnable={onEnable}
+            onDisable={onDisable}
+            onEdit={() => setEditing(true)}
+            onDelete={onDelete}
+          />
         )}
       </Stack>
     </Card>
   );
 }
 
-function SpotlightThumbnail({ thumbnail }: { thumbnail: SpotlightRow['thumbnail'] }) {
+export function SpotlightThumbnail({ thumbnail }: { thumbnail: SpotlightRow['thumbnail'] }) {
   if (!thumbnail)
     return (
       <div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-gray-2 dark:bg-dark-5">
@@ -207,5 +162,101 @@ function SpotlightThumbnail({ thumbnail }: { thumbnail: SpotlightRow['thumbnail'
         wrapperProps={{ className: 'size-full' }}
       />
     </div>
+  );
+}
+
+type OrderProps = {
+  pending: SpotlightRowAction | null;
+  busy: boolean;
+  isFirst: boolean;
+  isLast: boolean;
+  onMove: (direction: 'up' | 'down') => void;
+};
+
+export function SpotlightOrderButtons({ pending, busy, isFirst, isLast, onMove }: OrderProps) {
+  return (
+    <Group gap={4} wrap="nowrap">
+      <Tooltip label="Move up">
+        <ActionIcon
+          variant="default"
+          aria-label="Move up"
+          loading={pending === 'up'}
+          disabled={busy || isFirst}
+          onClick={() => onMove('up')}
+        >
+          <IconArrowUp size={16} />
+        </ActionIcon>
+      </Tooltip>
+      <Tooltip label="Move down">
+        <ActionIcon
+          variant="default"
+          aria-label="Move down"
+          loading={pending === 'down'}
+          disabled={busy || isLast}
+          onClick={() => onMove('down')}
+        >
+          <IconArrowDown size={16} />
+        </ActionIcon>
+      </Tooltip>
+    </Group>
+  );
+}
+
+type ButtonsProps = {
+  enabled: boolean;
+  pending: SpotlightRowAction | null;
+  busy: boolean;
+  onEnable: () => void;
+  onDisable: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+};
+
+export function SpotlightRowButtons({
+  enabled,
+  pending,
+  busy,
+  onEnable,
+  onDisable,
+  onEdit,
+  onDelete,
+}: ButtonsProps) {
+  return (
+    <Group gap="xs">
+      {enabled ? (
+        <Button
+          size="xs"
+          variant="default"
+          loading={pending === 'disable'}
+          disabled={busy}
+          onClick={onDisable}
+        >
+          Disable
+        </Button>
+      ) : (
+        <Button
+          size="xs"
+          color="green"
+          loading={pending === 'enable'}
+          disabled={busy}
+          onClick={onEnable}
+        >
+          Enable
+        </Button>
+      )}
+      <Button size="xs" variant="default" disabled={busy} onClick={onEdit}>
+        Edit
+      </Button>
+      <Button
+        size="xs"
+        variant="subtle"
+        color="red"
+        loading={pending === 'delete'}
+        disabled={busy}
+        onClick={onDelete}
+      >
+        Delete
+      </Button>
+    </Group>
   );
 }
