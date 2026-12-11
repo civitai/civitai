@@ -351,26 +351,87 @@ describe('ownerMediaAllowed, reviewedBlocks on', () => {
   });
 });
 
-// civitai/civitai#11509, ruled as a follow-up to civitai/civitai#11474.
-describe('ownerMediaAllowedWhere, the Prisma filter', () => {
-  it('refuses a Blocked level a rescan left behind, and keeps an exempt block', async () => {
-    // Another owner, so the twin-agreement cells above stay as they are.
-    const owner = 3;
-    const rows: [number, string, string | null, number][] = [
-      [9200, 'Rescan', null, NsfwLevel.Blocked],
-      [9201, 'Blocked', BlockedReason.AiNotVerified, NsfwLevel.Blocked],
-      [9202, 'Scanned', null, NsfwLevel.PG],
-    ];
-    for (const [id, ingestion, blockedFor, nsfwLevel] of rows)
+/**
+ * Block markers withhold media from its owner; a Blocked level alone is a rating and does not
+ * (owners see their own media unless a moderation action hides it). Each cell is stored twice, at
+ * PG and at Blocked, under another owner so the matrix above stays as it is: every encoding must
+ * answer both copies alike.
+ */
+describe('a Blocked level, with or without a block marker', () => {
+  const owner = 3;
+  const LEVEL_CELLS = INGESTIONS.flatMap((ingestion) =>
+    [null, BlockedReason.AiNotVerified, BlockedReason.TOS].map((blockedFor) => ({
+      ingestion,
+      blockedFor,
+    }))
+  ).flatMap((cell, i) => [
+    { ...cell, id: 9200 + 2 * i, nsfwLevel: NsfwLevel.PG },
+    { ...cell, id: 9201 + 2 * i, nsfwLevel: NsfwLevel.Blocked },
+  ]);
+  // Each Blocked-level id mapped to its PG twin's, so the two answers compare as one list.
+  const asPgTwin = (ids: number[]) => ids.map((id) => id - (id % 2)).sort((a, b) => a - b);
+  const levelIds = (ids: number[], level: number) =>
+    ids.filter((id) => LEVEL_CELLS.find((c) => c.id === id)!.nsfwLevel === level);
+
+  beforeAll(async () => {
+    for (const { id, ingestion, blockedFor, nsfwLevel } of LEVEL_CELLS)
       await h.prisma
         .$executeRaw`INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel")
         VALUES (${id}, ${owner}, ${`u-${id}`}, ${ingestion}::"ImageIngestionStatus", ${blockedFor}, ${nsfwLevel})`;
-    const allowed = await h.prisma.image.findMany({
-      where: { AND: [{ userId: owner }, ownerMediaAllowedWhere()] },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    });
-    expect(allowed.map((r) => r.id)).toEqual([9201, 9202]);
+  });
+
+  const ownersSql = async (where: Prisma.Sql) =>
+    (
+      await h.prisma.$queryRaw<
+        { id: number }[]
+      >`SELECT i.id FROM "Image" i WHERE i."userId" = ${owner} AND ${where} ORDER BY i.id`
+    ).map((r) => r.id);
+  const ownersPrisma = async () =>
+    (
+      await h.prisma.image.findMany({
+        where: { AND: [{ userId: owner }, ownerMediaAllowedWhere()] },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      })
+    ).map((r) => r.id);
+  const ownersTs = () =>
+    LEVEL_CELLS.filter((cell) => ownerMediaAllowed(cell)).map((cell) => cell.id);
+
+  it.each([
+    ['ownerMediaAllowed', async () => ownersTs()],
+    ['ownerMediaAllowedSql', () => ownersSql(ownerMediaAllowedSql())],
+    [
+      'ownerMediaAllowedSql, reviewedBlocks',
+      () => ownersSql(ownerMediaAllowedSql('i', { reviewedBlocks: true })),
+    ],
+    ['ownerMediaAllowedWhere', ownersPrisma],
+  ])('%s answers a Blocked level as it answers PG', async (_, read) => {
+    const ids = await read();
+    expect(asPgTwin(levelIds(ids, NsfwLevel.Blocked))).toEqual(levelIds(ids, NsfwLevel.PG));
+  });
+
+  it('all three encodings agree on every level cell', async () => {
+    const ts = ownersTs();
+    expect(await ownersSql(ownerMediaAllowedSql())).toEqual(ts);
+    expect(await ownersPrisma()).toEqual(ts);
+  });
+
+  // The comics workspace thumbnail reads through ownerMediaAllowedWhere.
+  it('shows the owner an unmarked Blocked-level image and hides a marked one', async () => {
+    const at = (ingestion: string, blockedFor: string | null) =>
+      LEVEL_CELLS.find(
+        (c) =>
+          c.ingestion === ingestion &&
+          c.blockedFor === blockedFor &&
+          c.nsfwLevel === NsfwLevel.Blocked
+      )!.id;
+    const ids = await ownersPrisma();
+    expect(ids).toContain(at('Rescan', null));
+    expect(ids).toContain(at('Scanned', null));
+    expect(ids).toContain(at('Blocked', BlockedReason.AiNotVerified));
+    expect(ids).not.toContain(at('Blocked', null));
+    expect(ids).not.toContain(at('Scanned', BlockedReason.TOS));
+    expect(ids).not.toContain(at('Blocked', BlockedReason.TOS));
   });
 });
 
