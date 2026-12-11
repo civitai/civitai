@@ -108,32 +108,37 @@ describe("a moderator's article restore", () => {
     expect(await activeLinks()).toEqual([OTHER_ARTICLE]);
   });
 
-  describe('re-derives the level', () => {
+  describe('re-derives the level and ingestion', () => {
     const X = 8;
-    const restoredLevel = async (cover: { metadata: object | null }) => {
+    const restored = async (cover: { metadata: object | null }) => {
       await db.query(
         `INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata) VALUES (900, $1, 'Blocked', $2::jsonb)`,
         [X, cover.metadata && JSON.stringify(cover.metadata)]
       );
-      // A starting level neither case expects, so an unwritten restore fails both.
-      await db.exec(`UPDATE "Article" SET "coverId" = 900, "nsfwLevel" = 2,
+      await db.exec(`INSERT INTO "EntityModeration" ("entityType", "entityId", status, blocked)
+        VALUES ('Article', ${ARTICLE}, 'Succeeded', false)`);
+      // A starting state neither case expects, so an unwritten restore fails both.
+      await db.exec(`UPDATE "Article" SET "coverId" = 900, "nsfwLevel" = 2, ingestion = 'Error',
         metadata = '{"unpublishedBy":1}' WHERE id = ${ARTICLE}`);
       expect(await moderateArticle({ action: 'restore', articleId: ARTICLE, userId: 1 })).toEqual({
         ok: true,
       });
       return (
-        await db.query<{ nsfwLevel: number }>(
-          `SELECT "nsfwLevel" FROM "Article" WHERE id = ${ARTICLE}`
+        await db.query<{ nsfwLevel: number; ingestion: string }>(
+          `SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${ARTICLE}`
         )
-      ).rows[0].nsfwLevel;
+      ).rows[0];
     };
 
     it('from a Blocked cover', async () => {
-      expect(await restoredLevel({ metadata: null })).toBe(X);
+      expect(await restored({ metadata: null })).toEqual({ nsfwLevel: X, ingestion: 'Blocked' });
     });
 
     it('leaving out a cover a kept delete hid', async () => {
-      expect(await restoredLevel({ metadata: { [KEPT_HIDE_MARKER]: 1 } })).toBe(1);
+      expect(await restored({ metadata: { [KEPT_HIDE_MARKER]: 1 } })).toEqual({
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+      });
     });
   });
 
