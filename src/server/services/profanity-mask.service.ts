@@ -9,7 +9,7 @@ import { stripStickerTokens } from '~/shared/utils/sticker-token';
  * The masked copy of user text that a viewer with profanity masking on is shown in its place:
  * a string when masking changed it, `null` when it is clean. Computed for every text whatever the
  * viewer's settings, so a settings toggle needs no refetch, and at any length: long text is masked
- * in full, never blurred. Absent (`undefined`) only where the server did not compute it; a failed list read throws.
+ * in full, never blurred. Absent (`undefined`) only where the server did not compute it.
  */
 export type MaskedText = string | null;
 

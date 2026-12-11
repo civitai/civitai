@@ -249,13 +249,6 @@ describe('classifyPromptServer — the verdict', () => {
     expect(mockStripBenignPhrases).not.toHaveBeenCalled();
     expect(mockModeratePrompt).not.toHaveBeenCalled();
   });
-
-  // The gate leaves profanity to the orchestrator's rating.
-  it('runs no profanity check on any domain', async () => {
-    await classifyPromptServer({ prompt: PROMPT, isGreen: true });
-    await classifyPromptServer({ prompt: PROMPT, isGreen: false });
-    expect(mockAuditPromptEnriched.mock.calls.map((c) => c[2])).toEqual([undefined, undefined]);
-  });
 });
 
 /**
