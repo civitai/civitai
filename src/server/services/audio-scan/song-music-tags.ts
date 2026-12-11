@@ -9,7 +9,7 @@ import {
 } from '~/shared/constants/song-genres';
 import type { SongGenre } from '~/shared/constants/song-genres';
 
-/** The step that scores a song against the Discogs taxonomy (15 genres, 519 styles). */
+/** The step that scores a song against the Discogs genre and style taxonomy. */
 export function buildMusicTaggingStep(mediaUrl: string) {
   // The client's step types predate this step.
   return {
@@ -23,7 +23,8 @@ const scored = z.object({ name: z.string(), score: z.number() });
 export const musicTagsSchema = z.object({
   durationSeconds: z.number(),
   genres: z.array(scored),
-  styles: z.array(scored.extend({ genre: z.string() })),
+  // No style means no suggestion: such a result is unusable, which leaves the genre to the owner.
+  styles: z.array(scored.extend({ genre: z.string() })).min(1),
 });
 export type MusicTags = z.infer<typeof musicTagsSchema>;
 type Style = MusicTags['styles'][number];
@@ -53,8 +54,8 @@ export function toMusicTags(value: unknown): MusicTags | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-// The Discogs-to-site mapping from the tagger's handoff (a first version, not tuned). A style is
-// keyed by genre and name together: some names exist under two genres.
+// Discogs style to site genre. Keyed by genre and name together: some style names exist under two
+// genres.
 const BY_STYLE: Record<string, SongGenre> = {
   'Pop/K-pop': 'K-Pop',
   'Electronic/Synth-pop': 'Pop',
@@ -165,7 +166,6 @@ export function songGenreOptions(
   return SONG_GENRES.filter((genre) => allowed.has(genre));
 }
 
-// From the tagger's handoff: about 3 of the 10 styles score this or more.
 const STYLE_TAG_MIN_SCORE = 0.2;
 
 /**
@@ -188,17 +188,17 @@ export type SongTaggingStep =
   | { action: 'read'; workflowId: string }
   | { action: 'tag' };
 
-/** What a request to tag a song does: nothing (tagged, failed recently, or not taggable), read the run in flight, or start one. */
+/** What a request to tag an untagged song does: nothing (failed recently, or not taggable), read the run in flight, or start one. */
 export function nextSongTaggingStep({
   song,
   failed,
   runningWorkflowId,
 }: {
-  song: { type: string; urlAllowed: boolean; tagged: boolean } | null;
+  song: { type: string; urlAllowed: boolean } | null;
   failed: boolean;
   runningWorkflowId: string | null;
 }): SongTaggingStep {
-  if (!song || song.type !== 'audio' || song.tagged) return { action: 'done' };
+  if (!song || song.type !== 'audio') return { action: 'done' };
   if (failed || !song.urlAllowed) return { action: 'done' };
   if (runningWorkflowId) return { action: 'read', workflowId: runningWorkflowId };
   return { action: 'tag' };

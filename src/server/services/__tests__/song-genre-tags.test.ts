@@ -449,6 +449,7 @@ describe('applySongMusicTags (the tagger result)', () => {
     expect(await tagNames()).toEqual(['four', 'indie pop', 'one', 'pop', 'three', 'two']);
   });
 
+  // The owner's genre lock: docs/features/music.md, "Genre and tags from the audio".
   it('lets the owner move the genre only to another suggestion; a moderator, to any', async () => {
     await applySongMusicTags(SONG, tropicalPop);
 

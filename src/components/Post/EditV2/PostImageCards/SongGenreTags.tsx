@@ -41,8 +41,9 @@ function useSetSongStored(id: number) {
     });
 }
 
-// How often the editor asks again while the tagger runs.
+// How often, and how many times, the editor asks again while the tagger runs.
 const TAGGING_POLL_MS = 3000;
+const TAGGING_POLL_LIMIT = 40;
 
 /**
  * A song's genre, required to publish. The tagger fills it in from the audio; its owner may only
@@ -54,7 +55,12 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   const setStored = useSetSongStored(id);
   const { data: tagging } = trpc.post.getSongGenreOptions.useQuery(
     { id },
-    { refetchInterval: (query) => (query.state.data?.pending ? TAGGING_POLL_MS : false) }
+    {
+      refetchInterval: (query) =>
+        query.state.data?.pending && query.state.dataUpdateCount < TAGGING_POLL_LIMIT
+          ? TAGGING_POLL_MS
+          : false,
+    }
   );
   // The tagger may fill in the genre and tags after the editor loaded the song.
   useEffect(() => {

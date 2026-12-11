@@ -254,7 +254,7 @@ import {
   suggestSongGenres,
   toMusicTags,
 } from '~/server/services/audio-scan/song-music-tags';
-import { settledSongTagging, tagSong } from '~/server/services/song-music-tags.service';
+import { tagSong } from '~/server/services/song-music-tags.service';
 import {
   isSongGenreTagName,
   SONG_GENRE_NOT_SUGGESTED_MESSAGE,
@@ -2769,7 +2769,7 @@ async function readEditableSong(id: number, user: SessionUser) {
   };
 }
 
-/** The genres the user may pick for the song: any for a moderator, the suggestions for its owner. */
+/** The genres the user may pick: any for a moderator; for the owner, see `songGenreOptions`. */
 function genreOptionsFor(
   song: { genre: SongGenre | undefined; musicTags: MusicTags | undefined },
   user: SessionUser
@@ -2867,11 +2867,6 @@ export async function applySongMusicTags(imageId: number, musicTags: MusicTags) 
     select: { id: true, postId: true, type: true },
   });
   if (!song || song.type !== MediaType.audio) return;
-  await dbWrite.track.upsert({
-    where: { imageId },
-    create: { imageId, musicTags },
-    update: { musicTags },
-  });
 
   const [suggested] = suggestSongGenres(musicTags);
   if (suggested) await writeSongGenre(song, suggested, { onlyIfUnset: true });
@@ -2893,6 +2888,12 @@ export async function applySongMusicTags(imageId: number, musicTags: MusicTags) 
     added = true;
   }
   if (added) await afterSongTagsChanged(song);
+  // Last: a song with scores is never tagged again, so a failure above leaves it to be retried.
+  await dbWrite.track.upsert({
+    where: { imageId },
+    create: { imageId, musicTags },
+    update: { musicTags },
+  });
 }
 
 /** Tags the song (see `tagSong`) and stores a new result. */
@@ -2900,7 +2901,6 @@ async function tagAndApplySong(imageId: number) {
   const tagging = await tagSong(imageId);
   if (tagging.state === 'tagged' && tagging.tags) {
     await applySongMusicTags(imageId, tagging.tags);
-    await settledSongTagging(imageId);
   }
   return tagging.state;
 }

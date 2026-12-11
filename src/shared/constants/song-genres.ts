@@ -27,9 +27,8 @@ export const SONG_GENRES = [
 export type SongGenre = (typeof SONG_GENRES)[number];
 
 /**
- * How many genres the tagger suggests for a song, its owner's only choices. The first suggestion
- * matched the prompt's genre on under half of the tagger's test songs; one of the first three, on
- * about three in four.
+ * How many genres the tagger suggests for a song; its owner picks among these (or keeps the genre
+ * already set). More than one, because the first suggestion alone is too often wrong.
  */
 export const SONG_GENRE_SUGGESTIONS = 3;
 

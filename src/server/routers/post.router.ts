@@ -206,9 +206,9 @@ export const postRouter = router({
     .input(setSongGenreSchema)
     .use(isImageOwnerOrModerator)
     .mutation(({ ctx, input }) => setSongGenre({ ...input, user: ctx.user })),
-  // Tags the song on first ask (an orchestrator call), so verified like the writes.
+  // Tags the song on first ask (an orchestrator call and its writes), so scoped like the writes.
   getSongGenreOptions: verifiedProcedure
-    .meta({ requiredScope: TokenScope.MediaRead })
+    .meta({ requiredScope: TokenScope.MediaWrite })
     .input(songGenreOptionsSchema)
     .use(isImageOwnerOrModerator)
     .query(({ ctx, input }) => getSongGenreOptions({ ...input, user: ctx.user })),

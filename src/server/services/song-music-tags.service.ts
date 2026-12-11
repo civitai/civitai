@@ -17,14 +17,14 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { isAllowedImageScanUrl, normalizeImageScanUrl } from '~/server/utils/image-scan-url';
 
 const LOG_NAME = 'song-music-tags';
-// A warm tagger answers in under a second; a cold GPU takes 11-18s, and the next request reads the
-// workflow instead of submitting another.
+// A short wait: a cold tagger outlasts it, and the next request reads the workflow instead of
+// submitting another.
 const WAIT_SECONDS = 5;
 const SUBMIT_TIMEOUT_MS = 15_000;
 const RUNNING_TTL_SECONDS = 10 * 60;
-// A song the tagger could not read is not tried again for this long; after an error (an outage, a
-// timeout), only for the shorter time.
-const FAILED_TTL_SECONDS = 60 * 60;
+// A song the tagger could not read is not tried again for this long (its audio does not change);
+// after an error (an outage, a timeout), only for the shorter time.
+const FAILED_TTL_SECONDS = 7 * 24 * 60 * 60;
 const ERROR_TTL_SECONDS = 5 * 60;
 
 const runningKey = (id: number) =>
@@ -55,7 +55,7 @@ export async function tagSong(imageId: number): Promise<SongTagging> {
     redis.get(runningKey(imageId)),
   ]);
   const step = nextSongTaggingStep({
-    song: song && { type: song.type, urlAllowed: isAllowedImageScanUrl(song.url), tagged: false },
+    song: song && { type: song.type, urlAllowed: isAllowedImageScanUrl(song.url) },
     failed: failed != null,
     runningWorkflowId,
   });
@@ -92,7 +92,8 @@ async function submitTagging(imageId: number, url: string) {
   };
   const { data } = await submitWorkflowWithRetry(
     { client: internalOrchestratorClient, query: { wait: WAIT_SECONDS }, body },
-    { perAttemptTimeoutMs: SUBMIT_TIMEOUT_MS }
+    // One attempt: a retry could outlive the lock and submit a second workflow.
+    { perAttemptTimeoutMs: SUBMIT_TIMEOUT_MS, maxAttempts: 1 }
   );
   // An upstream error or a timed-out attempt resolves with no workflow: an error, not a verdict.
   if (!data) throw new Error('song tagging submit returned no workflow');
@@ -106,12 +107,11 @@ async function settle(
   try {
     if (outcome instanceof Error) throw outcome;
     const { workflowId, result } = outcome;
-    if (result.state === 'tagged') {
-      // Kept until the caller stores the tags: a request in between reads the same workflow.
-      return { state: 'tagged', tags: result.tags };
-    }
+    // The run marker outlives a stored result harmlessly: a tagged song is never read again.
+    if (result.state === 'tagged') return { state: 'tagged', tags: result.tags };
     if (result.state === 'running' && workflowId) {
-      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS });
+      // Set once, never extended: a run still unfinished when it expires is submitted again.
+      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS, NX: true });
       return { state: 'pending' };
     }
     logToAxiom({
@@ -127,11 +127,6 @@ async function settle(
     await holdOff(imageId, ERROR_TTL_SECONDS);
   }
   return { state: 'none' };
-}
-
-/** Clears the run marker once the caller stored the tags. */
-export async function settledSongTagging(imageId: number) {
-  await redis.del(runningKey(imageId)).catch(() => undefined);
 }
 
 async function holdOff(imageId: number, seconds: number) {

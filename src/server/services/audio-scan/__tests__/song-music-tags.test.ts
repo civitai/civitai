@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MusicTags } from '~/server/services/audio-scan/song-music-tags';
 import {
+  nextSongTaggingStep,
   readMusicTagging,
   songGenreOptions,
   songStyleTagNames,
@@ -9,7 +10,7 @@ import {
 } from '~/server/services/audio-scan/song-music-tags';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
 
-// The tagger handoff's real result for an "acoustic tropical pop" song.
+// A captured musicTagging result for an "acoustic tropical pop" song.
 const tropicalPop: MusicTags = {
   durationSeconds: 150.24,
   genres: [
@@ -105,5 +106,35 @@ describe('readMusicTagging', () => {
 
   it('is unusable when the workflow failed, as it does for a file that is not audio', () => {
     expect(readMusicTagging({ status: 'failed' })).toEqual({ state: 'unusable' });
+  });
+
+  // Stored scores lock the owner to their suggestions, so a result with none must not be stored.
+  it.each([
+    ['no style', { ...tropicalPop, styles: [] }],
+    ['an output of another shape', { genres: 'Pop' }],
+  ])('is unusable for a finished workflow with %s', (_, output) => {
+    expect(readMusicTagging({ status: 'succeeded', steps: [{ output }] } as never)).toEqual({
+      state: 'unusable',
+    });
+  });
+});
+
+describe('nextSongTaggingStep', () => {
+  const song = { type: 'audio', urlAllowed: true };
+  it.each([
+    ['a song that is not there', { song: null }, { action: 'done' }],
+    ['a song that is not audio', { song: { ...song, type: 'image' } }, { action: 'done' }],
+    [
+      'a song whose file the tagger may not fetch',
+      { song: { ...song, urlAllowed: false } },
+      { action: 'done' },
+    ],
+    ['a song that failed recently', { failed: true }, { action: 'done' }],
+    ['a song being tagged', { runningWorkflowId: 'wf-1' }, { action: 'read', workflowId: 'wf-1' }],
+    ['a song not tagged yet', {}, { action: 'tag' }],
+  ])('for %s', (_, input, expected) => {
+    expect(nextSongTaggingStep({ song, failed: false, runningWorkflowId: null, ...input })).toEqual(
+      expected
+    );
   });
 });
