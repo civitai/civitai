@@ -33,7 +33,6 @@
  * the mint-time intersection is a direct set operation, not a bitmask op.
  */
 
-import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import type { DB } from '@civitai/db-schema/kysely';
 import { sql, type ExpressionBuilder } from 'kysely';
@@ -1460,25 +1459,26 @@ export async function raiseConsentDailyLimit(opts: {
   appBlockId: string;
   buzzBudgetPerDay: number;
 }): Promise<{ previousLimit: number } | null> {
-  const rows = await dbWrite.$queryRaw<{ previous: number }[]>(Prisma.sql`
-    UPDATE app_user_scope_grants AS g
-    SET buzz_budget_per_day = ${opts.buzzBudgetPerDay}
-    FROM (
-      SELECT id, buzz_budget_per_day AS previous
-      FROM app_user_scope_grants
-      WHERE user_id = ${opts.userId} AND app_block_id = ${opts.appBlockId}
-      FOR UPDATE
-    ) AS prev
-    WHERE g.id = prev.id
-      AND g.revoked_at IS NULL
-      AND g.buzz_budget_per_day IS NOT NULL
-      AND g.buzz_budget_per_day > 0
-      AND g.buzz_budget_per_day < ${opts.buzzBudgetPerDay}
-      AND ${CONSENT_SPEND_SCOPE} = ANY(g.granted_scopes)
-      AND NOT (${CONSENT_SPEND_SCOPE} = ANY(g.revoked_scopes))
-    RETURNING prev.previous
-  `);
-  const previous = rows[0]?.previous;
+  const { kyselyWrite } = await loadKyselyDb();
+  // The conditions sit on the locked read so they are re-checked against the row as it stands
+  // once the lock is held.
+  const locked = kyselyWrite
+    .selectFrom('app_user_scope_grants')
+    .select(['id', 'buzz_budget_per_day as previous'])
+    .where('user_id', '=', opts.userId)
+    .where('app_block_id', '=', opts.appBlockId)
+    .where(liveSpendGrant)
+    .where('buzz_budget_per_day', '>', 0)
+    .where('buzz_budget_per_day', '<', opts.buzzBudgetPerDay)
+    .forUpdate();
+  const row = await kyselyWrite
+    .updateTable('app_user_scope_grants as g')
+    .from(locked.as('prev'))
+    .set({ buzz_budget_per_day: opts.buzzBudgetPerDay })
+    .whereRef('g.id', '=', 'prev.id')
+    .returning('prev.previous')
+    .executeTakeFirst();
+  const previous = row?.previous;
   return typeof previous === 'number' ? { previousLimit: previous } : null;
 }
 
