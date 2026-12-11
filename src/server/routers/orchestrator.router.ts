@@ -342,7 +342,7 @@ export const orchestratorRouter = router({
     .input(workflowIdSchema)
     .mutation(async ({ ctx, input }) => {
       // throwOnError: without it a refused cancel resolved as success, and the queue greyed out
-      // its Cancel button while the job ran on and was charged.
+      // its Cancel button with the job still running.
       const result = await cancelWorkflow({
         ...input,
         token: ctx.token,
