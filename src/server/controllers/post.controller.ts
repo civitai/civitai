@@ -495,15 +495,31 @@ export const updatePostHandler = async ({
         })
       : undefined;
 
+    const entryLanded = async ({
+      collectionId,
+      imageIds = [],
+      postIds = [],
+    }: Parameters<typeof bulkSaveItems>[0]['input']) =>
+      // primary: read-your-write of the entry save that just failed, deciding the take-back.
+      !!(await dbWrite.collectionItem.findFirst({
+        where: {
+          collectionId,
+          OR: [{ imageId: { in: imageIds } }, { postId: { in: postIds } }],
+        },
+        select: { id: true },
+      }));
     const saveCollectionEntry = async (args: Parameters<typeof bulkSaveItems>[0]) => {
       try {
         return await bulkSaveItems(args);
       } catch (error) {
         // A contest entry's fee is charged in the save, after the publish, so a save that refuses
-        // it (no Buzz, or a charge that threw) takes the publish back, as the cap refusal does.
+        // it (no Buzz, or a charge that threw) takes the publish back, as the cap refusal does,
+        // unless a paid entry survived: a post hidden under a paid entry is worse than a partial
+        // entry. An unreadable outcome keeps the post as it is.
         if (
           error instanceof CollectionSubmissionLimitError ||
-          collection?.mode === CollectionMode.Contest
+          (collection?.mode === CollectionMode.Contest &&
+            !(await entryLanded(args.input).catch(() => true)))
         ) {
           await revertRefusedPublish({
             id: updatedPost.id,

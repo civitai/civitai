@@ -341,5 +341,21 @@ describe('updatePostHandler publishing into a contest collection', () => {
       await expect(publish()).rejects.toThrow(error.message);
       expect(await readPost()).toEqual({ publishedAt: null });
     });
+
+    it('keeps the post published when a paid entry survived a partial payment', async () => {
+      mockBulkSave.mockRejectedValueOnce(new Error('You ran out of Buzz partway through'));
+      dbMock.dbWrite.collectionItem.findFirst.mockResolvedValueOnce({ id: 1 } as never);
+
+      await expect(publish()).rejects.toThrow('partway through');
+      expect(await readPost()).toEqual({ publishedAt: expect.any(Date) });
+      expect(dbMock.dbWrite.collectionItem.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            collectionId: COLLECTION_ID,
+            OR: [{ imageId: { in: [IMAGE_ID] } }, { postId: { in: [] } }],
+          }),
+        })
+      );
+    });
   });
 });
