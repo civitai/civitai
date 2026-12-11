@@ -174,7 +174,7 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 	case owner:
 		// countListablePendingSubmissions: the owner's queue, as the queue can list it.
 		var err error
-		if pendingCount, err = ownerPendingCount(ctx, d, id, sp.ownerID); err != nil {
+		if _, err = ownerPendingCount(ctx, d, id, sp.ownerID); err != nil {
 			return nil, err
 		}
 	case req.ViewerID != 0:
@@ -194,7 +194,8 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 		if host != nil {
 			level, minor = host.nsfwLevel, host.minor
 		}
-		accepted = maxSubmissionLevel(sp.contentRule, level, minor)
+		_ = minor
+		accepted = maxSubmissionLevel(sp.contentRule, level, false)
 	}
 	canSubmit := req.ViewerID != 0 && !owner && sp.mode != "off" && host != nil && host.showable
 	var maxLevel, remaining any
@@ -279,9 +280,6 @@ func hostVisible(ctx context.Context, d *Deps, req VisibilityRequest) error {
 		if row.userID == req.ViewerID {
 			if !d.ServeOwnerView {
 				return errOwner
-			}
-			if row.blockedFor != nil || row.ingestion == ingestionBlocked {
-				return errOwnerBlockedHost
 			}
 			return nil
 		}
