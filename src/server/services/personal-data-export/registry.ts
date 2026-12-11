@@ -151,6 +151,8 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   EventTurfFlagSticker: { subject: ['userId'] },
   EventTurfStock: { subject: ['userId'] },
   EventTreeMember: { subject: ['userId'] },
+  // A private tree's planter; line trees have no sponsor.
+  EventTree: { subject: ['sponsorId'] },
   CreatorScoreGrant: { subject: ['userId'] },
   UserCreatorMilestone: { subject: ['userId'] },
   UserCosmeticShopItemResale: { subject: ['userId'] },

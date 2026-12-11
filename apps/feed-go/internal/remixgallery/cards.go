@@ -69,6 +69,10 @@ type Deps struct {
 	// "" (the default) reads no tier, so an answer the owner's tier would change is the
 	// `remix-visibility-tier` hand-back; so is any key other than `tier` (placement.CapTiers).
 	TierKey string
+	// ServeOwnerView answers the host's owner on the visibility (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER,
+	// default off): their listable pending count and the ceiling their gallery accepts. Off, the owner is
+	// the `remix-visibility-owner` hand-back.
+	ServeOwnerView bool
 }
 
 // maxIDs is the schema's `.max(100)` on imageIds.

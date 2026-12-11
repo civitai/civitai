@@ -34,7 +34,7 @@ const SCHEMA = `
   CREATE TABLE "EventTree" (
     id serial PRIMARY KEY, event text NOT NULL, status text NOT NULL, band text, slot int,
     "imageId" int, "postId" int, "readyAt" timestamp(3), "stagedAt" timestamp(3), "fullAt" timestamp(3),
-    "shippedAt" timestamp(3),
+    "shippedAt" timestamp(3), kind text NOT NULL DEFAULT 'line', "sponsorId" int,
     CONSTRAINT "EventTree_slot_check" CHECK ("slot" IS NULL OR "slot" BETWEEN 0 AND 2),
     CONSTRAINT "EventTree_slot_status_check" CHECK (("slot" IS NOT NULL) = ("status" IN ('line', 'full')))
   );

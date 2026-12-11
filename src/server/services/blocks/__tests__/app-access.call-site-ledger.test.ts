@@ -375,6 +375,11 @@ const GATE_LEDGER: Record<string, string> = {
     '(b) the isSelfPurchase / isSelfSpend business-logic branch for revenue share. No ' +
     'caller is being authorised. 🔴 The stamp is deliberately never rewritten by an ' +
     'ownership transfer — see the money-invariance decision.',
+  'src/server/services/blocks/first-party-autoship.service.ts':
+    'Owner-only on purpose, NOT widened to collaborators. readAutoshipSubject reads ' +
+    '`app.userId` so the unattended approve refuses unless the app is OWNED by the official ' +
+    'account; a collaborator on an official app is never the owner, so its upgrade queues ' +
+    'for a moderator. It only ever narrows what ships without a person; it opens nothing.',
   'src/server/services/blocks/known-app-blocks.service.ts':
     'NOT a gate — listed so the population stays closed. getApprovedAppBlockAnalytics ' +
     'reads `app.userId` so the custom-events ingest can LABEL a row `isOwner` (team) when ' +

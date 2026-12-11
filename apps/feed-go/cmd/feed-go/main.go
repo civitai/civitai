@@ -1459,7 +1459,8 @@ func run(log *slog.Logger) error {
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		// homeBlock.getHomeBlock reads the replica and the cache cluster, never writes either.
 		HomeBlock: &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix,
-			ServeUserCollections: cfg.HomeBlockServeUserCollections},
+			ServeUserCollections: cfg.HomeBlockServeUserCollections,
+			ServeCosmeticShop:    cfg.HomeBlockServeCosmeticShop},
 		ServeHomeBlock: cfg.ServeHomeBlock,
 		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
 		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
@@ -1477,6 +1478,9 @@ func run(log *slog.Logger) error {
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
 			// TIER_METADATA_KEY (from the same config the Node app reads); off, no tier is read.
 			TierKey: remixVisibilityTierKey(cfg),
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER: the host's owner answered (one more replica
+			// read, their listable pending count); off, handed back.
+			ServeOwnerView: cfg.RemixGalleryVisibilityServeOwner,
 		},
 		ServeRemixCards:      cfg.RemixGalleryServeCards,
 		ServeRemixVisibility: cfg.RemixGalleryServeVisibility,
@@ -1499,11 +1503,13 @@ func run(log *slog.Logger) error {
 		},
 		ServeResourceSelect: cfg.ResourceSelectServe,
 		// commentv3.getSection reads the replica, the viewer's hidden-preferences hash and the user
-		// caches, never writes any (a user-cosmetics miss is handed back, not computed).
+		// caches, never writes any (a user-cosmetics miss is handed back, not computed). The viewer's
+		// own section is answered only with FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW.
 		CommentSection: &commentv3.Deps{
-			Replica: pool,
-			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Authors: commentv3.HydrateAuthors{Sources: sources},
+			Replica:        pool,
+			Prefs:          &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Authors:        commentv3.HydrateAuthors{Sources: sources},
+			ServeOwnerView: cfg.CommentSectionServeOwnerView,
 		},
 		ServeCommentSection: cfg.ServeCommentSection,
 		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
@@ -1636,6 +1642,10 @@ func run(log *slog.Logger) error {
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
 		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
 		V1ModelsIDServeBearerSpace: cfg.V1ModelsIDServeBearerSpace,
+		// FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1 / _OAUTH_KEY: `[id]` bearers holding a latin-1 byte, and
+		// keys the app never caches, decided as withBlockScope decides them.
+		V1ModelsIDServeBearerLatin1: cfg.V1ModelsIDServeBearerLatin1,
+		V1ModelsIDServeOAuthKey:     cfg.V1ModelsIDServeOAuthKey,
 		// FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET.
 		V1ModelsIDServeOtherMethods: mc.IDServeOtherMethods,
 		V1ImagesServeMethods:        cfg.V1ImagesServeMethods,
@@ -1725,6 +1735,10 @@ func run(log *slog.Logger) error {
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS: the same decision on the refused-Origin, no-input and
 		// sort paths (inert without FEED_GO_INFINITE_SERVE_CREDENTIAL).
 		InfiniteServeCredentialPaths: cfg.InfiniteServeCredentialPaths,
+		// FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY / _SERVE_OAUTH_KEY: image.getInfinite's API keys with no ApiKey
+		// row read as no session, and its keys the app never caches decided as enforceTokenScope decides them.
+		InfiniteAnswerUnknownKey: cfg.InfiniteAnswerUnknownKey,
+		InfiniteServeOAuthKey:    cfg.InfiniteServeOAuthKey,
 		// FEED_GO_GETALL_SERVE_CREDENTIAL: model.getAll's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them, on every path that reads the key.
 		GetAllServeCredential: cfg.GetAllServeCredential,
@@ -1860,11 +1874,13 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock,
-		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections)
+		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections,
+		"FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", cfg.HomeBlockServeCosmeticShop)
 	log.Info("public placement.getRemixGalleryVisibility", "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", cfg.RemixGalleryServeVisibility)
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
-	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
+	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil,
+		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
@@ -1947,12 +1963,16 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL", cfg.InfiniteServeCredential,
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
+		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", cfg.InfiniteAnswerUnknownKey,
+		"FEED_GO_INFINITE_SERVE_OAUTH_KEY", cfg.InfiniteServeOAuthKey,
 		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
 		"FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", cfg.V1ModelsIDServeBearerSpace,
+		"FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1", cfg.V1ModelsIDServeBearerLatin1,
+		"FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY", cfg.V1ModelsIDServeOAuthKey,
 		"FEED_GO_V1_IMAGES_SERVE_METHODS", cfg.V1ImagesServeMethods,
 		"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", cfg.V1ModelsAnswerAuthOnly,
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,

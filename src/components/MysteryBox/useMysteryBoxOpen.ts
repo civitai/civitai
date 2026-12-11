@@ -93,7 +93,13 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     else if ('seller' in source)
       utils.mysteryBox.getForSeller.setData({ sellerId: source.seller }, patch);
   };
-  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[], blue: boolean) => {
+  /** `guaranteeBoxItemId`: a pack's first box, which owes a guaranteed draw until it is opened. */
+  const recordPurchase = (
+    boxDefinitionId: number,
+    boxItemIds: string[],
+    blue: boolean,
+    guaranteeBoxItemId?: string
+  ) => {
     patchViews((views) =>
       views?.map((current) => {
         // The Blue allowance is the buyer's for the day, across boxes.
@@ -103,9 +109,19 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
             : current;
         if (view.boxDefinitionId !== boxDefinitionId) return view;
         const added = boxItemIds.filter((id) => !view.heldBoxItemIds.includes(id));
-        return added.length
-          ? { ...view, heldBoxItemIds: [...view.heldBoxItemIds, ...added] }
-          : view;
+        if (!added.length) return view;
+        const pack = view.packListing;
+        return {
+          ...view,
+          heldBoxItemIds: [...view.heldBoxItemIds, ...added],
+          packListing:
+            pack && guaranteeBoxItemId && added.includes(guaranteeBoxItemId)
+              ? {
+                  ...pack,
+                  owedGuaranteeBoxItemIds: [...pack.owedGuaranteeBoxItemIds, guaranteeBoxItemId],
+                }
+              : pack,
+        };
       })
     );
     addToUnopenedCount(boxItemIds.length);
@@ -259,7 +275,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       return;
     }
     const { boxItemId, boxItemIds } = bought;
-    recordPurchase(view.boxDefinitionId, boxItemIds, blue);
+    recordPurchase(view.boxDefinitionId, boxItemIds, blue, pack ? boxItemId : undefined);
     if (pack) return openMany(view, [boxItemId, ...boxItemIds.filter((id) => id !== boxItemId)]);
     return open(view, boxItemId);
   };

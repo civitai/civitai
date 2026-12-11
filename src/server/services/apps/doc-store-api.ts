@@ -292,6 +292,7 @@ export const STORAGE_ERROR_STATUS: Record<StorageApiCode, number> = {
   not_found: 404,
   collection_not_declared: 404,
   version_conflict: 409,
+  moderator_removed: 409,
   index_building: 409,
   cursor_expired: 410,
   removed: 410,

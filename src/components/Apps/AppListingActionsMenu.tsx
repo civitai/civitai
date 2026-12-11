@@ -535,7 +535,9 @@ export function AppListingActionsMenu({
               onClose={reviewModal.close}
             />
           )}
-          {canReport && <ReportListingModal appListingId={listing.id} {...report.modalProps} />}
+          {canReport && (
+            <ReportListingModal input={{ appListingId: listing.id }} {...report.modalProps} />
+          )}
           {/* `MessageAppOwnerModal` is REUSED, not forked: it names no recipient by
               design (the owner is resolved server-side, and for an on-site listing
               that resolution can disagree with the listing's own `userId` column). */}

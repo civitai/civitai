@@ -517,6 +517,9 @@ describe('blockApiKeys ledger', () => {
         'getReactionsForApp',
         // The viewer's standing spend consent and the limit it runs within.
         'optInConfirmWithinLimit',
+        // The viewer's publish opt-in, turned off or listed from host UI.
+        'listMyPublishStanding',
+        'optOutPublishStanding',
         'persistAppUploadImage',
         'persistGenerationSource',
         'persistUploadedGenerationSource',
@@ -526,6 +529,7 @@ describe('blockApiKeys ledger', () => {
         'previewQuoteGrant',
         'previewTrainingQuote',
         'publishGenerationOutputs',
+        'publishGenerationOutputsStanding',
         'raiseAppDailyLimit',
         'recordMediaUploadBatchItem',
         'setReactionFromApp',

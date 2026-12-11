@@ -129,8 +129,9 @@ func loadVisibilityFixtures(t *testing.T) []visibilityFixture {
 	if len(out) < 11 || kinds["hosts"] < 1 || kinds["hasEntries"] < 2 || kinds["reservedTeam"] < 1 || kinds["pending"] < 2 || kinds["hostVisible"] < 9 {
 		t.Fatalf("%d remix-visibility fixtures, statements %v; want at least 11 fixtures, 1 hosts, 2 hasEntries, 1 reservedTeam, 2 pending, 9 hostVisible", len(out), kinds)
 	}
-	if handBacks["remix-visibility-host-not-visible"] < 4 || handBacks["remix-visibility-owner"] < 1 || handBacks["remix-gallery-moderator"] < 1 {
-		t.Fatalf("hand-back fixtures %v; want at least 4 remix-visibility-host-not-visible, 1 remix-visibility-owner, 1 remix-gallery-moderator", handBacks)
+	if handBacks["remix-visibility-host-not-visible"] < 4 || handBacks["remix-gallery-moderator"] < 1 || kinds["ownerPendingCount"] != len(remixVisibilityOwnerFixtures) {
+		t.Fatalf("hand-back fixtures %v, owner pending counts %d; want at least 4 remix-visibility-host-not-visible and 1 remix-gallery-moderator, and %d owner counts",
+			handBacks, kinds["ownerPendingCount"], len(remixVisibilityOwnerFixtures))
 	}
 	return out
 }
@@ -223,6 +224,9 @@ func visibilityServer(t *testing.T, reg *prometheus.Registry, fx visibilityFixtu
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, TIER_METADATA_KEY Node's default: the owner's
 			// tier read as Node reads it (TestRemixVisibilityGoldenTierOff runs without).
 			TierKey: placement.TierKey,
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER on: the owner fixtures are served
+			// (TestRemixVisibilityGoldenOwnerOff runs without).
+			ServeOwnerView: true,
 		},
 	}
 	return s, rdb, up, db
@@ -343,6 +347,37 @@ func TestRemixVisibilityGoldenTierOff(t *testing.T) {
 	}
 	if seen != len(remixVisibilityTierFixtures) {
 		t.Fatalf("%d tier fixtures found, want %d", seen, len(remixVisibilityTierFixtures))
+	}
+}
+
+// remixVisibilityOwnerFixtures are the fixtures asked by the host's owner.
+var remixVisibilityOwnerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true, "signed-in-owner-green-r-host": true}
+
+// Without the owner's view (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER's default), each owner fixture is
+// handed back as remix-visibility-owner and proxied to Node once, in both formats.
+func TestRemixVisibilityGoldenOwnerOff(t *testing.T) {
+	seen := 0
+	for _, fx := range loadVisibilityFixtures(t) {
+		if !remixVisibilityOwnerFixtures[fx.Name] {
+			continue
+		}
+		seen++
+		for _, headers := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+			reg := prometheus.NewRegistry()
+			s, _, up, _ := visibilityServer(t, reg, fx)
+			s.RemixGallery.ServeOwnerView = false
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, headers))
+			if reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility); len(reasons) != 1 || reasons[0] != "remix-visibility-owner" {
+				t.Errorf("%s: hand-back reasons %v, want [remix-visibility-owner]", fx.Name, reasons)
+			}
+			if w.Header().Get(ServedByHeader) == ServedByGo || up.calls != 1 {
+				t.Errorf("%s: served by %q, proxied %d times; want Node and 1", fx.Name, w.Header().Get(ServedByHeader), up.calls)
+			}
+		}
+	}
+	if seen != len(remixVisibilityOwnerFixtures) {
+		t.Fatalf("%d owner fixtures found, want %d", seen, len(remixVisibilityOwnerFixtures))
 	}
 }
 

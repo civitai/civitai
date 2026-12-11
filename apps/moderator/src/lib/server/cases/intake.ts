@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
 import type { CasePartyRole } from './cases-tables';
 import { casesDb, type CasesDb } from './cases.db';
@@ -134,6 +135,12 @@ export async function fileIntakeCase(
   }
 
   return db.transaction().execute(async (tx) => {
+    const related = address
+      ? await findRelatedCase(tx as unknown as CasesDb, {
+          addressHash: hashAddress(address),
+          targets,
+        })
+      : null;
     const record = await tx
       .insertInto('case_record')
       .values({
@@ -152,6 +159,7 @@ export async function fileIntakeCase(
         submitter: JSON.stringify(submitter),
         statements: JSON.stringify(statements),
         details: JSON.stringify(details),
+        related_case_id: related?.id ?? null,
       })
       .onConflict((oc) => oc.column('submission_id').doNothing())
       .returning(['id', 'public_ref'])
@@ -188,6 +196,7 @@ export async function fileIntakeCase(
           version: input.versionId,
           targets: targets.length,
           origin: input.originHost ?? null,
+          ...(related && { related: related.ref }),
         }),
       })
       .execute();
@@ -199,4 +208,69 @@ export async function fileIntakeCase(
       duplicate: false,
     };
   });
+}
+
+type RelatedTarget = { entityType: string | null; entityId: number | null };
+
+/** Rows read per lookup, newest first: far above any real per-item case count; an older match is missed. */
+export const RELATED_SCAN_LIMIT = 200;
+
+/**
+ * The newest case about any of the same items from the same submitter address, if one exists.
+ * A moderator-only hint ("possible duplicate"): the address is unverified on both sides.
+ *
+ * A form case's submitter address is its submitter party's hash; an imported case has no party, so
+ * its submitter email is hashed here. A case with neither never matches.
+ */
+export async function findRelatedCase(
+  tx: CasesDb,
+  { addressHash, targets }: { addressHash: string; targets: RelatedTarget[] }
+) {
+  const entities = targets.filter(
+    (t): t is { entityType: string; entityId: number } =>
+      t.entityType !== null && t.entityId !== null
+  );
+  if (!entities.length) return null;
+
+  const rows = await tx
+    .selectFrom('case_record as c')
+    .leftJoin('case_party as p', 'p.case_id', 'c.id')
+    .select([
+      'c.id',
+      'c.public_ref',
+      'c.process_key',
+      'p.role',
+      'p.address_hash',
+      sql<string | null>`c.submitter->>'email'`.as('email'),
+    ])
+    .where('c.is_test', '=', false)
+    .where('c.id', 'in', (qb) =>
+      qb
+        .selectFrom('case_target')
+        .select('case_id')
+        .where((eb) =>
+          eb.or(
+            entities.map((t) =>
+              eb.and([eb('entity_type', '=', t.entityType), eb('entity_id', '=', t.entityId)])
+            )
+          )
+        )
+    )
+    .orderBy('c.received_at', 'desc')
+    .orderBy('c.id', 'desc')
+    .limit(RELATED_SCAN_LIMIT)
+    .execute();
+
+  const parties = new Map<number, string | null>();
+  for (const r of rows)
+    if (r.role === submitterRole(r.process_key)) parties.set(Number(r.id), r.address_hash);
+  for (const r of rows) {
+    const key = parties.has(Number(r.id))
+      ? parties.get(Number(r.id))
+      : r.email
+      ? hashAddress(r.email)
+      : null;
+    if (key === addressHash) return { id: Number(r.id), ref: r.public_ref };
+  }
+  return null;
 }

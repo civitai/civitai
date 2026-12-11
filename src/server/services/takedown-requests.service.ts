@@ -35,6 +35,10 @@ const caseDetailClient = createModeratorClient({
 
 type Actor = { id: number; roles?: string[] };
 
+function requireToken(token: string | undefined, message: string) {
+  if (!token?.trim()) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
+}
+
 const caseDetailShape = z.looseObject({ ref: z.string(), pii: z.boolean() });
 
 export type CaseReadDeps = {
@@ -49,8 +53,7 @@ const caseReadDeps: CaseReadDeps = {
 
 /** One case as the moderator app's /cases page shows it to `actor`; `pii` says whether contact is included. */
 export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps = caseReadDeps) {
-  if (!env.MOD_CASE_DETAIL_TOKEN)
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Case reads are not configured.' });
+  requireToken(env.MOD_CASE_DETAIL_TOKEN, 'Case reads are not configured.');
   if (!(await deps.hasPageAccess(actor)))
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -89,11 +92,7 @@ const caseActDeps: CaseActDeps = {
 
 /** The /cases page's decide or reopen, as `actor`. The moderator app re-checks their `cases.act` grant. */
 export async function actOnCaseAs(actor: Actor, act: CaseAct, deps: CaseActDeps = caseActDeps) {
-  if (!env.MOD_CASE_ACT_TOKEN?.trim())
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Case actions are not configured.',
-    });
+  requireToken(env.MOD_CASE_ACT_TOKEN, 'Case actions are not configured.');
   if (!(await deps.hasPageAccess(actor)))
     throw new TRPCError({
       code: 'FORBIDDEN',

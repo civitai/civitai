@@ -1314,7 +1314,13 @@ export const appListingsRouter = router({
   listMine: appDeveloperProcedure.meta(listingMediaCliScope).query(async ({ ctx }) => {
     if (!ctx.user) return [];
     const { listMyAppListings } = await import('~/server/services/blocks/app-access.service');
-    return listMyAppListings({ userId: ctx.user.id });
+    const rows = await listMyAppListings({ userId: ctx.user.id });
+    // ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): each on-site app's approved and served
+    // output digest, for the /apps/build table. Rows are unchanged when it is off or none exist.
+    const { withAppArtifactDigests } = await import(
+      '~/server/services/blocks/artifact-digest.service'
+    );
+    return withAppArtifactDigests(rows);
   }),
 
   /**
@@ -1708,6 +1714,9 @@ export const appListingsRouter = router({
    * (`one_open_per_reporter`) dedups a duplicate open report → a friendly
    * CONFLICT via `mapOffsiteError`. Reporting a non-approved / missing listing →
    * NOT_REPORTABLE(BAD_REQUEST) / NOT_FOUND. Unexpected infra → INTERNAL (no leak).
+   *
+   * Input is `{ appListingId }` (the store's ⋮ menu) or `{ target, appRoute? }` (the running
+   * app's chrome, `reportListingFromFrame`); both write the same `AppListingReport` row.
    */
   reportListing: protectedProcedure
     .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
@@ -1722,8 +1731,16 @@ export const appListingsRouter = router({
     .input(reportListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
-      const { reportListing } = await import('~/server/services/blocks/offsite-moderation.service');
       try {
+        if ('target' in input) {
+          const { reportListingFromFrame } = await import(
+            '~/server/services/blocks/app-frame-report.service'
+          );
+          return await reportListingFromFrame({ user: ctx.user, input });
+        }
+        const { reportListing } = await import(
+          '~/server/services/blocks/offsite-moderation.service'
+        );
         return await reportListing({ input, userId: ctx.user.id });
       } catch (err) {
         throw mapOffsiteError(err);

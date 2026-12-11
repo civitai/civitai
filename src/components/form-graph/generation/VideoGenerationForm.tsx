@@ -301,6 +301,7 @@ export function VideoGenerationForm({ store }: { store: GenerationStore }) {
               onChange={onChange}
               snippets={meta?.snippets}
               triggerWords={meta?.triggerWords}
+              maxLength={meta?.maxLength}
               attentionEdit
               placeholder="Your prompt goes here..."
               minRows={2}
@@ -318,6 +319,7 @@ export function VideoGenerationForm({ store }: { store: GenerationStore }) {
             onChange={onChange}
             snippets={meta?.snippets}
             triggerWords={meta?.triggerWords}
+            maxLength={meta?.maxLength}
             attentionEdit
             label="Negative Prompt"
             placeholder="What to avoid..."

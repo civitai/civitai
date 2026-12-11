@@ -933,6 +933,14 @@ export type AppUserScopeGrant = {
    * select, so a database without it breaks no other grant read.
    */
   confirm_within_limit_max_job: number | null;
+  /**
+   * The app version key (`publishStandingVersionKey`) the viewer opted in on to publish this
+   * app's outputs to its shared grid without a per-publish confirm; NULL = not opted in. A new
+   * approved version no longer matches, so the opt-in lapses. MANUALLY APPLIED (migration
+   * 20280116190000). Read only by the publish-standing functions in scope-grant.service, never in
+   * a shared grant select.
+   */
+  publish_standing_version: string | null;
 };
 export type Article = {
   id: Generated<number>;
@@ -6990,6 +6998,11 @@ export type Track = {
    * audioPeaks step. Empty until a viewer's request has measured them.
    */
   peaks: Generated<number[]>;
+  /**
+   * The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+   * genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+   */
+  musicTags: unknown | null;
 };
 export type TrackLyrics = {
   imageId: number;

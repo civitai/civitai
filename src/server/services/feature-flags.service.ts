@@ -848,6 +848,9 @@ const featureFlags = createFeatureFlags({
   // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
   // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
   treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
+  // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
+  // shipping, a paid private tree are never gated.
+  treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -1213,6 +1216,11 @@ const featureFlags = createFeatureFlags({
   // included, until the Flipt flag exists — the client twin of the server's fail-closed
   // `isAppBlocksWorkEnabled`.
   appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
+  // The Report item in a running app's chrome (a report by target, not by listing id). `[]`, not
+  // `['mod']`: dark for everyone, mods included, until the Flipt flag turns it on, and off again
+  // while Flipt cannot answer — the client twin of the server's fail-closed
+  // `isAppBlocksChromeReportEnabled`, so the two agree while the flag is absent.
+  appBlocksChromeReport: { availability: [], fliptKey: 'app-blocks-chrome-report' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag
@@ -1232,6 +1240,10 @@ const featureFlags = createFeatureFlags({
   // The in-app raise of a viewer's own per-app daily Buzz limit. `[]`: dark for everyone until
   // the Flipt flag turns it on; the server twin `isAppDailyLimitRaiseEnabled` gates the procedures.
   appDailyLimitRaise: { availability: [], fliptKey: 'app-daily-limit-raise' },
+  // Publish an app's outputs to its shared grid without asking, per app, opt-in. `[]`: dark for
+  // everyone until the Flipt flag turns it on; the server twin `isAppPublishStandingConsentEnabled`
+  // gates the publish without asking and the opt-in write.
+  appPublishStandingConsent: { availability: [], fliptKey: 'app-publish-standing-consent' },
   // 🔴 THE PRIVATE-RUN SURFACE HAS NO ENTRY HERE, DELIBERATELY — do not "complete the
   // set" by adding one. Its gate is the server accessor `isAppBlocksPrivateRunEnabled`
   // (`app-blocks-flag.ts`), which reads the `app-blocks-private-run-enabled` Flipt key

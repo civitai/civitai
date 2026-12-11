@@ -14,6 +14,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const OFFICIAL = constants.system.officialUserId;
 const CREATOR = 7;
+const SPONSOR = 8;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
@@ -24,15 +25,17 @@ beforeAll(async () => {
     CREATE TABLE "EventTree" (id int PRIMARY KEY, "postId" int, "imageId" int UNIQUE);
   `);
   // Image and post 1: a shipped tree; 2: other CivitaiOfficial content; 3: a followed creator's.
+  // 4: a shipped private tree, whose post and image moved to its sponsor.
   // Tree 2 is still generating and has no post or image yet.
   for (const table of ['Image', 'Post'])
     await h.prisma.$executeRawUnsafe(
-      `INSERT INTO "${table}" (id, "userId") VALUES (1, $1), (2, $1), (3, $2)`,
+      `INSERT INTO "${table}" (id, "userId") VALUES (1, $1), (2, $1), (3, $2), (4, $3)`,
       OFFICIAL,
-      CREATOR
+      CREATOR,
+      SPONSOR
     );
   await h.prisma.$executeRaw`
-    INSERT INTO "EventTree" (id, "postId", "imageId") VALUES (1, 1, 1), (2, NULL, NULL)`;
+    INSERT INTO "EventTree" (id, "postId", "imageId") VALUES (1, 1, 1), (2, NULL, NULL), (3, 4, 4)`;
 });
 
 afterAll(() => h?.stop());
@@ -56,5 +59,11 @@ describe.each(['image', 'post'] as const)('Followed %s feed and shipped trees', 
   it('adds nothing to the query for a viewer who does not follow CivitaiOfficial', async () => {
     expect(followedFeedTreeExclusion([CREATOR], feed)).toBeUndefined();
     expect(await followedFeed(feed, [CREATOR])).toEqual([3]);
+  });
+
+  // Product decision: a shipped private tree reaches its sponsor's followers. Only CivitaiOfficial
+  // trees are dropped; do not widen the exclusion to every EventTree.
+  it("keeps a shipped private tree in its sponsor's followers' feed", async () => {
+    expect(await followedFeed(feed, [OFFICIAL, SPONSOR])).toEqual([2, 4]);
   });
 });
