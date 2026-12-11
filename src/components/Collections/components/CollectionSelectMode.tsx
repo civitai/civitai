@@ -22,7 +22,6 @@ import {
   getCollectionItemReviewData,
   useRefreshCollectionFeeds,
 } from '~/components/Collections/collection.utils';
-import { Tooltip } from '~/components/MantineOverlays';
 import { removeBatches } from '~/components/Profile/Folders/folder-rows';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
@@ -203,7 +202,8 @@ function SelectModeGrid({ collection, isContest, onDone }: SelectModeProps) {
       </Paper>
       <Group justify="space-between" gap="xs">
         <Text size="sm" c="dimmed">
-          Pick the items to take out of this collection. Shift-click picks a range.
+          Pick the items to take out of this collection. Shift-click picks a range. Pending and
+          rejected entries are not shown in the collection.
           {!exact &&
             (isContest
               ? ' Listed by Recently Added, since the collection shuffles contest entries.'
@@ -262,11 +262,9 @@ function SelectableCollectionItem({ data: item }: MasonryRenderItemProps<Collect
       header={
         <div className="flex w-full items-start justify-between">
           {item.status && item.status !== CollectionItemStatus.ACCEPTED ? (
-            <Tooltip label="Not visible in the collection">
-              <Badge variant="filled" color={collectionItemStatusColor[item.status]}>
-                {statusLabels[item.status]}
-              </Badge>
-            </Tooltip>
+            <Badge variant="filled" color={collectionItemStatusColor[item.status]}>
+              {statusLabels[item.status]}
+            </Badge>
           ) : (
             <span />
           )}
