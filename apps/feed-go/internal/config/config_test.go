@@ -1524,7 +1524,8 @@ func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
 }
 
 // The /api/v1/images input ports (FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS, _SERVE_UNMAPPED_SORTS,
-// _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS) are off unless set,
+// _SERVE_HOT_AS_REACTIONS, _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS)
+// are off unless set,
 // each its own switch: setting one turns on exactly that one.
 func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -1532,13 +1533,14 @@ func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 	}
 	keys := []string{
 		"FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", "FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS",
+		"FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS",
 		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", "FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL",
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", "FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS",
 	}
-	read := func(c *Config) [6]bool {
-		return [6]bool{
-			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesAnswerRepeatedKey,
-			c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
+	read := func(c *Config) [7]bool {
+		return [7]bool{
+			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesServeHotAsReactions,
+			c.V1ImagesAnswerRepeatedKey, c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
 		}
 	}
 	for i, key := range keys {
@@ -1551,7 +1553,7 @@ func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var wantAll [6]bool
+			var wantAll [7]bool
 			wantAll[i] = want
 			if got := read(c); got != wantAll {
 				t.Errorf("%s=%q -> %v, want %v", key, in, got, wantAll)

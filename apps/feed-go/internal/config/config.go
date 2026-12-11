@@ -519,6 +519,14 @@ type Config struct {
 	// FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED) as the app's does; on the legacy path they fall back
 	// (`v1-sort-legacy`). Off, such a request is the `v1-sort` fallback, as before.
 	V1ImagesServeUnmappedSorts bool
+	// V1ImagesServeHotAsReactions is FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS (default off): read a
+	// `GET /api/v1/images` `sort=Hot` as Most Reactions and answer it while the Node app's
+	// `imageHotSort` flag is off for the caller (read per viewer from FLIPT_URL), as the app's handler
+	// searches it then (withHotSortGate). The flag on is the `v1-sort` fallback (the Hot order is not
+	// ported); unread, or no FLIPT_URL, `v1-sort-hot-flag`. The legacy path (`ids`, `imageId`, a model
+	// without a version) reads no flag: Node reads Hot as Most Reactions there whatever it says. Off,
+	// every `sort=Hot` is `v1-sort`, as before.
+	V1ImagesServeHotAsReactions bool
 	// V1ImagesAnswerRepeatedKey, V1ImagesAnswerInputBool, V1ImagesAnswerSort and
 	// V1ImagesAnswerBaseModels are FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL,
 	// _ANSWER_SORT and _ANSWER_BASE_MODELS (each default off): the route's 400 (`{ error: ZodError }`)
@@ -1103,6 +1111,7 @@ func Load() (*Config, error) {
 
 		V1ImagesServeRepeatedFilters: boolEnv("FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", false),
 		V1ImagesServeUnmappedSorts:   boolEnv("FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", false),
+		V1ImagesServeHotAsReactions:  boolEnv("FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS", false),
 		V1ImagesAnswerRepeatedKey:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", false),
 		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
 		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),

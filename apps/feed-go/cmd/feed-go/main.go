@@ -979,6 +979,7 @@ func run(log *slog.Logger) error {
 			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
 			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
 			RepeatedFilters: cfg.V1ImagesServeRepeatedFilters, UnmappedSorts: cfg.V1ImagesServeUnmappedSorts,
+			HotAsReactions:    cfg.V1ImagesServeHotAsReactions,
 			AnswerRepeatedKey: cfg.V1ImagesAnswerRepeatedKey, AnswerInputBool: cfg.V1ImagesAnswerInputBool,
 			AnswerSort: cfg.V1ImagesAnswerSort, AnswerBaseModels: cfg.V1ImagesAnswerBaseModels,
 			AnswerInputNumber: cfg.V1ImagesAnswerInputNumber, AnswerInputUsername: cfg.V1ImagesAnswerInputUsername,
@@ -1345,6 +1346,14 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	// imageHotSort per viewer, for FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS. nil (the switch off, no
+	// FLIPT_URL, or a bad one): every `sort=Hot` request is handed back (v1-sort-hot-flag).
+	var imageHotSort server.UserFlagReader
+	if cfg.V1ImagesServeHotAsReactions {
+		if imageHotSort, err = flagReader(cfg, server.ImageHotSortFlag); err != nil {
+			log.Error("flag not read per viewer; every sort=Hot request is handed back", "flag", server.ImageHotSortFlag, "err", err)
+		}
+	}
 	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
 	music, err := musicReader(cfg)
 	if err != nil {
@@ -1540,6 +1549,7 @@ func run(log *slog.Logger) error {
 		V1MetaRateKeyPrefix: cfg.CacheKeyPrefix,
 		// FEED_GO_V1_IMAGES_SERVE_META_VIEWER: the flag read per viewer (genDataViewer).
 		GenerationDataViewer:          genDataViewer,
+		ImageHotSort:                  imageHotSort, // FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS: the flag read per viewer.
 		V1ImagesServeMetaViewer:       cfg.V1ImagesServeMetaViewer,
 		V1ImagesAnswerMetaRateLimited: cfg.V1ImagesAnswerMetaRateLimited,
 		RegionRules:                   cfg.RegionRules,
@@ -1931,6 +1941,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
 	log.Info("GET /api/v1/images input shapes", "FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", cfg.V1ImagesServeRepeatedFilters,
 		"FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", cfg.V1ImagesServeUnmappedSorts,
+		"FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS", cfg.V1ImagesServeHotAsReactions, "image_hot_sort_read", imageHotSort != nil,
 		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", cfg.V1ImagesAnswerRepeatedKey,
 		"FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", cfg.V1ImagesAnswerInputBool,
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", cfg.V1ImagesAnswerSort,
