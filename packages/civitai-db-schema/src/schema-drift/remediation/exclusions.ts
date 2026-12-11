@@ -23,10 +23,8 @@
  *   A. Every one of the 688 files under `prisma/migrations` was scanned for
  *      `ADD CONSTRAINT` / `DROP CONSTRAINT` on each expected constraint name, keeping
  *      those whose LAST recorded operation is a DROP. Absence is intentional and
- *      recorded; "restoring" one reverts a decision. Yields three:
- *      `Article.coverId`, `ImageConnection.imageId`, `TagsOnImageNew.imageId`. `Article.coverId`
- *      has since left the list: the commit that dropped its NO ACTION key changed the schema to
- *      SetNull in the same change, and 20280123120000_article_cover_fk adds that key.
+ *      recorded; "restoring" one reverts a decision. Yields two:
+ *      `ImageConnection.imageId`, `TagsOnImageNew.imageId`.
  *   B. Every relation on a table rebuilt by `recreateRankTable` — a `CREATE TABLE ... AS
  *      SELECT` copies no constraints. SEVEN of the nine owning-side `*Rank` relations have
  *      a `rank: { table }` declaration in `src/server/metrics/*.metrics.ts` to point at.
@@ -42,7 +40,7 @@
  *
  * 🔴 WHAT CRITERION A ACTUALLY DEPENDS ON, because the number is not reproducible from the
  * sentence alone. Applied literally to every constraint name in the schema it returns
- * EIGHT, not three; it narrows to three only in conjunction with the live catalog, i.e.
+ * SEVEN, not two; it narrows to two only in conjunction with the live catalog, i.e.
  * restricted to relations that are ALSO currently missing their foreign key. Two further
  * dependencies are load-bearing and neither is obvious:
  *   - A `RENAME CONSTRAINT` is invisible to a last-operation timeline. One did materialise
