@@ -2159,9 +2159,8 @@ export const addPostImage = async ({
     }
   }
 
-  // Several callers create the post a moment before (batch scheduler, headless posts), and the
-  // scheduled-song refusal below must not see a just-scheduled post as a draft.
-  // primary: read-your-write of a post the caller may have just created or scheduled
+  // primary: several callers create the post a moment before (batch scheduler, headless posts),
+  // and the scheduled-song refusal below must not see a just-scheduled post as a draft.
   const post = await dbWrite.post.findFirst({
     where: { id: props.postId },
     select: { userId: true, publishedAt: true },
