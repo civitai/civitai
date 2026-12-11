@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
   handoffUser: undefined as { id: number } | undefined,
   lineage: undefined as { family: string; iat0?: number } | undefined,
   chooserSeen: undefined as unknown,
+  chooserFlag: false,
+  flagReadFor: [] as number[],
 }));
 
 vi.mock('$lib/server/db/db', () => ({
@@ -39,6 +41,13 @@ vi.mock('$lib/server/db/db', () => ({
       qb.execute = () => Promise.resolve([]);
       return qb;
     },
+  },
+}));
+vi.mock('$lib/server/flipt', () => ({
+  isGlobalFlagOn: async () => false,
+  isUserFlagOn: async (flag: string, userId: number) => {
+    h.flagReadFor.push(userId);
+    return flag === 'hub-account-chooser' && h.chooserFlag;
   },
 }));
 vi.mock('$lib/server/oauth/server', () => ({ oauthServer: { authorize: h.authorize } }));
@@ -115,6 +124,8 @@ beforeEach(() => {
   h.isFirstParty = false;
   h.handoffUser = undefined;
   h.lineage = undefined;
+  h.chooserFlag = false;
+  h.flagReadFor.length = 0;
 });
 
 /** A sign-in starting at /authorize (no approval yet). Returns the response, or the redirect it throws. */
@@ -494,5 +505,110 @@ describe('authorize — during impersonation', () => {
     h.skipConsent = true;
     await start({}, { user: { id: 7 } });
     expect(h.authorize).toHaveBeenCalled();
+  });
+});
+
+describe('authorize — prompt=select_account and the hub account chooser', () => {
+  const chooser = (res: { location?: string }) => res.location?.startsWith('/choose?') ?? false;
+
+  beforeEach(() => {
+    h.isFirstParty = true;
+    h.skipConsent = true;
+    h.authorize.mockResolvedValue({ authorizationCode: 'the-code' });
+  });
+
+  it('sends a first-party app to the chooser with its request, with the flag on', async () => {
+    h.chooserFlag = true;
+    const res = await start({ prompt: 'select_account' });
+    expect(res.status).toBe(303);
+    expect(chooser(res)).toBe(true);
+    const params = new URL(res.location!, 'https://auth.civitai.com').searchParams;
+    expect(params.get('client_id')).toBe('game-frame');
+    expect(params.get('code_challenge')).toBe('c');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('reads the flag for the impersonating moderator, not the account they impersonate', async () => {
+    h.chooserFlag = true;
+    await start({ prompt: 'select_account' }, { user: { id: 7 }, impersonatedBy: 3 });
+    expect(h.flagReadFor).toEqual([3]);
+  });
+
+  it('issues the code as before for a first-party app, with the flag off', async () => {
+    const res = await start({ prompt: 'select_account' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  it('issues the code for a request that comes back carrying a pick, even of the hub account', async () => {
+    h.chooserFlag = true;
+    // The hub session was switched to the picked account in another tab meanwhile.
+    h.handoffUser = { id: 7 };
+    h.lineage = { family: 'fam', iat0: 1 };
+    const res = await start({ prompt: 'select_account' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  it('sends a registered app that skips consent to the chooser', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    expect(chooser(await start({ prompt: 'select_account' }))).toBe(true);
+  });
+
+  it('keeps the consent page picker for a registered app with a consent screen', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    h.skipConsent = false;
+    const res = await start({ prompt: 'select_account' });
+    expect(res.location).toContain('/login/oauth/authorize?');
+  });
+});
+
+describe('authorize — an approval names the account the consent page showed', () => {
+  beforeEach(() => h.authorize.mockResolvedValue({ authorizationCode: 'the-code' }));
+
+  async function approveAs(account: string) {
+    const body = new URLSearchParams({
+      client_id: 'game-frame',
+      redirect_uri: 'https://games.example.com/cb',
+      response_type: 'code',
+      state: 's',
+      code_challenge: 'c',
+      code_challenge_method: 'S256',
+      scope: String(TokenScope.UserRead),
+      approved: 'true',
+      remember: 'true',
+      account,
+    });
+    const url = new URL('https://auth.civitai.com/api/auth/oauth/authorize');
+    try {
+      await POST({
+        request: new Request(url, {
+          method: 'POST',
+          body,
+          headers: { origin: 'https://auth.civitai.com' },
+        }),
+        url,
+        locals: { user: { id: 7 } },
+        getClientAddress: () => '203.0.113.9',
+        cookies: { get: () => undefined, set: () => undefined },
+      } as never);
+    } catch (e) {
+      return (e as { location?: string }).location;
+    }
+  }
+
+  it('goes back to the consent page for another account, storing and issuing nothing', async () => {
+    const location = await approveAs('8');
+    expect(location).toMatch(/^\/login\/oauth\/authorize\?/);
+    const params = new URL(location!, 'https://auth.civitai.com').searchParams;
+    expect(params.get('approved')).toBeNull();
+    expect(params.get('account')).toBeNull();
+    expect(params.get('client_id')).toBe('game-frame');
+    expect(h.inserts).toEqual([]);
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('issues the code for the account it showed', async () => {
+    expect(await approveAs('7')).toBe('https://games.example.com/cb?code=the-code&state=s');
   });
 });

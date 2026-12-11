@@ -47,13 +47,9 @@ export async function switchToLinkedAccount(
   deviceId: string,
   targetUserId: number
 ): Promise<SwitchResult> {
-  const principal = locals.impersonatedBy ?? locals.user!.id;
-  if (!(await isSwitchTarget(deviceId, principal, targetUserId)))
-    return { ok: false, status: 403, reason: 'not-linked' };
-
-  const user = await getOrProduceSessionUser(targetUserId);
-  if (!user) return { ok: false, status: 404, reason: 'no-user' };
-  if (user.bannedAt || user.deletedAt) return { ok: false, status: 403, reason: 'inactive' };
+  const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
+  if (!target.ok) return target;
+  const { user } = target;
 
   // Cut what the view-as session minted first, and fail rather than leave those credentials live.
   const moderatorId = locals.impersonatedBy;
@@ -125,6 +121,30 @@ export async function listChooserAccounts(
       };
     })
   );
+}
+
+type SwitchTarget =
+  | { ok: true; user: NonNullable<Awaited<ReturnType<typeof getOrProduceSessionUser>>> }
+  | Extract<SwitchResult, { ok: false }>;
+
+/**
+ * Whether the caller may switch, or pick an account for an app, to `targetUserId` on this browser: the same
+ * membership rule as the switcher, and the account is not banned or deleted. The caller must already have an
+ * active session (`locals.user`).
+ */
+export async function resolveSwitchTarget(
+  locals: SwitchLocals,
+  deviceId: string,
+  targetUserId: number
+): Promise<SwitchTarget> {
+  const principal = locals.impersonatedBy ?? locals.user!.id;
+  if (!(await isSwitchTarget(deviceId, principal, targetUserId)))
+    return { ok: false, status: 403, reason: 'not-linked' };
+
+  const user = await getOrProduceSessionUser(targetUserId);
+  if (!user) return { ok: false, status: 404, reason: 'no-user' };
+  if (user.bannedAt || user.deletedAt) return { ok: false, status: 403, reason: 'inactive' };
+  return { ok: true, user };
 }
 
 async function isSwitchTarget(

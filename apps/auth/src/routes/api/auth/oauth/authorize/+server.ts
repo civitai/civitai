@@ -17,11 +17,14 @@ import { preUpgradeHubSession } from '$lib/server/auth/legacy-upgrade';
 import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 import { resolveAuthorizingUser } from '$lib/server/auth/pending-authz';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import {
-  clientErrorUrl,
-  isSkipConsentRedirectUri,
-  redirectUriMatches,
-} from '$lib/server/oauth/redirect-uri';
+  ACCOUNT_CHOOSER_FLAG,
+  hubPath,
+  skipsConsentScreen,
+} from '$lib/server/oauth/account-chooser';
+import { isUserFlagOn } from '$lib/server/flipt';
+import { accountChooserTotal } from '$lib/server/metrics';
 import {
   carriesNonUserScope,
   hasScope,
@@ -70,13 +73,26 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //   consent        — show the consent screen even when a remembered consent covers the request, or the app
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
-// First-party clients have no consent screen, so `consent` and `select_account` don't apply to them.
+//                    An app with no consent screen (first-party, or skipConsent) gets the hub's account
+//                    chooser (/choose) instead, when flag `hub-account-chooser` is on for the signed-in
+//                    account; off, it is ignored for them.
+// First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
 // On, a request with `offline_access` needs the consent's offline grant: a remembered consent without
 // one goes back to the consent screen, whose "Stay connected while you're away" line (with the app's
 // proposed Buzz cap, `offline_buzz_limit` / `offline_buzz_period`) records it. The code carries
 // `offlineRequested` only when the grant is there, and /token issues a refresh token only then.
+
+// What the consent page's Approve form adds to the authorize request.
+const APPROVAL_FIELDS = new Set([
+  'approved',
+  'account',
+  'remember',
+  'offline',
+  'offline_cap_limit',
+  'offline_cap_period',
+]);
 
 const oauthError = (status: number, error: string, description?: string) =>
   json({ error, ...(description ? { error_description: description } : {}) }, { status });
@@ -196,6 +212,15 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   }
   const { user } = authorizing;
   const lineage = authorizing.lineage;
+
+  // The consent page names the account it showed. An approval that would go to another (its pick expired,
+  // or the hub session was switched in another tab) goes back to the consent page to show it again.
+  if (isApproval && params.account !== undefined && params.account !== String(user.id)) {
+    const consentParams = Object.fromEntries(
+      Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
+    );
+    redirect(303, hubPath('/login/oauth/authorize', consentParams));
+  }
 
   // Rate limit by user id.
   if (!(await checkOAuthRateLimit('authorize', String(user.id)))) {
@@ -318,13 +343,24 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     return failToClient('temporarily_unavailable', 'Try again in a minute', 503);
   }
 
-  const skipsConsent = isFirstParty
-    ? client.skipConsent
-    : client.skipConsent &&
-      client.redirectUris.includes(redirectUri) &&
-      isSkipConsentRedirectUri(redirectUri) &&
-      !prompt.has('consent') &&
-      !prompt.has('select_account');
+  const noConsentScreen = skipsConsentScreen(client, redirectUri);
+
+  // prompt=select_account from an app with no consent screen: the hub's account chooser, which comes back here
+  // with the pick. A request that carries a pick, or a hand-off from a fresh sign-in, has already chosen.
+  if (
+    prompt.has('select_account') &&
+    noConsentScreen &&
+    !lineage &&
+    locals.user &&
+    user.id === locals.user.id &&
+    (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, locals.impersonatedBy ?? locals.user.id))
+  ) {
+    accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
+    redirect(303, hubPath('/choose', params));
+  }
+
+  const skipsConsent =
+    noConsentScreen && (isFirstParty || (!prompt.has('consent') && !prompt.has('select_account')));
   const existingConsent = skipsConsent
     ? undefined
     : offlineAsked

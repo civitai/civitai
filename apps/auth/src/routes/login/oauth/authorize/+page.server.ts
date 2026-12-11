@@ -9,13 +9,24 @@ import {
   scopeLabelEntries,
 } from '$lib/server/oauth/scope';
 import { getGrantedScope } from '$lib/server/oauth/granted-scope';
-import { isGlobalFlagOn } from '$lib/server/flipt';
+import { isGlobalFlagOn, isUserFlagOn } from '$lib/server/flipt';
 import { DEFAULT_CAP_FLAG } from '$lib/server/oauth/constants';
 import { parsePrompt } from '$lib/server/oauth/prompt';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
 import { getDeviceId } from '$lib/server/auth/device';
-import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
+import {
+  listChooserAccounts,
+  resolveSwitchTarget,
+  switchToLinkedAccount,
+} from '$lib/server/auth/account-switch';
+import {
+  clearChooserAuthz,
+  issueChooserAuthz,
+  peekChooserAuthz,
+} from '$lib/server/auth/pending-authz';
+import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
+import { ACCOUNT_CHOOSER_FLAG, consumePickRateLimit } from '$lib/server/oauth/account-chooser';
 import { NO_FRAMING } from '$lib/server/auth/same-origin';
 import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import {
@@ -81,10 +92,18 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   // the displayed + submitted scope.
   const requested = parseScopeRequest(url.searchParams.get('scope'));
   if (!requested) return { invalid: true as const };
+
+  // The account this page shows and approves as: the one picked on it (flag `hub-account-chooser`), else
+  // the signed-in account. Approve names it, and /authorize spends the pick.
+  const principal = locals.impersonatedBy ?? locals.user.id;
+  const picked = (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal))
+    ? await peekChooserAuthz(cookies, { clientId, session: locals.session, principal })
+    : null;
+  const viewer = picked ?? locals.user.id;
   const scope = requested.scope | TokenScope.UserRead;
   if (carriesNonUserScope(scope)) return { invalid: true as const };
   // On a step-up, mark what this client has not been granted before. A first consent marks nothing.
-  const granted = await getGrantedScope(locals.user.id, clientId);
+  const granted = await getGrantedScope(viewer, clientId);
   const scopes = scopeLabelEntries(scope).map(({ bit, label }) => ({
     label,
     isNew: granted !== null && !hasScope(granted, bit),
@@ -95,7 +114,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   const defaultBuzzLimitNotice =
     hasScope(scope, TokenScope.AIServicesWrite) &&
     (await isGlobalFlagOn(DEFAULT_CAP_FLAG)) &&
-    !(await consentHasBuzzLimit(locals.user.id, clientId));
+    !(await consentHasBuzzLimit(viewer, clientId));
 
   // Offline access (flag `oauth-offline-grant`; offline-grant.ts): the "Stay connected while you're
   // away" line, ticked only when this app already holds the grant (`granted`), with a Buzz cap
@@ -115,7 +134,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
       url.searchParams.get('offline_buzz_period') ?? undefined
     );
     if (proposed === 'invalid') return { invalid: true as const };
-    const consent = await readConsentForOffline(locals.user.id, clientId);
+    const consent = await readConsentForOffline(viewer, clientId);
     const { initial, custom } = offlineCapInitial(consent?.offlineCap ?? null, proposed);
     offline = { cap: initial, custom, granted: consent?.offlineGrantedAt != null };
     // Carried so a switch of account reloads this page with the app's proposal intact.
@@ -143,10 +162,11 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   // single-account browser yields an empty list → no picker, current account auto-selected (unless
   // select_account asked for it, which always lists the signed-in account).
   // Display only — switching is authorized server-side against the device set (see the `switch` action).
-  const accounts = await listChooserAccounts(locals, getDeviceId(cookies), {
+  const listed = await listChooserAccounts(locals, getDeviceId(cookies), {
     includeActive: selectAccount,
     minAccounts: selectAccount ? 0 : 2,
   });
+  const accounts = listed.map((account) => ({ ...account, active: account.userId === viewer }));
 
   return {
     invalid: false as const,
@@ -160,6 +180,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     defaultBuzzLimitNotice,
     offline,
     params: formParams,
+    account: viewer,
     accounts,
     selectAccount,
     // For select_account: the login page's add-account mode, returning here once the new account is
@@ -174,7 +195,8 @@ export const actions: Actions = {
   // Switch — authorize as a different linked account, then reload the consent screen as that account so
   // Approve issues the code for it. Requires an active session and the same membership rule as
   // /api/auth/switch. All the original auth params are forwarded as hidden fields and copied back onto the
-  // consent redirect so the in-flight request survives the round-trip.
+  // consent redirect so the in-flight request survives the round-trip. With flag `hub-account-chooser` on,
+  // the account is a pick for this app (the hub session stays as it is); off, the hub session is switched.
   // hooks.server.ts refuses a POST here that doesn't come from a hub page.
   switch: async ({ request, cookies, locals, url }) => {
     if (!locals.user) error(401, 'active session required');
@@ -183,7 +205,23 @@ export const actions: Actions = {
     const targetUserId = Number(data.get('userId'));
     if (!deviceId || !Number.isFinite(targetUserId)) return fail(400, { switchError: true });
 
-    if (targetUserId !== locals.user.id) {
+    const principal = locals.impersonatedBy ?? locals.user.id;
+    if (await isUserFlagOn(ACCOUNT_CHOOSER_FLAG, principal)) {
+      const session = locals.session;
+      if (!session || isUnconfirmedSession(session)) return fail(503, { switchError: true });
+      const limit = await consumePickRateLimit(principal);
+      if (!limit.ok) return fail(429, { switchError: true, retryAfter: limit.retryAfter });
+      if (targetUserId === locals.user.id) {
+        clearChooserAuthz(cookies);
+      } else {
+        const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
+        if (!target.ok) return fail(target.status, { switchError: true });
+        const clientId = String(data.get('client_id') ?? '');
+        const pick = { userId: targetUserId, clientId, principal, session };
+        if (!clientId || !(await issueChooserAuthz(cookies, pick, { consentPage: true })))
+          return fail(503, { switchError: true });
+      }
+    } else if (targetUserId !== locals.user.id) {
       const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
       if (!result.ok) return fail(result.status, { switchError: true });
     }
