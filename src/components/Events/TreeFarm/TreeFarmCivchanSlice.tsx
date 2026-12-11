@@ -1,8 +1,9 @@
 import { Switch, Text } from '@mantine/core';
-import { IconCat } from '@tabler/icons-react';
 import clsx from 'clsx';
+import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import styles from './TreeFarm.module.scss';
 import type { TreeFarmAutoHang } from './tree-farm.types';
+import { TREE_FARM_ART } from './tree-farm.types';
 
 type CivchanState = 'offMany' | 'offMember' | 'on' | 'ineligible';
 
@@ -22,7 +23,7 @@ const LINES: Record<CivchanState, string> = {
   ineligible: "I can't hang for you right now.",
 };
 
-/** The strip under "Your ornaments" where Civchan offers to hang. Art: IconCat until hq:tree_farm_art_ay4x. */
+/** The strip under "Your ornaments" where Civchan offers to hang. */
 export function TreeFarmCivchanSlice({
   autoHang,
   pending,
@@ -38,11 +39,16 @@ export function TreeFarmCivchanSlice({
   return (
     <div
       data-testid="civchan-slice"
-      className={clsx(styles.surface, 'flex items-center gap-3 rounded-2xl p-3 @sm:gap-4')}
+      className={clsx(styles.surface, 'mt-6 flex items-center gap-3 rounded-2xl p-3 @sm:gap-4')}
+      // She stands out over the top edge, which .surface would clip.
+      style={{ overflow: 'visible' }}
     >
-      <div className="grid size-14 flex-none place-items-center rounded-full bg-red-1 text-red-7 dark:bg-red-9/40 dark:text-red-3">
-        <IconCat size={32} stroke={1.75} />
-      </div>
+      <EdgeImage
+        src={TREE_FARM_ART.civchan}
+        alt="Civchan"
+        options={{ width: 192, anim: false, optimized: true }}
+        className="-mb-3 -mt-12 h-28 w-auto flex-none self-end drop-shadow-lg"
+      />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <Text size="sm" fw={600}>
           {LINES[state]}
