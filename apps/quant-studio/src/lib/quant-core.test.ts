@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  estimatedSizeKB,
   parseVersionInput,
   quantWorkflowBody,
   toQuantSource,
@@ -60,6 +61,19 @@ describe('quantWorkflowBody', () => {
         input: { model: 'urn:air:sdxl:checkpoint:civitai:10@20', format: 'fp8' },
       },
     ]);
+  });
+
+  it('writes the metadata My quants reads back', () => {
+    const answer = toQuantSource(version());
+    if (!answer.ok) throw new Error('expected a source');
+    const body = quantWorkflowBody(answer.source, 'fp8');
+    const row = workflowToQuant({ id: 'wf1', metadata: body.metadata, steps: body.steps });
+    expect(row).toMatchObject({
+      modelVersionId: 20,
+      modelId: 10,
+      versionName: 'v2.0',
+      estimatedSizeKB: estimatedSizeKB(6_000_000, 'fp8'),
+    });
   });
 });
 

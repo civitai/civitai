@@ -45,6 +45,14 @@ describe('mayQuantize', () => {
 });
 
 describe('shareQuant', () => {
+  it('posts the workflow as the user and returns the new id', async () => {
+    fetchMock.mockResolvedValueOnce(json({ id: 7 }));
+    await expect(shareQuant('t', 'wf1')).resolves.toEqual({ ok: true, id: 7 });
+    const init = fetchMock.mock.calls[0]![1]!;
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer t');
+    expect(JSON.parse(String(init.body))).toEqual({ workflowId: 'wf1' });
+  });
+
   it('passes the server conflict message through', async () => {
     fetchMock.mockResolvedValueOnce(json({ error: 'Already shared by @tidewright.' }, 409));
     await expect(shareQuant('t', 'wf1')).resolves.toEqual({

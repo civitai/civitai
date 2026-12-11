@@ -17,7 +17,7 @@ function getFlipt(): FliptFeatureFlags {
 
 /** The rollout gate. */
 export const QUANT_STUDIO_FLAG = 'quantStudio';
-/** Sharing to the model page, off until the main app serves the share routes. */
+/** Sharing to the model page; needs the main app's /api/v1/quants/share routes. */
 export const QUANT_SHARE_FLAG = 'quantStudioShare';
 
 // Segment constraints match on context properties, so every evaluation passes the user's context;
