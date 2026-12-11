@@ -11,7 +11,6 @@ import {
   SegmentedControl,
   Stack,
   Text,
-  TextInput,
   Title,
 } from '@mantine/core';
 import { useMemo, useState } from 'react';
@@ -21,6 +20,7 @@ import {
   useDocStoreDocActions,
   userLabel,
 } from '~/components/Apps/AppDocStoreDocActions';
+import { ModAppPicker } from '~/components/Apps/ModAppPicker';
 import { ModQueryError, isModAuthzError } from '~/components/Apps/ModQuerySurface';
 import { ReasonGatedActionModal } from '~/components/Apps/ReasonGatedActionModal';
 import { APP_STORAGE_COLLECTION_NAME_RE } from '~/shared/constants/block-storage.constants';
@@ -30,20 +30,9 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 
 /**
- * `/apps/review?tab=storage-reports&view=app&app=<AppBlock.id>` — "App content" → "By app": ONE
- * collection of ONE app's shared documents in the App Blocks document store, most recently
- * updated first, reported or not; All (hidden ones included) or Hidden only
- * (`apps.mod.docStore.listByApp`). Reached from "Moderate this app" in the app chrome (moderators
- * only), or by entering an app id here. The collection is required: the server reads one
- * collection's index range at a time, never a sort of the whole app. The app's declared shared
- * collections are offered (`appCollections`); the first is chosen.
- *
- * A document opens in the same review dialog as the Reported view, with the same hide / unhide /
- * dismiss / delete actions (`AppDocStoreDocActions.tsx`). The dialog shows the document's data as
- * JSON text only; it renders no media. Filtering by an author offers "Hide all visible by this
- * author" in this collection (`bulkHideByAuthor`) for a spam wave: each document is hidden and
- * audited as if one by one, up to a bound per click. The moderation log below the list reads
- * those audit rows back (`modActions`), so it also shows what was DELETED, and by whom.
+ * `/apps/review?tab=storage-reports&view=app&app=<AppBlock.id>` — "App content" → "By app",
+ * reached from "Moderate this app" in the app chrome or by picking an app here. The collection is
+ * required: the server reads one collection's index range at a time.
  */
 
 type BrowseRow = RouterOutput['apps']['mod']['docStore']['listByApp']['items'][number];
@@ -58,25 +47,19 @@ type Status = 'all' | 'hidden';
 type Filters = { authorUid?: number; status: Status };
 
 function AppPicker({ onOpenApp }: { onOpenApp: (appBlockId: string) => void }) {
-  const [value, setValue] = useState('');
-  const id = value.trim();
   return (
     <Stack gap="sm" data-testid="app-storage-picker">
       <Text size="sm" c="dimmed">
-        Open an app from the “Moderate this app” item in its menu, or enter its app block id.
+        Open an app from the “Moderate this app” item in its menu, or search for it here.
       </Text>
-      <Group align="flex-end" gap="sm">
-        <TextInput
-          label="App block id"
-          value={value}
-          onChange={(e) => setValue(e.currentTarget.value)}
-          w={320}
-          data-testid="app-storage-app-input"
-        />
-        <Button disabled={!id} onClick={() => onOpenApp(id)}>
-          Open
-        </Button>
-      </Group>
+      <ModAppPicker
+        valueField="appBlockId"
+        placeholder="Search apps by name or slug"
+        value={null}
+        onChange={(appBlockId) => appBlockId && onOpenApp(appBlockId)}
+        w={320}
+        testId="app-storage-app-select"
+      />
     </Stack>
   );
 }
