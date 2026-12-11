@@ -8,9 +8,8 @@ function required(name: 'DATABASE_URL'): string {
   return value;
 }
 
-// Single client (no replica): the app's only DB use is minting a short-lived `System` ApiKey for the
-// orchestrator token — a write, plus a read-your-own cleanup. `sslNoVerify` handles the cnpg pooler's
-// self-signed cert (same as the moderator app and the main app's db-helpers).
+// Single client, no replica: the only DB use is minting the orchestrator token, which writes ApiKey and
+// reads User back within one mint. `sslNoVerify`: the cnpg pooler's cert is self-signed.
 export const { db } = createKyselyClients<DB>({
   connectionString: required('DATABASE_URL'),
   sslNoVerify: true,

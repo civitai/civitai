@@ -19,8 +19,7 @@ export const init: ServerInit = async () => {
   if (!building && !DEV_LOGIN) await isRevoked.warm();
 };
 
-// Paths that resolve without a session: the favicon (prerendered at build), the health probe and the
-// sign-in routes.
+// Resolve without a session: the prerendered favicon, the health probe, and the sign-in and logout routes.
 const PUBLIC_PATHS = new Set([
   '/favicon.svg',
   '/logout',

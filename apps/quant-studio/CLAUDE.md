@@ -5,8 +5,7 @@ every SvelteKit app here.
 
 Quant Studio makes a quantized copy of a model (int8, fp8, nvfp4, int4 and more) with the orchestrator's
 `modelQuantization` step, for running the model locally. It runs standalone on its own subdomain and
-inside civitai.com as the `<civitai-quant-studio>` web component. Training Studio
-(`apps/training-studio`) is the reference it was built from.
+inside civitai.com as the `<civitai-quant-studio>` web component.
 
 ## How it works
 
@@ -15,14 +14,16 @@ inside civitai.com as the `<civitai-quant-studio>` web component. Training Studi
   workflows. The database is used only to mint the user's orchestrator token, as in Training Studio.
 - **The source is re-read on every call** from the main app's public `GET /api/v1/model-versions/<id>`,
   as the user. The browser sends only a version id and a format. Only a checkpoint whose primary file
-  is a full-precision (fp32, fp16, bf16) safetensors file can be quantized.
+  is a full-precision (fp32, fp16, bf16) safetensors file can be quantized; a version with no primary
+  file is refused. A 401/403 from the version read is an error, not "not found".
 - **Quantize check.** Before showing the flow and before a submit, the server asks the main app's
   `/api/v1/permissions/check` with `permission=Quantize`; a main app that doesn't answer `Quantize`
   yet is asked for `Download`. This is for a readable refusal; the orchestrator decides at submit.
 - **Price** is one orchestrator `whatif` for the selected format. Nothing is precomputed. Workflows
   pay in Yellow or Blue Buzz.
 - **Lifetime.** A quant lives on the orchestrator's blob lifetime; one nobody uses goes away (shown as
-  Expired, with Re-create). A download goes through the blob refresh route, which renews it.
+  Expired, with Re-create). A file the orchestrator blocked shows as Blocked, with no Re-create. A
+  download goes through the blob refresh route, which renews it; only a 404 from it means Expired.
 - **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
   `quantStudioShare` flag is on.
 - **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
@@ -43,11 +44,11 @@ in `vite.element.config.ts`. Keep each in step with its original.
 
 ## Running it
 
-`pnpm dev:quant-studio` → http://localhost:5177 with the dev login (a stub moderator; set
+`pnpm dev:quant-studio` → http://localhost:5177 with the dev login (a stub moderator that skips the
+Quantize check and token minting; set
 `ORCHESTRATOR_MODE=dev` and `ORCHESTRATOR_ACCESS_TOKEN` to your own API key so the orchestrator and
 main-app calls work). `QUANT_STUDIO_DEV_LOGIN=0` signs in through a local auth hub instead.
 
 ## Tests
 
-Node-env vitest over the plain modules (`vitest.config.ts`, project `app:quant-studio`):
-`pnpm --filter @civitai/quant-studio-app test`, or `pnpm run test:apps:run` from the root.
+Node-env vitest over the plain modules (project `app:quant-studio`): `pnpm --filter @civitai/quant-studio-app test`.

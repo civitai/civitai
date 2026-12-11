@@ -6,8 +6,8 @@
 # Released by a `quant-studio-vX.Y.Z` tag (`pnpm run release:quant-studio`). The production build and
 # deploy that tag triggers are set up by infra; ask an infra owner.
 #
-# Runtime needs REAL env vars (see apps/quant-studio/.env.example / the deploy checklist) — the .env
-# file and Vite's loadEnv are dev-only; the prod node server reads process.env.
+# Runtime needs real env vars (keys in apps/quant-studio/.env.example): the .env file and Vite's loadEnv
+# are dev-only; the prod node server reads process.env.
 
 ##### deps — install only the spoke + its workspace deps (lean, frozen) #########
 FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS deps
@@ -43,8 +43,8 @@ COPY apps/quant-studio ./apps/quant-studio
 RUN pnpm --filter @civitai/quant-studio-app build
 
 ##### prod-deps — pruned, flattened production node_modules for the runtime #####
-# `pnpm deploy` produces a self-contained dir (no workspace symlinks). If your pnpm needs it,
-# add `inject-workspace-packages=true` to .npmrc or pass `--legacy`.
+# `pnpm deploy` produces a self-contained dir (no workspace symlinks); `--legacy` because the repo
+# doesn't set inject-workspace-packages.
 FROM deps AS prod-deps
 WORKDIR /app
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
