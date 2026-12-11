@@ -13,6 +13,7 @@ import {
 import { getOrnamentScale } from '~/server/events/tree-farm/ornament-scale';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import {
+  getMyTreeFarm,
   hangRefusalCode,
   isTreeLineOn,
   placeOrnament,
@@ -27,7 +28,7 @@ import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { sendHungOrnament } from '~/server/services/sticker-placement.service';
 import { isMemberTier } from '~/server/services/subscriptions.service';
 import { patchUserSettings } from '~/server/services/user.service';
-import { throwBadRequestError } from '~/server/utils/errorHandling';
+import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { OnboardingSteps } from '~/server/common/enums';
 import {
   TREE_CAPACITY,
@@ -105,6 +106,17 @@ export async function getAutoHangEligibility(userIds: number[]) {
   return out;
 }
 
+/**
+ * Turning Civchan on, for all ornaments or one, needs every one of these. Turning her off needs none,
+ * so a player can always stop her.
+ */
+export async function assertCanTurnOnAutoHang(userId: number, uiFlagOn: boolean) {
+  if (!uiFlagOn || !isAutoHangRunOn())
+    throw throwAuthorizationError('Civchan is not available yet');
+  const e = (await getAutoHangEligibility([userId])).get(userId);
+  if (!e?.eligible) throw throwAuthorizationError("Civchan can't hang for you right now");
+}
+
 const trackToggle = (userId: number, cosmeticId: number, on: boolean) =>
   new Tracker()
     .treeFarmAutoHang([
@@ -175,6 +187,16 @@ export async function getMyAutoHangOptOuts(userId: number) {
     WHERE uc."userId" = ${userId} AND uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} = 'false'
   `;
   return new Set(rows.map((r) => r.cosmeticId));
+}
+
+/** getMyTreeFarm plus Civchan's state; `autoHang` is null while her UI flag is off for this user. */
+export async function getMyTreeFarmWithAutoHang(userId: number, uiFlagOn: boolean) {
+  const [mine, autoHang, optedOut] = await Promise.all([
+    getMyTreeFarm(userId),
+    uiFlagOn ? getMyAutoHang(userId) : null,
+    uiFlagOn ? getMyAutoHangOptOuts(userId) : null,
+  ]);
+  return { ...mine, autoHang: autoHang && optedOut && { ...autoHang, optedOut: [...optedOut] } };
 }
 
 // ---------------------------------------------------------------------------------------------

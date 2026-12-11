@@ -46,9 +46,15 @@ vi.mock('~/server/db/kyselyDb', () => {
   return { kyselyRead: db, kyselyWrite: db };
 });
 
-const { runAutoHangTick, setOrnamentAutoHang, autoHangOnSql, autoHangsPerHourKey } = await import(
-  '~/server/events/tree-farm/auto-hang.service'
-);
+const {
+  assertCanTurnOnAutoHang,
+  autoHangOnSql,
+  autoHangsPerHourKey,
+  getMyAutoHangOptOuts,
+  runAutoHangTick,
+  setAutoHang,
+  setOrnamentAutoHang,
+} = await import('~/server/events/tree-farm/auto-hang.service');
 const { AUTO_HANG_KNOBS_KEY } = await import('~/server/events/tree-farm/tuning');
 const { constants } = await import('~/server/common/constants');
 const { OnboardingSteps } = await import('~/server/common/enums');
@@ -174,7 +180,7 @@ beforeEach(async () => {
 
   const w = dbMock.dbWrite;
   for (const db of [dbMock.dbRead, w])
-    for (const m of ['$executeRaw', '$executeRawUnsafe'] as const)
+    for (const m of ['$executeRaw', '$executeRawUnsafe', '$queryRawUnsafe'] as const)
       db[m].mockImplementation(((...args: never[]) =>
         (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
   // The due-ornament read, recorded so a test can count the players it touched.
@@ -575,5 +581,36 @@ describe('the opted-in read', () => {
 
     expect(await plan(bare)).toContain('User_treeFarmAutoHang_idx');
     expect(await plan(`coalesce(${bare}, false)`)).not.toContain('User_treeFarmAutoHang_idx');
+  });
+});
+
+describe('the switches', () => {
+  it('lets an eligible player turn her on only with both flags on', async () => {
+    await player(1, range(11), { on: false });
+    await expect(assertCanTurnOnAutoHang(1, true)).resolves.toBeUndefined();
+    await expect(assertCanTurnOnAutoHang(1, false)).rejects.toThrow('not available yet');
+    fx.flags[RUN] = false;
+    await expect(assertCanTurnOnAutoHang(1, true)).rejects.toThrow('not available yet');
+  });
+
+  it('refuses "on" to a player who is not eligible, beside a member who is', async () => {
+    await player(1, range(3), { on: false });
+    await player(2, range(3), { on: false });
+    fx.members.add(2);
+    await expect(assertCanTurnOnAutoHang(1, true)).rejects.toThrow("can't hang for you");
+    await expect(assertCanTurnOnAutoHang(2, true)).resolves.toBeUndefined();
+  });
+
+  it('keeps per-ornament opt-outs through the master switch going off and on', async () => {
+    await player(1, range(11), { on: false });
+    await setOrnamentAutoHang(1, ORNAMENT_BASE + 4, false);
+    await setAutoHang(1, true);
+    await setAutoHang(1, false);
+    await setAutoHang(1, true);
+    expect([...(await getMyAutoHangOptOuts(1))]).toEqual([ORNAMENT_BASE + 4]);
+    const [{ on }] = await rows<{ on: boolean }>(
+      `SELECT ${autoHangOnSql().sql} AS on FROM "User" u WHERE u.id = 1`
+    );
+    expect(on).toBe(true);
   });
 });
