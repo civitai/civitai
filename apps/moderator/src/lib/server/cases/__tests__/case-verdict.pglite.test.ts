@@ -321,6 +321,33 @@ describe('recordVerdict', () => {
     ]);
   });
 
+  it('acts on the verdict alone: Other does what the named reason does (Mod Lead)', async () => {
+    const note = 'another reason';
+    const pairs = [
+      ['style_only', 'style-only'],
+      ['near_copy', 'copies-specific-work'],
+    ] as const;
+    for (const [verdict, named] of pairs) {
+      const { ref, caseId, ids } = await seedCase('dmca-notice', [
+        { type: 'Image', id: 7 },
+        { type: 'Image', id: 8 },
+      ]);
+      await recordVerdict(ref, ids[0], { verdict, reason: named }, deps());
+      await recordVerdict(ref, ids[1], { verdict, reason: 'other', note }, deps());
+      for (const id of ids) expect(await targetState(id)).toBe('Pending');
+      const decision = await pg.query('SELECT decision FROM case_record WHERE id = $1', [caseId]);
+      expect(decision.rows[0]).toMatchObject({ decision: null });
+      const kinds = async (id: number) => (await events(id)).map((e) => e.type);
+      expect(await kinds(ids[1])).toEqual(await kinds(ids[0]));
+    }
+    expect((await labels()).map((l) => l.value)).toEqual([
+      'style_only',
+      'style_only',
+      'near_copy',
+      'near_copy',
+    ]);
+  });
+
   it('writes no label for a test case, and marks its Legal mail as a test', async () => {
     const { ref, caseId, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     await pg.query(`UPDATE case_record SET is_test = true WHERE id = $1`, [caseId]);
