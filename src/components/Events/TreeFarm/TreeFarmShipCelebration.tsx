@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type { TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
-import { markTreesLeaving, shippedTreeNumbers } from './tree-farm-live';
+import { markTreesLeaving, shippedLineTrees } from './tree-farm-live';
 import type { ShippedTreeLabel } from './tree-farm.ship-celebration';
 import { createShipCelebrationQueue, shipBannerText } from './tree-farm.ship-celebration';
 import styles from './TreeFarm.module.scss';
@@ -32,8 +32,10 @@ export function TreeFarmShipCelebration() {
     const queue = createShipCelebrationQueue((trees) => setShown({ key: Date.now(), trees }));
     // Synchronous with the push, before the line's re-read drops the trees from the cache.
     const listener = (treeIds: number[]) => {
-      markTreesLeaving(treeIds);
-      queue.add(shippedTreeNumbers(queryClient, treeIds, browsingLevel.current));
+      const trees = shippedLineTrees(queryClient, treeIds, browsingLevel.current);
+      if (!trees.length) return;
+      markTreesLeaving(trees.map((t) => t.treeId));
+      queue.add(trees);
     };
     shipListeners.add(listener);
     return () => {

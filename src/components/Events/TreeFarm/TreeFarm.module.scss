@@ -73,7 +73,6 @@
   }
 }
 
-// A line tree shipped: confetti over the whole page and a banner under the header.
 .shipConfetti {
   position: fixed;
   inset: 0;
@@ -162,7 +161,6 @@
   }
 }
 
-// A shipped tree's card fades from the line until the line's re-read drops it.
 .leaving {
   opacity: 0;
   transition: opacity 0.8s ease;

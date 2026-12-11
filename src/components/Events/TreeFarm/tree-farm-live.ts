@@ -189,20 +189,23 @@ export function addShippedFromLine(
   return found === treeIds.length;
 }
 
-/** Each pushed tree's number from the cached line, null when the line does not have it. */
-export function shippedTreeNumbers(
+/**
+ * The pushed trees that were on the cached line, with their numbers. A push also lists private trees,
+ * which the line never has.
+ */
+export function shippedLineTrees(
   queryClient: QueryClient,
   treeIds: number[],
   browsingLevel: number
 ) {
   const trees = cachedLine(queryClient, browsingLevel)?.trees ?? [];
-  return treeIds.map((treeId) => ({
-    treeId,
-    number: trees.find((t) => t.treeId === treeId)?.number ?? null,
-  }));
+  return trees
+    .filter((t) => treeIds.includes(t.treeId))
+    .map(({ treeId, number }) => ({ treeId, number }));
 }
 
-// Trees a push shipped, faded on the line until its re-read drops them.
+// Line trees a push shipped, faded until the line's re-read drops them. Never cleared: a shipped
+// tree does not come back to the line.
 let leavingTrees = new Set<number>();
 const leavingListeners = new Set<() => void>();
 const subscribeLeaving = (listener: () => void) => {

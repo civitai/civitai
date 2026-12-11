@@ -56,7 +56,6 @@ describe('createShipCelebrationQueue', () => {
 describe('shipBannerText', () => {
   it('names one tree, counts several', () => {
     expect(shipBannerText([tree(14)])).toBe('Tree #14 just shipped!');
-    expect(shipBannerText([{ treeId: 9, number: null }])).toBe('A tree just shipped!');
     expect(shipBannerText([tree(1), tree(2), tree(3)])).toBe('3 trees just shipped!');
   });
 });

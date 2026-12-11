@@ -1,8 +1,7 @@
-export type ShippedTreeLabel = { treeId: number; number: number | null };
+export type ShippedTreeLabel = { treeId: number; number: number };
 
 // A busy hour ships a tree every few seconds; one celebration per window keeps it a moment.
 export const SHIP_CELEBRATION_COOLDOWN_MS = 20_000;
-// Ships this close together share one banner.
 export const SHIP_CELEBRATION_GATHER_MS = 1_000;
 
 /**
@@ -42,7 +41,7 @@ export function createShipCelebrationQueue(
 }
 
 export function shipBannerText(trees: ShippedTreeLabel[]) {
-  if (trees.length > 1) return `${trees.length} trees just shipped!`;
-  const number = trees[0]?.number;
-  return number != null ? `Tree #${number} just shipped!` : 'A tree just shipped!';
+  return trees.length > 1
+    ? `${trees.length} trees just shipped!`
+    : `Tree #${trees[0].number} just shipped!`;
 }
