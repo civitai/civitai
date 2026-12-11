@@ -7425,11 +7425,13 @@ export const blocksRouter = router({
   /**
    * Publish WITHOUT the host's confirm, on the viewer's standing opt-in for this app. The host
    * calls it only for a publish that follows a real click inside the app, naming only outputs
-   * of workflows this page submitted; any refusal here sends the host back to the confirm.
+   * of workflows this page submitted. Any refusal here but a BAD_REQUEST sends the host back to
+   * the confirm; a BAD_REQUEST (a malformed request, or from the shared publish body) is replied
+   * to the block as-is.
    *
    * The procedure requires the flag, a real session on an ordinary token, the opt-in for exactly
-   * this app, viewer and approved version on a live spend grant, and workflows created under the
-   * calling token, then a
+   * this app, viewer and approved version on a live spend grant, a token minted for a page
+   * running that version, and workflows created under the calling token, then a
    * fail-closed per-window cap on calls and, once the outputs are known, on images. The publish
    * itself is the SAME body as the confirmed publish, so every per-item gate runs unchanged. Its
    * Activity row is written through the shared audit writer and awaited before any image is
@@ -7451,7 +7453,13 @@ export const blocksRouter = router({
         import('~/server/services/blocks/scope-grant.service'),
         import('~/server/utils/block-catalog-rate-limit'),
       ]);
-      const versionKey = await scopeGrant.readAppPublishStandingVersionKey(claims.appBlockId);
+      // Keyed on the version this page loaded: a tab still on an older bundle asks.
+      const versionKey =
+        claims.runningVersionSha === undefined
+          ? null
+          : await scopeGrant.readAppPublishStandingVersionKey(claims.appBlockId, {
+              runningSha: claims.runningVersionSha,
+            });
       if (
         versionKey == null ||
         !(await scopeGrant.readPublishStanding(userId, claims.appBlockId, versionKey))

@@ -163,6 +163,7 @@ function claims(over: Record<string, unknown> = {}) {
     scopes: ['ai:write:budgeted'],
     buzzBudget: 50,
     maxBrowsingLevel: sfwBrowsingLevelsFlag,
+    runningVersionSha: 'abc',
     ...over,
   };
 }
@@ -254,8 +255,8 @@ afterEach(() => {
 describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
   it('publishes without asking when the viewer opted in on this app and version', async () => {
     await expect(standing()).resolves.toEqual({ imageIds: [901, 902] });
-    // Keyed on the TOKEN's subject and app block, against the app's current version key.
-    expect(mockReadVersionKey).toHaveBeenCalledWith(APP_BLOCK_ID);
+    // Keyed on the TOKEN's subject, app block and the version its page loaded.
+    expect(mockReadVersionKey).toHaveBeenCalledWith(APP_BLOCK_ID, { runningSha: 'abc' });
     expect(mockReadPublishStanding).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID, VERSION_KEY);
     expect(mockReadPublishStanding).toHaveBeenCalledTimes(1);
     expect(mockClaimStandingPublishSlot).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID);
@@ -274,6 +275,32 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
   it('refuses when the app has no row to key the opt-in on', async () => {
     mockReadVersionKey.mockResolvedValue(null);
     await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockReadPublishStanding).not.toHaveBeenCalled();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token minted for a page on an older version, which still publishes with a confirm', async () => {
+    // The key read's own contract: with a running sha, null unless it is the current one.
+    mockReadVersionKey.mockImplementation(
+      async (_id: string, opts?: { runningSha: string | null }) =>
+        opts === undefined || opts.runningSha === 'abc' ? VERSION_KEY : null
+    );
+    mockVerifyBlockToken.mockResolvedValue(claims({ runningVersionSha: 'old' }));
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "you have not chosen to publish this app's outputs without asking",
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    await expect(
+      caller().publishGenerationOutputs({ blockToken: 'tok', workflowId: OWN_ID })
+    ).resolves.toEqual({ imageIds: [901, 902] });
+  });
+
+  it('refuses a token that names no running version, without reading the opt-in', async () => {
+    const { runningVersionSha: _omit, ...unversioned } = claims();
+    mockVerifyBlockToken.mockResolvedValue(unversioned);
+    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockReadVersionKey).not.toHaveBeenCalled();
     expect(mockReadPublishStanding).not.toHaveBeenCalled();
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
@@ -302,7 +329,10 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     ['a private run', { privateRun: true }],
   ])('refuses %s', async (_label, over) => {
     mockVerifyBlockToken.mockResolvedValue(claims(over));
-    await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'this session asks for each publish',
+    });
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
 

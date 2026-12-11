@@ -162,15 +162,21 @@ describe('publishing without asking — the opt-in', () => {
     expect(await readPublishStanding(USER, APP, NEW_VERSION_KEY)).toBe(false);
   });
 
-  it.each([
+  const notLiveSpend = [
     ['spending revoked', { revokedScopes: [SPEND] }],
     ['the whole grant revoked', { revokedAt: new Date() }],
     ['spending never granted', { scopes: ['user:read:self'] }],
-  ])('is not opted in when %s, and cannot opt in', async (_label, row) => {
+  ] as const;
+
+  it.each(notLiveSpend)('cannot opt in when %s', async (_label, row) => {
     await grant(row);
     expect(await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY })).toBe(
       false
     );
+  });
+
+  it.each(notLiveSpend)('an opt-in already stored is not read when %s', async (_label, row) => {
+    await grant(row);
     await pg.query(`UPDATE app_user_scope_grants SET publish_standing_version = $1`, [KEY]);
     expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
   });

@@ -2,7 +2,8 @@
  * Publishing an app's outputs to its shared grid WITHOUT the host's confirm, on the viewer's
  * per-app opt-in (`blocks.publishGenerationOutputsStanding`). The host decides here whether a
  * `PUBLISH_GENERATION_OUTPUTS` request may even try it; the server checks the opt-in, the flag
- * and the burst bound again, and any refusal falls back to the confirm.
+ * and the burst bound again. A refusal falls back to the confirm, except a BAD_REQUEST
+ * (`isPublishBodyRefusal`), which the block hears as-is.
  */
 
 /**

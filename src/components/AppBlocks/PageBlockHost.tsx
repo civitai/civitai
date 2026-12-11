@@ -3204,8 +3204,9 @@ export function PageBlockHost({
           openPublishConfirm();
           return;
         }
-        // The viewer opted in for this app: publish on the click they just made in it. Any
-        // refusal of the standing step asks instead, for this same request.
+        // The viewer opted in for this app: publish on the click they just made in it. A
+        // BAD_REQUEST (`isPublishBodyRefusal`) goes back to the block as-is; any other refusal
+        // asks instead, for this same request.
         standingPublishInFlightRef.current = true;
         void (async () => {
           let result: unknown;

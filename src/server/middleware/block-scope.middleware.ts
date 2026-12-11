@@ -233,6 +233,12 @@ export interface BlockTokenClaims {
   mintOrigin?: 'runner' | 'delegate';
   /** The OAuth client a delegate token was minted for; present exactly when `mintOrigin` is `'delegate'`. */
   delegateClientId?: string;
+  /**
+   * The app version (commit sha) the run page's frame loaded, `null` for an app without one. Set
+   * only on a page token whose mint request named it (the run page does; the dev-tunnel host and
+   * an OAuth mint do not). A publish without asking requires it to be the app's current version.
+   */
+  runningVersionSha?: string | null;
   /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
   runId?: string;
   /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
@@ -1146,6 +1152,13 @@ export async function verifyBlockToken(
         return null;
       }
       if (claims.domain !== undefined && typeof claims.domain !== 'string') {
+        return null;
+      }
+      if (
+        claims.runningVersionSha !== undefined &&
+        claims.runningVersionSha !== null &&
+        typeof claims.runningVersionSha !== 'string'
+      ) {
         return null;
       }
       // DEV-marker shape guard. The claim is optional (absent on every

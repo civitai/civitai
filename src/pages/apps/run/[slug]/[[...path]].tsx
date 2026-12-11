@@ -796,7 +796,7 @@ function AppPage(props: AppRunProps) {
     // still under way — so the mid-session escalation keys on this instead.
     terminal,
     refresh,
-  } = useBlockToken(install, context);
+  } = useBlockToken(install, context, { runningVersionSha: versionSha });
 
   const viewer = currentUser
     ? { id: currentUser.id, username: currentUser.username ?? null }
