@@ -25,7 +25,7 @@ export function readFrameActivation(iframe: HTMLIFrameElement | null): FrameActi
 
 /**
  * May this publish try the standing path? Every condition must hold; otherwise the host draws
- * the confirm exactly as before.
+ * the confirm.
  *
  * - `flagOn`: the viewer's client flag (the server checks its own copy).
  * - `activation`: a real gesture in this frame (bound: a remembered consent never publishes from

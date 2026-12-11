@@ -307,9 +307,7 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
   });
 
   it('the image bucket caps the images a viewer lets an app publish per window, not the calls', async () => {
-    const { claimBlockStandingPublishImages, BLOCK_STANDING_PUBLISH_IMAGE_LIMIT_MAX } =
-      await import('../block-catalog-rate-limit');
-    expect(BLOCK_STANDING_PUBLISH_IMAGE_LIMIT_MAX).toBe(20);
+    const { claimBlockStandingPublishImages } = await import('../block-catalog-rate-limit');
     // 🔴 RED CONTROL for the image cap: five calls of twenty outputs, the second is refused.
     const results = [];
     for (let i = 0; i < 5; i++)

@@ -1040,7 +1040,7 @@ async function publishOutputsForBlock(opts: {
   const { blockWorkflowOwnedByAppUser } = await import(
     '~/server/services/blocks/block-workflows.service'
   );
-  // Fetched after the first ownership check passes, as the single path always did.
+  // Fetched after the first ownership check passes.
   let token: Awaited<ReturnType<typeof getOrchestratorToken>> | undefined;
   // Every guard and every refusal for EVERY workflow runs here, before any byte is
   // fetched: one workflow that is not this app's, or one named position that is
@@ -1254,7 +1254,7 @@ async function publishOutputsForBlock(opts: {
   );
   const imageIds = outcomes.flat().flatMap(({ imageId }) => (imageId === null ? [] : [imageId]));
   if (imageIds.length === 0) {
-    // The LAST output's error, in request order, as the sequential loop reported it.
+    // The LAST output's error, in request order.
     const lastError = outcomes.flat().at(-1)?.error;
     throw lastError instanceof TRPCError
       ? lastError
@@ -7375,7 +7375,6 @@ export const blocksRouter = router({
       const { claims, userId } = await authorizePublishRequest(input.blockToken, ctx.user.id);
       const flagOn = await isAppPublishStandingConsentEnabledFor(ctx.user);
       const { result, items } = await publishOutputsForBlock({ ctx, claims, userId, input });
-      // The Activity row is part of the feature and ships behind its flag.
       if (flagOn) {
         void recordPublishInvocation({ claims, userId, items, consentKind: 'click' });
       }
