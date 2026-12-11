@@ -30,6 +30,7 @@ import {
   cancelSubscription,
   cancelSubscriptionWithFallback,
   createSubscribeSession,
+  upsertSubscription,
 } from '~/server/services/stripe.service';
 
 const USER_ID = 42;
@@ -243,11 +244,29 @@ describe('cancelSubscriptionWithFallback — controls: paths without an open che
   });
 });
 
+describe('upsertSubscription — a late event for the replaced incomplete subscription', () => {
+  it('a deleted event for an ended subscription that is not the stored one keeps the row', async () => {
+    dbMock.dbWrite.user.findFirst.mockResolvedValue({
+      id: USER_ID,
+      customerId: 'cus_1',
+      subscriptions: [{ id: 'sub_new', updatedAt: new Date(), status: 'active' }],
+    });
+
+    await upsertSubscription(
+      { id: SUB_ID, status: 'canceled', cancel_at: null } as never,
+      'cus_1',
+      new Date(),
+      'customer.subscription.deleted'
+    );
+
+    expect(row.delete).not.toHaveBeenCalled();
+  });
+});
+
 /**
  * "Update Payment Method" on a declined first payment sends the member back through subscribe with
- * the same price. That treated the incomplete subscription as their live plan and opened the
- * billing portal on an invoice they could not pay. They get a fresh Checkout instead, with the
- * incomplete subscription ended first so it can never be paid alongside the new one.
+ * the same price. They get a fresh Checkout, with the incomplete subscription ended first so it can
+ * never be paid alongside the new one.
  */
 const PRODUCT_ID = 'product_fixture_bronze';
 const PRICE_ID = 'fixture_bronze_usd';
@@ -313,10 +332,13 @@ describe('createSubscribeSession — an incomplete first-payment subscription', 
 
   it('opens no Checkout when the delete fails and the subscription was paid meanwhile', async () => {
     stripe.subscriptions.list.mockResolvedValue({ data: [subscription('incomplete')] });
-    stripe.subscriptions.del.mockRejectedValue(new Error('connection reset'));
-    stripe.subscriptions.retrieve.mockResolvedValue({ id: SUB_ID, status: 'active' });
+    stripe.subscriptions.del.mockRejectedValue(openCheckoutRefusal());
+    stripe.subscriptions.retrieve
+      .mockResolvedValueOnce(incomplete)
+      .mockResolvedValue({ ...incomplete, status: 'active' });
 
-    await expect(subscribe()).rejects.toThrow('connection reset');
+    await expect(subscribe()).rejects.toThrow('active checkout session');
+    expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled();
     expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
   });
 

@@ -1231,6 +1231,18 @@ export const upsertSubscription = async (
 
   log('Subscription event:', eventType);
 
+  // A late event for an ended subscription that is no longer the stored one (an incomplete
+  // subscription replaced by a fresh Checkout) must not delete or overwrite the current row.
+  if (
+    !isCreatingSubscription &&
+    userHasSubscription &&
+    !isSameSubscriptionItem &&
+    ['canceled', 'incomplete_expired'].includes(subscription.status)
+  ) {
+    log('Ignoring an event for an ended subscription that is not the stored one');
+    return;
+  }
+
   if (isCancelingSubscription && subscription.cancel_at === null) {
     // immediate cancel:
     if (!mainSubscription) {
