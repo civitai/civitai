@@ -25,7 +25,14 @@ vi.mock('../../redis', () => ({
   evalSys: (script: string, keys: string[], args: string[]) =>
     h.sys.eval(script, { keys, arguments: args }),
 }));
-vi.mock('../registry', () => ({ sessions: { trackToken: async () => undefined } }));
+vi.mock('../registry', () => ({
+  sessions: {
+    trackToken: async () => undefined,
+    invalidateImpersonationsBy: async () => undefined,
+  },
+}));
+// The switch route audits an impersonation's end in ModActivity; these suites do not hold that table.
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: async () => undefined }));
 vi.mock('../verifier', () => ({
   verifier: {
     verifyToken: async (token: string) => {

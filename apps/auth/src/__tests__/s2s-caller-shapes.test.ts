@@ -34,8 +34,11 @@ vi.mock('$lib/server/auth/registry', () => ({
     trackToken: vi.fn(async () => undefined),
     invalidateToken: h.invalidateToken,
     invalidateFamily: vi.fn(async () => undefined),
+    invalidateImpersonationsBy: vi.fn(async () => undefined),
   },
 }));
+// The switch route audits an impersonation's end in ModActivity; these suites do not hold that table.
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: async () => undefined }));
 vi.mock('$lib/server/auth/session-producer', () => ({
   getOrProduceSessionUser: vi.fn(async (id: number) => ({ id, username: `u${id}` })),
 }));
