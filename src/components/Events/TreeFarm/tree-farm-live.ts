@@ -133,6 +133,32 @@ export function useRefetchOnScreen(refetch: () => unknown) {
   }, [onScreen, refetch]);
 }
 
+/**
+ * A signed-out list read is cached for up to 90 s (60 s max-age plus 30 s stale), so a re-read at
+ * the rise can return the list from before the ship; the second one is past that window.
+ */
+export const SHIPPED_POLL_REREAD_AGAIN_MS = 95_000;
+
+/**
+ * Re-reads the shipped list when the polled count rises and no push reaches the page: signals
+ * connect for signed-in viewers only, so a signed-out list would otherwise never gain a tree.
+ * `treesShipped` is null until the line has loaded.
+ */
+export function useRereadShippedOnCountRise(treesShipped: number | null, reread: () => unknown) {
+  const live = useTreeFarmLineIsLive();
+  const was = useRef(treesShipped);
+  const again = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => {
+    const rose = was.current !== null && treesShipped !== null && treesShipped > was.current;
+    was.current = treesShipped;
+    if (live || !rose) return;
+    reread();
+    clearTimeout(again.current);
+    again.current = setTimeout(reread, SHIPPED_POLL_REREAD_AGAIN_MS);
+  }, [treesShipped, live, reread]);
+  useEffect(() => () => clearTimeout(again.current), []);
+}
+
 /** A shipped tree as the shipped list draws it, with the level the hook filters it by. */
 export type PushedShippedTree = { id: number; url: string; number: number; nsfwLevel: number };
 
