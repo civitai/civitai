@@ -127,6 +127,60 @@
     </TableBody>
   </Table>
 
+  {#if data.verdictQueues}
+    {@const q = data.verdictQueues}
+    <h2 class="text-lg font-semibold text-white">Needs verdict</h2>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Case</TableHead>
+          <TableHead>Received</TableHead>
+          <TableHead>Targets waiting</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {#each q.needsVerdict as c (c.publicRef)}
+          <TableRow>
+            <TableCell>
+              <a class={LINK_CLASS} href="/cases/{c.publicRef}">{c.publicRef}</a>
+              {#if c.isTest}<Badge variant="secondary">test</Badge>{/if}
+            </TableCell>
+            <TableCell>{dateTime(c.receivedAt)}</TableCell>
+            <TableCell>{c.waiting}{c.unsure ? ` (${c.unsure} unsure)` : ''}</TableCell>
+          </TableRow>
+        {:else}
+          <TableRow><TableCell colspan={3} class="text-dark-2">Nothing waits on a verdict.</TableCell></TableRow>
+        {/each}
+      </TableBody>
+    </Table>
+
+    <h2 class="text-lg font-semibold text-white">Verdicts with no run yet</h2>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Case</TableHead>
+          <TableHead>Target</TableHead>
+          <TableHead>Verdict</TableHead>
+          <TableHead>By</TableHead>
+          <TableHead>When</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {#each q.noRunYet as v (v.targetId)}
+          <TableRow>
+            <TableCell><a class={LINK_CLASS} href="/cases/{v.publicRef}">{v.publicRef}</a></TableCell>
+            <TableCell>{v.targetId}</TableCell>
+            <TableCell>{v.verdict === 'near_copy' ? 'Near-copy (not removed)' : 'Style only (kept)'}</TableCell>
+            <TableCell>{v.actorId ?? ''}</TableCell>
+            <TableCell>{dateTime(v.at)}</TableCell>
+          </TableRow>
+        {:else}
+          <TableRow><TableCell colspan={5} class="text-dark-2">No verdicts wait on a run.</TableCell></TableRow>
+        {/each}
+      </TableBody>
+    </Table>
+  {/if}
+
   <h2 class="text-lg font-semibold text-white">Filed requests</h2>
   <Table>
     <TableHeader>

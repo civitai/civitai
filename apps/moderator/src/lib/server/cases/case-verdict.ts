@@ -428,3 +428,62 @@ export async function loadTargetVerdicts(
   // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
   return { takedown: true as const, verdicts, claimedWork: pii ? null : claimedWorkUrls(c.work) };
 }
+
+/** Rows per queue list; at a few targets a week, more means something is stuck. */
+export const VERDICT_QUEUE_LIMIT = 100;
+
+const latestVerdictSql = sql`LEFT JOIN LATERAL (
+  SELECT e.data->>'verdict' AS verdict, e.at, e.actor_id
+  FROM case_event e
+  WHERE e.case_target_id = t.id AND e.type = 'verdict_set'
+  ORDER BY e.id DESC LIMIT 1
+) lv ON true`;
+
+/**
+ * The two verdict lists on /cases. Needs verdict: open takedown cases with an image or model target
+ * still Pending and no verdict, or an Unsure one. No run yet: near-copies still Pending and style-only
+ * targets kept, so whoever approves a run, and anyone spot-checking a keep, sees each with its author.
+ */
+export async function listVerdictQueues({ db = casesDb() }: { db?: CasesDb } = {}) {
+  const takedown = sql.join(TAKEDOWN_PROCESSES.map((p) => sql`${p}`));
+  const [needs, noRun] = await Promise.all([
+    sql<{ publicRef: string; receivedAt: Date; isTest: boolean; waiting: number; unsure: number }>`
+      SELECT c.public_ref AS "publicRef", c.received_at AS "receivedAt", c.is_test AS "isTest",
+        count(*)::int AS waiting, count(*) FILTER (WHERE lv.verdict = 'unsure')::int AS unsure
+      FROM case_record c
+      JOIN case_target t ON t.case_id = c.id
+      ${latestVerdictSql}
+      WHERE c.process_key IN (${takedown}) AND c.decision IS NULL
+        AND t.state = 'Pending' AND lower(t.entity_type) IN ('image', 'model')
+        AND (lv.verdict IS NULL OR lv.verdict = 'unsure')
+      GROUP BY c.id
+      ORDER BY c.received_at
+      LIMIT ${VERDICT_QUEUE_LIMIT}
+    `.execute(db),
+    sql<{
+      publicRef: string;
+      targetId: number;
+      verdict: Verdict;
+      at: Date;
+      actorId: number | null;
+    }>`
+      SELECT c.public_ref AS "publicRef", t.id::int AS "targetId", lv.verdict, lv.at,
+        lv.actor_id AS "actorId"
+      FROM case_record c
+      JOIN case_target t ON t.case_id = c.id
+      ${latestVerdictSql}
+      WHERE c.process_key IN (${takedown})
+        AND ((lv.verdict = 'near_copy' AND t.state = 'Pending')
+          OR (lv.verdict = 'style_only' AND t.state = 'Kept'))
+      ORDER BY lv.at
+      LIMIT ${VERDICT_QUEUE_LIMIT}
+    `.execute(db),
+  ]);
+  return {
+    needsVerdict: needs.rows.map((r) => ({
+      ...r,
+      receivedAt: new Date(r.receivedAt).toISOString(),
+    })),
+    noRunYet: noRun.rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })),
+  };
+}

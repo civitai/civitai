@@ -5,6 +5,7 @@ import { importBatch, undoImport } from '$lib/server/cases/backlog-import';
 import { caseDecision } from '@civitai/moderation';
 import { pauseSends, readBrake, resumeSends } from '$lib/server/cases/brake';
 import { decideCase, reopenCase } from '$lib/server/cases/case-decide';
+import { listVerdictQueues } from '$lib/server/cases/case-verdict';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import { BATCH_ID } from '$lib/server/cases/cases.db';
 import { PUBLIC_REF_PATTERN } from '$lib/server/cases/public-ref';
@@ -13,15 +14,19 @@ import { parseForm } from '$lib/server/query';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
-  const [brake, batches, filed] = await Promise.all([
+  // Shown only to those who can record a verdict; nothing else links to it (Mod Lead, build GO).
+  const review = !!locals.grants['cases.review'] || !!locals.grants['cases.act'];
+  const [brake, batches, filed, verdicts] = await Promise.all([
     readBrake(),
     withCaseData(() => listBatches()),
     withCaseData(() => listFiledCases()),
+    review ? withCaseData(() => listVerdictQueues()) : null,
   ]);
   return {
     brake,
     batches: batches.ok ? batches.value : [],
     filed: filed.ok ? filed.value : [],
+    verdictQueues: verdicts?.ok ? verdicts.value : null,
     storeError: batches.ok ? (filed.ok ? null : filed.message) : batches.message,
     grants: {
       act: !!locals.grants['cases.act'],
