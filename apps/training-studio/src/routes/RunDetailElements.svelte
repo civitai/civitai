@@ -54,6 +54,7 @@
   import ReviewStatusPanel from '$lib/components/ReviewStatusPanel.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
   import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
+  import { epochWeightSizes, formatBytes } from '$lib/epoch-sizes';
   import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
@@ -234,12 +235,6 @@
     return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
   });
 
-  function formatBytes(bytes: number): string {
-    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-
   // Relative "created" label: minutes/hours ago for a recent run, weekday-at-time within the last week,
   // otherwise the date. Recomputed on each poll so "2 minutes ago" stays honest while training.
   const createdLabel = $derived.by(() => {
@@ -364,7 +359,10 @@
   let archiveParts = $state<EpochArchive[]>([]);
   // A blob KEY, not a URL: a legacy run's epochs download one by one from signed URLs but name no
   // blob the archive could include.
-  const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
+  const archivable = $derived(d.epochs.filter((e) => e.modelKey));
+  const archivableEpochs = $derived(archivable.length);
+  const weightSizes = epochWeightSizes(signed.fresh);
+  const archiveBytes = $derived(weightSizes.total(archivable));
   const samples = samplesZip(() => d);
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
@@ -561,6 +559,7 @@
   // falls back to recommended — no reseed needed.
   let selectedId = $state<string | null>(null);
   const featured = $derived(newestFirst.find((e) => e.id === selectedId) ?? recommended);
+  const featuredBytes = $derived(featured ? weightSizes.of(featured) : null);
 
   const publishEpoch = $derived(featured?.modelUrl ? featured : publishTarget);
   let ownRights = $state(false);
@@ -826,9 +825,9 @@
           onclick={() => downloadArchive('weights')}
           title="One zip with every ready checkpoint's weights">
           <span slot="left"><IconPackages size={14} stroke={2} /></span>
-          {archiving === 'weights'
-            ? 'Building archive…'
-            : `All ${archivableEpochs} checkpoint${archivableEpochs === 1 ? '' : 's'} (.zip)`}
+          {#if archiving === 'weights'}Building archive…{:else}All {archivableEpochs} checkpoint{archivableEpochs === 1
+              ? ''
+              : 's'} (.zip){#await archiveBytes then bytes}{#if bytes}&nbsp;· {formatBytes(bytes)}{/if}{:catch}{/await}{/if}
         </civitai-button>
       {/if}
       {#if samples.available}
@@ -859,7 +858,7 @@
           {/each}
         </span>
       {/if}
-      <EpochDownloadLinks epochs={oldestFirst} href={weightsHref} />
+      <EpochDownloadLinks epochs={oldestFirst} href={weightsHref} size={weightSizes.of} />
     </div>
   </header>
   </civitai-card>
@@ -1128,7 +1127,9 @@
                 download
                 class={LINK_FILLED}
               >
-<IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights
+<IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights{#await featuredBytes then bytes}{#if bytes}<span
+                  class="font-normal opacity-80">· {formatBytes(bytes)}</span
+                >{/if}{:catch}{/await}
               </a>
               {#if gen}
                 <p class="m-0 basis-full text-xs text-dark-2 sm:text-right">
@@ -1176,23 +1177,6 @@
           {/each}
         </div>
 
-        <!-- Only what the payload actually carries: legacy runs stamp a weights size; ai-toolkit
-             epochs carry no size and no per-epoch timestamps, so this hides rather than guess. -->
-        {#if featured.sizeBytes != null}
-          <details class="mt-4 self-start">
-            <summary
-              class="cursor-pointer select-none font-mono text-xs text-dark-2 transition-colors hover:text-dark-0"
-            >
-              More about this epoch
-            </summary>
-            <dl class="mt-2 flex flex-wrap gap-x-8 gap-y-1 rounded-md border border-dark-4 bg-dark-7 px-3 py-2 font-mono text-xs">
-              <div class="flex items-center gap-1.5">
-                <dt class="text-dark-2">Weights file size</dt>
-                <dd class="m-0 text-dark-0">{formatBytes(featured.sizeBytes)}</dd>
-              </div>
-            </dl>
-          </details>
-        {/if}
       </civitai-card>
 
       {#if newestFirst.length > 1}
