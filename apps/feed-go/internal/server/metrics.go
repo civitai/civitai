@@ -152,6 +152,14 @@ type Metrics struct {
 	// (SeedAPIKeyClientSignal).
 	APIKeyClientSignal        *prometheus.CounterVec
 	APIKeyClientSignalReports *prometheus.CounterVec
+	// PersonalKeyAuth counts public requests whose personal API key was read here
+	// (feed_go_personal_key_auth_total: transport, key_format, route_group, ua_family; every value a
+	// fixed set in auth/keytransport.go) and PersonalKeyQueryHLL their daily HyperLogLog adds
+	// (feed_go_personal_key_query_hll_total: result, auth.PersonalKeyQueryResults), behind the
+	// personal-key-auth-metrics flag. The HyperLogLog results are seeded only when wired
+	// (SeedPersonalKeyQueryHLL).
+	PersonalKeyAuth     *prometheus.CounterVec
+	PersonalKeyQueryHLL *prometheus.CounterVec
 	// APIKeySessionHub counts the by-id hub reads of an API key's uncached session user
 	// (feed_go_apikey_session_hub_total: result, auth.HubByIDResults) with
 	// FEED_GO_APIKEY_SESSION_HUB_FETCH. Not per endpoint: a key is resolved before any endpoint's
@@ -343,6 +351,24 @@ func (m *Metrics) SeedAPIKeyClientSignal() {
 	}
 }
 
+// CountPersonalKeyAuth is auth.PersonalKeyAuth's Count.
+func (m *Metrics) CountPersonalKeyAuth(l auth.PersonalKeyAuthLabels) {
+	m.PersonalKeyAuth.WithLabelValues(l.Transport, l.KeyFormat, l.RouteGroup, l.UAFamily).Inc()
+}
+
+// ObservePersonalKeyQueryHLL is auth.PersonalKeyAuth's Observe.
+func (m *Metrics) ObservePersonalKeyQueryHLL(result string) {
+	m.PersonalKeyQueryHLL.WithLabelValues(result).Inc()
+}
+
+// SeedPersonalKeyQueryHLL creates the HyperLogLog result counter's series, so a process with the
+// metrics wired that has written nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedPersonalKeyQueryHLL() {
+	for _, r := range auth.PersonalKeyQueryResults {
+		m.PersonalKeyQueryHLL.WithLabelValues(r)
+	}
+}
+
 // ObserveAPIKeySessionHub is auth.Resolver's OnHubByID.
 func (m *Metrics) ObserveAPIKeySessionHub(result string) {
 	m.APIKeySessionHub.WithLabelValues(result).Inc()
@@ -514,6 +540,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_api_key_client_signal_reports_total",
 			Help: "API-key client signal reports this service made (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by signal: multi_account (the app's civitai_api_key_multi_account_client_total: one address presented personal keys of API_KEY_CLIENT_ACCOUNTS_THRESHOLD accounts in a window) or rejected_client (the app's civitai_api_key_used_by_rejected_client_total: a personal key authenticated from an address with API_KEY_REJECTED_CLIENT_THRESHOLD privileged-route refusals in the window). Each window reports once across this service and the app: add the two.",
 		}, []string{"signal"}),
+		PersonalKeyAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_key_auth_total",
+			Help: "Public requests whose personal (User) API key was read here, once per request, while the personal-key-auth-metrics flag is on: by transport (header | query | other), key_format (legacy32hex | prefixed | other), route_group (download | api_v1 | trpc | other) and ua_family (an allowlist of client families, everything else other). The app's civitai_personal_key_auth_total counts the requests it answers; a request this service reads a key for and then hands back is counted by both.",
+		}, []string{"transport", "key_format", "route_group", "ua_family"}),
+		PersonalKeyQueryHLL: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_key_query_hll_total",
+			Help: "Requests whose personal API key was sent in ?token= and whose key id and user id were added to the day's HyperLogLogs (personal-key-auth-metrics flag), by result: written (both adds answered), error (one failed or passed its deadline) or busy (too many in flight: dropped).",
+		}, []string{"result"}),
 		APIKeySessionHub: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_apikey_session_hub_total",
 			Help: "By-id auth hub reads of an API key's session user the session cache did not hold (FEED_GO_APIKEY_SESSION_HUB_FETCH), by result: user (the hub answered a user, then held to the cached user's checks), no_user (the hub answered 404 or null: the key stands for no session, answered signed out) or unavailable (any other failure: handed back session-hub-by-id-unavailable). A no_user rise with user flat is the signature of a hub answering 404 for users who exist.",
@@ -740,7 +774,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

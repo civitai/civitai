@@ -3705,6 +3705,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
     // a key from an address once per window. Plain string value, with a TTL.
     API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
+    // `<prefix>:<YYYY-MM-DD>` (UTC day) -> HyperLogLog of the ids of the personal API keys that
+    // authenticated through `?token=` that day; the users' ids in PERSONAL_KEY_QUERY_USERS. Ids
+    // only, never a key. A few days' TTL; see src/server/auth/personal-key-auth-metrics.ts.
+    PERSONAL_KEY_QUERY_KEYS: 'caches:personal-key-query-keys',
+    PERSONAL_KEY_QUERY_USERS: 'caches:personal-key-query-users',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',
