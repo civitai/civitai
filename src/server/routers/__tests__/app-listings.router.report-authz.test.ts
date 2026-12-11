@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import type * as AppBlocksFlag from '~/server/services/app-blocks-flag';
+import type * as ServerDomain from '~/server/utils/server-domain';
 import type * as OffsiteModerationService from '~/server/services/blocks/offsite-moderation.service';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 
@@ -81,7 +82,9 @@ vi.mock('~/server/middleware.trpc', async () => {
     },
   };
 });
-vi.mock('~/server/utils/server-domain', () => ({
+// The real module with these two replaced; the frame path's imports read others from it.
+vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof ServerDomain>()),
   isHostForColor: () => false,
   isRedCapableHost: () => false,
 }));
