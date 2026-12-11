@@ -14,16 +14,8 @@ import { DEFAULT_CAP_FLAG } from '$lib/server/oauth/constants';
 import { parsePrompt } from '$lib/server/oauth/prompt';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
-import {
-  canSwitch,
-  getDeviceId,
-  isLinkedAndFresh,
-  listAccounts,
-  rollDeviceCookie,
-  touchAccount,
-} from '$lib/server/auth/device';
-import { mintUserSession, setSessionCookie } from '$lib/server/auth/session';
-import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { getDeviceId } from '$lib/server/auth/device';
+import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
 import { NO_FRAMING } from '$lib/server/auth/same-origin';
 import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import {
@@ -149,30 +141,12 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   // Account selector: the browser's linked accounts (device set), so the user can authorize as a
   // different account than the active session. Only materialized at ≥2 accounts (lazy device set), so a
   // single-account browser yields an empty list → no picker, current account auto-selected (unless
-  // select_account asked for it). Resolve username/image the same way GET /api/auth/accounts does.
+  // select_account asked for it, which always lists the signed-in account).
   // Display only — switching is authorized server-side against the device set (see the `switch` action).
-  const deviceId = getDeviceId(cookies);
-  const principal = locals.impersonatedBy ?? locals.user.id;
-  const linked =
-    deviceId && (await isLinkedAndFresh(deviceId, principal)) ? await listAccounts(deviceId) : [];
-  // select_account always lists the signed-in account, even if this browser's device set doesn't have it.
-  const currentUserId = locals.user.id;
-  const shown = linked.length >= 2 || selectAccount ? linked.map((a) => a.userId) : [];
-  if (selectAccount && !shown.includes(currentUserId)) shown.unshift(currentUserId);
-  const accounts =
-    shown.length > 0
-      ? await Promise.all(
-          shown.map(async (userId) => {
-            const account = await getOrProduceSessionUser(userId).catch(() => null);
-            return {
-              userId,
-              username: account?.username,
-              image: account?.image,
-              active: locals.user?.id === userId,
-            };
-          })
-        )
-      : [];
+  const listed = await listChooserAccounts(locals, getDeviceId(cookies), {
+    includeActive: selectAccount,
+  });
+  const accounts = listed.length >= 2 || selectAccount ? listed : [];
 
   return {
     invalid: false as const,
@@ -210,19 +184,8 @@ export const actions: Actions = {
     if (!deviceId || !Number.isFinite(targetUserId)) return fail(400, { switchError: true });
 
     if (targetUserId !== locals.user.id) {
-      const principal = locals.impersonatedBy ?? locals.user.id;
-      if (!(await canSwitch(deviceId, principal, targetUserId)))
-        return fail(403, { switchError: true });
-      const user = await getOrProduceSessionUser(targetUserId);
-      if (!user) return fail(404, { switchError: true });
-      if (user.bannedAt || user.deletedAt) return fail(403, { switchError: true });
-      const token = await mintUserSession(user, {
-        parent: locals.session,
-        clearImpersonation: true,
-      });
-      await touchAccount(deviceId, targetUserId); // slide the 30-day idle clock
-      setSessionCookie(cookies, token);
-      rollDeviceCookie(cookies, deviceId);
+      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
+      if (!result.ok) return fail(result.status, { switchError: true });
     }
 
     // Reload the consent screen with the original request intact (everything except our `userId` field).

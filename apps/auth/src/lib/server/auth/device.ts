@@ -272,14 +272,37 @@ export async function listAccounts(
 
 /** True iff the target is linked to this device AND fresh (<30d). The switch authorization check. */
 export async function isLinkedAndFresh(deviceId: string, userId: number): Promise<boolean> {
+  return (await linkedAt(deviceId, userId)) != null;
+}
+
+/** The account's `lastSwitchedAt` on this device when it is linked and fresh (<30d), else null. */
+export async function linkedAt(deviceId: string, userId: number): Promise<number | null> {
   const sys = getSysRedis();
-  if (!sys) return false;
+  if (!sys) return null;
   try {
     const ts = await sys.hGet<string>(key(deviceId), String(userId));
-    if (!ts) return false;
-    return Date.now() - Number(ts) <= ACCOUNT_IDLE_MS;
+    if (!ts) return null;
+    const at = Number(ts);
+    return Date.now() - at <= ACCOUNT_IDLE_MS ? at : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/**
+ * True when the user's sessions were all ended ("sign out everywhere", a ban) after `since` (ms). A browser's
+ * list keeps the account until it is removed or idles out, so a sign-out on another device leaves it listed;
+ * comparing the per-user cutoff with the account's `lastSwitchedAt` tells whether this browser has signed in as
+ * it since. A read that fails, or no store, counts as ended.
+ */
+export async function wasSignedOutSince(userId: number, since: number): Promise<boolean> {
+  const sys = getSysRedis();
+  if (!sys) return true;
+  try {
+    const cut = await sys.get<string>(`${REDIS_SYS_KEYS.SESSION.USER_CUT}:${userId}` as const);
+    return cut != null && Number(cut) > since;
+  } catch {
+    return true;
   }
 }
 
