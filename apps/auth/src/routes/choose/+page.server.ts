@@ -81,7 +81,7 @@ async function appName(
   return row?.name ?? host;
 }
 
-/** The add-account sign-in, today's path when the chooser is off. */
+/** The add-account sign-in, used when the chooser is off. */
 function switchAccountsLogin(request: ChooserRequest): string {
   const back =
     request.kind === 'app'
@@ -111,7 +111,6 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     appName: chooser.kind === 'app' ? chooser.appName : null,
     accounts,
     impersonating: locals.impersonatedBy != null,
-    // Posted back with the pick: the app's authorize request, or where a switch returns to.
     fields: chooser.kind === 'app' ? chooser.params : { returnUrl: chooser.returnUrl },
     // The add-account sign-in, which doesn't bounce a signed-in browser and returns here. Signing in there
     // makes the new account the hub's (civitai.com's) active account.
@@ -120,7 +119,6 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
 };
 
 export const actions: Actions = {
-  // hooks.server.ts refuses a POST here that doesn't come from a hub page.
   pick: async ({ request, cookies, locals, url }) => {
     if (!locals.user || !locals.session)
       redirect(303, `/login?returnUrl=${encodeURIComponent(url.pathname)}`);
@@ -151,7 +149,6 @@ export const actions: Actions = {
       );
     }
 
-    // No app: switch the hub session, as the civitai.com switcher does.
     const refuse = (status: number, outcome: string) => {
       accountChooserTotal.inc({ outcome });
       return fail(status, { pickError: 'retry' as const });

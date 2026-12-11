@@ -8,11 +8,8 @@ import { isUnconfirmedSession } from '../auth/unconfirmed-session';
 import { isSkipConsentRedirectUri } from './redirect-uri';
 import { parsePrompt } from './prompt';
 
-// The hub's "Choose an account" page (/choose). An app that has no consent screen (a first-party spoke, or a
-// registered app staff marked skipConsent) sends `prompt=select_account` to /authorize, which, with this flag
-// on for the signed-in account, sends the browser here to pick the account the app signs in as. The pick is
-// handed back to /authorize as a single-use record (pending-authz.ts), so the hub session is left as it is.
-// Off, select_account is ignored for those apps and /choose falls back to the add-account sign-in.
+// Flag for the hub's "Choose an account" page (/choose), read for the signed-in principal. Off, /choose
+// redirects to the add-account sign-in.
 export const ACCOUNT_CHOOSER_FLAG = 'hub-account-chooser';
 
 /** Whether a client skips the consent screen for this redirect_uri, before any prompt is considered. */
@@ -47,7 +44,6 @@ export function withoutSelectAccount(params: Record<string, string>): Record<str
   return remaining.length > 0 ? { ...rest, prompt: remaining.join(' ') } : rest;
 }
 
-/** A hub-relative URL for `path` carrying `params` as its query. */
 export function hubPath(path: string, params: Record<string, string>): string {
   const query = new URLSearchParams(params).toString();
   return query ? `${path}?${query}` : path;

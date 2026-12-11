@@ -45,8 +45,8 @@ const COOKIE_OPTS = {
   secure: isSecureCookie(),
   sameSite: 'lax' as const,
 };
-// A pick made on the consent page's picker is also sent to that page, which shows and approves as the picked
-// account; Approve posts to /authorize, which spends it.
+// The pick cookie is scoped to /authorize, which the consent page can't read; a consent-page pick is also set
+// at this path for peekChooserAuthz.
 const CONSENT_PAGE_PATH = '/login/oauth/authorize';
 
 const key = (id: string) => `${REDIS_SYS_KEYS.SESSION.PENDING_AUTHZ}:${id}` as const;

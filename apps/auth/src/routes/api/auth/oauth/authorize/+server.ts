@@ -73,9 +73,9 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //   consent        — show the consent screen even when a remembered consent covers the request, or the app
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
-//                    An app with no consent screen (first-party, or skipConsent) gets the hub's account
-//                    chooser (/choose) instead, when flag `hub-account-chooser` is on for the signed-in
-//                    account; off, it is ignored for them.
+//                    With flag `hub-account-chooser` on for the signed-in account, a first-party client, or
+//                    a skipConsent client not asking for `consent`, gets the hub's /choose instead. With
+//                    the flag off, only a first-party client ignores select_account.
 // First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
@@ -84,7 +84,7 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 // proposed Buzz cap, `offline_buzz_limit` / `offline_buzz_period`) records it. The code carries
 // `offlineRequested` only when the grant is there, and /token issues a refresh token only then.
 
-// What the consent page's Approve form adds to the authorize request.
+// Fields the pick and Approve steps add to the authorize request; dropped when sending the user back to choose.
 const APPROVAL_FIELDS = new Set([
   'approved',
   'account',
@@ -347,8 +347,8 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
 
   const noConsentScreen = skipsConsentScreen(client, redirectUri);
 
-  // prompt=select_account from an app with no consent screen: the hub's account chooser, which comes back here
-  // with the pick. A request that carries a pick, or a hand-off from a fresh sign-in, has already chosen.
+  // select_account from an app with no consent screen goes to /choose, which returns here with a pick
+  // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
   if (
     prompt.has('select_account') &&
     choosesOnHub(client, redirectUri, prompt) &&
