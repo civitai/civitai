@@ -1,5 +1,14 @@
 import * as z from 'zod';
 
+import {
+  APP_FEEDBACK_LONE_SURROGATE,
+  appFeedbackTargetSchema,
+} from '~/server/schema/app-feedback.schema';
+import {
+  APP_REPORT_ROUTE_MAX,
+  isSafeAppReportRoute,
+  stripAppRouteQuery,
+} from '~/shared/utils/app-report-route';
 import { APP_LISTING_VISIBILITIES } from '~/shared/utils/app-listing-visibility';
 
 /**
@@ -10,7 +19,7 @@ import { APP_LISTING_VISIBILITIES } from '~/shared/utils/app-listing-visibility'
  * post-approval moderation surface (report now; delist / relist / claim in PR3)
  * stays cleanly separated from the submission lifecycle.
  *
- * Imports ONLY zod, so this module is safe to pull into the client bundle (the
+ * Imports only zod and client-safe modules, so it is safe to pull into the client bundle (the
  * report modal + its pure view-model reuse the reason tuple as the single source
  * of truth — the CHECK constraint in the migration `.sql` is the DB-layer mirror).
  *
@@ -40,6 +49,12 @@ export type AppListingReportStatus = (typeof APP_LISTING_REPORT_STATUSES)[number
 /** Free-text elaboration bound (mirrors the off-site description/changelog bound). */
 export const OFFSITE_REPORT_DETAILS_MAX = 2000;
 
+/** The fields every report carries, whichever way it names the listing. */
+const reportFields = {
+  reason: z.enum(APP_LISTING_REPORT_REASONS),
+  details: z.string().max(OFFSITE_REPORT_DETAILS_MAX).optional(),
+};
+
 /**
  * USER report of an approved off-site listing.
  *
@@ -48,12 +63,43 @@ export const OFFSITE_REPORT_DETAILS_MAX = 2000;
  * caller can never file a report as someone else). `reason` is validated against
  * the shared tuple (the CHECK mirror); `details` is optional + bounded.
  */
-export const reportListingSchema = z.object({
+export const reportListingByIdSchema = z.object({
   appListingId: z.string().min(1).max(64),
-  reason: z.enum(APP_LISTING_REPORT_REASONS),
-  details: z.string().max(OFFSITE_REPORT_DETAILS_MAX).optional(),
+  ...reportFields,
 });
-export type ReportListingInput = z.infer<typeof reportListingSchema>;
+/** What the report service writes: a listing id, never a target. */
+export type ReportListingInput = z.infer<typeof reportListingByIdSchema>;
+
+/**
+ * The app route a frame report carries. The raw value is bounded first (a 201-character route is
+ * refused, not cut), then its query string and fragment are dropped (they can hold tokens), and
+ * what is left must be a plain app-relative path (`isSafeAppReportRoute`) with no lone surrogate
+ * (it would fail the write rather than be refused here).
+ */
+export const appReportRouteSchema = z
+  .string()
+  .max(APP_REPORT_ROUTE_MAX)
+  .transform(stripAppRouteQuery)
+  .refine(isSafeAppReportRoute, 'Invalid app route')
+  .refine(
+    (route) => !new RegExp(APP_FEEDBACK_LONE_SURROGATE.source).test(route),
+    'Invalid app route'
+  );
+
+/**
+ * A report from the running app's chrome. The chrome knows the app as the feedback entry does
+ * (a listing slug or an AppBlock id), never a listing id; the server resolves the listing
+ * through the access-checked target core shared with app feedback.
+ */
+export const reportListingFromFrameSchema = z.object({
+  target: appFeedbackTargetSchema,
+  appRoute: appReportRouteSchema.optional(),
+  ...reportFields,
+});
+export type ReportListingFromFrameInput = z.infer<typeof reportListingFromFrameSchema>;
+
+export const reportListingSchema = z.union([reportListingByIdSchema, reportListingFromFrameSchema]);
+export type ReportListingRequest = z.infer<typeof reportListingSchema>;
 
 /**
  * MOD keyset-paginate the report queue. Optional `status` filter (default: the

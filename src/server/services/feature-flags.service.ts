@@ -1213,6 +1213,11 @@ const featureFlags = createFeatureFlags({
   // included, until the Flipt flag exists — the client twin of the server's fail-closed
   // `isAppBlocksWorkEnabled`.
   appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
+  // The Report item in a running app's chrome (a report by target, not by listing id). `[]`, not
+  // `['mod']`: dark for everyone, mods included, until the Flipt flag turns it on, and off again
+  // while Flipt cannot answer — the client twin of the server's fail-closed
+  // `isAppBlocksChromeReportEnabled`, so the two agree while the flag is absent.
+  appBlocksChromeReport: { availability: [], fliptKey: 'app-blocks-chrome-report' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag

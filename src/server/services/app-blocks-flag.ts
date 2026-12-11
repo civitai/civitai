@@ -1130,6 +1130,21 @@ export async function isAppListingsAgenticReviewEnabled(opts?: {
 }
 
 /**
+ * The fail-closed per-user Flipt check behind the fork, "work on this app" and chrome-report
+ * gates: no subject is `false` without evaluating (a no-user eval would return the flag's BASE
+ * value, see GLOBAL-EVAL SEMANTICS at the top of this file), and the eval is wrapped so even a
+ * throwing client reads as `false`. There is deliberately no moderator floor.
+ */
+async function isPerUserFlagOn(flag: string, user: SessionUser | null | undefined) {
+  if (!user) return false;
+  try {
+    return (await isFlipt(flag, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * FORKABLE APPS rollout flag. Gates the fork surfaces a VIEWER reaches — the fork count and list
  * on a parent's store page, the author's "Let others fork this app's source" setting, and (with
  * `canAccessAppAssistant`) the Fork action. Fork ATTRIBUTION ("Forked from …") is provenance and
@@ -1156,13 +1171,7 @@ export const APP_BLOCKS_FORK_FLAG = 'app-blocks-fork';
 export async function isAppBlocksForkEnabled(opts: {
   user?: SessionUser | null;
 }): Promise<boolean> {
-  const user = opts.user;
-  if (!user) return false;
-  try {
-    return (await isFlipt(APP_BLOCKS_FORK_FLAG, String(user.id), buildFliptContext(user))) === true;
-  } catch {
-    return false;
-  }
+  return isPerUserFlagOn(APP_BLOCKS_FORK_FLAG, opts.user);
 }
 
 /**
@@ -1182,13 +1191,27 @@ export const APP_BLOCKS_WORK_FLAG = 'app-blocks-work-on-app';
 export async function isAppBlocksWorkEnabled(opts: {
   user?: SessionUser | null;
 }): Promise<boolean> {
-  const user = opts.user;
-  if (!user) return false;
-  try {
-    return (await isFlipt(APP_BLOCKS_WORK_FLAG, String(user.id), buildFliptContext(user))) === true;
-  } catch {
-    return false;
-  }
+  return isPerUserFlagOn(APP_BLOCKS_WORK_FLAG, opts.user);
+}
+
+/**
+ * The app chrome's REPORT item: a report filed from a running app, by target
+ * (`appListings.reportListing` with `{ target }`). The server half of the brake, so hiding the
+ * button is not the only one; the listing-id report from the store page is not behind it.
+ *
+ * Mirrors `appBlocksChromeReport` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_CHROME_REPORT_FLAG = 'app-blocks-chrome-report';
+
+/**
+ * Whether reporting from the app chrome is on for `user`. Same posture as
+ * {@link isAppBlocksForkEnabled}: fail-closed for everyone, moderators included (an absent flag or
+ * an unreachable Flipt is `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksChromeReportEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  return isPerUserFlagOn(APP_BLOCKS_CHROME_REPORT_FLAG, opts.user);
 }
 
 /**
