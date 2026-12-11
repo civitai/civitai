@@ -416,6 +416,28 @@ func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW is off unless set to a true value (DESIGN.md §24.2), and
+// independent of the route's own switch.
+func TestLoadCommentSectionServeOwnerViewDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServeOwnerView != want {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q -> %v, want %v", in, c.CommentSectionServeOwnerView, want)
+		}
+		if !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q turned the route's switch off", in)
+		}
+	}
+}
+
 // FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
 func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
