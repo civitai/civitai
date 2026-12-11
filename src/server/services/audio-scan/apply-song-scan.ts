@@ -28,7 +28,7 @@ import {
   sendIngestionSignal,
   type ScanLog,
 } from '~/server/services/image-scan-pipeline';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import type { SongScanResult } from '~/server/services/video-audio-scan.service';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
@@ -201,7 +201,7 @@ async function decideSong({ imageId, workflowId, steps, audio, fromLyrics }: Son
 
   // The verdict is stored; throwing now would make the caller re-run a finished callback.
   try {
-    await removeImageScanJobQueue([imageId]);
+    await settleImageScanJobQueue(imageId, outcome);
     await sendIngestionSignal({
       imageId,
       userId: image.userId,
