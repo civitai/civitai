@@ -6,7 +6,7 @@ import { ScanResultCode } from '@civitai/db-schema/enums';
 export const UNVERIFIED_CLAM_STATUSES = ['limitsexceeded', 'encrypted'];
 
 /** The stored scan has a `modelClamScan` step whose status says it could not read the whole file. */
-const lastClamScanUnverified = sql<boolean>`EXISTS (
+const storedClamScanUnverified = sql<boolean>`EXISTS (
   SELECT 1 FROM jsonb_array_elements(
     CASE WHEN jsonb_typeof("rawScanResult" -> 'steps') = 'array'
       THEN "rawScanResult" -> 'steps' ELSE '[]'::jsonb END
@@ -36,7 +36,7 @@ export async function modelFileIdsDueForScan(
     // A file whose last virus scan came back unverified keeps its Pending verdict, and resubmitting
     // it gives the same answer, so it waits for a rescan instead. Status case is not trusted. A clean
     // step whose FOUND lines are all unverified is not matched: the full scan settles it at Error.
-    .where(sql<boolean>`NOT ${lastClamScanUnverified}`)
+    .where(sql<boolean>`NOT ${storedClamScanUnverified}`)
     // NULLS FIRST is not Postgres's ASC default; `id` breaks the ties the batch's shared
     // scanRequestedAt stamp creates.
     .orderBy('scanRequestedAt', (ob) => ob.asc().nullsFirst())
@@ -60,7 +60,7 @@ export async function unverifiedVirusScanCandidates(
     .where('virusScanResult', '=', ScanResultCode.Pending)
     .where('pickleScanResult', '=', ScanResultCode.Success)
     .where('type', '<>', 'Training Data')
-    .where(lastClamScanUnverified)
+    .where(storedClamScanUnverified)
     .orderBy('id', 'asc');
   if (fileIds?.length) query = query.where('id', 'in', fileIds);
   return query.execute();

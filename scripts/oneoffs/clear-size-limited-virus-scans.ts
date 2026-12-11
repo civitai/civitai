@@ -1,12 +1,10 @@
 /**
- * Settles the virus verdict of model files the virus scanner skipped only for their size, from the
- * scan result already stored: no rescan. A Pending, non-Training-Data file with a Success pickle
- * verdict qualifies when its stored `rawScanResult` passes `storedScanClearedPastSizeLimit`: the
- * clam step's only alerts are `Heuristics.Limits.Exceeded.MaxFileSize`, and the pickle step read the
- * file or skipped it as safetensors. Each goes through applyScanOutcome as the scan webhook would
- * have written it, which writes virusScanResult Success and scannedAt and refreshes the version's
- * caches, search entry and generation coverage. rawScanResult, the pickle verdict and the hashes are
- * left as they are. A cleared file is no longer Pending, so a second run finds nothing.
+ * Re-derives the virus verdict of Pending model files from the scan result already stored, no
+ * rescan. A file whose stored `rawScanResult` passes `storedScanClearedPastSizeLimit` goes through
+ * applyScanOutcome as the scan webhook now writes it: virusScanResult Success, scannedAt, and the
+ * version's caches, search entry and generation coverage refreshed. rawScanResult, the pickle
+ * verdict and the hashes are left as they are. A cleared file is no longer Pending, so a second run
+ * finds nothing.
  *
  * Usage:
  *   pnpm run tsscript scripts/oneoffs/clear-size-limited-virus-scans.ts            # dry run
@@ -28,9 +26,14 @@ import {
 import { idFilter } from './rescan-unread-pickle-files.lib';
 
 const args = process.argv.slice(2);
+// A misspelt flag must not widen an --execute run to every candidate.
+const unknown = args.filter((a) => !/^(--execute|--target=.+|--file-ids=.+)$/.test(a));
+if (unknown.length) throw new Error(`Unknown arguments: ${unknown.join(' ')}`);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
 const execute = args.includes('--execute');
 const { fileIds } = idFilter(flag('file-ids'));
+// applyScanOutcome starts a tensor-summary read it does not await; exiting at once would cut it off.
+const DRAIN_MS = 30_000;
 
 async function main() {
   if (execute) {
@@ -66,6 +69,7 @@ async function main() {
     }
   }
   console.log({ applied: clearable.length - failed.length, failed });
+  await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
 }
 
 main()

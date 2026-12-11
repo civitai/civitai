@@ -20,7 +20,7 @@ beforeAll(async () => {
 afterAll(() => pg?.close());
 beforeEach(() => pg.exec('TRUNCATE "ModelFile"'));
 
-// The stored steps of a 6.6 GB .safetensors file (ModelFile 3427473), as Spine wrote them.
+// Stored steps in the shape the scan workflow writes, for a file over the scanner's size limit.
 const CLAM_STEP = {
   name: 'clamScan',
   $type: 'modelClamScan',
@@ -29,7 +29,7 @@ const CLAM_STEP = {
     status: 'limitsExceeded',
     infected: false,
     output:
-      '/scratch/resources/urn:air:sdxl:checkpoint:civitai:1673823@3511803+3427473.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 6616.63 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
+      '/scratch/resources/urn:air:sdxl:checkpoint:civitai:100@200+300.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 4096.00 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
   },
 };
 const PICKLE_STEP = {
@@ -68,7 +68,7 @@ async function insert(
 
 describe('unverifiedVirusScanCandidates', () => {
   it('selects a Pending model file whose stored virus scan came back over the limit', async () => {
-    await insert(3427473);
+    await insert(300);
     await insert(2, { raw: stored({ ...CLAM_STEP, output: { status: 'encrypted' } }) });
     await insert(3, { type: 'Training Data' });
     await insert(4, { virus: 'Success' });
@@ -81,9 +81,9 @@ describe('unverifiedVirusScanCandidates', () => {
 
     const rows = await unverifiedVirusScanCandidates(db);
 
-    expect(rows.map((row) => row.id)).toEqual([2, 3427473]);
+    expect(rows.map((row) => row.id)).toEqual([2, 300]);
     expect(rows[1]).toMatchObject({
-      modelVersionId: 34274730,
+      modelVersionId: 3000,
       rawScanResult: { steps: [CLAM_STEP, PICKLE_STEP] },
     });
   });

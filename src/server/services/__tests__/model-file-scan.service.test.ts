@@ -1620,14 +1620,13 @@ describe('model-file-scan.service', () => {
       });
 
       describe('too large for the virus scanner', () => {
-        // Spine's stored clam step for a 6.6 GB .safetensors file. The summary says "Infected
-        // files: 1" beside infected:false: the alert counts as a hit there, so the summary is no
-        // infection signal.
+        // The scanner's shape for a file over its size limit. Its summary counts the alert as an
+        // infected file beside infected:false, so the summary is no infection signal.
         const OVER_SIZE = {
           status: 'limitsExceeded',
           infected: false,
           output:
-            '/scratch/resources/urn:air:sdxl:checkpoint:civitai:1673823@3511803+3427473.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 6616.63 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
+            '/scratch/resources/urn:air:sdxl:checkpoint:civitai:100@200+300.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 4096.00 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
         };
         const SKIPPED_SAFETENSORS = {
           output: 'safetensors-magic',
@@ -1645,11 +1644,8 @@ describe('model-file-scan.service', () => {
           output: signatures.map((sig) => `${FILE}: ${sig} FOUND\n`).join(''),
         });
 
-        it.each([
-          ['a skipped safetensors pickle scan', SKIPPED_SAFETENSORS],
-          ['a pickle scan that read the file', { status: 'clean', scannedFileCount: 1 }],
-        ])('clears a Pending file whose only alert is MaxFileSize, after %s', async (_, pickle) => {
-          await scanned(OVER_SIZE, pickle, ScanResultCode.Pending);
+        it('clears a Pending safetensors file whose only alert is MaxFileSize', async () => {
+          await scanned(OVER_SIZE, SKIPPED_SAFETENSORS, ScanResultCode.Pending);
 
           expect(written().virusScanResult).toBe(ScanResultCode.Success);
           expect(written().virusScanMessage).toBe(
@@ -1681,6 +1677,12 @@ describe('model-file-scan.service', () => {
             true,
           ],
           ['a limitsExceeded status with no alert line', { status: 'limitsExceeded' }, true],
+          [
+            'an encrypted status',
+            { ...found('Heuristics.Limits.Exceeded.MaxFileSize'), status: 'encrypted' },
+            true,
+          ],
+          ['a pickle scan that read the file', OVER_SIZE, { status: 'clean', scannedFileCount: 1 }],
           ['no pickle scan', OVER_SIZE, false],
           [
             'a pickle scan that skipped a gguf file',
@@ -2891,12 +2893,8 @@ describe('model-file-scan.service', () => {
     });
   });
 
-  // ==========================================================================
-  // rescanModel — orchestrator dispatch. Covers the soft-deleted edge and
-  // submission-failure handling.
-  // ==========================================================================
   describe('storedScanClearedPastSizeLimit', () => {
-    // ModelFile 3427473's stored steps, as Spine wrote them.
+    // Stored steps in the shape the scan workflow writes.
     const clam = (output: Record<string, unknown> = {}) => ({
       name: 'clamScan',
       $type: 'modelClamScan',
@@ -2905,7 +2903,7 @@ describe('model-file-scan.service', () => {
         status: 'limitsExceeded',
         infected: false,
         output:
-          '/scratch/resources/urn:air:sdxl:checkpoint:civitai:1673823@3511803+3427473.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 6616.63 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
+          '/scratch/resources/urn:air:sdxl:checkpoint:civitai:100@200+300.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 4096.00 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
         ...output,
       },
     });
@@ -2949,6 +2947,10 @@ describe('model-file-scan.service', () => {
     });
   });
 
+  // ==========================================================================
+  // rescanModel — orchestrator dispatch. Covers the soft-deleted edge and
+  // submission-failure handling.
+  // ==========================================================================
   describe('rescanModel', () => {
     beforeEach(() => {
       mockDbRead.modelFile.findMany.mockReset().mockResolvedValue([]);

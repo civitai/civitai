@@ -977,25 +977,23 @@ const SIZE_LIMIT_VIRUS_MESSAGE =
   'Too large for the virus scanner, so it was not virus-scanned. Its pickle scan found no code.';
 
 /**
- * Whether a model file the virus scanner skipped only for its size is cleared by its pickle scan:
- * the scan's only alerts are MaxFileSize (any other limit, an encrypted alert or a signature beside
- * it does not clear), and the pickle scan read the file or skipped it as safetensors, without
- * Danger. Not for a dataset, whose zip the pickle scan does not read.
+ * Whether a safetensors model file the virus scanner reported only as over its file-size limit is
+ * settled by its pickle scan. Not for a dataset.
  */
 export function clearedPastSizeLimit(
   clam: ClamScanOutput,
   pickle: PickleScanOutput | null | undefined
 ): boolean {
   if (unverifiedVirusVerdict(clam, { trainingData: false }) !== 'keep') return false;
+  const status = clam.status?.toLowerCase();
+  if (status && status !== 'limitsexceeded') return false;
   const signatures = clamSignatures(clam.output);
   if (!signatures.length || signatures.some((sig) => sig !== SIZE_LIMIT_SIGNATURE)) return false;
-  if (!pickle) return false;
-  const verdict = pickleOutcomeFrom(pickle);
-  if (verdict.result !== ScanResultCode.Success || verdict.unread) return false;
-  const status = pickle.status?.toLowerCase();
-  const skipped = status ? status.startsWith('skipped') : pickle.skipped === true;
-  if (!skipped) return true;
-  return status ? status === 'skippedsafetensors' : /^safetensors/.test(pickle.skipReason ?? '');
+  if (!pickle || pickleOutcomeFrom(pickle).result !== ScanResultCode.Success) return false;
+  const pickleStatus = pickle.status?.toLowerCase();
+  return pickleStatus
+    ? pickleStatus === 'skippedsafetensors'
+    : pickle.skipped === true && /^safetensors/.test(pickle.skipReason ?? '');
 }
 
 type StoredScanStep = { $type?: string; output?: unknown };
