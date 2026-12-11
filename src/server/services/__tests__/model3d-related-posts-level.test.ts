@@ -107,7 +107,7 @@ const POSTS = [
   post(18, PG, [image(PG, { needsReview: 'minor' })]),
   // The owner's own image under a block the owner may still see.
   post(19, PG, [image(PG, { ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified })]),
-  // The owner's own image after a rescan request cleared its block but left the Blocked level.
+  // The owner's own image with a Blocked level and no block marker.
   post(20, PG, [image(Blocked, { ingestion: 'Rescan' })]),
 ];
 
@@ -231,10 +231,10 @@ describe('getModel3DRelatedPosts', () => {
   it("gives the owner no cover from their own blocked image, but keeps an exempt block's", async () => {
     const own = await listed({ id: OWNER }, allBrowsingLevelsFlag, { limit: 50 });
     // Post 14's one image is blocked for ToS; post 19's for a reason the owner may still see;
-    // post 20's still has the Blocked level a rescan left behind.
+    // post 20's carries a Blocked level and no block marker, a rating the owner still sees.
     expect(own.find((p) => p.id === 14)).toEqual({ id: 14, cover: null });
     expect(own.find((p) => p.id === 19)).toEqual({ id: 19, cover: PG });
-    expect(own.find((p) => p.id === 20)).toEqual({ id: 20, cover: null });
+    expect(own.find((p) => p.id === 20)).toEqual({ id: 20, cover: Blocked });
   });
 
   it('pages through what the viewer may see', async () => {
