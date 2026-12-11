@@ -11,14 +11,26 @@ const sys = {
   del: vi.fn(async (key: string) => void store.delete(key)),
 };
 const getSysRedis = vi.fn((): typeof sys | null => sys);
+// The claim script is compare-and-delete: remove the key only if it still holds the value this caller read.
+const evalSys = vi.fn(async (_script: string, keys: string[], args: string[]) => {
+  if (!getSysRedis()) return null;
+  if (store.get(keys[0]) !== args[0]) return 0;
+  store.delete(keys[0]);
+  return 1;
+});
 
-vi.mock('../../redis', () => ({ getSysRedis: () => getSysRedis() }));
+vi.mock('../../redis', () => ({
+  getSysRedis: () => getSysRedis(),
+  evalSys: (script: string, keys: string[], args: string[]) => evalSys(script, keys, args),
+}));
 
-import { consumePendingAuthz, issuePendingAuthz } from '../pending-authz';
+import { consumePendingAuthz, issuePendingAuthz, resolveAuthorizingUser } from '../pending-authz';
 import type { Cookies } from '@sveltejs/kit';
 
 const RED_DOMAIN = 'civitai.red';
 const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
+const MATCHED_200 = { status: 'matched', userId: 200 };
+const NONE = { status: 'none' };
 
 function makeCookies(): Cookies & { _store: Map<string, string> } {
   const jar = new Map<string, string>();
@@ -43,7 +55,7 @@ describe('issue → consume', () => {
     const cookies = makeCookies();
     expect(await issuePendingAuthz(cookies, 200, RED_DOMAIN)).toBe(true);
 
-    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toBe(200);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(MATCHED_200);
   });
 
   it('is SINGLE USE — a replay of the same cookie gets nothing', async () => {
@@ -55,27 +67,27 @@ describe('issue → consume', () => {
     // would then "pass" for the wrong reason.
     const [[name, id]] = [...cookies._store.entries()];
 
-    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toBe(200);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(MATCHED_200);
 
     // Re-present the same id, as a back-button would.
     cookies._store.set(name, id);
-    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toBeUndefined();
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(NONE);
   });
 
   it('refuses a redirect_uri on a DIFFERENT registrable domain than it was minted for', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
 
-    expect(
-      await consumePendingAuthz(cookies, 'https://civitai.com/api/auth/callback')
-    ).toBeUndefined();
+    expect(await consumePendingAuthz(cookies, 'https://civitai.com/api/auth/callback')).toEqual(
+      NONE
+    );
   });
 
   it('refuses when the authorization names no redirect_uri', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
 
-    expect(await consumePendingAuthz(cookies, undefined)).toBeUndefined();
+    expect(await consumePendingAuthz(cookies, undefined)).toEqual(NONE);
   });
 
   it('LEAVES the record on a mismatch, so a concurrent authorize cannot burn it', async () => {
@@ -88,7 +100,7 @@ describe('issue → consume', () => {
     expect(cookies._store.size).toBe(1); // cookie still set
     expect(store.size).toBe(1); // record still in redis
     // ...and the flow it belongs to still works.
-    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toBe(200);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(MATCHED_200);
   });
 
   it('stores nothing and reports failure when redis is unavailable', async () => {
@@ -100,7 +112,7 @@ describe('issue → consume', () => {
   });
 
   it('returns nothing when the request carries no pending cookie', async () => {
-    expect(await consumePendingAuthz(makeCookies(), RED_CALLBACK)).toBeUndefined();
+    expect(await consumePendingAuthz(makeCookies(), RED_CALLBACK)).toEqual(NONE);
     expect(sys.get).not.toHaveBeenCalled();
   });
 });
@@ -151,5 +163,81 @@ describe('observability', () => {
     store.clear(); // record expired out from under the cookie
     await consumePendingAuthz(c, RED_CALLBACK);
     expect(await consumed('absent')).toBe(before.absent + 1);
+  });
+});
+
+// A request that carries the cookie is one where the user picked an account to sign in as. If the record
+// behind it cannot be read, the session cookie is NOT an acceptable stand-in: it may hold a different account.
+describe('store unavailable while the cookie is present', () => {
+  const resolve = (cookies: Cookies, sessionUser: number | undefined) =>
+    resolveAuthorizingUser({
+      cookies,
+      redirectUri: RED_CALLBACK,
+      sessionUser,
+      resolveUser: async (id) => id,
+    });
+
+  it('yields no authorizing user when the read throws, and keeps the cookie for a retry', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    sys.get.mockRejectedValueOnce(new Error('connection reset'));
+
+    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(cookies._store.size).toBe(1);
+    // The retry, once the store is back, still completes the flow.
+    expect(await resolve(cookies, 100)).toBe(200);
+  });
+
+  it('yields no authorizing user when no store is configured', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    getSysRedis.mockReturnValue(null);
+
+    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(cookies._store.size).toBe(1);
+  });
+
+  it('still uses the session user when the request carries no cookie', async () => {
+    getSysRedis.mockReturnValue(null);
+    expect(await resolve(makeCookies(), 100)).toBe(100);
+  });
+
+  it('counts a store failure under its own outcome', async () => {
+    const { register } = await import('../../metrics');
+    const read = async () =>
+      (
+        await register.getSingleMetric('hub_cross_domain_handoff_consume_total')?.get()
+      )?.values.find((v) => v.labels.outcome === 'store_error')?.value ?? 0;
+    const before = await read();
+
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    sys.get.mockRejectedValueOnce(new Error('connection reset'));
+    await resolve(cookies, 100);
+
+    expect(await read()).toBe(before + 1);
+  });
+});
+
+describe('concurrent consumes of one record', () => {
+  it('hands the user to exactly one of them', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    const [[name, id]] = [...cookies._store.entries()];
+    const other = makeCookies();
+    other._store.set(name, id);
+
+    const consume = (jar: Cookies) =>
+      resolveAuthorizingUser({
+        cookies: jar,
+        redirectUri: RED_CALLBACK,
+        sessionUser: 100,
+        resolveUser: async (u) => u,
+      });
+    const results = await Promise.all([consume(cookies), consume(other)]);
+
+    expect(results.filter((r) => r === 200)).toHaveLength(1);
+    // The loser saw a record and lost it: it must not be handed the session's account either.
+    expect(results).not.toContain(100);
   });
 });

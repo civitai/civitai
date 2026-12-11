@@ -18,7 +18,15 @@ const sys = {
   get: vi.fn(async (key: string) => store.get(key) ?? null),
   del: vi.fn(async (key: string) => void store.delete(key)),
 };
-vi.mock('../../redis', () => ({ getSysRedis: () => sys }));
+vi.mock('../../redis', () => ({
+  getSysRedis: () => sys,
+  // The claim script: delete only if the key still holds the value the caller read.
+  evalSys: async (_script: string, keys: string[], args: string[]) => {
+    if (store.get(keys[0]) !== args[0]) return 0;
+    store.delete(keys[0]);
+    return 1;
+  },
+}));
 
 import { issuePendingAuthz, resolveAuthorizingUser } from '../pending-authz';
 import type { Cookies } from '@sveltejs/kit';
