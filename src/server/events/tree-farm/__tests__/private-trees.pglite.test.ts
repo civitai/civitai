@@ -358,6 +358,28 @@ describe('hanging on a private tree (check 1)', () => {
     ]);
   });
 
+  // hq:tree_farm_notes_55j4: cutting this note by UTF-16 unit kept half the emoji, and the
+  // jsonb write refused it, so the hang failed.
+  it('saves a note that reaches the 300 limit on an emoji', async () => {
+    const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(`INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${id}, ${FRIEND})`);
+    const note = 'a'.repeat(299) + '\u{1F384}';
+
+    await expect(
+      placeOrnament({
+        placerId: FRIEND,
+        imageId,
+        data: { ...pose, cosmeticId: ORNAMENT, comment: note + 'b' },
+        hasTrack: false,
+      })
+    ).resolves.toMatchObject({ status: 'approved' });
+    expect(
+      await rows(
+        `SELECT data->>'comment' AS comment FROM "Placement" WHERE "targetId" = ${imageId}`
+      )
+    ).toEqual([{ comment: note }]);
+  });
+
   it('refuses a removed member', async () => {
     const { id, imageId } = await privateTree('private_open');
     await h.pg.exec(
