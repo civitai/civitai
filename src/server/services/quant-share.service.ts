@@ -1,0 +1,259 @@
+import { getWorkflow } from '@civitai/orchestration-client';
+import type { ModelQuantizationStep, Workflow } from '@civitai/orchestration-client';
+import type { NextApiRequest } from 'next';
+import { dbRead, dbWrite } from '~/server/db/client';
+import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { mayDownloadModelVersion } from '~/server/services/file.service';
+import {
+  createOrchestratorClient,
+  internalOrchestratorClient,
+} from '~/server/services/orchestrator/client';
+import { isQuantStudioOn } from '~/server/services/quant-studio.service';
+import {
+  isPrismaUniqueViolation,
+  throwAuthorizationError,
+  throwBadRequestError,
+  throwConflictError,
+  throwNotFoundError,
+} from '~/server/utils/errorHandling';
+import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
+import {
+  QUANT_SHARE_DELIST_DAYS,
+  QUANTS_SHARE_BUCKET,
+  type QuantShareStatus,
+} from '~/shared/constants/quant-studio.constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { versionIdFromAir } from '~/shared/utils/air';
+import type { SessionUser } from '~/types/session';
+
+/** The orchestrator keeps a quant for this long after it was last made or touched. */
+const BLOB_TTL_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type QuantBlob = { id: string; available: boolean; url?: string | null; size?: number };
+
+/** The succeeded quantization step of a workflow, with its output file, or undefined. */
+function quantStepOf(workflow: Workflow) {
+  const step = workflow.steps?.find(
+    (s): s is ModelQuantizationStep & { $type: 'modelQuantization' } =>
+      s.$type === 'modelQuantization'
+  );
+  if (!step || step.status !== 'succeeded' || !step.output?.model) return undefined;
+  return { step, blob: step.output.model as unknown as QuantBlob };
+}
+
+/**
+ * Where a shared quant's file stands now: its download URL while the orchestrator holds it, or
+ * gone. The one place that asks the orchestrator, so its batched blob-state read can replace it.
+ */
+export async function readQuantBlob(share: { workflowId: string }) {
+  const workflow = await getWorkflow({
+    client: internalOrchestratorClient,
+    path: { workflowId: share.workflowId },
+  }).catch(() => undefined);
+  const found = workflow?.data ? quantStepOf(workflow.data) : undefined;
+  if (!found?.blob.available || !found.blob.url) return { state: 'gone' as const };
+  return { state: 'available' as const, url: found.blob.url };
+}
+
+/**
+ * Lists a quant the caller made, on its source version's page. Everything but the workflow id is
+ * read from the caller's own succeeded workflow, read with their own orchestrator token.
+ */
+export async function shareQuant({
+  workflowId,
+  user,
+  req,
+}: {
+  workflowId: string;
+  user: SessionUser;
+  req: NextApiRequest;
+}) {
+  if (!(await isQuantStudioOn(user)))
+    throw throwAuthorizationError('Quant Studio is not available');
+
+  const token = await getOrchestratorToken(user.id);
+  const workflow = await getWorkflow({
+    client: createOrchestratorClient(token),
+    path: { workflowId },
+  }).catch(() => undefined);
+  const found = workflow?.data ? quantStepOf(workflow.data) : undefined;
+  if (!found) throw throwNotFoundError('No finished quant with that id');
+  const { step, blob } = found;
+
+  const modelVersionId = versionIdFromAir(step.input.model);
+  if (!modelVersionId) throw throwBadRequestError('Only quants of Civitai models can be shared');
+  if (!(await mayDownloadModelVersion(modelVersionId, user)))
+    throw throwAuthorizationError('You cannot share quants of this model');
+
+  const files = await dbRead.modelFile.findMany({
+    where: { modelVersionId },
+    select: { id: true, type: true, metadata: true },
+  });
+  const source = getPrimaryFile(
+    files.map((f) => ({ ...f, metadata: (f.metadata ?? {}) as Record<string, unknown> }))
+  );
+  if (!source) throw throwNotFoundError('The source file is gone');
+
+  const format = step.input.format;
+  const taken = await dbRead.quantShare.findFirst({
+    where: { sourceFileId: source.id, format, status: { not: 'removed' } },
+    select: { user: { select: { username: true } } },
+  });
+  if (taken) throw throwConflictError(`Already shared by @${taken.user.username}`);
+
+  const record = await claimRateLimitAttempt({
+    rules: usageLimits('quants.shared.daily'),
+    keyName: QUANTS_SHARE_BUCKET,
+    user,
+    req,
+  });
+  const completedAt = step.completedAt ? new Date(step.completedAt) : new Date();
+  try {
+    const share = await dbWrite.quantShare.create({
+      data: {
+        modelVersionId,
+        sourceFileId: source.id,
+        format,
+        userId: user.id,
+        workflowId,
+        blobKey: blob.id,
+        sizeKB: (blob.size ?? 0) / 1024,
+        expiresAt: new Date(completedAt.getTime() + BLOB_TTL_DAYS * DAY_MS),
+        checkedAt: new Date(),
+      },
+      select: { id: true },
+    });
+    await record();
+    return share;
+  } catch (error) {
+    await record.refund();
+    if (isPrismaUniqueViolation(error)) throw throwConflictError('That quant was just shared');
+    throw error;
+  }
+}
+
+/** The quants listed on a version's page: ready ones first, newest first. */
+export async function getQuantShares(modelVersionId: number) {
+  const rows = await dbRead.quantShare.findMany({
+    where: { modelVersionId, status: { in: ['available', 'expired'] } },
+    orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+    select: {
+      id: true,
+      format: true,
+      sizeKB: true,
+      status: true,
+      createdAt: true,
+      user: { select: { id: true, username: true } },
+    },
+  });
+  return rows.map((r) => ({ ...r, status: r.status as QuantShareStatus }));
+}
+
+/** The source model's creator or a moderator delists a shared quant. */
+export async function removeQuantShare({ id, user }: { id: number; user: SessionUser }) {
+  const share = await dbRead.quantShare.findFirst({
+    where: { id, status: { not: 'removed' } },
+    select: { modelVersion: { select: { model: { select: { userId: true } } } } },
+  });
+  if (!share) throw throwNotFoundError('No shared quant with that id');
+  if (!user.isModerator && share.modelVersion.model.userId !== user.id)
+    throw throwAuthorizationError('Only the creator of this model or a moderator can remove it');
+  await dbWrite.quantShare.update({
+    where: { id },
+    data: { status: 'removed', removedAt: new Date(), removedBy: user.id },
+  });
+}
+
+/** A live shared quant of this version, for the download route. */
+export async function getQuantShareForDownload({
+  id,
+  modelVersionId,
+}: {
+  id: number;
+  modelVersionId: number;
+}) {
+  return dbRead.quantShare.findFirst({
+    where: { id, modelVersionId, status: { not: 'removed' } },
+    select: { id: true, sourceFileId: true, workflowId: true, format: true, status: true },
+  });
+}
+
+/** Writes only a change, so `checkedAt` on an expired row stays when it was found gone. */
+export async function setQuantShareStatus(id: number, status: 'available' | 'expired') {
+  await dbWrite.quantShare.updateMany({
+    where: { id, status: { notIn: [status, 'removed'] } },
+    data: {
+      status,
+      checkedAt: new Date(),
+      ...(status === 'available'
+        ? { expiresAt: new Date(Date.now() + BLOB_TTL_DAYS * DAY_MS) }
+        : {}),
+    },
+  });
+}
+
+/**
+ * Daily: delists shares expired for `QUANT_SHARE_DELIST_DAYS`, then re-checks available shares
+ * whose expiry has passed.
+ */
+export async function sweepQuantShares() {
+  const now = Date.now();
+  const delisted = await dbWrite.quantShare.updateMany({
+    where: {
+      status: 'expired',
+      checkedAt: { lt: new Date(now - QUANT_SHARE_DELIST_DAYS * DAY_MS) },
+    },
+    data: { status: 'removed', removedAt: new Date() },
+  });
+  const due = await dbRead.quantShare.findMany({
+    where: { status: 'available', expiresAt: { lt: new Date(now) } },
+    select: { id: true, workflowId: true },
+    take: 500,
+  });
+  let expired = 0;
+  for (const share of due) {
+    const blob = await readQuantBlob(share);
+    if (blob.state === 'available')
+      await dbWrite.quantShare.update({
+        where: { id: share.id },
+        data: { checkedAt: new Date(), expiresAt: new Date(Date.now() + BLOB_TTL_DAYS * DAY_MS) },
+      });
+    else {
+      await setQuantShareStatus(share.id, 'expired');
+      expired++;
+    }
+  }
+  return { delisted: delisted.count, checked: due.length, expired };
+}
+
+/**
+ * The download route's pick for `quantId`: its source file goes through the route's gate (every
+ * version and file check), then the quant's own URL is served in its place.
+ */
+export async function pickQuantDownload<R extends { status: string; url?: string }>({
+  quantId,
+  modelVersionId,
+  gate,
+}: {
+  quantId: number;
+  modelVersionId: number;
+  gate: (args: { modelVersionId: number; fileId: number }) => Promise<R>;
+}): Promise<{
+  fileResult: R | { status: 'not-found' };
+  modelVersionId: number;
+  quant?: 'served' | 'expired';
+}> {
+  const share = await getQuantShareForDownload({ id: quantId, modelVersionId });
+  if (!share) return { fileResult: { status: 'not-found' }, modelVersionId };
+  const fileResult = await gate({ modelVersionId, fileId: share.sourceFileId });
+  if (fileResult.status !== 'success') return { fileResult, modelVersionId };
+  const blob = await readQuantBlob(share);
+  if (blob.state !== 'available') {
+    await setQuantShareStatus(share.id, 'expired');
+    return { fileResult, modelVersionId, quant: 'expired' };
+  }
+  if (share.status !== 'available') await setQuantShareStatus(share.id, 'available');
+  return { fileResult: { ...fileResult, url: blob.url }, modelVersionId, quant: 'served' };
+}

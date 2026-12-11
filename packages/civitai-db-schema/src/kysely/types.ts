@@ -5669,6 +5669,34 @@ export type PushSubscription = {
   lastSuccessAt: Timestamp | null;
   failureCount: Generated<number>;
 };
+export type QuantShare = {
+  id: Generated<number>;
+  modelVersionId: number;
+  sourceFileId: number;
+  format: string;
+  /**
+   * Who shared it.
+   */
+  userId: number;
+  workflowId: string;
+  /**
+   * The orchestrator blob key (`model-quantization-v{N}-{sha256}-{format}`).
+   */
+  blobKey: string;
+  sizeKB: number;
+  /**
+   * available | expired | removed
+   */
+  status: Generated<string>;
+  /**
+   * The last expiry the orchestrator reported for the file.
+   */
+  expiresAt: Timestamp | null;
+  checkedAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  removedAt: Timestamp | null;
+  removedBy: number | null;
+};
 export type Question = {
   id: Generated<number>;
   userId: number;
@@ -7828,6 +7856,7 @@ export type DB = {
   PurchasableReward: PurchasableReward;
   Purchase: Purchase;
   PushSubscription: PushSubscription;
+  QuantShare: QuantShare;
   Question: Question;
   QuestionMetric: QuestionMetric;
   QuestionRank: QuestionRank;

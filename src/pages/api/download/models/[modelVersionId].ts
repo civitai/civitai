@@ -51,6 +51,8 @@ const schema = z.object({
   fp: z.string().max(64).optional(),
   quantType: z.string().max(64).optional(),
   fileId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().optional()),
+  // A shared quant of this version (Quant Studio), served under every guard of its source file.
+  quantId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().int().optional()),
 });
 
 const DOWNLOAD_WINDOW_SECONDS = 24 * 60 * 60;
@@ -100,7 +102,12 @@ type FileResult = Awaited<ReturnType<typeof getFileForModelVersion>>;
 /** `getFileForModelVersion` with this request's caller and host already applied. */
 export type DownloadGate = (args: GateArgs) => Promise<FileResult>;
 /** The file to serve, or the refusal, and the version the browser redirects name. */
-export type PickedFile = { fileResult: FileResult; modelVersionId?: number };
+export type PickedFile = {
+  fileResult: FileResult;
+  modelVersionId?: number;
+  /** Set for a shared quant: `fileResult` is its source file's, with the quant's URL when served. */
+  quant?: 'served' | 'expired';
+};
 /** Chooses and serves the file for a caller holding a per-provider download token. */
 export type ProviderPick = (args: {
   req: NextApiRequest;
@@ -140,6 +147,10 @@ function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRe
       return serveProviderDownload({ req, res, provider, modelVersionId, fileId, selectors });
     },
     async pick(gate) {
+      if (input.quantId) {
+        const { pickQuantDownload } = await import('~/server/services/quant-share.service');
+        return pickQuantDownload({ quantId: input.quantId, modelVersionId, gate });
+      }
       const fileResult = await gate(input);
       // Skipped when fileId is used — we already found the exact file.
       if (fileResult.status === 'success' && !input.fileId) {
@@ -317,7 +328,14 @@ export function createModelDownloadHandler(
             redCapable: isRedCapableHost(req.headers.host),
             showSfwFace: downloadNameShowsSfwFace(req),
           });
-        const { fileResult, modelVersionId } = await request.pick(gate, user);
+        const { fileResult, modelVersionId, quant } = await request.pick(gate, user);
+        if (quant === 'expired') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            410,
+            'This quantized copy has expired. It can be re-created in Quant Studio.'
+          );
+        }
 
         if (fileResult.status === 'not-found') return errorResponse(404, 'File not found');
         if (fileResult.status === 'resolve-failed') {
@@ -401,7 +419,8 @@ export function createModelDownloadHandler(
           // fetches the file minutes after upload, which was landing a Download event and leaving every
           // draft showing 1 download before it went live.
           const tracker = new Tracker(req, res, session);
-          if (fileResult.published && countsAsPublicDownload(user))
+          // A quant download is not a download of its source file.
+          if (!quant && fileResult.published && countsAsPublicDownload(user))
             await tracker.modelVersionEvent({
               type: 'Download',
               modelId: fileResult.modelId,
@@ -413,7 +432,7 @@ export function createModelDownloadHandler(
             });
 
           // Bust the downloads cache so the user sees their download immediately
-          if (user?.id) {
+          if (user?.id && !quant) {
             bustUserDownloadsCache(user.id).catch(() => {
               // ignore
             });
