@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,7 +210,12 @@ func hiddenPrefsFillDB(t *testing.T, c hiddenPrefsCase, during func(key string))
 						in = a.Where.TagID.In
 					}
 				}
-				if got, want := fmt.Sprint(args[1:]), fmt.Sprint([]any{in}); len(args) != 2 || strings.Trim(got, "[]") != strings.Trim(want, "[]") || len(in) == 0 {
+				// Compared as decimal integers: %v writes a float64 of 2^31-1 in e-notation.
+				wantIDs := make([]string, len(in))
+				for i, f := range in {
+					wantIDs[i] = strconv.FormatFloat(f, 'f', -1, 64)
+				}
+				if got, want := fmt.Sprint(args[1:]), fmt.Sprint(wantIDs); len(args) != 2 || strings.Trim(got, "[]") != strings.Trim(want, "[]") || len(in) == 0 {
 					t.Errorf("%s: tag ids %v, want %v", r.Key, args[1:], in)
 				}
 			}
@@ -254,10 +260,19 @@ func init() {
 		}
 		var out []any
 		anyLeased := false
-		for _, f := range args[2:] {
-			if _, held := r.Hash(keys[0])[str(f)]; held {
-				out = append(out, int64(0))
-				continue
+		prefix := str(args[2])
+		cutoff, _ := strconv.ParseInt(str(args[3]), 10, 64)
+		for _, f := range args[4:] {
+			if v, held := r.Hash(keys[0])[str(f)]; held {
+				stale := false
+				if strings.HasPrefix(v, prefix) && len(v) >= len(prefix)+13 {
+					at, err := strconv.ParseInt(v[len(prefix):len(prefix)+13], 10, 64)
+					stale = err == nil && at < cutoff
+				}
+				if !stale {
+					out = append(out, int64(0))
+					continue
+				}
 			}
 			setField(r, keys[0], str(f), str(args[1]))
 			out = append(out, int64(1))
@@ -312,8 +327,8 @@ func fillCases(t *testing.T) []hiddenPrefsCase {
 			out = append(out, c)
 		}
 	}
-	if len(out) != 8 {
-		t.Fatalf("%d field-miss cases, want 8", len(out))
+	if len(out) != 10 {
+		t.Fatalf("%d field-miss cases, want 10", len(out))
 	}
 	return out
 }
@@ -457,7 +472,7 @@ func TestHiddenPrefsSSRFieldMissWriteBack(t *testing.T) {
 					t.Errorf("hash expiry %v, want Node's 4h + [0, 30m)", ttl)
 				}
 			}
-			if c.Name == "all-fields-miss" && wrote != 8 {
+			if (c.Name == "all-fields-miss" || c.Name == "wide-values-miss") && wrote != 8 {
 				t.Errorf("wrote %d fields, want all 8", wrote)
 			}
 		})
@@ -592,5 +607,41 @@ func TestHiddenPrefsSSRFieldMissFillHandBacks(t *testing.T) {
 				t.Errorf("handed back after %d queries, want none started", len(replica.Calls))
 			}
 		})
+	}
+}
+
+// panicWriter fails its first round trip (the lease) and panics on every later one (the failed
+// lease's background release), closing reached first.
+type panicWriter struct {
+	calls   atomic.Int32
+	reached chan struct{}
+}
+
+func (w *panicWriter) Pipelined(context.Context, func(redis.Pipeliner) error) ([]redis.Cmder, error) {
+	if w.calls.Add(1) == 1 {
+		return nil, errors.New("timed out")
+	}
+	defer close(w.reached)
+	panic("release blew up")
+}
+
+// A panic in the background release of a failed lease (outside the request's goroutine, so outside its
+// recovery) is recovered there: the request is served and the process survives.
+func TestHiddenPrefsSSRFieldMissWriteBackReleasePanicRecovered(t *testing.T) {
+	c := fillCaseNamed(t, "field-miss")
+	s, _, _, _ := fillServer(t, prometheus.NewRegistry(), c, true, nil)
+	w := &panicWriter{reached: make(chan struct{})}
+	s.HiddenPrefs.Writer = w
+	if res := postFill(t, s, c); res.Code != http.StatusOK {
+		t.Fatalf("status %d (reason %q), want served", res.Code, res.Header().Get(HandbackReasonHeader))
+	}
+	select {
+	case <-w.reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background release never ran")
+	}
+	time.Sleep(50 * time.Millisecond) // an unrecovered panic would end the test binary here
+	if n := w.calls.Load(); n != 2 {
+		t.Errorf("%d round trips, want the lease and its release", n)
 	}
 }

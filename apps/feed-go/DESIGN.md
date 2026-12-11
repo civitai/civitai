@@ -7821,14 +7821,16 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for ten specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+case's bytes, for twelve specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
 so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
-an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and four
-field misses (a field missing, the whole hash missing, only the implicit images missing, a null field:
-handed back here in both shapes with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` off, served with it on,
-§27.5; each records Node's database rows, reads and write-back).
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, values at
+msgpack's size boundaries (`wide-values`: ids either side of 65536 and at 2^31-1, strings of 31, 32 and
+300 bytes, unicode and emoji names), and five field misses (a field missing, the whole hash missing,
+only the implicit images missing, a null field, and the whole hash missing with the boundary values,
+`wide-values-miss`: handed back here in both shapes with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` off,
+served with it on, §27.5; each records Node's database rows, reads and write-back).
 `TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
-twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
+fourteen served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
 pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
@@ -7854,6 +7856,12 @@ findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's
 come in the order the same query returns them to Node). A failed read is `hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
 unreadable hash `hidden-prefs-hash-failed`.
 
+**Enable this switch only together with `FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`.** Without the
+write-back nothing refills the hash (only a Node reader does), so every SSR request of a viewer whose
+hash stays incomplete reads the database again; with it the first fill refills the hash. Concurrent
+fills for one viewer are deliberately not shared: a request that joined another's read could be served
+a block list read before the viewer's newest block.
+
 #### Write-back (`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`, default off)
 
 Its own switch (Load refuses it without the fill switch; never wired in eval mode or with a frozen
@@ -7868,21 +7876,34 @@ changed (`refreshCache`, HDEL), and a fill that read before the commit and write
 the old value back until the hash expires. Node's own fill has that race; this port closes it with a
 per-field lease (`internal/hiddenprefs/writeback.go`):
 
-1. before the database read, one EVAL `HSETNX`es each missing field to a per-request sentinel (`0xc1`
-   plus a random token: msgpackr throws on it and its packed `hGet`/`hGetAll` evict it, and every
-   reader here takes it as a miss) and sets the hash's `EXPIRE NX`, so a lease a crashed process leaves
-   ages out with the hash;
+1. before the database read, one EVAL sets each missing field to a per-request sentinel (`0xc1`, the
+   lease's time in milliseconds and a random token: msgpackr throws on it and its packed
+   `hGet`/`hGetAll` evict it, and every reader here takes it as a miss) where the field is absent or
+   holds a lease older than 30 s (`LeaseStaleAfter`), and sets the hash's `EXPIRE NX`;
 2. after the read, one EVAL writes each field only if it still holds this request's sentinel (a
    compare-and-set), then `EXPIRE NX`.
 
 Anything that touched the field in between, a write path's HDEL, Node's fill (HSET), or a Node reader
 evicting the sentinel, removes the lease, and the write is skipped (`writeback_skipped`). A field the
 hash already held (null, or not unpacking) is never leased, so never overwritten (Node's fill would
-overwrite it). A failed read releases its leases (compare-and-delete). Residual: a change committed on
-the primary and dropped BEFORE the lease, but not yet on the replica the fill reads, is written stale,
-exactly as Node's own replica fills are (which is why the block lists read the primary, here as there).
-Every round trip is bounded (250 ms), detached from the request, and never fails it
-(`writeback_failed`).
+overwrite it). Residual: a change committed on the primary and dropped BEFORE the lease, but not yet on
+the replica the fill reads, is written stale, exactly as Node's own replica fills are (which is why the
+block lists read the primary, here as there).
+
+Every round trip (lease, write, release) is bounded at 250 ms, detached from the request's
+cancellation, and never fails it (`writeback_failed`). The bound is enforced by the write-back's own
+cache client (`writeBackClient`, cmd/feed-go): the shared cache client is built without
+`ContextTimeoutEnabled`, so go-redis sets its socket deadlines from the client's read timeout and a
+round trip against a stalled cache took ~1.9 s; the write-back's client applies the context deadline
+to the socket, caps its dial, read, write and pool timeouts at the bound and never retries (measured
+against `DEBUG SLEEP 2`: 250 ms). No other path uses it.
+
+A lease can outlive its request: a failed read, a failed lease and a failed write each release their
+leases (compare-and-delete; after a failed lease or write in the background, so a slow cache does not
+hold the request a third time, under a panic recovery, since that goroutine is outside the request's), but the release is best effort, and an EVAL the client gave up on may
+still run on the server after it. Such a lease is harmless: every reader takes it as a miss (a Node
+reader evicts it), its holder never writes it, and the next fill takes it over once it is 30 s old, so
+a viewer's fills are wasted for at most that long, not for the hash's hours.
 
 `feed_go_hidden_prefs_fill_total{feed_endpoint="hidden-prefs",field,outcome}` counts each field (`filled`, `failed`, `written_back`,
 `writeback_skipped`, `writeback_failed`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
@@ -7898,6 +7919,14 @@ tag ids. `TestHiddenPrefsSSRFieldMissWriteBack` requires the bytes Node's fill w
 `TestHiddenPrefsSSRFieldMissWriteBackRaces` a write path's delete and Node's fill during the read (the
 write skipped), a refused write (still served) and a failed read (no lease left);
 `TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
+The three Lua scripts run on the CI job's real Redis Cluster (`internal/hiddenprefs/
+writeback_integration_test.go`, `-tags integration`): a lease on a missing field, none on a held one,
+`EXPIRE NX` with and without an expiry, a live lease kept and a stale one taken over, the write only
+while the field holds this request's sentinel (skipped after an HDEL, another writer or another lease),
+the release of its own lease only, several fields at once, and the Go side's argument layout, its
+release after a failed write and after a lease EVAL that ran though the client gave up.
+`TestWriteBackClientHonoursItsBound` holds the write-back client to its bound against a cache that
+never answers (the shared client, as control, takes its read timeout).
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 

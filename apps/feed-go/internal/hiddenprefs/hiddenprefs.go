@@ -110,6 +110,8 @@ type Deps struct {
 	WriteTimeout time.Duration
 	// Expiry is the hash's EXPIRE NX in seconds (nil: NodeExpiry). Tests pin it.
 	Expiry func() time.Duration
+	// Now is the lease clock (nil: time.Now). Tests pin it.
+	Now func() time.Time
 	// Observe counts one field's fill outcome (FillOutcomes); ObserveFillLatency times one request's
 	// database reads by outcome (FillFilled or FillFailed). Either may be nil.
 	Observe            func(field, outcome string)
