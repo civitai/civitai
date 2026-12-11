@@ -31,9 +31,10 @@ describe('claimedWorkUrls', () => {
     expect(
       claimedWorkUrls(
         'https://wa.me/15550107788 https://api.whatsapp.com/send?phone=1555 https://t.me/artist ' +
-          'https://portfolio.example/art/42'
+          'https://ig.me/m/artist https://discord.gg/abc https://discord.com/users/123 ' +
+          'https://portfolio.example/art/42 https://discord.com/channels/1/2'
       )
-    ).toEqual(['https://portfolio.example/art/42']);
+    ).toEqual(['https://portfolio.example/art/42', 'https://discord.com/channels/1/2']);
   });
 
   it('shows nothing for text with no web link, or no text', () => {

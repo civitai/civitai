@@ -12,9 +12,13 @@ const MESSAGING_HOSTS = [
   'm.me',
   'line.me',
   'viber.com',
+  'ig.me',
+  'discord.gg',
 ];
-const isMessagingHost = (host: string) =>
-  MESSAGING_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+const onHost = (host: string, h: string) => host === h || host.endsWith(`.${h}`);
+const isMessagingLink = (url: URL) =>
+  MESSAGING_HOSTS.some((h) => onHost(url.hostname, h)) ||
+  (onHost(url.hostname, 'discord.com') && /^\/users\//i.test(url.pathname));
 
 /**
  * The web links in a claimant's "work" answer, for a viewer without `cases.pii` (Legal, 2026-12-11):
@@ -32,7 +36,7 @@ export function claimedWorkUrls(work: unknown): string[] | null {
       continue;
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
-    if (isMessagingHost(url.hostname)) continue;
+    if (isMessagingLink(url)) continue;
     const shown = `${url.origin}${url.pathname === '/' ? '' : url.pathname}`;
     let readable: string;
     try {
