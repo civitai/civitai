@@ -25,7 +25,8 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   the orchestrator's blob lifetime; one that is gone before then shows as Expired, with Re-create. A
   file the orchestrator blocked shows as Blocked, with no Re-create. A download goes through the blob
   refresh route, which renews the file's lifetime (not its place in the list); only a 404 from it
-  means Expired.
+  means Expired. A download re-runs the source check, so a version the user can no longer download
+  (or one taken down) takes its quants' downloads with it.
 - **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
   `quantStudioShare` flag is on.
 - **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
