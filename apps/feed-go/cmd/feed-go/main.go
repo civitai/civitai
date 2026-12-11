@@ -1477,6 +1477,9 @@ func run(log *slog.Logger) error {
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
 			// TIER_METADATA_KEY (from the same config the Node app reads); off, no tier is read.
 			TierKey: remixVisibilityTierKey(cfg),
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER: the host's owner answered (one more replica
+			// read, their listable pending count); off, handed back.
+			ServeOwnerView: cfg.RemixGalleryVisibilityServeOwner,
 		},
 		ServeRemixCards:      cfg.RemixGalleryServeCards,
 		ServeRemixVisibility: cfg.RemixGalleryServeVisibility,

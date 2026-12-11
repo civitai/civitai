@@ -26,8 +26,11 @@ type VisibilityInput struct {
 var (
 	// errNoImage is a host image the primary does not hold: Node refuses ("that image no longer exists").
 	errNoImage = fallback.New("remix-visibility-no-image")
-	// errOwner is the host's owner asking: their pending count and accepted ceiling are not modelled.
+	// errOwner is the host's owner asking, with Deps.ServeOwnerView off.
 	errOwner = fallback.New("remix-visibility-owner")
+	// errOwnerBlockedHost is the host's owner asking about their own host carrying a block marker:
+	// ownerMediaAllowed lets the owner through an exempt block only, which is not modelled.
+	errOwnerBlockedHost = fallback.New("remix-visibility-owner-blocked-host")
 	// errViewerPending is a viewer with pending submissions to this host: the rows Node lists (dates,
 	// queue images) are not modelled.
 	errViewerPending = fallback.New("remix-visibility-viewer-pending")
@@ -122,13 +125,15 @@ type hostImage struct {
 	minor, showable bool
 }
 
-// ServeVisibility answers the call as the router does, for a viewer who is not the host's owner: first
+// ServeVisibility answers the call as the router does, for any viewer but a moderator (the host's owner
+// only with Deps.ServeOwnerView): first
 // the host check (hostVisible: Node answers NOT_FOUND for a host the viewer could not open, before the
 // service reads anything), then getRemixGalleryVisibility: the space (resolvePlacementSpaceFor: the target and space rows from the primary, the
 // placement config and the owner's score from the replica, the owner's subscriptions from the
 // primary), whether the gallery has visible entries and the host's rating, concurrently as Node's
-// Promise.all; then, for a signed-in viewer, their pending submissions. Handed back: errHostNotVisible,
-// errPrefsMiss, ReasonPrefsUnread, errNoImage, errOwner, errViewerPending, errSettings,
+// Promise.all; then, for the owner, their listable pending count, and for any other signed-in viewer,
+// their pending submissions. Handed back: errHostNotVisible, errPrefsMiss, ReasonPrefsUnread, errNoImage,
+// errOwner, errOwnerBlockedHost, errViewerPending, errSettings,
 // errProductMetadata, errTier, and `remix-gallery-value` for a username the writer here would not write as
 // JSON.stringify does.
 //
@@ -164,7 +169,17 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	if req.ViewerID != 0 {
+	// The owner is the space's (the primary's target row), as Node's service reads it.
+	owner := req.ViewerID != 0 && req.ViewerID == sp.ownerID
+	var pendingCount int
+	switch {
+	case owner:
+		// countListablePendingSubmissions: the owner's queue, as the queue can list it.
+		var err error
+		if pendingCount, err = ownerPendingCount(ctx, d, id, sp.ownerID); err != nil {
+			return nil, err
+		}
+	case req.ViewerID != 0:
 		pending, err := hasPending(ctx, d, id, req.ViewerID)
 		if err != nil {
 			return nil, err
@@ -173,17 +188,20 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 			return nil, errViewerPending
 		}
 	}
-	canSubmit := req.ViewerID != 0 && sp.mode != "off" && host != nil && host.showable
+	var accepted any
+	if owner {
+		// remixGalleryMaxSubmissionLevel over the owner's own setting and host; a host row that no longer
+		// resolves fails closed (level 0, minor).
+		level, minor := 0, true
+		if host != nil {
+			level, minor = host.nsfwLevel, host.minor
+		}
+		accepted = maxSubmissionLevel(sp.contentRule, level, minor)
+	}
+	canSubmit := req.ViewerID != 0 && !owner && sp.mode != "off" && host != nil && host.showable
 	var maxLevel, remaining any
 	if canSubmit {
-		ceiling := host.nsfwLevel
-		if sp.contentRule == "any" {
-			ceiling = nsfwXXX
-		}
-		if host.minor {
-			ceiling = min(ceiling, minorHostMaxLevel)
-		}
-		maxLevel = ceiling
+		maxLevel = maxSubmissionLevel(sp.contentRule, host.nsfwLevel, host.minor)
 		reserved := 0
 		if sp.freeSlots > 0 {
 			var err error
@@ -209,10 +227,10 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 		{Key: "freeSlots", Val: sp.freeSlots},
 		{Key: "freeSlotsRemaining", Val: remaining},
 		{Key: "declineFee", Val: sp.declineFee},
-		{Key: "pendingCount", Val: 0},
+		{Key: "pendingCount", Val: pendingCount},
 		{Key: "viewerPending", Val: []any{}},
 		{Key: "maxSubmissionLevel", Val: maxLevel},
-		{Key: "acceptedMaxLevel", Val: nil},
+		{Key: "acceptedMaxLevel", Val: accepted},
 	}, nil
 }
 
@@ -222,7 +240,10 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 // their blocked-by list are read together; then:
 //
 //   - no row: errHostNotVisible (Node: NOT_FOUND);
-//   - the viewer owns the host: errOwner (the owner's view is not modelled; nothing else is read);
+//   - the viewer owns the host: errOwner with Deps.ServeOwnerView off (nothing else is read). With it on,
+//     the owner passes as canViewImageMedia passes them (their own image, whatever the domain's cap; their
+//     blocked-by list is not read, as amIBlockedByUser does not), except over a block marker:
+//     errOwnerBlockedHost;
 //   - the owner blocked the viewer (amIBlockedByUser): errHostNotVisible; the list not cached or not
 //     read: errPrefsMiss, ReasonPrefsUnread;
 //   - a block marker (a blockedFor, a Blocked scan: ownerMediaAllowed refuses it to anyone but a
@@ -258,7 +279,13 @@ func hostVisible(ctx context.Context, d *Deps, req VisibilityRequest) error {
 	if req.ViewerID != 0 {
 		// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read.
 		if row.userID == req.ViewerID {
-			return errOwner
+			if !d.ServeOwnerView {
+				return errOwner
+			}
+			if row.blockedFor != nil || row.ingestion == ingestionBlocked {
+				return errOwnerBlockedHost
+			}
+			return nil
 		}
 		switch {
 		case d.BlockedBy == nil || (prefsErr == nil && !prefsOK):
@@ -308,7 +335,7 @@ func readVisibleHost(ctx context.Context, d *Deps, hostID, viewerID int) (*visib
 
 // resolveSpace is resolvePlacementSpaceFor({ surface: remixGallery, targetType: image, targetId: id })
 // as far as the visibility reads it. The viewer is checked against the owner as soon as the target is
-// read: the owner's view is errOwner.
+// read: the owner's view is errOwner unless Deps.ServeOwnerView.
 func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error) {
 	var (
 		ownerID, postID *int
@@ -326,7 +353,7 @@ func resolveSpace(ctx context.Context, d *Deps, id, viewerID int) (space, error)
 	if ownerID == nil {
 		return space{}, errNoImage
 	}
-	if viewerID != 0 && viewerID == *ownerID {
+	if viewerID != 0 && viewerID == *ownerID && !d.ServeOwnerView {
 		return space{}, errOwner
 	}
 	levels := []placement.Level{{EntityType: "image", EntityID: id}}
@@ -492,6 +519,32 @@ func readHostImage(ctx context.Context, d *Deps, id int) (*hostImage, error) {
 		return nil, err
 	}
 	return &hostImage{nsfwLevel: int(level), minor: minor, showable: showable}, nil
+}
+
+// maxSubmissionLevel is remixGalleryMaxSubmissionLevel: the host's level, or XXX under the `any` rule,
+// held to the minor ceiling on a minor host.
+func maxSubmissionLevel(rule string, hostLevel int, hostMinor bool) int {
+	ceiling := hostLevel
+	if rule == "any" {
+		ceiling = nsfwXXX
+	}
+	if hostMinor {
+		ceiling = min(ceiling, minorHostMaxLevel)
+	}
+	return ceiling
+}
+
+// ownerPendingCount is countListablePendingSubmissions (the replica): ownerPendingCountSQL's count.
+func ownerPendingCount(ctx context.Context, d *Deps, id, ownerID int) (int, error) {
+	sql, args := ownerPendingCountSQL(id, ownerID)
+	var n int64
+	if err := placement.QueryRow(ctx, d.Replica, sql, args, &n); err != nil {
+		if errors.Is(err, placement.ErrNoRow) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return int(n), nil
 }
 
 // hasPending is whether listViewerPendingRemixPlacements returns any row.
