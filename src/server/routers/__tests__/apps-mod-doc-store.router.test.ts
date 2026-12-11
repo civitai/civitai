@@ -1153,6 +1153,25 @@ describe('bulkHideByAuthor: one author’s visible docs in one collection of one
     expect(await caller().bulkHideByAuthor(input)).toEqual({ hidden: 3, skipped: 0, more: false });
   });
 
+  it('a document that changed after it was listed is skipped, never hidden', async () => {
+    await seedBrowse();
+    const real = h.mod.listByApp;
+    // The listing answers from before an edit: s5 at an older revision than it now has.
+    vi.spyOn(h.mod, 'listByApp').mockImplementation(async (appId, ns, opts) =>
+      (await real(appId, ns, opts)).map((r) =>
+        r.key === 's5' ? { ...r, revision: r.revision - 1 } : r
+      )
+    );
+    const out = await caller().bulkHideByAuthor({
+      ...POSTS_A,
+      authorUid: VIEWER_1,
+      reason: 'spam wave',
+    });
+    expect(out).toEqual({ hidden: 1, skipped: 1, more: false });
+    expect(await h.store.get(v(APP_A), POSTS, 's5')).not.toBeNull();
+    expect(await h.store.get(v(APP_A), POSTS, 's1')).toBeNull();
+  });
+
   it('a reason and a collection are required', async () => {
     await expect(
       caller().bulkHideByAuthor({ ...POSTS_A, authorUid: VIEWER_1, reason: 'x' })

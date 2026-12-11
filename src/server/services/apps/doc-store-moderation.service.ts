@@ -441,6 +441,9 @@ export async function bulkHideByAuthor(input: {
         key: row.key,
         reason: input.reason,
         bulkByAuthor: input.authorUid,
+        // The revision listed as this author's: a document changed, or deleted and re-created
+        // (possibly by someone else), since is refused (`version_conflict`) and skipped.
+        expectedRevision: row.revision,
       });
       if (out.changed) hidden += 1;
       else skipped += 1;

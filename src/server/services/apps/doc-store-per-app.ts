@@ -6,9 +6,9 @@
 // read is one store call per app, each in its own transaction bound to that app, with at
 // most `DOC_STORE_APP_CONCURRENCY` in flight.
 //
-// DB SAFETY. The store's pool is small, so a cross-app read takes at most HALF of it
-// (`DOC_STORE_APP_CONCURRENCY`), leaving the rest for every other storage request. Each per-app
-// transaction runs under `DOC_STORE_APP_STATEMENT_TIMEOUT_MS`: `readEachApp` holds no connection
+// DB SAFETY. The store's pool is small, so a cross-app read takes at most
+// `DOC_STORE_APP_CONCURRENCY` connections (half the default pool), leaving the rest for every
+// other storage request. Each per-app transaction runs under `DOC_STORE_APP_STATEMENT_TIMEOUT_MS`: `readEachApp` holds no connection
 // itself, it hands the timeout to `read`, which passes it to the store call, whose transaction
 // sets it with `SET LOCAL` (`withTx`). A read that times out fails that app only. A caller can
 // also give an overall `deadlineAt`: an app whose read has not STARTED by then is not read and
@@ -18,8 +18,8 @@ import { logToAxiom } from '~/server/logging/client';
 import { isDocStoreError } from '~/server/services/apps/doc-store.types';
 
 /**
- * Per-app store transactions in flight at once during a cross-app read: half of the store's
- * pool, so one cross-app read never holds every connection.
+ * Per-app store transactions in flight at once during a cross-app read. Sized for the default
+ * `APPDATA_POOL_MAX` (4): half of it, so one cross-app read never holds every connection.
  */
 export const DOC_STORE_APP_CONCURRENCY = 2;
 
