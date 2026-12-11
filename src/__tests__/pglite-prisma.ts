@@ -3,6 +3,11 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { PrismaClient } from '@prisma/client';
 import type { AddressInfo } from 'node:net';
 
+// Taken before any test fakes timers: recover() runs under vi.useFakeTimers(), and a faked clock
+// or setTimeout freezes its wait.
+const realNow = performance.now.bind(performance);
+const realSetTimeout = globalThis.setTimeout;
+
 /**
  * The pglite-prisma harness: an in-memory PGlite behind its wire-protocol socket, driven by the
  * generated Prisma client. Prisma's engine cannot use PGlite directly (that needs a driver adapter
@@ -49,16 +54,15 @@ export async function startPglitePrisma(schema: string) {
       await prisma.$disconnect();
       // The socket frees its one slot a few ticks after the client hangs up; a connect before
       // then is refused ("Can't reach database server"). A loaded CI runner took over 1 s.
-      // performance.now(), not Date.now(): many tests fake Date, and a frozen deadline never passes.
-      const deadline = performance.now() + 10_000;
+      const deadline = realNow() + 10_000;
       while (server.getStats().activeConnections > 0) {
         // Socket 0.1.6 frees a slot only on a clean close. After a socket error (a client reset,
         // say) the handler detaches but stays counted, and every later connect is refused.
         for (const handler of handlers) if (!handler.isAttached) handlers.delete(handler);
         if (server.getStats().activeConnections === 0) break;
-        if (performance.now() > deadline)
+        if (realNow() > deadline)
           throw new Error('pglite socket never released the previous connection');
-        await new Promise((r) => setTimeout(r, 5));
+        await new Promise((r) => realSetTimeout(r, 5));
       }
       await prisma.$connect();
     },
