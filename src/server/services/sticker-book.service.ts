@@ -124,7 +124,6 @@ async function getPlacementSection({
    * Passed in rather than called here so the overfetch is filtered against the
    * SAME hydration the cards are drawn from — a second `getAllImages` beside it
    * is a second answer to "may this be seen", and the two can disagree.
-   *
    */
   resolveVisible: (ids: number[]) => Promise<Map<number, unknown>>;
 }) {

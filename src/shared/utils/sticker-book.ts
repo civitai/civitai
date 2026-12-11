@@ -36,10 +36,12 @@ export const STICKER_BOOK_TAB_LIMIT = STICKER_BOOK_MAX_COLUMNS * STICKER_BOOK_TA
  * One page of the "View all" drill-in.
  *
  * Divisible by every column count from 1 to 6, so a full page ends on a whole
- * row at any width short of the 7-column ceiling (where it is 4 short). 30 left
- * a row of 2 at four columns. The drill-in cannot trim to whole rows the way
- * the tab does: a trimmed card would sit behind the next page's cursor and
- * never be shown. 60 is also the most a section serves (`MAX_SECTION_LIMIT`).
+ * row at any width short of the 7-column ceiling (where its last row holds 4).
+ * The drill-in cannot trim to whole rows the way the tab does: a trimmed card
+ * would sit behind the next page's cursor and never be shown.
+ *
+ * 🔴 Capped by the service's `MAX_SECTION_LIMIT` (60): raising this alone is
+ * silently clamped back.
  */
 export const STICKER_BOOK_PAGE_LIMIT = 60;
 

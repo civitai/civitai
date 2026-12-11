@@ -592,11 +592,8 @@ describe('getStickerBookSection — the drill-in page', () => {
   });
 
   it('fills every page past withheld images and walks the section exactly once', async () => {
-    // The reported defect: page 3 of a 190-entry section drew 29 cards because
-    // one image was in an unpublished post, and paging by `page * limit` could
-    // not look past it without repeating rows on the next page. With images
-    // withheld, a page that does not overfetch comes back short, and a cursor that counts the wrong rows repeats or skips them.
-    // Irregular on purpose: with a withheld image at every page boundary, a
+    // A page that does not overfetch comes back short, and a cursor that counts
+    // the wrong groups repeats or skips them. Irregular on purpose: with a withheld image at every page boundary, a
     // cursor one past the right place skips nothing anybody could see.
     const COUNT = 50;
     const LIMIT = 10;

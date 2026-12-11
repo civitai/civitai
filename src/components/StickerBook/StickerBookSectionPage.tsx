@@ -29,14 +29,18 @@ export function StickerBookSectionPage({
 }) {
   // Sent for the same reason the tab sends it — see `StickerBookView`.
   const browsingLevel = useBrowsingLevelDebounced();
-  // Where each page walked so far started; the last is the one on screen.
-  const [cursors, setCursors] = useState<number[]>([0]);
+  // Where each page walked so far started; the last is the one on screen. The
+  // offsets only mean something under the filter that produced them, so a new
+  // browsing level (or section) starts the walk again from the top.
+  const walkKey = `${username}:${side}:${browsingLevel}`;
+  const [walk, setWalk] = useState({ key: walkKey, cursors: [0] });
+  const cursors = walk.key === walkKey ? walk.cursors : [0];
   const cursor = cursors[cursors.length - 1];
   const page = cursors.length;
   const { data, isLoading, isError, isFetching } = trpc.stickerBook.getSection.useQuery(
     { username, side, cursor, browsingLevel },
-    // The accumulated pages are what is on screen, so a page that is refetching
-    // must keep showing the one before it rather than blanking the feed.
+    // Keep the current page on screen while the next one loads, rather than
+    // blanking the grid.
     { placeholderData: (previous) => previous }
   );
 
@@ -103,7 +107,10 @@ export function StickerBookSectionPage({
 
           <Group>
             {page > 1 && (
-              <Button variant="default" onClick={() => setCursors((walked) => walked.slice(0, -1))}>
+              <Button
+                variant="default"
+                onClick={() => setWalk({ key: walkKey, cursors: cursors.slice(0, -1) })}
+              >
                 Previous
               </Button>
             )}
@@ -111,7 +118,7 @@ export function StickerBookSectionPage({
               <Button
                 variant="default"
                 loading={isFetching}
-                onClick={() => setCursors((walked) => [...walked, data.nextCursor])}
+                onClick={() => setWalk({ key: walkKey, cursors: [...cursors, data.nextCursor] })}
               >
                 Next
               </Button>
