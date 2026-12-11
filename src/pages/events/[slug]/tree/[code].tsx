@@ -16,7 +16,8 @@ export const getServerSideProps = createServerSideProps({
   resolver: async ({ ctx, features }) => {
     if (ctx.query.slug !== TREE_FARM_EVENT) return { notFound: true };
     const code = String(ctx.query.code);
-    const card = await getPrivateTreeInviteCard(code);
+    // Codes are 16 characters; anything far longer is not one.
+    const card = code.length <= 32 ? await getPrivateTreeInviteCard(code) : null;
     const props: Props = {
       code,
       inviter: card?.open ? card.username ?? 'A tree farmer' : null,
