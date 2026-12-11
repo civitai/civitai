@@ -304,4 +304,16 @@ describe('a cancel the orchestrator refuses', () => {
       message: 'This job can no longer be cancelled.',
     });
   });
+
+  // Deliberate: only 400/409 say "no longer". An auth or rate-limit refusal must not tell the
+  // user to give up on cancelling a paid job that a retry could stop.
+  it('asks for a retry when the refusal is not about the job', async () => {
+    vi.mocked(clientUpdateWorkflow).mockResolvedValueOnce({
+      error: { detail: 'too many requests' },
+      response: { ok: false, status: 429 },
+    } as never);
+    expect(await caught(caller('session').cancelWorkflow({ workflowId: 'w1' }))).toMatchObject({
+      message: 'Could not cancel this job. Please try again.',
+    });
+  });
 });

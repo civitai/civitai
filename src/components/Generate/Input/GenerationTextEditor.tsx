@@ -9,7 +9,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
@@ -110,8 +110,8 @@ export type GenerationTextEditorProps = {
    */
   triggerWords?: string[];
   /**
-   * The field's length cap. The form store silently cuts a longer value to it, so the editor
-   * shows a counter near the cap and says so when text was cut.
+   * The field's length cap. The form store cuts a longer value to it on every write (typing,
+   * paste, remix, enhance), so the editor shows a counter near the cap and a warning at it.
    */
   maxLength?: number;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange' | 'onBlur' | 'onPaste'>;
@@ -303,13 +303,6 @@ function EditorBody({
   useEffect(() => {
     onPasteRef.current = onPaste;
   }, [onPaste]);
-  const maxLengthRef = useRef(maxLength);
-  useEffect(() => {
-    maxLengthRef.current = maxLength;
-  }, [maxLength]);
-  // The last edit went over the cap, so the store cut it. The cut value syncs back with
-  // `emitUpdate: false`, so it stays set until the next edit.
-  const [clipped, setClipped] = useState(false);
   const onSubmitRef = useRef(onSubmit);
   useEffect(() => {
     onSubmitRef.current = onSubmit;
@@ -418,10 +411,7 @@ function EditorBody({
         // existing chips — the serialized text is byte-identical, so skip
         // the emit to avoid round-tripping a no-op value through the form.
         if (transaction.getMeta('orphanScan')) return;
-        const text = serializeEditorToText(editor);
-        const max = maxLengthRef.current;
-        if (max != null) setClipped(text.trim().length > max);
-        onChange?.(text);
+        onChange?.(serializeEditorToText(editor));
       },
       onBlur: () => {
         onBlur?.();
@@ -629,7 +619,7 @@ function EditorBody({
         <EditorContent editor={editor} />
       </div>
       {maxLength != null ? (
-        <PromptLengthNotice length={value.trim().length} maxLength={maxLength} clipped={clipped} />
+        <PromptLengthNotice length={value.trim().length} maxLength={maxLength} />
       ) : null}
       {/* Snippets-aware footer: separator + seed pill + preview button.
           Rendered only when `SnippetsAwareEditor` supplies the callback —
@@ -827,19 +817,10 @@ function charOffsetToPmPos(editor: Editor, charOffset: number): number {
 /** Shown from this share of the cap, so a short prompt carries no counter. */
 const COUNTER_FROM = 0.8;
 
-function PromptLengthNotice({
-  length,
-  maxLength,
-  clipped,
-}: {
-  length: number;
-  maxLength: number;
-  clipped: boolean;
-}) {
-  const atCap = length >= maxLength;
-  // An outside write (reset, remix) can shrink the value with no edit to clear `clipped`.
-  const cut = clipped && atCap;
+function PromptLengthNotice({ length, maxLength }: { length: number; maxLength: number }) {
   if (length < maxLength * COUNTER_FROM) return null;
+  // At the cap rather than "was cut": a cut from remix or enhance never passes through an edit.
+  const atCap = length >= maxLength;
   return (
     <div
       className={clsx(
@@ -847,9 +828,9 @@ function PromptLengthNotice({
         atCap ? 'text-red-6 dark:text-red-4' : 'text-gray-6 dark:text-dark-1'
       )}
     >
-      <span role={cut ? 'alert' : undefined}>
-        {cut
-          ? `Text past the ${maxLength.toLocaleString()}-character limit was cut off. Check the end.`
+      <span role={atCap ? 'alert' : undefined}>
+        {atCap
+          ? `At the ${maxLength.toLocaleString()}-character limit: anything longer is cut off. Check the end.`
           : null}
       </span>
       <span className="shrink-0 tabular-nums">

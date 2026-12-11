@@ -355,7 +355,8 @@ export const orchestratorRouter = router({
           status: e.status,
           error: safeError(e),
         });
-        const refused = e.status != null && e.status < 500;
+        // Only these mean the job is past cancelling; auth, rate-limit and 5xx are worth a retry.
+        const refused = e.status === 400 || e.status === 409;
         throw new TRPCError({
           code: refused ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',
           message: refused

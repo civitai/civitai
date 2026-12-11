@@ -7,15 +7,16 @@ import { GenerationTextEditor } from '~/components/Generate/Input/GenerationText
 import { textDef } from '~/shared/form-graph/generation/defs';
 
 /**
- * The form store runs a field's `coerce` on every write, the editor's included, and `textDef`'s
- * coerce cuts text past the cap. The cut value is valid, so no error ever shows: users lost the end
- * of long prompts without being told. The editor must say so when it happens.
+ * The form store runs a field's `coerce` on every write (typing, paste, remix, enhance), and
+ * `textDef`'s coerce cuts text past the cap. The cut value is valid, so no error ever shows: users
+ * lost the end of long prompts without being told. The editor must warn at the cap.
  */
 const MAX = 20;
 const coerce = textDef('prompt', MAX).coerce;
 
-function Harness() {
-  const [value, setValue] = useState('');
+function Harness({ initial = '' }: { initial?: string }) {
+  // A remix writes through the same coerce, without passing through the editor.
+  const [value, setValue] = useState(() => coerce(initial));
   return (
     <GenerationTextEditor
       value={value}
@@ -35,12 +36,18 @@ async function typeInto(text: string) {
 }
 
 describe('GenerationTextEditor length cap', () => {
-  test('says text was cut when an edit goes past the cap', async () => {
+  test('warns when typing goes past the cap', async () => {
     renderWithProviders(<Harness />);
     await typeInto('a'.repeat(MAX + 5));
 
-    await expect.element(page.getByRole('alert')).toHaveTextContent('was cut off');
+    await expect.element(page.getByRole('alert')).toHaveTextContent('is cut off');
     await expect.element(page.getByText(`${MAX} / ${MAX}`)).toBeInTheDocument();
+  });
+
+  test('warns when a value written from outside the editor was cut', async () => {
+    renderWithProviders(<Harness initial={'b'.repeat(MAX + 50)} />);
+
+    await expect.element(page.getByRole('alert')).toHaveTextContent('is cut off');
   });
 
   test('shows the counter near the cap without a warning', async () => {
