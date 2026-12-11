@@ -9,7 +9,15 @@ const h = vi.hoisted(() => ({
   sys: undefined as unknown as ReturnType<typeof luaSysRedis>,
   setSessionCookie: vi.fn(),
   bannedIds: new Set<number>(),
+  invalidateImpersonationsBy: vi.fn(async (_moderatorId: number) => undefined),
+  trackImpersonation: vi.fn(),
 }));
+
+vi.mock('$lib/server/auth/registry', () => ({
+  sessions: { invalidateImpersonationsBy: h.invalidateImpersonationsBy },
+}));
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: h.trackImpersonation }));
+vi.mock('$lib/server/axiom', () => ({ logToAxiom: vi.fn() }));
 
 vi.mock('$lib/server/db/db', () => ({
   db: {
@@ -95,6 +103,8 @@ async function switchAs(userId: number, target: number, impersonatedBy?: number)
 beforeEach(() => {
   h.sys = makeLuaSysRedis();
   h.setSessionCookie.mockClear();
+  h.invalidateImpersonationsBy.mockClear();
+  h.trackImpersonation.mockClear();
   h.bannedIds.clear();
   const now = String(Date.now());
   h.sys.lua.setHash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`, { '100': now, '200': now });
@@ -158,8 +168,22 @@ describe('consent screen switch', () => {
     expect(h.setSessionCookie).toHaveBeenCalledTimes(1);
   });
 
-  it('switches a moderator in the list who is impersonating someone outside it', async () => {
+  it('switches a moderator in the list who is impersonating someone outside it, ending the view-as', async () => {
     expect(await switchAs(400, 200, 100)).toBe(303);
+    expect(h.invalidateImpersonationsBy).toHaveBeenCalledWith(100);
+    expect(h.trackImpersonation).toHaveBeenCalledWith(100, 400, 'off');
+  });
+
+  it('keeps the view-as and sets no session when it cannot be ended', async () => {
+    h.invalidateImpersonationsBy.mockRejectedValueOnce(new Error('down'));
+    expect(await switchAs(400, 200, 100)).toBe(503);
+    expect(h.setSessionCookie).not.toHaveBeenCalled();
+    expect(h.trackImpersonation).not.toHaveBeenCalled();
+  });
+
+  it('ends nothing when no one is viewing as', async () => {
+    expect(await switchAs(100, 200)).toBe(303);
+    expect(h.invalidateImpersonationsBy).not.toHaveBeenCalled();
   });
 
   it('refuses a banned account in the list and sets no session', async () => {

@@ -22,6 +22,7 @@ vi.mock('$lib/server/auth/device', () => ({
 vi.mock('$lib/server/auth/session-producer', () => ({
   getOrProduceSessionUser: h.getOrProduceSessionUser,
 }));
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: vi.fn() }));
 
 import { GET } from '../+server';
 
