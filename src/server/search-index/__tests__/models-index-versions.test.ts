@@ -79,7 +79,11 @@ describe('versions[].price, what the Search price filter ranges over', () => {
     [2, gate({ generation: { price: 800 } })],
     [3, gate({ generation: { free: true, price: 300 } })],
   ]);
-  const versions = [version(1, 0), version(2, 0), version(3, 0), version(4, 0)];
+  const ids = [1, 2, 3, 4];
+  const versions = ids.map((id) => version(id, 0));
+  const expectedPricing = ids.map((id) =>
+    modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(id) ?? null })
+  );
   // The feed's list price (#11385): download, else a paid generation grant; ungated is free; a gate
   // with no chargeable price is null, which Meilisearch counts as existing, so no range matches it.
   const expected = [500, 800, null, 0];
@@ -92,11 +96,7 @@ describe('versions[].price, what the Search price filter ranges over', () => {
     });
     expect(docs.map((v) => v.price)).toEqual(expected);
     // Hide Paid reads `pricing`, so it must come from the same version's gate, not a neighbour's.
-    expect(docs.map((v) => v.pricing)).toEqual(
-      versions.map((v) =>
-        modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(v.id) ?? null })
-      )
-    );
+    expect(docs.map((v) => v.pricing)).toEqual(expectedPricing);
     expect(docs[0].pricing).not.toEqual(docs[3].pricing);
   });
 
@@ -108,10 +108,6 @@ describe('versions[].price, what the Search price filter ranges over', () => {
       paidAccessTerms
     );
     expect(update?.versions.map((v) => v.price)).toEqual(expected);
-    expect(update?.versions.map((v) => v.pricing)).toEqual(
-      versions.map((v) =>
-        modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(v.id) ?? null })
-      )
-    );
+    expect(update?.versions.map((v) => v.pricing)).toEqual(expectedPricing);
   });
 });
