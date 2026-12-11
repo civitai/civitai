@@ -3472,6 +3472,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // marker after one failed. See song-peaks.service.ts.
     SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
     SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
+    // `<prefix>:<songId>` — the workflow id of a song's music tagging still running, and a marker
+    // after one failed. See song-music-tags.service.ts.
+    SONG_TAGGING_RUNNING: 'packed:caches:song-tagging-running',
+    SONG_TAGGING_FAILED: 'packed:caches:song-tagging-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).

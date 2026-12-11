@@ -5224,6 +5224,7 @@ export interface Track {
   coverImage?: Image | null;
   genre: string | null;
   peaks: number[];
+  musicTags: JsonValue | null;
 }
 
 export interface ScanLabelVote {
