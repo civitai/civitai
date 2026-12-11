@@ -14,8 +14,9 @@ const STAFF = 22;
 const COLLECTION_ID = 33;
 const IMAGE_ID = 44;
 
-const { mockUpdatePost, fakeDb, mockBulkSave } = vi.hoisted(() => ({
+const { mockUpdatePost, fakeDb, mockBulkSave, mockValidateContestEntry } = vi.hoisted(() => ({
   mockUpdatePost: vi.fn(),
+  mockValidateContestEntry: vi.fn(),
   fakeDb: { post: { findFirst: vi.fn() }, postTag: { findMany: vi.fn() } },
   // Stands in for bulkSaveItems' visibility check: the image is only open to staff here.
   mockBulkSave: vi.fn(
@@ -65,6 +66,7 @@ vi.mock('~/server/services/collection.service', async (importOriginal) => ({
     metadata: {},
   })),
   bulkSaveItems: mockBulkSave,
+  validateContestCollectionEntry: mockValidateContestEntry,
 }));
 
 import type * as PostService from '~/server/services/post.service';
@@ -248,5 +250,44 @@ describe('updatePostHandler publishing into a capped collection', () => {
     await publish();
     expect(dbMock.dbWrite.collectionItem.count).not.toHaveBeenCalled();
     expect(mockUpdatePost).toHaveBeenCalled();
+  });
+});
+
+describe('updatePostHandler publishing into a contest collection', () => {
+  // The entry fee is Buzz that is never refunded, so it is charged by the entry save after the
+  // publish (bulkSaveItems), never by the check before it: a publish that fails would keep it.
+  beforeEach(() => {
+    vi.mocked(getCollectionById).mockImplementation((async () => ({
+      id: COLLECTION_ID,
+      type: 'Image',
+      mode: 'Contest',
+      tags: [],
+      metadata: {},
+    })) as never);
+  });
+  afterEach(() => {
+    vi.mocked(getCollectionById).mockImplementation((async () => ({
+      id: COLLECTION_ID,
+      type: 'Image',
+      mode: null,
+      tags: [],
+      metadata: {},
+    })) as never);
+  });
+
+  it('checks the entry before the publish, and leaves the fee to the entry save', async () => {
+    await updatePostHandler({
+      input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+      ctx,
+    } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    expect(mockValidateContestEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ imageIds: [IMAGE_ID], deferEntryFeeCharge: true })
+    );
+    const [checked] = mockValidateContestEntry.mock.invocationCallOrder;
+    const [published] = mockUpdatePost.mock.invocationCallOrder;
+    const [saved] = mockBulkSave.mock.invocationCallOrder;
+    expect(checked).toBeLessThan(published);
+    expect(published).toBeLessThan(saved);
   });
 });

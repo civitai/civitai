@@ -466,6 +466,9 @@ export const updatePostHandler = async ({
           impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
+          // The entry save after the publish charges the fee once its entries are written, so a
+          // publish that fails or writes no entry charges nothing.
+          deferEntryFeeCharge: true,
         });
       }
     }
