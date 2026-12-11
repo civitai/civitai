@@ -25,7 +25,7 @@ type GeneratorPickOptions = {
   onLoadingChange?: (loading: boolean) => void;
   /** Max images the user can pick. Defaults to 1, which opens the picker in single mode. */
   maxSelections?: number;
-  /** What the picked images are for. Defaults to a comic, which is published. */
+  /** What the picked images are for. Defaults to 'post', which covers comics. */
   outputUse?: OutputUse;
 };
 

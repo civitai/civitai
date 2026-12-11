@@ -14,7 +14,7 @@ type GeneratorImageSelectOptions = Pick<
 /** Opens the image picker on the user's generated images, without videos. */
 export function openGeneratorImageSelect({
   title,
-  outputUse = 'post',
+  outputUse,
   single,
   confirmLabel,
   onSelect,
