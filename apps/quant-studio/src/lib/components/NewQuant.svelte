@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { Ban, PackageX, SearchX } from '@lucide/svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { getHost, modelPageUrl } from '$lib/host';
@@ -67,18 +68,18 @@
 
   const REFUSALS = {
     'not-found': {
-      icon: '🔍',
+      icon: SearchX,
       title: "We can't find this model version",
       message: "It doesn't exist, or it isn't available to you.",
     },
     'not-quantizable': {
-      icon: '📦',
+      icon: PackageX,
       title: "This file can't be quantized",
       message:
         "Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints and diffusion models. LoRAs, GGUF files and files that are already quantized aren't supported.",
     },
     'not-allowed': {
-      icon: '⛔',
+      icon: Ban,
       title: "You can't download this model",
       message: 'Only people who can download a model can make a quant of it.',
     },
@@ -151,9 +152,9 @@
             >
           </p>
         {:else}
-          <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-dark-2">Format</h2>
-          <fieldset class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <legend class="sr-only">Format</legend>
+          <fieldset>
+            <legend class="mb-2 text-sm font-semibold uppercase tracking-wide text-dark-2">Format</legend>
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {#each FORMATS as f (f.format)}
               <label
                 class="cursor-pointer rounded-lg border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-400 {format ===
@@ -169,6 +170,7 @@
                 <span class="block text-xs text-dark-2">{f.note}</span>
               </label>
             {/each}
+            </div>
           </fieldset>
 
           <div class="mt-6 rounded-xl border border-dark-4 bg-dark-6 p-5">

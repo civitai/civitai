@@ -1,19 +1,21 @@
 <script lang="ts">
+  import type { Ban } from '@lucide/svelte';
+
   let {
-    icon,
+    icon: Icon,
     title,
     message,
     action,
   }: {
-    icon: string;
+    icon: typeof Ban;
     title: string;
     message: string;
     action?: { label: string; href: string };
   } = $props();
 </script>
 
-<div class="mx-auto max-w-md rounded-lg border border-dark-4 bg-dark-6 p-8 text-center">
-  <div class="mb-3 text-3xl" aria-hidden="true">{icon}</div>
+<div class="mx-auto max-w-md rounded-xl border border-dark-4 bg-dark-6 p-8 text-center">
+  <Icon class="mx-auto mb-3 size-8 text-dark-2" aria-hidden="true" />
   <h2 class="mb-1 text-lg font-semibold text-white">{title}</h2>
   <p class="text-sm text-dark-2">{message}</p>
   {#if action}
