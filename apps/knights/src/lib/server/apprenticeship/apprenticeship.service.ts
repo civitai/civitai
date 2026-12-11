@@ -165,17 +165,22 @@ async function standingOf(
 
 /**
  * Keyed on the image and question, not the reference row: a deleted and re-added reference must not re-serve an
- * answered image. The reference-id arm covers answers stored before the snapshot columns existed.
+ * answered image. The reference-id arm covers answers stored before the snapshot columns existed. Only this
+ * career's answers count, so a career reset deals the whole pool again.
  */
 const seenBy = (
   playerId: number,
   column: 'referenceId' | 'yesNoReferenceId',
   refs: { id: string; imageId: string; questionKey: string }
-) =>
-  sql<SqlBool>`NOT EXISTS (SELECT 1 FROM "KnightsApprenticeAnswer" s WHERE s."playerId" = ${playerId}
-    AND s."imageId" = ${sql.ref(refs.imageId)} AND s."questionKey" = ${sql.ref(refs.questionKey)})
+) => {
+  const sinceReset = sql`s."createdAt" >= COALESCE((SELECT "startAt" FROM "NewOrderPlayer" WHERE "userId" = ${playerId}), 'epoch')`;
+  return sql<SqlBool>`NOT EXISTS (SELECT 1 FROM "KnightsApprenticeAnswer" s WHERE s."playerId" = ${playerId}
+    AND s."imageId" = ${sql.ref(refs.imageId)} AND s."questionKey" = ${sql.ref(
+    refs.questionKey
+  )} AND ${sinceReset})
   AND NOT EXISTS (SELECT 1 FROM "KnightsApprenticeAnswer" s WHERE s."playerId" = ${playerId}
-    AND s.${sql.ref(column)} = ${sql.ref(refs.id)})`;
+    AND s.${sql.ref(column)} = ${sql.ref(refs.id)} AND ${sinceReset})`;
+};
 
 /** Re-dealt after every answer, yet the same until then, so a reload cannot reroll the item on screen. */
 const shuffled = (playerId: number, position: number, idRef: string) =>
@@ -304,7 +309,7 @@ async function findNext(
   playerId: number,
   skillCheckRate = 0
 ): Promise<NextItem | null> {
-  // Every answer the player ever gave, not just this career's: the no-repeat rule spans resets too.
+  // Every answer the player ever gave, not just this career's, so a reset does not replay the last career's order.
   const position = Number(
     (
       await db

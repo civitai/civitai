@@ -68,6 +68,7 @@ var trpcProcedures = map[string]string{
 	EndpointPlacementSpace:     ProcedurePlacementSpace,
 	EndpointCheckNotifications: ProcedureCheckNotifications,
 	EndpointGenerationData:     ProcedureGenerationData,
+	EndpointAssociated:         ProcedureAssociated,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -147,10 +148,13 @@ func carriesAppCredential(r *http.Request) bool {
 	return r.URL != nil && auth.AnyQueryToken(r.URL.RawQuery)
 }
 
-// nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back: only
-// `/api/v1/models/[id]`, and only its credential reasons (auth.Resolver.DetailCredential and the
-// principal read it makes).
+// nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back:
+// `/api/v1/models/[id]`'s credential reasons (auth.Resolver.DetailCredential and the principal read it
+// makes), and on image.getInfinite the admitted OAuth client's call whose audit row the app writes
+// (`infinite-oauth-audit`, with FEED_GO_INFINITE_OAUTH_AUDIT_WRITE off): the app answers that call
+// and its row, so it is never the hand-back-off 503 while the app still serves the procedure.
 var nodeOwnedReasons = map[string][]string{
+	EndpointInfinite: {ReasonInfiniteOAuthAudit},
 	EndpointV1ModelsID: {
 		"v1-models-block-token",
 		"bearer-token",
@@ -166,6 +170,9 @@ var nodeOwnedReasons = map[string][]string{
 		"bearer-key-cache-shape",
 		"bearer-last-used",
 		"bearer-last-used-busy",
+		"v1-models-block-oauth-dev",
+		"v1-models-block-oauth-app",
+		"v1-models-block-oauth-read",
 	},
 }
 
@@ -247,6 +254,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointPlacementSpace:     "FEED_GO_FALLBACK_URL",
 	EndpointCheckNotifications: "FEED_GO_FALLBACK_URL",
 	EndpointGenerationData:     "FEED_GO_FALLBACK_URL",
+	EndpointAssociated:         "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label

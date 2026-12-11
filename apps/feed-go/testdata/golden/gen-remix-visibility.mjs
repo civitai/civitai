@@ -655,9 +655,11 @@ specs.push(
   }
 );
 
-// The viewers feed-go hands back whatever the host: the host's owner (after the host check, which the
-// owner passes) and a moderator (before anything is read). Node answers both; the fixture holds its
-// answer and every statement it sends, all of them Node's alone but the owner's host check.
+// A moderator, whom feed-go hands back before anything is read, and the host's owner, whom feed-go
+// answers with FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER (and hands back as remix-visibility-owner,
+// after the host check, without it). Node answers both; the fixture holds its answer and every statement
+// it sends: all Node's alone for the moderator; for the owner, every one feed-go sends too but the
+// reserved counts (shown to nobody but a submitter).
 {
   const base = specs.find((s) => s.name === 'signed-in-blue-configured');
   specs.push(
@@ -670,7 +672,6 @@ specs.push(
       viewer: { id: 620 },
       blockedBy: null,
       ownerPending: 3,
-      goHandBack: 'remix-visibility-owner',
     },
     {
       // A moderator: the moderator's visibility statement, then the service as for any other viewer.
@@ -681,6 +682,38 @@ specs.push(
       goHandBack: 'remix-gallery-moderator',
     }
   );
+}
+
+// The owner of a minor host under `atOrBelow` (signed-in-red-minor-host asked by its owner, 640): the
+// ceiling their gallery accepts is the minor cap, not the host's R; an empty queue.
+{
+  const base = specs.find((s) => s.name === 'signed-in-red-minor-host');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-minor-host',
+    viewer: { id: 640 },
+    blockedBy: null,
+    ownerPending: 0,
+  });
+}
+
+// The owner of an R host on green (signed in, the domain held to PG/PG-13): canViewImageMedia admits the
+// owner's own image whatever the domain's cap, where any other viewer is refused
+// (remix-visibility-host-not-visible); one listable pending submission.
+{
+  const base = specs.find((s) => s.name === 'signed-in-green-off');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-green-r-host',
+    input: { imageId: 5350, browsingLevel: 31 },
+    viewer: { id: 635 },
+    target: { id: 5350, userId: 635, postId: 7350, type: 'image', username: 'owner635' },
+    spaces: [{ entityType: 'image', mode: 'review', price: 120, freeSlots: 1, settings: {} }],
+    hostRow: { nsfwLevel: 4, minor: false, showable: true },
+    visible: { nsfwLevel: 4 },
+    blockedBy: null,
+    ownerPending: 1,
+  });
 }
 
 function hostsLookup(id) {
@@ -707,6 +740,46 @@ function hostsLookup(id) {
   });
 }
 
+// The owner's tier changes the answer: a gold subscription (beside a bad-state silver one) under caps that
+// differ by tier, an image-level price above the free and silver caps and below gold's. Node reads the
+// tier under TIER_METADATA_KEY (`tier` here, as the test environment and production read it) and prices
+// at gold's cap. feed-go serves it only reading the tier (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER);
+// without, it is the `remix-visibility-tier` hand-back (remixvisibility_golden_test.go holds both).
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue-configured');
+  specs.push({
+    ...base,
+    name: 'signed-in-blue-gold-tier',
+    input: { imageId: 5250, browsingLevel: 31 },
+    viewer: { id: 1251 },
+    target: { id: 5250, userId: 625, postId: 7250, type: 'image', username: 'owner625' },
+    spaces: [
+      { entityType: 'image', mode: 'review', price: 650, freeSlots: 3, settings: {} },
+      { entityType: 'user', mode: 'review', price: null, freeSlots: null, settings: null },
+    ],
+    config: {
+      valid: true,
+      value: {
+        priceCapTiersBySurface: {
+          remixGallery: [
+            { minScore: 10_000, caps: { free: 400, bronze: 450, silver: 500, gold: 700 } },
+            { minScore: 0, caps: { free: 50, bronze: 60, silver: 70, gold: 80 } },
+          ],
+        },
+        freeSlotTiersBySurface: {
+          remixGallery: [{ minScore: 0, caps: { free: 1, bronze: 1, silver: 2, gold: 5 } }],
+        },
+      },
+    },
+    score: 12_345,
+    subscriptions: [
+      { status: 'active', productMetadata: { tier: 'gold' } },
+      { status: 'past_due', productMetadata: { tier: 'silver' } },
+    ],
+    reserved: { all: 1, team: 0, event: 0 },
+  });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
@@ -723,8 +796,8 @@ for (const spec of specs) {
   const viewerId = spec.viewer?.id;
   const moderator = !!spec.viewer?.moderator;
   const owner = viewerId === t.userId;
-  // What feed-go never sends: everything for a moderator, everything after the host check for the owner.
-  const goSends = !moderator && !owner;
+  // What feed-go never sends: everything for a moderator.
+  const goSends = !moderator;
 
   // The router's host check, before the service.
   const visibleRow = spec.visible && {

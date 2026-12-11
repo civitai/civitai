@@ -81,7 +81,8 @@ func TestRemixVisibilityViewerHandBacks(t *testing.T) {
 
 // The host's owner is handed back as soon as the host check reads the host; a viewer with a pending
 // submission to this host once the pending read finds one; a host the primary does not hold, at the target
-// read; an answer the owner's (unread) subscription tier would change, before the pending read.
+// read; an answer the owner's subscription tier would change, before the pending read, with the tier not
+// read (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER off, the default this test runs under).
 func TestRemixVisibilityStateHandBacks(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -109,6 +110,9 @@ func TestRemixVisibilityStateHandBacks(t *testing.T) {
 		fx := visibilityFixtureNamed(t, fixture)
 		c.mutate(&fx)
 		s, _, _, db := visibilityServer(t, prometheus.NewRegistry(), fx)
+		s.RemixGallery.TierKey = ""
+		// The owner's view off, the default this test's "owner" case describes.
+		s.RemixGallery.ServeOwnerView = false
 		r := visibilityRequest(fx.Request.Host, fx.Request.Input, &c.viewer, nil)
 		_, err := s.computeRemixVisibility(r.Context(), r)
 		if got := fallback.Reason(err); got != c.reason {

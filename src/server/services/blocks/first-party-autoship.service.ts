@@ -288,7 +288,6 @@ async function decideAndApprove(
   );
   let result: Awaited<ReturnType<AutoshipDeps['approve']>>;
   try {
-    // As the system reviewer, with the agent-review gate on.
     result = await deps.approve({
       publishRequestId,
       mediaSplit: decision.mediaSplit,

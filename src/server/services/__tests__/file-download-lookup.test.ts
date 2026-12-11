@@ -4,6 +4,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { EntityAccessPermission } from '~/server/common/enums';
 // Type-only: erased at runtime, so the dynamic-import warm-up in each describe
 // (which is what keeps the heavy module graph off the per-test timeout) still
 // does the actual loading. Replaces inline `typeof import(...)` annotations,
@@ -1647,5 +1648,69 @@ describe('getFileForModelVersion — a training dataset on each host', () => {
       redCapable: false,
     });
     expect(result.status).toBe('success');
+  });
+});
+
+// What /api/v1/permissions/check?permission=Download answers: the same version rule as the download
+// route, without picking or signing a file.
+describe('mayDownloadModelVersion', () => {
+  let mayDownloadModelVersion: typeof FileService.mayDownloadModelVersion;
+  beforeAll(async () => {
+    ({ mayDownloadModelVersion } = await import('../file.service'));
+  }, 60000);
+
+  const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+  const buyer = { id: 1234, isModerator: false };
+
+  beforeEach(() => {
+    versionRead.mockReset();
+    resolveDownloadUrlMock.mockReset();
+    grantRow.mockReset();
+    hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: 0 }]);
+    getPaidAccessMock.mockResolvedValue({});
+    grantRow.mockResolvedValue(null);
+  });
+
+  it('is false for a generation-only version and true for a downloadable one', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(false);
+
+    versionRead.mockResolvedValue(publishedModelVersion());
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("is true for a generation-only version's past download buyer, and false for anyone else", async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+    grantRow.mockResolvedValue({ permissions: 3 });
+
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+    expect(await mayDownloadModelVersion(1, undefined)).toBe(false);
+  });
+
+  it('is false during paid early access without the download purchase, and true with it', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion());
+    const endsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    getPaidAccessMock.mockResolvedValue({ 1: { endsAt, terms: { download: { price: 100 } } } });
+
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(false);
+
+    hasEntityAccessMock.mockResolvedValue([
+      { hasAccess: true, permissions: EntityAccessPermission.EarlyAccessDownload },
+    ]);
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+  });
+
+  it('is false for a sign-in-only version with no user, and true for a signed-in one', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ requireAuth: true }));
+
+    expect(await mayDownloadModelVersion(1, undefined)).toBe(false);
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+  });
+
+  it('is false for a weights-locked version, even to its owner', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ flags: ModelVersionFlag.WeightsLocked }));
+
+    expect(await mayDownloadModelVersion(1, { id: 999, isModerator: false })).toBe(false);
   });
 });

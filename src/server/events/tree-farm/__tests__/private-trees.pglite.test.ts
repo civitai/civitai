@@ -212,7 +212,7 @@ const PREREQUISITES = `
     type "CosmeticType" NOT NULL, name TEXT
   );
   CREATE TABLE "UserCosmetic" (
-    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT
+    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (

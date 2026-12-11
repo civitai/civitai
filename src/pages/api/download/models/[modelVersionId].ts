@@ -18,9 +18,12 @@ import { usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { createLimiter } from '~/server/utils/rate-limiting';
 import { countsTowardDownloadLimit } from '~/server/utils/download-repeats';
-import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
+import {
+  getDownloadBlocklistValue,
+  isUserDownloadBlocklisted,
+} from '~/server/services/download-blocklist.service';
 import { takeProviderToken } from '~/server/services/provider-download/provider-token';
-import { getTrustedClientIp, parseIpBlocklist, parseUserBlocklist } from '~/server/utils/client-ip';
+import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import { fetchDownloadCount } from '~/server/utils/download-count';
 import {
   isRequestFromBrowser,
@@ -244,12 +247,8 @@ export function createModelDownloadHandler(
         });
         if (credential.refuse) return res.status(403).json(DOWNLOAD_SCOPE_REFUSED);
         const user = credential.effectiveUser;
-        if (!!user) {
-          const userBlacklist = parseUserBlocklist(
-            await getDownloadBlocklistValue('user-blacklist')
-          );
-          if (userBlacklist.includes(user.id.toString())) return errorResponse(403, 'Forbidden');
-        }
+        if (!!user && (await isUserDownloadBlocklisted(user.id)))
+          return errorResponse(403, 'Forbidden');
 
         // Check if user has a concerning number of downloads
         //

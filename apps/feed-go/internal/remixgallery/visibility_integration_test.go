@@ -50,10 +50,10 @@ func TestIntegrationVisibility(t *testing.T) {
 		  (4102103, 'integ-rv-private', 4102001, 4, 4102404, 'Scanned', 'image'),
 		  (4102301, 'integ-rv-301', 4102002, 4, 4102402, 'Scanned', 'image'),
 		  (4102302, 'integ-rv-302', 4102003, 1, 4102402, 'Scanned', 'image');
-		INSERT INTO "Placement" (id, surface, "targetType", "targetId", status, data, "placerId", free) VALUES
-		  (4102201, 'remixGallery', 'image', 4102101, 'approved', '{"imageId": 4102301}', 4102002, false),
-		  (4102202, 'remixGallery', 'image', 4102101, 'pending', '{"imageId": 4102302}', 4102003, true),
-		  (4102203, 'remixGallery', 'image', 4102101, 'approved', '{"imageId": 4102301, "waiver": "team"}', 4102002, true);
+		INSERT INTO "Placement" (id, surface, "targetType", "targetId", status, data, "placerId", free, "ownerId") VALUES
+		  (4102201, 'remixGallery', 'image', 4102101, 'approved', '{"imageId": 4102301}', 4102002, false, 4102001),
+		  (4102202, 'remixGallery', 'image', 4102101, 'pending', '{"imageId": 4102302}', 4102003, true, 4102001),
+		  (4102203, 'remixGallery', 'image', 4102101, 'approved', '{"imageId": 4102301, "waiver": "team"}', 4102002, true, 4102001);
 		INSERT INTO "PlacementSpace" (id, surface, "entityType", "entityId", mode, price, "freeSlots", settings) VALUES
 		  (4102601, 'remixGallery', 'image', 4102101, 'review', 200, NULL, '{}'),
 		  (4102602, 'remixGallery', 'post', 4102401, 'review', NULL, 2, NULL),
@@ -119,5 +119,22 @@ func TestIntegrationVisibility(t *testing.T) {
 		if string(b) != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, b, c.want)
 		}
+	}
+	// The owner's view on: the owner is answered, their queue counted on Postgres (the one pending
+	// submission, listable and shown to them) and their gallery's ceiling (atOrBelow over an R host).
+	d := &Deps{Replica: pool, Primary: pool, Hosts: &hydrate.PackedReader{}, BlockedBy: notBlocked, ServeOwnerView: true}
+	v, err := ServeVisibility(integtest.Ctx(t), d, VisibilityRequest{Input: VisibilityInput{ImageID: 4102101}, Level: 31, ViewerID: 4102001})
+	if err != nil {
+		t.Fatalf("the owner, served: %v", err)
+	}
+	b, err := superjson.Serialize(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"json":{"open":true,"hasEntries":true,"render":true,"price":200,"ownerId":4102001,` +
+		`"ownerUsername":"integ-rv-owner","ownerShare":0.9,"freeSlots":2,"freeSlotsRemaining":null,"declineFee":58,` +
+		`"pendingCount":1,"viewerPending":[],"maxSubmissionLevel":null,"acceptedMaxLevel":4}}`
+	if string(b) != want {
+		t.Errorf("the owner, served:\n got %s\nwant %s", b, want)
 	}
 }
