@@ -202,6 +202,36 @@ export const RESOLUTION_REASONS = {
     Kept: FLAG_KEPT,
     Lifted: FLAG_DISMISSED,
   },
+  // A moderator's call on one target of a copyright takedown: does it copy the claimed work? The
+  // verdict removes nothing; removal is a separate approved run.
+  takedown: {
+    near_copy: [
+      {
+        value: 'copies-specific-work',
+        label: 'Copies a specific work',
+        description: 'It reproduces the claimed work itself, not just its look.',
+      },
+    ],
+    style_only: [
+      {
+        value: 'style-only',
+        label: 'Style only',
+        description: 'It shares a style or technique, which is not a copy of the work.',
+      },
+      {
+        value: 'same-character-not-copy',
+        label: 'Same character, not a copy',
+        description: 'It depicts the same character in new work, not a copy of the claimed piece.',
+      },
+    ],
+    unsure: [
+      {
+        value: 'needs-legal',
+        label: 'Needs Legal',
+        description: 'Too close to call. Say why in the note; the case goes to Legal.',
+      },
+    ],
+  },
 } as const satisfies Record<string, Record<string, readonly ResolutionReason[]>>;
 
 export type ResolutionSubject = keyof typeof RESOLUTION_REASONS;
