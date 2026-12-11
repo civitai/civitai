@@ -172,11 +172,11 @@ const LEDGER = [
   },
   {
     opener: 'recordScopeInvocation({',
-    count: 9,
+    count: 10,
     why:
       'THE AUDIT-VISIBILITY ARM, which is NOT a money arm and is in this ledger for the ' +
-      'seam, not the spend. Nine router paths write a `block_scope_invocations` row: the ' +
-      'block-post writer, the app-reaction writer, the clicked output publish, the txt2img submit, the registry-step submit, the custom-comfy ' +
+      'seam, not the spend. Ten router paths write a `block_scope_invocations` row: the ' +
+      'block-post writer, the app-reaction writer, the clicked and the standing output publish, the txt2img submit, the registry-step submit, the custom-comfy ' +
       'submit, the pass-through submit, the multi-step workflow submit and the shared ' +
       "confirmed-quote submit (training runs and confirmed steps). That row carries the app's REAL id and the " +
       "viewer's REAL user id, and `app-analytics.service.ts` aggregates it by " +

@@ -131,10 +131,10 @@ const baseProps = {
   theme: 'light' as const,
 };
 
-async function mountReady() {
+async function mountReady(overrides: Partial<typeof baseProps> = {}) {
   renderWithProviders(
     <>
-      <PageBlockHost {...baseProps} />
+      <PageBlockHost {...baseProps} {...overrides} />
       <DialogProvider />
     </>
   );
@@ -352,5 +352,17 @@ describe('PageBlockHost — the opt-in on the confirm', () => {
       rememberConsent: true,
       runningVersionSha: 'sha_running',
     });
+  });
+
+  test('not offered where the tab runs no known version, since it could never save', async () => {
+    publishMutate.mockResolvedValue({ imageIds: [1] });
+    await mountReady({ versionSha: null as unknown as string });
+
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', { requestId: 'rq_c', workflowId: 'wf_c' });
+    await expect.element(page.getByRole('button', { name: 'Publish' })).toBeVisible();
+    expect(page.getByTestId('block-publish-standing-checkbox').elements()).toHaveLength(0);
+    await userEvent.click(page.getByRole('button', { name: 'Publish' }));
+    await vi.waitFor(() => expect(publishMutate).toHaveBeenCalledTimes(1));
+    expect(publishMutate).toHaveBeenLastCalledWith({ blockToken: 'tok_abc', workflowId: 'wf_c' });
   });
 });

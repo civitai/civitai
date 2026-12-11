@@ -14,7 +14,7 @@ vi.mock('~/server/db/kyselyDb.lazy', () => ({
         const chain = {
           set: (v: unknown) => ((call.set = v), chain),
           where: (...w: unknown[]) => (call.where.push(w), chain),
-          execute: async () => (optInClears.push(call), []),
+          executeTakeFirst: async () => (optInClears.push(call), { numUpdatedRows: 1n }),
         };
         return chain;
       },
@@ -432,6 +432,7 @@ describe('BlockRegistry.deleteSubscription', () => {
         where: [
           ['user_id', '=', 1],
           ['app_block_id', '=', 'apb_x'],
+          ['publish_standing_version', 'is not', null],
         ],
       },
     ]);

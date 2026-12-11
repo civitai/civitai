@@ -30,6 +30,9 @@ const {
   mockOptInPublishStanding,
   mockRecordPublishStandingChange,
   mockRecordScopeInvocation,
+  mockClaimStandingPublishImages,
+  mockOptOutPublishStanding,
+  mockListPublishStanding,
 } = vi.hoisted(() => ({
   mockVerifyBlockToken: vi.fn(),
   mockParseSubjectUserId: vi.fn(),
@@ -48,6 +51,9 @@ const {
   mockOptInPublishStanding: vi.fn(),
   mockRecordPublishStandingChange: vi.fn(),
   mockRecordScopeInvocation: vi.fn(),
+  mockClaimStandingPublishImages: vi.fn(),
+  mockOptOutPublishStanding: vi.fn(),
+  mockListPublishStanding: vi.fn(),
 }));
 
 vi.mock('~/server/middleware/block-scope.middleware', () => ({
@@ -73,9 +79,15 @@ vi.mock('~/server/services/blocks/block-image-upload.service', () => ({
   persistBlockWorkflowOutputImage: (...a: unknown[]) =>
     mockPersistBlockWorkflowOutputImage(...(a as [])),
 }));
-vi.mock('~/server/services/blocks/user-app-surface.service', () => ({
-  recordScopeInvocation: (...a: unknown[]) => mockRecordScopeInvocation(...(a as [])),
-}));
+// The audit writer runs for real (its rows land on the db mock); the spy only observes calls.
+vi.mock('~/server/services/blocks/user-app-surface.service', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, (...a: unknown[]) => unknown>>();
+  mockRecordScopeInvocation.mockImplementation(actual.recordScopeInvocation);
+  return {
+    ...actual,
+    recordScopeInvocation: (...a: unknown[]) => mockRecordScopeInvocation(...(a as [])),
+  };
+});
 vi.mock('~/server/services/blocks/scope-grant.service', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
@@ -84,6 +96,8 @@ vi.mock('~/server/services/blocks/scope-grant.service', async (importOriginal) =
     readPublishStanding: (...a: unknown[]) => mockReadPublishStanding(...(a as [])),
     optInPublishStanding: (...a: unknown[]) => mockOptInPublishStanding(...(a as [])),
     recordPublishStandingChange: (...a: unknown[]) => mockRecordPublishStandingChange(...(a as [])),
+    optOutPublishStanding: (...a: unknown[]) => mockOptOutPublishStanding(...(a as [])),
+    listPublishStandingAppBlockIds: (...a: unknown[]) => mockListPublishStanding(...(a as [])),
   };
 });
 vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
@@ -100,6 +114,8 @@ vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
   checkBlockPublishRateLimit: (...a: unknown[]) => mockCheckBlockPublishRateLimit(...(a as [])),
   checkBlockPollRateLimit: async () => ({ allowed: true }),
   claimBlockStandingPublishSlot: (...a: unknown[]) => mockClaimStandingPublishSlot(...(a as [])),
+  claimBlockStandingPublishImages: (...a: unknown[]) =>
+    mockClaimStandingPublishImages(...(a as [])),
   BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS: 60,
 }));
 vi.mock('~/server/middleware.trpc', async () => {
@@ -215,7 +231,9 @@ beforeEach(() => {
   mockReadPublishStanding.mockResolvedValue(true);
   mockOptInPublishStanding.mockResolvedValue(true);
   mockRecordPublishStandingChange.mockResolvedValue(undefined);
-  mockRecordScopeInvocation.mockResolvedValue(undefined);
+  mockClaimStandingPublishImages.mockResolvedValue(true);
+  mockOptOutPublishStanding.mockResolvedValue(true);
+  mockListPublishStanding.mockResolvedValue([APP_BLOCK_ID]);
   dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ status: 'approved' });
   dbMock.dbWrite.blockScopeInvocation.create.mockImplementation(async () => ({ id: auditId++ }));
   dbMock.dbWrite.blockScopeInvocation.update.mockResolvedValue({ id: 0n } as never);
@@ -280,6 +298,17 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
 
+  it('charges the image cap with the outputs it is about to mint, and refuses past it', async () => {
+    await standing();
+    expect(mockClaimStandingPublishImages).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID, 2);
+    mockClaimStandingPublishImages.mockResolvedValue(false);
+    mockPersistBlockWorkflowOutputImage.mockClear();
+    dbMock.dbWrite.blockScopeInvocation.create.mockClear();
+    await expect(standing()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.blockScopeInvocation.create).not.toHaveBeenCalled();
+  });
+
   it('refuses the 6th publish in the window: the burst bucket is the bound', async () => {
     mockClaimStandingPublishSlot.mockResolvedValue(false);
     await expect(standing()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
@@ -304,6 +333,10 @@ describe('blocks.publishGenerationOutputsStanding — recorded before anything i
 
     expect(order[0]).toBe('audit');
     expect(order.filter((o) => o === 'audit')).toHaveLength(1);
+    // Through the shared audit writer, with the token's claims threaded.
+    expect(mockRecordScopeInvocation).toHaveBeenCalledWith(
+      expect.objectContaining({ mustPersist: true, privateRun: false, dev: false })
+    );
     expect(dbMock.dbWrite.blockScopeInvocation.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -461,5 +494,32 @@ describe('blocks.publishGenerationOutputs — remembering the opt-in', () => {
         }),
       })
     );
+  });
+});
+
+describe('the viewer’s own switch-off and list', () => {
+  it('turning it off records the change only when an opt-in was on', async () => {
+    await caller().optOutPublishStanding({ appBlockId: APP_BLOCK_ID });
+    expect(mockOptOutPublishStanding).toHaveBeenCalledWith(VIEWER, APP_BLOCK_ID);
+    expect(mockRecordPublishStandingChange).toHaveBeenCalledTimes(1);
+    mockOptOutPublishStanding.mockResolvedValue(false);
+    await caller().optOutPublishStanding({ appBlockId: APP_BLOCK_ID });
+    expect(mockRecordPublishStandingChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the viewer’s own opt-ins', async () => {
+    await expect(caller().listMyPublishStanding()).resolves.toEqual({
+      appBlockIds: [APP_BLOCK_ID],
+    });
+    expect(mockListPublishStanding).toHaveBeenCalledWith(VIEWER);
+  });
+
+  it('refuses an impersonating session on both, and touches nothing', async () => {
+    await expect(
+      caller(1).optOutPublishStanding({ appBlockId: APP_BLOCK_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller(1).listMyPublishStanding()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockOptOutPublishStanding).not.toHaveBeenCalled();
+    expect(mockListPublishStanding).not.toHaveBeenCalled();
   });
 });

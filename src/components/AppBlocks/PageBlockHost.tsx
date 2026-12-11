@@ -3146,9 +3146,10 @@ export function PageBlockHost({
           const text = describePublishConfirm(items, publishOutputKindsRef.current, appName);
           openConfirm({
             title: 'Publish to the shared grid?',
-            // The "don't ask again" opt-in, unchecked, only where it may be offered.
+            // The opt-in, unchecked, only where it may be offered and can save: it binds to the
+            // version this tab runs, so a surface without one does not show it.
             message:
-              publishStandingFlagOn && !reviewMode ? (
+              publishStandingFlagOn && !reviewMode && versionSha != null ? (
                 <PublishConfirmBody
                   message={text}
                   appName={appName ?? null}

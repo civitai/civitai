@@ -25,6 +25,20 @@ vi.mock('~/server/db/kyselyDb', () => ({
   },
 }));
 
+// The app's current version, which the Activity list keys the opt-in against: both apps run
+// the version KEY was taken on unless a test ships a new one.
+const appVersion = new Map<string, string>();
+const { dbMock } = await import('~/__tests__/mocks/db.mock');
+dbMock.dbRead.appBlock.findMany.mockImplementation((async (args: {
+  where: { id: { in: string[] } };
+}) =>
+  args.where.id.in.map((id) => ({
+    id,
+    currentVersionSha: appVersion.get(id) ?? 'aaa',
+    version: '1',
+    approvedScopes: [SPEND],
+  }))) as never);
+
 const {
   listPublishStandingAppBlockIds,
   optInPublishStanding,
@@ -165,10 +179,33 @@ describe('publishing without asking — the opt-in', () => {
     await grant({ appBlockId: OTHER_APP });
     await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
     await optInPublishStanding({ userId: USER, appBlockId: OTHER_APP, versionKey: KEY });
-    await optOutPublishStanding(USER, APP);
+    expect((await listPublishStandingAppBlockIds(USER)).sort()).toEqual([APP, OTHER_APP]);
+    expect(await optOutPublishStanding(USER, APP)).toBe(true);
     expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
     expect(await readPublishStanding(USER, OTHER_APP, KEY)).toBe(true);
     expect(await listPublishStandingAppBlockIds(USER)).toEqual([OTHER_APP]);
+    // A second switch-off changes nothing and says so, so nothing is recorded for it.
+    expect(await optOutPublishStanding(USER, APP)).toBe(false);
+  });
+
+  it('the Activity list leaves out an opt-in a new version has lapsed', async () => {
+    await grant();
+    await grant({ appBlockId: OTHER_APP });
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    await optInPublishStanding({ userId: USER, appBlockId: OTHER_APP, versionKey: KEY });
+    appVersion.set(APP, 'bbb');
+    try {
+      expect(await listPublishStandingAppBlockIds(USER)).toEqual([OTHER_APP]);
+    } finally {
+      appVersion.clear();
+    }
+  });
+
+  it('the Activity list leaves out an opt-in whose spend grant was revoked', async () => {
+    await grant();
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    await pg.query(`UPDATE app_user_scope_grants SET revoked_scopes = $1`, [[SPEND]]);
+    expect(await listPublishStandingAppBlockIds(USER)).toEqual([]);
   });
 });
 
@@ -186,7 +223,7 @@ describe('a database without the column', () => {
     expect(await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY })).toBe(
       false
     );
-    await expect(optOutPublishStanding(USER, APP)).resolves.toBeUndefined();
+    await expect(optOutPublishStanding(USER, APP)).resolves.toBe(false);
     expect(await listPublishStandingAppBlockIds(USER)).toEqual([]);
   });
 });

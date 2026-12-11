@@ -87,6 +87,6 @@ export function describePublishStandingNotice(count: number, appName: string | n
 }
 
 export function publishStandingOfferLabel(appName: string | null): string {
-  const grid = appName ? `“${appName}”` : 'this app';
-  return `Don’t ask again for ${grid}’s shared grid. Turn off any time in Apps › Activity.`;
+  const app = appName ? `“${appName}”` : 'this app';
+  return `Let ${app} publish your generations to its shared grid without asking each time, until the app updates. You can turn this off in Apps › Activity.`;
 }

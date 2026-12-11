@@ -124,9 +124,9 @@ const LEDGER = [
   },
   {
     file: 'src/server/routers/blocks.router.ts',
-    count: 9,
+    count: 10,
     why:
-      'The tRPC bridge paths: the block-post writer, the app-reaction writer, the clicked output publish, plus the six workflow-submit arms ' +
+      'The tRPC bridge paths: the block-post writer, the app-reaction writer, the clicked and the standing output publish, plus the six workflow-submit arms ' +
       '(txt2img, registry step, custom comfy, pass-through, multi-step workflow, and the shared ' +
       'confirmed-quote path that serves training runs and confirmed steps). These do NOT pass through the ' +
       'REST middleware, so the middleware site above does not cover them.',

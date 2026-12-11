@@ -541,12 +541,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: coverImageId'],
     decision: 'server-derived',
   },
-  // The standing publish's Activity row: a placeholder inside its JSON `detail`, stamped with
-  // the minted ids afterwards. No image row or FK column is written.
-  'src/server/routers/blocks.router.ts#insertStandingPublishInvocation': {
-    writes: ['imageId: null'],
-    decision: 'not-a-write',
-  },
   // Comics: every `image.id` is the row `createImage` just returned, except where noted.
   'src/server/routers/comics.router.ts#addReferenceImages': {
     writes: ['imageId: image.id'],

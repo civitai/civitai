@@ -1292,45 +1292,44 @@ async function insertStandingPublishInvocation(opts: {
   userId: number;
   asked: Array<{ workflowId: string; outputIndex: number }>;
 }): Promise<bigint> {
-  const row = await dbWrite.blockScopeInvocation.create({
-    data: {
-      userId: opts.userId,
-      appBlockId: opts.claims.appBlockId,
-      blockInstanceId: opts.claims.blockInstanceId,
-      scope: CONSENT_SPEND_SCOPE,
-      endpoint: 'publish:output',
-      statusCode: 202,
-      detail: {
-        action: 'publish.outputs',
-        consentKind: 'standing',
-        items: opts.asked.map((item) => ({ ...item, imageId: null })),
-      },
+  const { recordScopeInvocation } = await import(
+    '~/server/services/blocks/user-app-surface.service'
+  );
+  const id = await recordScopeInvocation({
+    userId: opts.userId,
+    appBlockId: opts.claims.appBlockId,
+    blockInstanceId: opts.claims.blockInstanceId,
+    scope: CONSENT_SPEND_SCOPE,
+    endpoint: 'publish:output',
+    statusCode: 202,
+    detail: {
+      action: 'publish.outputs',
+      consentKind: 'standing',
+      items: opts.asked.map((item) => ({ ...item, imageId: null })),
     },
-    select: { id: true },
+    dev: opts.claims.dev === true,
+    privateRun: opts.claims.privateRun === true,
+    mustPersist: true,
   });
-  return row.id;
+  if (id == null) throw new Error('standing publish audit row was not written');
+  return id;
 }
 
 /** Best-effort: the row already says a publish without asking was made, and of what. */
 async function stampStandingPublishInvocation(id: bigint, items: PublishedItem[]): Promise<void> {
   const anyPublished = items.some((item) => item.imageId != null);
-  try {
-    await dbWrite.blockScopeInvocation.update({
-      where: { id },
-      data: {
-        statusCode: anyPublished ? 200 : 500,
-        detail: {
-          action: 'publish.outputs',
-          consentKind: 'standing',
-          outcome: anyPublished ? 'ok' : 'failed',
-          items,
-        },
-      },
-      select: { id: true },
-    });
-  } catch {
-    /* best-effort */
-  }
+  const { recordScopeInvocationOutcome } = await import(
+    '~/server/services/blocks/user-app-surface.service'
+  );
+  await recordScopeInvocationOutcome(id, {
+    statusCode: anyPublished ? 200 : 500,
+    detail: {
+      action: 'publish.outputs',
+      consentKind: 'standing',
+      outcome: anyPublished ? 'ok' : 'failed',
+      items,
+    },
+  });
 }
 
 /** Fails closed: anything but a clear yes is off. */
@@ -1349,6 +1348,13 @@ async function isAppPublishStandingConsentEnabledFor(user: SessionUser): Promise
  * Who may hold, or use, a standing publish consent: a real session (not an impersonation) on
  * an ordinary token. A development, review or private-run token always asks.
  */
+/** Nobody reads or changes a viewer's publish opt-in while acting as them. */
+function refuseImpersonatedPublishStanding(ctx: { impersonatedBy?: number | null }): void {
+  if (ctx.impersonatedBy != null) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'this session cannot change that setting' });
+  }
+}
+
 function mayHoldPublishStanding(
   ctx: { impersonatedBy?: number | null },
   claims: BlockClaims
@@ -7394,10 +7400,11 @@ export const blocksRouter = router({
    * of workflows this page submitted; any refusal here sends the host back to the confirm.
    *
    * Every condition is checked on the primary: the flag, a real session on an ordinary token,
-   * the opt-in for exactly this app, viewer and approved version on a live spend grant, then
-   * one slot of a fail-closed 5-per-minute bucket. The publish itself is the SAME body as the
-   * confirmed publish, so every per-item gate runs unchanged. Its Activity row is written and
-   * awaited before any image is minted: a publish without asking is never unrecorded.
+   * the opt-in for exactly this app, viewer and approved version on a live spend grant, then a
+   * fail-closed per-window cap on calls and, once the outputs are known, on images. The publish
+   * itself is the SAME body as the confirmed publish, so every per-item gate runs unchanged. Its
+   * Activity row is written through the shared audit writer and awaited before any image is
+   * minted: a publish without asking is never unrecorded.
    */
   publishGenerationOutputsStanding: protectedProcedure
     .meta({ blockApiKeys: true })
@@ -7437,6 +7444,19 @@ export const blocksRouter = router({
           userId,
           input,
           beforeMint: async (asked) => {
+            if (
+              !(await rateLimit.claimBlockStandingPublishImages(
+                userId,
+                claims.appBlockId,
+                asked.length
+              ))
+            ) {
+              throwAppRateLimited(
+                'apps.standing-publish',
+                BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+                'too many images published without asking in the last minute'
+              );
+            }
             const id = await insertStandingPublishInvocation({ claims, userId, asked });
             audit.row = { id, asked: asked.map((item) => ({ ...item, imageId: null })) };
           },
@@ -7452,22 +7472,27 @@ export const blocksRouter = router({
 
   /** The viewer turns publishing without asking off for one app (Activity page or the notice). */
   optOutPublishStanding: protectedProcedure
+    .meta({ blockApiKeys: true })
     .input(z.object({ appBlockId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      refuseImpersonatedPublishStanding(ctx);
       const { optOutPublishStanding, recordPublishStandingChange } = await import(
         '~/server/services/blocks/scope-grant.service'
       );
-      await optOutPublishStanding(ctx.user.id, input.appBlockId);
-      await recordPublishStandingChange({
-        userId: ctx.user.id,
-        appBlockId: input.appBlockId,
-        on: false,
-      }).catch(() => undefined);
+      // Only a real switch-off goes on the Activity feed, so repeated calls write nothing.
+      if (await optOutPublishStanding(ctx.user.id, input.appBlockId)) {
+        await recordPublishStandingChange({
+          userId: ctx.user.id,
+          appBlockId: input.appBlockId,
+          on: false,
+        }).catch(() => undefined);
+      }
       return { ok: true as const };
     }),
 
   /** The viewer's apps that publish to their shared grid without asking (Activity page). */
-  listMyPublishStanding: protectedProcedure.query(async ({ ctx }) => {
+  listMyPublishStanding: protectedProcedure.meta({ blockApiKeys: true }).query(async ({ ctx }) => {
+    refuseImpersonatedPublishStanding(ctx);
     const { listPublishStandingAppBlockIds } = await import(
       '~/server/services/blocks/scope-grant.service'
     );

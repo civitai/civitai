@@ -785,17 +785,32 @@ export async function readPublishStanding(
   }
 }
 
-/** For the viewer's own Activity page: the apps they let publish without asking. */
+/**
+ * For the viewer's own Activity page: the apps that publish without asking today, i.e. opted in
+ * on the app's current version over a live spend grant. An opt-in a new version has lapsed is
+ * not listed.
+ */
 export async function listPublishStandingAppBlockIds(userId: number): Promise<string[]> {
   const { kyselyRead } = await loadKyselyDb();
   try {
     const rows = await kyselyRead
       .selectFrom('app_user_scope_grants')
-      .select('app_block_id')
+      .select(['app_block_id', 'publish_standing_version'])
       .where('user_id', '=', userId)
       .where('publish_standing_version', 'is not', null)
+      .where('revoked_at', 'is', null)
+      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
+      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
       .execute();
-    return rows.map((row) => row.app_block_id);
+    if (rows.length === 0) return [];
+    const apps = await dbRead.appBlock.findMany({
+      where: { id: { in: rows.map((row) => row.app_block_id) } },
+      select: { id: true, currentVersionSha: true, version: true, approvedScopes: true },
+    });
+    const currentKey = new Map(apps.map((app) => [app.id, publishStandingVersionKey(app)]));
+    return rows
+      .filter((row) => currentKey.get(row.app_block_id) === row.publish_standing_version)
+      .map((row) => row.app_block_id);
   } catch (err) {
     if (!isMissingColumnError(err)) throw err;
     logMissingPublishStandingColumn('listPublishStandingAppBlockIds', err);
@@ -833,19 +848,25 @@ export async function optInPublishStanding(opts: {
   }
 }
 
-/** The viewer's own switch-off (Activity page, or the notice after a publish without asking). */
-export async function optOutPublishStanding(userId: number, appBlockId: string): Promise<void> {
+/**
+ * The viewer's own switch-off (Activity page, or the notice after a publish without asking).
+ * `true` only when an opt-in was on and is now off.
+ */
+export async function optOutPublishStanding(userId: number, appBlockId: string): Promise<boolean> {
   const { kyselyWrite } = await loadKyselyDb();
   try {
-    await kyselyWrite
+    const result = await kyselyWrite
       .updateTable('app_user_scope_grants')
       .set({ publish_standing_version: null })
       .where('user_id', '=', userId)
       .where('app_block_id', '=', appBlockId)
-      .execute();
+      .where('publish_standing_version', 'is not', null)
+      .executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0) > 0;
   } catch (err) {
     if (!isMissingColumnError(err)) throw err;
     logMissingPublishStandingColumn('optOutPublishStanding', err);
+    return false;
   }
 }
 
