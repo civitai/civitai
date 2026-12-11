@@ -3999,7 +3999,7 @@ const getAllImagesUncaptured = async (
   // model's id would otherwise leak as a clickable chip on the feed-modal path.
   // Most feed images aren't linked (model3dId null) so the common page skips the
   // query entirely; the linked few resolve in ONE batched query (no N+1),
-  // applying the SAME `canViewModel3d` predicate as the single-post lookup.
+  // under the rule the by-id 3D reads use.
   const rawModel3dIds = [
     ...new Set(rawImages.map((i) => i.model3dId).filter((id): id is number => id != null)),
   ];
