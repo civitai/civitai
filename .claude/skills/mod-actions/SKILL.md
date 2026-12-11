@@ -43,7 +43,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
 | `blocklists.mjs` | Moderator blocklists | list, add, remove |
-| `spotlight.mjs` | /models and /music landing heroes | list, resolve, create, update, disable, delete |
+| `spotlight.mjs` | /models and /music landing heroes | list, resolve, create, update, disable, delete; `card` list, cover, create, update, disable, delete |
 
 ---
 
@@ -397,6 +397,36 @@ every API key and token. To take something down fast, `disable` it; signed-out p
 it for a few minutes (edge copy 180 s plus 30 s stale, then up to 60 s in a browser; the /music hero
 is not edge-cached, so only its 180 s server cache applies). The `models-landing` Flipt flag hides the
 /models hero, the `music` flag the /music one.
+
+### Spotlight v2 cards (`spotlight.mjs card …`)
+
+Plain hero cards with no featured entity: a title, a hook, your own cover (image or video), an
+optional link for the whole card, up to 2 buttons and up to 3 colour badges. While the
+`landing-spotlight-cards` Flipt flag is on, /models and /music show these cards instead of the rows
+above, falling back to those rows when no card is live.
+
+```bash
+node .claude/skills/mod-actions/spotlight.mjs card list --surface Models|Music [--json]
+node .claude/skills/mod-actions/spotlight.mjs card cover <file> --writable
+node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card update <id> [--title ...] [--cover <file|key>] [--href <link>|null] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card disable <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
+```
+
+- `--cover <file>` uploads it with your key (image, or mp4/webm/mov) and uses it; `card cover` uploads
+  alone and prints the key. `--cover-id <id> --cover-url <url>` reuses an image a moderator or the
+  official account uploaded (any card's cover from `card list --json`).
+- Links (`--href`, each button's `href`): a site path such as `/models/123` (it resolves on the
+  viewer's domain) or an `https://` URL. Card link only, buttons only, both or neither all work.
+- `--buttons '[{"label":"Try it","href":"/generate"}]'` (≤ 2, the first is primary);
+  `--badges '[{"label":"New launch","color":"green"}]'` (≤ 3; colours: dark gray red pink grape
+  violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
+- Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
+  `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
+- Same rules as rows: an agent creates and edits, a person enables from `/moderator/spotlight`
+  (Cards tab); any edit takes a card offline. A 503 after `create` names the saved card's id:
+  `card update` it, do not create it again.
 
 ---
 

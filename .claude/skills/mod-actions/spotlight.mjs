@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 
-/** The /models and /music landing heroes (code name spotlight) over /api/mod/landing-spotlight/*. */
+/**
+ * The /models and /music landing heroes (code name spotlight) over /api/mod/landing-spotlight/*, and
+ * spotlight v2 cards over /api/mod/landing-spotlight-card/*.
+ */
 
+import { readFileSync } from 'fs';
+import { basename, extname } from 'path';
 import { API_KEY, API_URL, createCli } from './lib.mjs';
 
 const cli = createCli(['writable', 'json', 'launch', 'no-launch', 'article']);
@@ -16,6 +21,14 @@ const help = `Usage:
   node spotlight.mjs disable <id> [--writable]
   node spotlight.mjs delete <id> [--writable]
 
+Spotlight v2 cards (shown instead of the rows above while the landing-spotlight-cards flag is on):
+  node spotlight.mjs card list --surface Models|Music [--json]
+  node spotlight.mjs card cover <file>
+  node spotlight.mjs card create --surface Models|Music --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+  node spotlight.mjs card update <id> [--title <text>] [--hook <text>] [--cover <file|key>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+  node spotlight.mjs card disable <id> [--writable]
+  node spotlight.mjs card delete <id> [--writable]
+
   --surface   Which landing page: Models (/models) or Music (/music).
   --url       resolve: a civitai link on any domain, or its path: /models/<id>[?modelVersionId=<id>] (Models),
               /images/<id> (Music), /articles/<id> with --article (Models). Prints whether create would take it
@@ -29,12 +42,22 @@ const help = `Usage:
               A Music row shows the song's own cover; --cover, --version, --article and --launch are refused.
   --writable  Write. Without it, the command prints what it would send.
 
-New and edited rows are never live. Enabling and ordering need a moderator's signed-in session;
+Card flags:
+  card cover  Uploads an image or video (by extension) and prints its key; --cover takes a file or that key
+              (with --cover-type video for a video key).
+  --cover-id  Instead of --cover: an existing image a moderator or the official account uploaded, with
+              --cover-url <its url> (from card list).
+  --href      Where the whole card links: a site path (/models/123) or an https:// URL. "null" clears it.
+  --buttons   JSON, up to 2: '[{"label":"Try it","href":"/generate"}]'; the first is primary.
+  --badges    JSON, up to 3: '[{"label":"New","color":"green"}]'; color is a theme colour name
+              (dark gray red pink grape violet indigo blue cyan teal green lime yellow orange).
+
+New and edited rows and cards are never live. Enabling and ordering need a moderator's signed-in session;
 API keys and tokens are refused there.`;
 
-async function call(op, method, payload = {}) {
+async function call(op, method, payload = {}, resource = 'landing-spotlight') {
   const query = method === 'GET' ? `?${new URLSearchParams(payload)}` : '';
-  const response = await fetch(`${API_URL}/api/mod/landing-spotlight/${op}${query}`, {
+  const response = await fetch(`${API_URL}/api/mod/${resource}/${op}${query}`, {
     method,
     headers: { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' },
     ...(method === 'POST' ? { body: JSON.stringify(payload) } : {}),
@@ -88,8 +111,127 @@ async function write(op, payload) {
   console.log(flags.json ? JSON.stringify(result, null, 2) : `${op}: row ${result.id}`);
 }
 
+const VIDEO_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
+const IMAGE_TYPES = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+/** Uploads a file the way the site does (presign, then PUT) and returns the cover input for it. */
+async function uploadCover(file) {
+  const ext = extname(file).toLowerCase();
+  const contentType = VIDEO_TYPES[ext] ?? IMAGE_TYPES[ext];
+  if (!contentType) fail(`unsupported cover file type ${ext}; use an image or mp4/webm/mov`);
+  const presign = await fetch(`${API_URL}/api/v1/image-upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: basename(file), contentType }),
+  });
+  if (!presign.ok) fail(`upload refused: ${presign.status} ${(await presign.text()).slice(0, 300)}`);
+  const { id: key, uploadURL } = await presign.json();
+  const put = await fetch(uploadURL, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body: readFileSync(file),
+  });
+  if (!put.ok) fail(`upload failed: ${put.status}`);
+  return { url: key, type: VIDEO_TYPES[ext] ? 'video' : 'image' };
+}
+
+const isFile = (value) => {
+  try {
+    readFileSync(value, { flag: 'r' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** --cover as a file (uploaded only with --writable) or a key, or --cover-id with --cover-url. */
+async function coverInput() {
+  if (flags['cover-id'] !== undefined)
+    return { id: requiredInt('cover-id'), url: required('cover-url') };
+  const cover = flags.cover;
+  if (cover === undefined) return undefined;
+  if (!isFile(cover)) return { url: cover, type: flags['cover-type'] ?? 'image' };
+  return writable ? uploadCover(cover) : { url: `<upload of ${cover}>`, type: 'image' };
+}
+
+const json = (name) => {
+  if (flags[name] === undefined) return undefined;
+  try {
+    return JSON.parse(flags[name]);
+  } catch {
+    fail(`--${name} must be JSON, e.g. '[{"label":"New","color":"green"}]'`);
+  }
+};
+
+async function cardContent() {
+  const fields = {
+    title: flags.title,
+    hook: flags.hook,
+    href: flags.href === 'null' ? null : flags.href,
+    buttons: json('buttons'),
+    badges: json('badges'),
+    cover: await coverInput(),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+const cardId = () => {
+  const id = Number(positional[2]);
+  if (!Number.isInteger(id) || id <= 0) fail('give the card id');
+  return id;
+};
+
+async function writeCard(op, payload) {
+  if (!writable) return cli.dryRun(`landing-spotlight-card ${op}`, payload);
+  const card = await call(op, 'POST', payload, 'landing-spotlight-card');
+  if (flags.json) return console.log(JSON.stringify(card, null, 2));
+  console.log(
+    `${op}: card ${card.id}${
+      'live' in card ? ` ${card.live ? 'LIVE' : 'not live'}${card.skipReason ? ` (${card.skipReason})` : ''}` : ''
+    }`
+  );
+}
+
 cli.dispatch(
   {
+    'card list': async () => {
+      const { items } = await call('list', 'GET', { surface: surface() }, 'landing-spotlight-card');
+      if (flags.json) return console.log(JSON.stringify(items, null, 2));
+      if (!items.length) return console.log('No spotlight cards.');
+      for (const card of items)
+        console.log(
+          `#${card.id} pos ${card.position} ${card.live ? 'LIVE' : card.enabled ? 'on  ' : 'off '} "${
+            card.title
+          }"${card.href ? ` → ${card.href}` : ''} buttons ${card.buttons.length} badges ${
+            card.badges.length
+          } cover ${card.cover?.id ?? 'none'}${card.skipReason ? `  (skipped: ${card.skipReason})` : ''}`
+        );
+    },
+    'card cover': async () => {
+      const file = positional[2];
+      if (!file || !isFile(file)) fail('give the path of an image or video file');
+      if (!writable) return cli.dryRun('image-upload', { file });
+      console.log(JSON.stringify(await uploadCover(file)));
+    },
+    'card create': async () => {
+      const payload = { surface: surface(), ...(await cardContent()) };
+      if (payload.title === undefined) fail('--title is required');
+      if (payload.cover === undefined) fail('--cover (or --cover-id with --cover-url) is required');
+      await writeCard('create', payload);
+    },
+    'card update': async () => {
+      const changes = await cardContent();
+      if (!Object.keys(changes).length) fail('give at least one field to change');
+      await writeCard('update', { id: cardId(), ...changes });
+    },
+    'card disable': () => writeCard('disable', { id: cardId() }),
+    'card delete': () => writeCard('delete', { id: cardId() }),
     list: async () => {
       const { items } = await call('list', 'GET', { surface: surface() });
       if (flags.json) return console.log(JSON.stringify(items, null, 2));

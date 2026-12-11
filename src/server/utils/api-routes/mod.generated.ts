@@ -89,6 +89,20 @@ export const routes: ApiRoutes = {
   'knights/shop/cosmetics': () => import('~/server/api-routes/mod/knights/shop/cosmetics'),
   'knights/shop/membership': () => import('~/server/api-routes/mod/knights/shop/membership'),
   'label-store/predictions': () => import('~/server/api-routes/mod/label-store/predictions'),
+  'landing-spotlight-card/create': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/create'),
+  'landing-spotlight-card/delete': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/delete'),
+  'landing-spotlight-card/disable': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/disable'),
+  'landing-spotlight-card/enable': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/enable'),
+  'landing-spotlight-card/list': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/list'),
+  'landing-spotlight-card/reorder': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/reorder'),
+  'landing-spotlight-card/update': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/update'),
   'landing-spotlight/create': () => import('~/server/api-routes/mod/landing-spotlight/create'),
   'landing-spotlight/delete': () => import('~/server/api-routes/mod/landing-spotlight/delete'),
   'landing-spotlight/disable': () => import('~/server/api-routes/mod/landing-spotlight/disable'),
