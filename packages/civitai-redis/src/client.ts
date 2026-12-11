@@ -3440,6 +3440,8 @@ const REDIS_KEYS_UNPREFIXED = {
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.
     OPTION_PRICES: 'remix-app:option-prices',
+    // One error log per workflow whose run details do not verify, so polling does not repeat it.
+    SEAL_LOGGED: 'remix-app:seal-logged',
     // A fresh random token after every mod write; the registry cache key carries it. Kept longer
     // than a registry cache entry lives, so when it expires no entry of the generation readers fall
     // back to is still alive.
