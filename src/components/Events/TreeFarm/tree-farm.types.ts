@@ -51,11 +51,22 @@ export type TreeFarmMyOrnament = {
   hungToday: boolean;
 };
 
+/** Civchan's state for the viewer; null while her UI flag is off for them, unless they have her on. */
+export type TreeFarmAutoHang = {
+  on: boolean;
+  eligible: boolean;
+  member: boolean;
+  ornaments: number;
+  hungByCivchanToday: number;
+  optedOut: number[];
+};
+
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
   ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
+  autoHang?: TreeFarmAutoHang | null;
 };
 
 export type TreeFarmStarter = { id: number; name: string; type: string; data: unknown };
@@ -118,6 +129,8 @@ export const TREE_FARM_ART = {
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
   starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
   shippedEmpty: 'bc963d6b-cefb-406e-8636-527c7fa4057b',
+  /** Transparent: request it with `optimized`, or the CDN serves a JPEG with no alpha. */
+  civchan: '6ca13275-1eb2-4f43-84e7-9e8fcde63adc',
 } as const;
 
 export const TREE_FARM_FALLBACK_NAME = 'A tree farmer';

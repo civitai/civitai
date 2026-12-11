@@ -64,16 +64,17 @@ export const paceKnobsSchema = z.object({
 });
 const paceKnobFields = paceKnobsSchema.shape;
 
-/** The row's valid fields only, so a hand-edited row with one bad field keeps the others. */
-function storedPaceOverrides(value: unknown): Partial<PaceKnobs> {
+/** The valid fields of a stored row, each parsed alone, so one bad field never drops the rest. */
+function storedOverrides<T extends Record<string, z.ZodType>>(shape: T, value: unknown) {
   const stored = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-  const overrides: Partial<Record<keyof PaceKnobs, unknown>> = {};
-  for (const key of Object.keys(paceKnobFields) as (keyof PaceKnobs)[]) {
-    const parsed = paceKnobFields[key].safeParse(stored[key]);
+  const overrides: Record<string, unknown> = {};
+  for (const key of Object.keys(shape)) {
+    const parsed = shape[key].safeParse(stored[key]);
     if (parsed.success) overrides[key] = parsed.data;
   }
-  return overrides as Partial<PaceKnobs>;
+  return overrides as { [K in keyof T]?: z.output<T[K]> };
 }
+const storedPaceOverrides = (value: unknown) => storedOverrides(paceKnobFields, value);
 
 /** Each knob falls back to its compiled default when the row lacks it or holds an invalid value. */
 export const resolvePaceKnobs = (value: unknown): PaceKnobs => ({
@@ -87,6 +88,64 @@ const paceKnobsMemo = createTtlMemo(
 );
 
 export const getPaceKnobs = () => paceKnobsMemo().catch(() => DEFAULT_PACE_KNOBS);
+
+export const AUTO_HANG_KNOBS_KEY = `${TREE_FARM_2026_EVENT}:auto-hang`;
+
+/** Civchan's behaviour (auto-hang.service.ts), tuned live from one KeyValue row. */
+export const autoHangKnobsSchema = z.object({
+  /** Ends a tick before any candidate read. */
+  paused: z.boolean(),
+  /** Bot hangs per UTC clock hour. 0 until a moderator sets it, so a deploy hangs nothing by itself. */
+  perHourMax: z.number().int().min(0).max(10_000),
+  /** A tick's budget grows by one hang per this many opted-in players. */
+  playersPerHangPerTick: z.number().int().min(1).max(1_000),
+  /** Hard cap on one tick's budget. */
+  maxPerTick: z.number().int().min(0).max(1_000),
+  /** A tick stops here, before the next one starts. */
+  wallMs: z.number().int().min(5_000).max(50_000),
+  /** How often tree state is re-read during a tick; 0 re-reads it before every hang. */
+  refetchMs: z.number().int().min(0).max(50_000),
+  /** The tree a tick starts on. */
+  treeOrder: z.enum(['fullest', 'most-room']),
+  /** Where she goes when her tree fills. */
+  nextTree: z.enum(['nearest-slot', 'fullest']),
+  /** Wanted distance (fractions of the tree) between her ornament and the nearest one on it. */
+  spotMinGap: z.number().min(0).max(0.5),
+  /** She stops this long before the event ends, clear of the end ship. */
+  stopBeforeEndMs: z.number().int().min(0).max(3_600_000),
+  /** A player a tick finds unhangable is left out of ticks for this long; 0 re-checks every tick. */
+  skipUnhangableMs: z.number().int().min(0).max(86_400_000),
+});
+export type AutoHangKnobs = z.infer<typeof autoHangKnobsSchema>;
+
+export const DEFAULT_AUTO_HANG_KNOBS: AutoHangKnobs = {
+  paused: false,
+  perHourMax: 0,
+  playersPerHangPerTick: 5,
+  maxPerTick: 200,
+  wallMs: 45_000,
+  refetchMs: 10_000,
+  treeOrder: 'fullest',
+  nextTree: 'nearest-slot',
+  spotMinGap: 0.08,
+  stopBeforeEndMs: 120_000,
+  skipUnhangableMs: 900_000,
+};
+
+const storedAutoHangOverrides = (value: unknown) =>
+  storedOverrides(autoHangKnobsSchema.shape, value);
+
+export const resolveAutoHangKnobs = (value: unknown): AutoHangKnobs => ({
+  ...DEFAULT_AUTO_HANG_KNOBS,
+  ...storedAutoHangOverrides(value),
+});
+
+/**
+ * Read fresh, not memoised: the job reads it once a tick, so a change applies at the next tick. A
+ * failed read is the defaults, whose `perHourMax` of 0 hangs nothing.
+ */
+export const getAutoHangKnobs = async () =>
+  resolveAutoHangKnobs(await dbKV.get<unknown>(AUTO_HANG_KNOBS_KEY).catch(() => null));
 
 export function __clearTuningMemosForTests() {
   lineSlotsMemo.clear();
@@ -102,12 +161,14 @@ export async function setTreeFarmTuning({
   lineSlots,
   loadInSeconds,
   pace,
+  autoHang,
   moderatorId,
 }: {
   lineSlots?: number;
   /** A tree already full ships on the new wait, counted from when it filled, once each pod's memo expires (≤60 s). */
   loadInSeconds?: number;
   pace?: Partial<PaceKnobs>;
+  autoHang?: Partial<AutoHangKnobs>;
   moderatorId: number;
 }) {
   if (lineSlots !== undefined) {
@@ -143,9 +204,23 @@ export async function setTreeFarmTuning({
       payload: { key: PACE_KNOBS_KEY, value, previous, moderatorId },
     });
   }
+  if (autoHang && Object.keys(autoHang).length > 0) {
+    const stored = await dbKV.get<unknown>(AUTO_HANG_KNOBS_KEY);
+    const previous = resolveAutoHangKnobs(stored);
+    const value = autoHangKnobsSchema
+      .partial()
+      .parse({ ...storedAutoHangOverrides(stored), ...autoHang });
+    await dbKV.set(AUTO_HANG_KNOBS_KEY, value);
+    logToAxiom({
+      type: 'info',
+      name: 'tree-farm-tuning-set',
+      payload: { key: AUTO_HANG_KNOBS_KEY, value, previous, moderatorId },
+    });
+  }
   return {
     lineSlots: await getLineSlots(),
     loadInSeconds: (await getLoadInMs()) / 1000,
     pace: await getPaceKnobs(),
+    autoHang: await getAutoHangKnobs(),
   };
 }

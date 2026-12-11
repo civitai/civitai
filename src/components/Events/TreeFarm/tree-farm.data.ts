@@ -18,6 +18,7 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 import type {
   SkyBlend,
+  TreeFarmAutoHang,
   TreeFarmBoard,
   TreeFarmMine,
   TreeFarmStarter,
@@ -149,6 +150,7 @@ export function useTreeFarmMyRanks() {
 }
 
 const EMPTY_MINE: TreeFarmMine = {
+  autoHang: null,
   starterCosmeticId: null,
   ornaments: [],
   readyToday: 0,
@@ -159,6 +161,48 @@ export function useTreeFarmMine(enabled = true) {
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
+export function useTreeFarmAutoHangToggles() {
+  const utils = trpc.useUtils();
+  const patch = (fn: (a: TreeFarmAutoHang) => TreeFarmAutoHang) => {
+    void utils.treeFarm.getMine.cancel();
+    const before = utils.treeFarm.getMine.getData();
+    utils.treeFarm.getMine.setData(undefined, (old) =>
+      old?.autoHang ? { ...old, autoHang: fn(old.autoHang) } : old
+    );
+    return { before };
+  };
+  const settle = {
+    onError: (error: { message: string }, _: unknown, ctx?: { before: unknown }) => {
+      if (ctx) utils.treeFarm.getMine.setData(undefined, ctx.before as never);
+      showErrorNotification({
+        title: 'Civchan could not do that',
+        error: new Error(error.message),
+      });
+    },
+    onSettled: () => utils.treeFarm.getMine.invalidate(),
+  };
+  const master = trpc.treeFarm.setAutoHang.useMutation({
+    onMutate: ({ on }) => patch((a) => ({ ...a, on })),
+    ...settle,
+  });
+  const ornament = trpc.treeFarm.setOrnamentAutoHang.useMutation({
+    onMutate: ({ cosmeticId, on }) =>
+      patch((a) => ({
+        ...a,
+        optedOut: on
+          ? a.optedOut.filter((id) => id !== cosmeticId)
+          : [...new Set([...a.optedOut, cosmeticId])],
+      })),
+    ...settle,
+  });
+  return {
+    setOn: (on: boolean) => master.mutate({ on }),
+    setOrnament: (cosmeticId: number, on: boolean) => ornament.mutate({ cosmeticId, on }),
+    pending: master.isPending,
+    ornamentPending: ornament.isPending,
+  };
+}
+
 const NO_STARTERS: TreeFarmStarter[] = [];
 export function useTreeFarmStarters() {
   const query = trpc.treeFarm.getStarters.useQuery();
