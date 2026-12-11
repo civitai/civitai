@@ -3,6 +3,7 @@ import { building } from '$app/environment';
 import {
   isNavigationRequest,
   parseCookieHeader,
+  spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
@@ -30,8 +31,8 @@ import {
   SHEET_COOKIE,
 } from '$lib/server/held-sheet';
 
-// Where authenticated-but-not-a-moderator users get sent. A 403 would be a dead end (re-login can't
-// grant the role); bounce them to the main site instead. Overridable via env for non-prod hosts.
+// "Back to Civitai" for a signed-in account that isn't a moderator, and where its non-page requests are sent.
+// Overridable via env for non-prod hosts.
 const NON_MODERATOR_REDIRECT = civitaiAppUrl();
 
 // AUTH ADAPTER — read the Cookie header → ask the shared spoke guard → act. The guard's decision logic is
@@ -39,7 +40,8 @@ const NON_MODERATOR_REDIRECT = civitaiAppUrl();
 // Node runtime, so the guard can resolve the rich user via redis/the hub identity endpoint.
 //
 //   login     → no valid session  → redirect to this app's /api/auth/authorize, returning here afterward
-//   forbidden → signed in, not mod → redirect to civitai.com (not a 403 — re-login can't help)
+//   forbidden → signed in, not mod → a page load gets "<user> can't use Moderator" with Switch account;
+//               anything else is redirected to civitai.com
 //   ok        → authenticated moderator → populate locals.user and continue
 
 const SHEET_SIGN_IN_OUT_PATHS = new Set([
@@ -293,7 +295,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
   if (result.status === 'forbidden') {
-    return new Response(null, { status: 303, headers: { location: NON_MODERATOR_REDIRECT } });
+    return spokeForbiddenResponse(event.request, {
+      appName: 'Moderator',
+      username: result.user.username,
+      backUrl: NON_MODERATOR_REDIRECT,
+    });
   }
 
   event.locals.user = result.user;

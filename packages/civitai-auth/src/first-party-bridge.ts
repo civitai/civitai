@@ -5,6 +5,7 @@ import { loadAuthEnv } from './env';
 import { firstPartyClientId, SPOKE_CALLBACK_PATH } from './first-party';
 import { isSecureCookie } from './cookies';
 import { safeReturnPath } from './return-path';
+import { SELECT_ACCOUNT_PROMPT } from './constants';
 
 // FIRST-PARTY LOGIN BRIDGE (spoke side) — the framework-agnostic core of the OAuth authorization-code + PKCE
 // login a first-party app runs against the hub. A spoke on a different registrable domain can't read the hub's
@@ -115,6 +116,9 @@ export function buildAuthorizeRedirect(opts: {
    *  variation (www↔apex) between /authorize and /callback — host-only was being dropped there. Omit for
    *  host-only (dev/localhost). */
   cookieDomain?: string;
+  /** `select_account` asks the hub to let the user pick which account signs in to this app. Any other value is
+   *  dropped. */
+  prompt?: string | null;
 }): AuthorizeRedirect {
   const hub = hubBaseUrl();
   if (!hub) throw new Error('[@civitai/auth] hub not configured (AUTH_JWT_ISSUER)');
@@ -132,6 +136,7 @@ export function buildAuthorizeRedirect(opts: {
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', challenge);
   url.searchParams.set('code_challenge_method', 'S256');
+  if (opts.prompt === SELECT_ACCOUNT_PROMPT) url.searchParams.set('prompt', SELECT_ACCOUNT_PROMPT);
 
   const payload = encodeURIComponent(JSON.stringify({ v: verifier, s: state, r: returnUrl }));
   const secure = opts.secure ?? isSecureCookie();
