@@ -198,6 +198,15 @@ export const siteUsageLimitDefs = [
     base: 30,
   },
   {
+    // Each call reads the upload stores for the article's body images.
+    id: 'articles.unshown-images',
+    area: 'articles',
+    kind: 'abuse',
+    label: 'Article unshown-image checks per minute',
+    window: rolling(60),
+    base: 30,
+  },
+  {
     id: 'articles.share-links',
     area: 'articles',
     kind: 'abuse',

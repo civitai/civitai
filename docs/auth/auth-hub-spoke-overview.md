@@ -58,7 +58,7 @@ only the target architecture.
 - **Moderator impersonation.** The **only** authorization is that the requester's own session is a **moderator**
   (no internal token, no extra credential). The hub mints a `civ-token` for the target carrying an
   `impersonatedBy: <moderatorId>` claim; "exit" reads that claim and re-mints the moderator's session.
-  Impersonation does **not** touch the device account set. The audit (`ModActivity`) is written by the app.
+  Impersonation does **not** touch the device account set. Exit, account switch and logout each end any App Block credentials the impersonation minted. The audit (`ModActivity`) is written by the app.
 
 ## 6. The package boundary (critical invariant)
 

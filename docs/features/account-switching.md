@@ -186,4 +186,4 @@ Potential improvements to consider:
 - Enhanced audit logging (end times)
 - Role-based impersonation restrictions
 - Notification to impersonated users
-- Read-only impersonation mode
+- Read-only impersonation mode on the main site (App Block sessions under impersonation are already read-only)

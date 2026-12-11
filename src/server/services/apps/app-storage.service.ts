@@ -410,6 +410,21 @@ async function resolveStorageContext(
   // manifest declared it AND it survived the run-for-real allowlist clamp.
   const requiredScope: string =
     op === 'set' || op === 'delete' ? 'apps:storage:write' : 'apps:storage:read';
+  // A staff act-as write re-checks the pair and the brake at use; unreadable refuses.
+  if (requiredScope === 'apps:storage:write' && claims.impersonatedBy !== undefined) {
+    const { isStaffActAsStillAllowed } = await import(
+      '~/server/services/blocks/staff-act-as.service'
+    );
+    const subjectId = parseSubjectUserId(claims.sub);
+    if (
+      claims.staffActAs !== true ||
+      subjectId === null ||
+      (await isStaffActAsStillAllowed(claims.impersonatedBy, subjectId)) !== true
+    ) {
+      countStorageOutcome(op, 'unauthorized');
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'impersonation_refused' });
+    }
+  }
 
   // ── MOD REVIEW SANDBOX "run for real" (#2831) ──────────────────────────────
   // ONLY when the verified token carries the signed `reviewRunForReal` claim: a

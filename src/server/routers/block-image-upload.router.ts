@@ -122,5 +122,11 @@ async function persistPickedUploadAppId(blockToken: string, userId: number): Pro
     userId,
     'block token is not for this viewer'
   );
+  if (claims.impersonatedBy !== undefined) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: "an upload can't be shared with an app while viewing as another user",
+    });
+  }
   return claims.appId;
 }

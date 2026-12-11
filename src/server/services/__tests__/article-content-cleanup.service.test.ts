@@ -6,8 +6,7 @@ const UUID_1 = 'f1f87d35-81ca-4c55-a705-5d518f59d2ce';
 const UUID_2 = 'a2b3c4d5-6789-0abc-def1-234567890abc';
 const UUID_3 = 'c3d4e5f6-7890-1bcd-ef23-456789012345';
 
-// `Article.content` is sanitized HTML — both callers (`linkArticleContentImages` and the
-// migrate-article-images admin endpoint) pass the column straight through.
+// `Article.content` is sanitized HTML — `linkArticleContentImages` passes the column straight through.
 function edgeMedia(url: string, type: 'image' | 'video' | 'audio' = 'image', filename?: string) {
   const name = filename ? ` filename="${filename}"` : '';
   return `<edge-media url="${url}" type="${type}"${name}></edge-media>`;

@@ -1145,7 +1145,7 @@
   "src/server/__tests__/system-account-api-key-endpoint.test.ts": 4,
   "src/server/__tests__/system-account-profile-endpoint.test.ts": 2,
   "src/server/__tests__/tag-page-domain-gating.test.ts": 3,
-  "src/server/__tests__/temp-endpoints.behavior.test.ts": 5,
+  "src/server/__tests__/temp-endpoints.behavior.test.ts": 4,
   "src/server/__tests__/testing-email-previewer-auth.test.ts": 1,
   "src/server/__tests__/text-moderation-stale-callback.test.ts": 2,
   "src/server/__tests__/text-scan-clavata-cutover-endpoint.test.ts": 3,

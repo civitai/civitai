@@ -1006,6 +1006,7 @@ async function authorizePublishRequest(blockToken: string, sessionUserId: number
   }
   assertBlockSubjectIsSessionUser(userId, sessionUserId);
   await assertAppBlocksEnabledForTokenUser(userId);
+  await assertStaffActAsStillAdmitted(claims, userId);
   return { claims, userId };
 }
 
@@ -1366,6 +1367,8 @@ function mayHoldPublishStanding(
 ): boolean {
   return (
     ctx.impersonatedBy == null &&
+    claims.impersonatedBy === undefined &&
+    claims.staffActAs === undefined &&
     claims.dev !== true &&
     claims.reviewRunForReal !== true &&
     claims.privateRun !== true
@@ -1600,6 +1603,12 @@ async function authorizeMediaUploadBatchRequest(
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'batch media upload is available to page apps only',
+    });
+  }
+  if (claims.impersonatedBy !== undefined) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: "media can't be uploaded while viewing as another user",
     });
   }
   await assertAppBlocksEnabledForTokenUser(userId);
@@ -2218,6 +2227,115 @@ function privateRunBuzzCapKey(
   return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:${userId}:${appBlockId}`;
 }
 
+/** One ceiling per moderator acting as staff accounts, across every account and app. */
+function staffActAsCapKey(
+  moderatorId: number
+): `${typeof REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${number}` {
+  return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${moderatorId}`;
+}
+
+/** The daily budget a moderator granted an app while acting as `userId`. */
+function staffActAsBudgetKey(
+  moderatorId: number,
+  userId: number,
+  appBlockId: string
+): `${typeof REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${number}:${number}:${string}` {
+  return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${moderatorId}:${userId}:${appBlockId}`;
+}
+
+const STAFF_ACT_AS_SPEND_REFUSED = 'staff_act_as_cap: this session cannot spend on this app';
+
+// The app token learns only that it was refused; which gate fired goes to the server log.
+function refuseStaffActAsSpend(gate: string, claims: BlockTokenClaims): never {
+  logToAxiom({
+    name: 'staff-act-as-spend-refused',
+    type: 'warning',
+    payload: {
+      gate,
+      impersonatedBy: claims.impersonatedBy,
+      sub: claims.sub,
+      appBlockId: claims.appBlockId,
+    },
+  });
+  throw new TRPCError({ code: 'FORBIDDEN', message: STAFF_ACT_AS_SPEND_REFUSED });
+}
+
+/**
+ * An impersonated token's write or spend, re-checked at use: a staff act-as token, its pair still
+ * allowlisted, the brake still on, and the app still the account's. The signed scope alone would
+ * outlive a revoke by the token's lifetime.
+ */
+async function assertStaffActAsStillAdmitted(
+  claims: BlockTokenClaims,
+  userId: number
+): Promise<{ impersonatedBy: number; impExp: number; impId: string } | null> {
+  const { impersonatedBy: moderatorId, impExp, impId } = claims;
+  if (moderatorId === undefined) return null;
+  if (claims.staffActAs !== true || impExp === undefined || impId === undefined) {
+    refuseStaffActAsSpend('not a staff act-as token', claims);
+  }
+  const { isImpersonationBrakeOn, isStaffActAsPair, isStaffOwnedApp } = await import(
+    '~/server/services/blocks/staff-act-as.service'
+  );
+  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('pair', claims);
+  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('brake', claims);
+  if (!(await isStaffOwnedApp(claims.appBlockId, userId))) refuseStaffActAsSpend('owner', claims);
+  return { impersonatedBy: moderatorId, impExp, impId };
+}
+
+/**
+ * Reserves on the moderator's ceiling and the grant's daily budget. A refusal unwinds both and
+ * never marks the account's consent-limit state.
+ */
+async function reserveStaffActAsLegs(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number
+): Promise<BlockBuzzReservation> {
+  const staff = await assertStaffActAsStillAdmitted(claims, userId);
+  if (!staff) refuseStaffActAsSpend('not a staff act-as token', claims);
+  const moderatorId = staff.impersonatedBy;
+  const { readStaffActAsGrant } = await import('~/server/services/blocks/staff-act-as.service');
+  const grant = await readStaffActAsGrant({ ...staff, userId }, claims.appBlockId);
+  if (!grant || !grant.scopes.includes('ai:write:budgeted')) {
+    refuseStaffActAsSpend('grant', claims);
+  }
+
+  const capKey = staffActAsCapKey(moderatorId);
+  const budgetKey = staffActAsBudgetKey(moderatorId, userId, claims.appBlockId);
+  const total = await reserveCumulativeBuzzKey(capKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS);
+  let budgetTotal: number;
+  try {
+    budgetTotal = await reserveCumulativeBuzzKey(budgetKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS);
+  } catch (e) {
+    await refundBlockBuzzSpend(capKey, cost);
+    throw e;
+  }
+  if (total > PRIVATE_RUN_BUZZ_CAP || budgetTotal > grant.budget) {
+    await refundBlockBuzzSpend(capKey, cost);
+    await refundBlockBuzzSpend(budgetKey, cost);
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        total > PRIVATE_RUN_BUZZ_CAP
+          ? `staff_act_as_cap: the ${PRIVATE_RUN_BUZZ_CAP} Buzz ceiling for acting as staff accounts is reached`
+          : `staff_act_as_cap: the ${grant.budget} Buzz daily budget granted to this app is reached`,
+    });
+  }
+  return {
+    total,
+    key: capKey,
+    cap: PRIVATE_RUN_BUZZ_CAP,
+    consent: {
+      total: budgetTotal,
+      key: budgetKey,
+      cap: grant.budget,
+      userId,
+      appBlockId: claims.appBlockId,
+    },
+  };
+}
+
 /**
  * Atomically reserves `cost` against the (viewer, appBlockId) private-run cumulative
  * counter. Same shared `reserveCumulativeBuzzKey` primitive as every sibling cap
@@ -2624,6 +2742,8 @@ async function reservePlatformAndConsentLegs(
   userId: number,
   cost: number
 ): Promise<BlockBuzzReservation> {
+  // Must stay first: an impersonated token must never reach the account's own caps.
+  if (claims.impersonatedBy !== undefined) return reserveStaffActAsLegs(claims, userId, cost);
   if (claims.reviewRunForReal === true) {
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);
     return { total, key, cap: REVIEW_RUN_FOR_REAL_BUZZ_CAP, consent: null };
@@ -3314,6 +3434,7 @@ export async function persistGenerationSourceForToken(
   ctx?: Context
 ) {
   await assertAppBlocksEnabledForTokenUser(userId);
+  await assertStaffActAsStillAdmitted(claims, userId);
   return withGenerationSourceBounds(claims, userId, async () => {
     const { persistBlockGenerationSource } = await import(
       '~/server/services/blocks/block-generation-source.service'
@@ -5094,7 +5215,12 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertNotImpersonating(ctx, APP_PERMISSIONS_REFUSED);
+      const staff =
+        ctx.impersonatedBy != null
+          ? await (
+              await import('~/server/services/blocks/staff-act-as.service')
+            ).admitStaffActAsGrant(ctx, input, APP_PERMISSIONS_REFUSED)
+          : null;
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -5158,6 +5284,10 @@ export const blocksRouter = router({
           code: 'BAD_REQUEST',
           message: 'none of the requested scopes are within the app’s approved manifest',
         });
+      }
+      if (staff) {
+        const { grantStaffActAs } = await import('~/server/services/blocks/staff-act-as.service');
+        return grantStaffActAs(staff, input.appBlockId, toGrant);
       }
       // ── The consent budget only means anything alongside `ai:write:budgeted`:
       // that is the ONLY scope in the vocabulary that can spend Buzz, so a budget
@@ -7713,6 +7843,7 @@ export const blocksRouter = router({
       }
       assertBlockSubjectIsSessionUser(userId, ctx.user.id);
       await assertAppBlocksEnabledForTokenUser(userId);
+      await assertStaffActAsStillAdmitted(claims, userId);
       // Only while the gate refuses this app's blobs: the gate's own read, for the token's app.
       if (!(await appUsesScannedSourceRows(claims.appBlockId))) {
         throw new TRPCError({

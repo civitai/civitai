@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Brake for apps under moderator impersonation, evaluated for the moderator. Off, missing or
+  // unreadable: refused.
+  APP_BLOCKS_IMPERSONATION = 'app-blocks-impersonation',
   // Brake for the membership plan-change confirmation. On: an in-place plan change goes ahead
   // when the confirmed amount due is missing or does not match the preview. Off, missing or
   // unreadable: the change is refused.

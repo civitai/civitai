@@ -51,6 +51,54 @@ export interface VerifiedBlockToken {
    * is a shape the site refuses, and so is the token here (`claim shape`).
    */
   viewerBrowsingLevel: number | null;
+  /**
+   * Set when the site minted the token for a moderator viewing the app as this user: the moderator's id, the
+   * impersonation's end (epoch ms) and its per-start id. Null on every other token.
+   */
+  impersonation: BlockTokenImpersonation | null;
+}
+
+export interface BlockTokenImpersonation {
+  moderatorId: number;
+  impExp: number;
+  impId: string;
+  /** The site's `staffActAs` marker: the moderator may act as this allowlisted staff account in this app. */
+  staffActAs: boolean;
+}
+
+/**
+ * The impersonation claims, all three or none. A partial set, a value of the wrong shape, or a token that
+ * outlives the impersonation is a shape the site never signs.
+ */
+function readImpersonation(
+  payload: Record<string, unknown>,
+  exp: number
+): BlockTokenImpersonation | null | 'invalid' {
+  const { impersonatedBy, impExp, impId, staffActAs } = payload;
+  if (
+    impersonatedBy === undefined &&
+    impExp === undefined &&
+    impId === undefined &&
+    staffActAs === undefined
+  ) {
+    return null;
+  }
+  // Present only as `true`, and only beside the impersonation claims.
+  if (staffActAs !== undefined && staffActAs !== true) return 'invalid';
+  if (
+    typeof impersonatedBy !== 'number' ||
+    !Number.isSafeInteger(impersonatedBy) ||
+    impersonatedBy <= 0 ||
+    typeof impExp !== 'number' ||
+    !Number.isFinite(impExp) ||
+    typeof impId !== 'string' ||
+    !impId ||
+    impId.length > 64 ||
+    exp * 1000 > impExp
+  ) {
+    return 'invalid';
+  }
+  return { moderatorId: impersonatedBy, impExp, impId, staffActAs: staffActAs === true };
 }
 
 export type BlockTokenRefusal =
@@ -194,6 +242,8 @@ export async function verifyBlockTokenForExchange(
   ) {
     return { ok: false, reason: 'claim shape' };
   }
+  const impersonation = readImpersonation(payload, exp);
+  if (impersonation === 'invalid') return { ok: false, reason: 'claim shape' };
   if (!BLOCK_USER_SUB_RE.test(sub)) return { ok: false, reason: 'anonymous' };
   // Each marker refused unless absent or exactly `false`: a non-boolean is a shape the site refuses too, and
   // `true` is a token class this exchange never serves.
@@ -225,6 +275,7 @@ export async function verifyBlockTokenForExchange(
       exp,
       maxBrowsingLevel: isBrowsingLevelClaim(maxBrowsingLevel) ? maxBrowsingLevel : null,
       viewerBrowsingLevel: isBrowsingLevelClaim(viewerBrowsingLevel) ? viewerBrowsingLevel : null,
+      impersonation,
     },
   };
 }

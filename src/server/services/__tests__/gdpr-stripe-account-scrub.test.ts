@@ -561,8 +561,13 @@ describe('scrubStripeAccount — metadata and subscriptions', () => {
         })
       )
       .mockResolvedValue({});
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_inc',
+      status: 'incomplete',
+      customer: 'cus_inc',
+    });
     stripe.checkout.sessions.list.mockResolvedValue(
-      page([{ id: 'cs_open', status: 'open', subscription: 'sub_inc' }])
+      page([{ id: 'cs_open', status: 'open', mode: 'subscription', subscription: 'sub_inc' }])
     );
     stripe.checkout.sessions.expire.mockResolvedValue({});
 
