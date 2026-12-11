@@ -352,8 +352,9 @@ describe('ownerMediaAllowed, reviewedBlocks on', () => {
 });
 
 /**
- * Block markers withhold media from its owner; a Blocked level alone is a rating and does not
- * (owners see their own media unless a moderation action hides it). Each cell is stored twice, at
+ * A non-exempt `blockedFor` or a Blocked `ingestion` withholds media from its owner; a Blocked
+ * `nsfwLevel` alone does not (civitai/civitai#12312, replacing the civitai/civitai#11509 rule that
+ * the Prisma filter alone refused that level). Each cell is stored twice, at
  * PG and at Blocked, under another owner so the matrix above stays as it is: every encoding must
  * answer both copies alike.
  */

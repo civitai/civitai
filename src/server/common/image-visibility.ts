@@ -154,8 +154,8 @@ export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
     : Prisma.sql`TRUE`;
 
 /**
- * `ownerMediaAllowed` (flag off) as a Prisma `Image` filter. Block markers withhold media from its
- * owner; a Blocked level alone is a rating and does not.
+ * `ownerMediaAllowed` (flag off) as a Prisma `Image` filter: a non-exempt `blockedFor` or a Blocked
+ * `ingestion` withholds media from its owner, a Blocked `nsfwLevel` alone does not.
  */
 export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
   OR: [
