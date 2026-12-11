@@ -60,7 +60,7 @@ module.exports = {
     'prefer-const': ['error', { destructuring: 'all' }],
     '@typescript-eslint/no-empty-function': ['error', { allow: ['arrowFunctions'] }],
     // Re-reports Svelte compiler diagnostics, which `pnpm typecheck` (svelte-check) already owns and
-    // reports better — including the `state_referenced_locally` warnings this app relies on.
+    // reports better.
     'svelte/valid-compile': 'off',
   },
 };

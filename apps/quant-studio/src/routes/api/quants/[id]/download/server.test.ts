@@ -57,7 +57,11 @@ const workflow = (output: Record<string, unknown>) => ({
 });
 
 /** Fakes the orchestrator and the main app; returns the paths each was asked for. */
-function serve(opts: { model: Record<string, unknown>; version?: number; allowed?: boolean }) {
+function serve(opts: {
+  model: Record<string, unknown>;
+  version?: number | Record<string, unknown>;
+  allowed?: boolean;
+}) {
   const asked: string[] = [];
   fetchMock.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -67,7 +71,9 @@ function serve(opts: { model: Record<string, unknown>; version?: number; allowed
       return json(workflow(opts.model));
     }
     if (url.pathname.startsWith('/api/v1/model-versions/'))
-      return opts.version === 404 ? json({ error: 'Model not found' }, 404) : json(version);
+      return opts.version === 404
+        ? json({ error: 'Model not found' }, 404)
+        : json({ ...version, ...(typeof opts.version === 'object' ? opts.version : {}) });
     if (url.pathname === '/api/v1/permissions/check') return json({ 20: opts.allowed ?? true });
     return json({ error: 'unexpected' }, 500);
   });
@@ -108,6 +114,14 @@ describe('POST /api/quants/[id]/download', () => {
     const asked = serve({ model: ready, allowed: false });
     await expect(download()).resolves.toMatchObject({ status: 403 });
     expect(askedForBlob(asked)).toBe(false);
+  });
+
+  it('still serves a quant whose source is no longer quantizable', async () => {
+    const fp8 = [
+      { id: 2, sizeKB: 1, primary: true, metadata: { format: 'SafeTensor', fp: 'fp8' } },
+    ];
+    serve({ model: ready, version: { files: fp8 } });
+    await expect(download()).resolves.toMatchObject({ status: 200 });
   });
 
   it('refuses a blocked quant', async () => {

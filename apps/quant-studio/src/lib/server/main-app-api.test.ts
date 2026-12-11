@@ -38,6 +38,11 @@ describe('mayQuantize', () => {
     expect(askedPermission(1)).toBe('Download');
   });
 
+  it('denies when the answer leaves the version out', async () => {
+    fetchMock.mockResolvedValueOnce(json({ 21: true }));
+    await expect(mayQuantize('t', 5, 20)).resolves.toBe(false);
+  });
+
   it('throws rather than allowing when the check fails', async () => {
     fetchMock.mockResolvedValueOnce(json({}, 500));
     await expect(mayQuantize('t', 5, 20)).rejects.toThrow();

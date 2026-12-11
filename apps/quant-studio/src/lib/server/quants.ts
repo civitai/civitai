@@ -46,6 +46,31 @@ export async function resolveSource(
   }
 }
 
+/**
+ * Whether the user may still have this version's files: it is visible to them and the main app allows
+ * it. Only access, not whether it is still quantizable, so a creator swapping the primary file does
+ * not take paid quants away.
+ */
+export async function mayStillHave(
+  token: string,
+  locals: App.Locals,
+  modelVersionId: number
+): Promise<boolean> {
+  try {
+    if (!(await readVersion(token, modelVersionId))) return false;
+    return locals.devPreview || (await mayQuantize(token, locals.user.id, modelVersionId));
+  } catch (err) {
+    void logToAxiom({
+      name: 'quant-source',
+      type: 'error',
+      userId: locals.user.id,
+      modelVersionId,
+      ...safeError(err),
+    });
+    error(502, 'Could not read this model right now. Try again in a minute.');
+  }
+}
+
 /** The source, or the request fails with the refusal's message. */
 export async function requireSource(
   token: string,
