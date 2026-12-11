@@ -38,28 +38,40 @@ export function isSafeAppReportRoute(route: string): boolean {
   return !/[?#]/.test(route) && !UNSAFE.test(route);
 }
 
-const ROUTE_LINE = /^\s*app route:/i;
+const UNSAFE_ALL = new RegExp(APP_FEEDBACK_UNSAFE_CHARS.source, 'g');
+const ROUTE_LINE = /^\s*app\s*route\s*:/i;
+const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
 /**
- * The report's `details`: the reporter's text with every line that starts `App route:` removed
- * (so a reporter cannot forge the host's line), then the host's route as the final line, the whole
- * at most `max` characters. When it would not fit, the reporter's text is cut (`clampUtf16Units`,
- * which also drops any lone surrogate), never the route line. Returns `undefined` when nothing is
- * left.
+ * Does this line read as a route line? Matched after dropping control, zero-width and bidi
+ * characters and folding compatibility forms (NFKC: full-width letters, ligatures), case-blind, so
+ * `App\u200b route:` or `ＡＰＰ ROUTE:` count. A look-alike letter from another script is not
+ * folded.
  */
-export function composeFrameReportDetails(
+function isRouteLine(line: string): boolean {
+  return ROUTE_LINE.test(line.replace(UNSAFE_ALL, '').normalize('NFKC'));
+}
+
+/**
+ * A report's `details`: the reporter's text with every line that reads as `App route:` removed (so
+ * no reporter, on either report path, can forge the host's line) and any lone surrogate dropped
+ * (it would fail the write), then the host's route, when there is one, as the final line. The
+ * whole is at most `max` characters: when it would not fit, the reporter's text is cut, never the
+ * route line. Returns `undefined` when nothing is left.
+ */
+export function composeReportDetails(
   details: string | undefined,
   appRoute: string | undefined,
   max: number
 ): string | undefined {
   const own = (details ?? '')
-    .split('\n')
-    .filter((line) => !ROUTE_LINE.test(line))
+    .split(LINE_BREAK)
+    .filter((line) => !isRouteLine(line))
     .join('\n')
     .trim();
   const routeLine = appRoute ? `${APP_REPORT_ROUTE_LABEL} ${appRoute}` : '';
   const room = routeLine ? max - routeLine.length - 1 : max;
-  const kept = own.length > room ? clampUtf16Units(own, Math.max(room, 0)).trimEnd() : own;
+  const kept = clampUtf16Units(own, Math.max(room, 0)).trimEnd();
   const lines = [kept, routeLine].filter(Boolean);
   return lines.length ? lines.join('\n') : undefined;
 }

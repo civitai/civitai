@@ -19,6 +19,7 @@ import {
 import {
   APP_LISTING_REPORT_REASONS,
   OFFSITE_MOD_REASON_MIN,
+  OFFSITE_REPORT_DETAILS_MAX,
   type ClaimListingInput,
   type DelistListingInput,
   type DismissReportInput,
@@ -68,6 +69,7 @@ import {
   newAppListingReportId,
   newUlid,
 } from '~/server/utils/app-block-ids';
+import { composeReportDetails } from '~/shared/utils/app-report-route';
 import { ownerCopyOf } from '~/shared/utils/publish-request-on-behalf';
 
 /**
@@ -181,6 +183,8 @@ export type ReportListingResult = { reportId: string };
 export async function reportListing(opts: {
   input: ReportListingInput;
   userId: number;
+  /** The host's app route, from a report filed in the running app's chrome (already validated). */
+  appRoute?: string;
 }): Promise<ReportListingResult> {
   const { input, userId } = opts;
 
@@ -210,7 +214,10 @@ export async function reportListing(opts: {
     throw new OffsiteModerationError('NOT_REPORTABLE', REPORT_UNAVAILABLE_MESSAGE, { cause });
   }
 
-  const details = input.details?.trim() ? input.details.trim() : null;
+  // On both paths: the reporter's own lines that read as `App route:` are dropped, so only a host
+  // route (the chrome's, appended last) ever appears as one.
+  const details =
+    composeReportDetails(input.details, opts.appRoute, OFFSITE_REPORT_DETAILS_MAX) ?? null;
   const reportId = newAppListingReportId();
 
   try {

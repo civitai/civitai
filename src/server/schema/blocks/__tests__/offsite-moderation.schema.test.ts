@@ -84,7 +84,8 @@ describe('reportListingSchema — a report from the app chrome', () => {
     expect(parsed.success && parsed.data).toEqual({ ...frame, appRoute: '/gallery/42' });
   });
 
-  // Mutation: drop `.transform(stripAppRouteQuery)` — the token reaches the stored details.
+  // Mutation: drop `.transform(stripAppRouteQuery)` — the safety refine then sees the `?` and
+  // refuses the whole report instead of keeping the path.
   it('drops the query string and fragment, so a token in the URL is never stored', () => {
     const parsed = route('/editor/7?token=sk_live_abc#frag');
     expect(parsed.success && parsed.data).toEqual({ ...frame, appRoute: '/editor/7' });
@@ -101,6 +102,12 @@ describe('reportListingSchema — a report from the app chrome', () => {
     ['?token=only'],
   ])('refuses %s', (bad) => {
     expect(route(bad).success).toBe(false);
+  });
+
+  // Mutation: drop the lone-surrogate refine — the route then passes here and fails the write.
+  it('refuses a route holding a lone surrogate', () => {
+    expect(route('/\ud800').success).toBe(false);
+    expect(route('/gallery/\u{1F600}').success).toBe(true);
   });
 
   // Mutation: drop `.max(APP_REPORT_ROUTE_MAX)` — a 201-character route is refused, not cut.

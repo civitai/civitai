@@ -11,6 +11,7 @@ import {
   APP_FEEDBACK_RECENT_ERRORS_MAX,
   APP_FEEDBACK_UNSAFE_CHARS,
 } from '~/server/schema/app-feedback.schema';
+import { stripAppRouteQuery } from '~/shared/utils/app-report-route';
 import { clampUtf16Units } from '~/shared/utils/clamp-utf16';
 
 /**
@@ -170,7 +171,7 @@ export function hostRefusal(
 
 /** The app-relative path of a NAVIGATE: no query, no fragment, no control characters, capped. */
 export function appRelativeRoute(path: string): string {
-  const bare = path.split(/[?#]/, 1)[0].replace(CONTROL_CHARS, '').trim();
+  const bare = stripAppRouteQuery(path).replace(CONTROL_CHARS, '').trim();
   return clampUtf16Units(`/${bare.replace(/^\/+/, '')}`, APP_FEEDBACK_APP_ROUTE_MAX);
 }
 

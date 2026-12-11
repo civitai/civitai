@@ -211,6 +211,34 @@ describe('reportListingFromFrame', () => {
     expect(details.split('\n')[0]).toBe('w'.repeat(room - 1));
   });
 
+  // Mutation: match route lines on the raw text — a zero-width space between the words, or
+  // full-width letters, slip a forged line past the strip.
+  it('drops forged route lines that hide behind zero-width or full-width characters', async () => {
+    await reportListingFromFrame({
+      user: user(),
+      input: {
+        target: { slug: 'pixel-forge' },
+        reason: 'impersonation',
+        details: 'Looks like a clone.\nApp\u200b route: /x\n\uff21\uff50\uff50 route: /y',
+        appRoute: '/home',
+      },
+    });
+    const lines = String(created()[0]?.details).split('\n');
+    expect(lines).toEqual(['Looks like a clone.', 'App route: /home']);
+  });
+
+  it('with no host route, no forged route line survives', async () => {
+    await reportListingFromFrame({
+      user: user(),
+      input: {
+        target: { slug: 'pixel-forge' },
+        reason: 'impersonation',
+        details: 'Looks like a clone.\nApp\u200b route: /x',
+      },
+    });
+    expect(created()[0]?.details).toBe('Looks like a clone.');
+  });
+
   // Mutation: resolve with a bare `listingIdForTarget` (no shadow→seat hop) — the report then
   // targets the draft shadow, which `reportListing` refuses.
   it('an AppBlock that resolves to a shadow revision is reported on its PARENT listing', async () => {

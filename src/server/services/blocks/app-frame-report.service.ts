@@ -1,7 +1,4 @@
-import {
-  OFFSITE_REPORT_DETAILS_MAX,
-  type ReportListingFromFrameInput,
-} from '~/server/schema/blocks/offsite-moderation.schema';
+import type { ReportListingFromFrameInput } from '~/server/schema/blocks/offsite-moderation.schema';
 import { isAppBlocksChromeReportEnabled } from '~/server/services/app-blocks-flag';
 import { resolveAppTargetListing } from '~/server/services/blocks/app-feedback.service';
 import {
@@ -10,7 +7,6 @@ import {
   type ReportListingResult,
   reportListing,
 } from '~/server/services/blocks/offsite-moderation.service';
-import { composeFrameReportDetails } from '~/shared/utils/app-report-route';
 import type { SessionUser } from '~/types/session';
 
 /**
@@ -44,8 +40,9 @@ export async function reportListingFromFrame({
     input: {
       appListingId: resolved.listing.seatListingId,
       reason: input.reason,
-      details: composeFrameReportDetails(input.details, input.appRoute, OFFSITE_REPORT_DETAILS_MAX),
+      details: input.details,
     },
     userId: user.id,
+    appRoute: input.appRoute,
   });
 }
