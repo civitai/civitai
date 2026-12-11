@@ -14,6 +14,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconCategory, IconCheck, IconChevronDown, IconDownload } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { DownloadButton } from '~/components/Model/ModelVersions/DownloadButton';
+import { QuantizeEntryRow, useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
 import { VerifiedText } from '~/components/VerifiedText/VerifiedText';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
@@ -106,6 +107,7 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
+  const quantizable = useQuantizable({ files: modelFiles, modelType, canDownload });
 
   // Calculate download URL
   const downloadUrl = activeFile
@@ -153,6 +155,7 @@ export function DownloadVariantDropdown({
         <Box p="sm">
           <FileSummaryRow file={file} />
         </Box>
+        {quantizable && <QuantizeEntryRow versionId={versionId} />}
         <Box
           p="sm"
           style={{
@@ -401,6 +404,7 @@ export function DownloadVariantDropdown({
             'Other Formats',
             groupedFiles.safeTensorVariants.length > 0 || groupedFiles.ggufVariants.length > 0
           )}
+          {quantizable && <QuantizeEntryRow versionId={versionId} />}
         </Box>
       </Collapse>
 

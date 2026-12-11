@@ -34,6 +34,7 @@ import {
   IconDownload,
   IconExclamationMark,
   IconFileSettings,
+  IconStack2,
   IconFlag,
   IconGavel,
   IconHeart,
@@ -103,6 +104,8 @@ import { ModelURN, URNExplanation } from '~/components/Model/ModelURN/ModelURN';
 import { DownloadVariantDropdown } from '~/components/Model/ModelVersions/DownloadVariantDropdown';
 import { ModelModerationCard } from '~/components/Model/ModelVersions/ModelModerationCard';
 import { ModelTensorMetadata } from '~/components/Model/ModelVersions/ModelTensorMetadata';
+import { CommunityQuants } from '~/components/QuantStudio/CommunityQuants';
+import { useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
 import { LoadedCornerBadge } from '~/components/ResourceLoad/ResourceResidency';
 import { ModelVersionReview } from '~/components/Model/ModelVersions/ModelVersionReview';
 import { RequiredComponentsSection } from '~/components/Model/ModelVersions/RequiredComponentsSection';
@@ -333,6 +336,11 @@ function ModelVersionDetailsContent({
     ];
   }, [groupedFiles]);
   const tensorMetadataEnabled = detailAccordions.includes('tensor-metadata');
+  const quantizable = useQuantizable({
+    files: modelFilesVisible,
+    modelType: model.type,
+    canDownload,
+  });
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
@@ -1512,6 +1520,27 @@ function ModelVersionDetailsContent({
                   </Accordion.Panel>
                 </Accordion.Item>
               )}
+            {isDownloadable && features.quantStudio && canDownload && (
+              <Accordion.Item value="community-quants">
+                <Accordion.Control>
+                  <Group gap="xs">
+                    <IconStack2 size={18} style={{ color: theme.colors.dark[2] }} />
+                    <Text fw={500}>Community quants</Text>
+                    <Text size="xs" c="dimmed">
+                      Made with Quant Studio
+                    </Text>
+                  </Group>
+                </Accordion.Control>
+                <Accordion.Panel>
+                  <CommunityQuants
+                    versionId={version.id}
+                    open={detailAccordions.includes('community-quants')}
+                    canRemove={!!isOwnerOrMod}
+                    canQuantize={quantizable}
+                  />
+                </Accordion.Panel>
+              </Accordion.Item>
+            )}
             <Accordion.Item value="version-details">
               <Accordion.Control>
                 <Group justify="space-between">
