@@ -7,7 +7,7 @@ import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 export default defineModeratorEndpoint('profanityList.dryRun', {
   summary: 'Whether the server profanity filter flags a text, and which list it enforced.',
   returns:
-    "{ flagged, listSource }; listSource is 'managed', 'stale', 'fallback' or 'shipped' (flag off)",
+    "{ flagged, listSource }; listSource is 'managed', 'stale', or 'fallback'",
   notes: [
     'Runs the same filter as every server profanity check: masking, search refusal, auto-NSFW and app shared data.',
     'Returns the verdict only, never the entry that matched. The text is not written to the audit log.',

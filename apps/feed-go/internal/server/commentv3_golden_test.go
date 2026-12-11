@@ -54,7 +54,6 @@ type commentRouteCase struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
 	Music   bool                 `json:"music"`
-	Masking string               `json:"masking"`
 	Error   string               `json:"error"`
 	Queries []commentRouteQuery  `json:"queries"`
 	Prisma  []commentRoutePrisma `json:"prisma"`
@@ -105,8 +104,8 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 		t.Fatal(err)
 	}
 	// Positive control: the file holds the cases this test is written against, served and refused, on
-	// both surfaces, masking off and on, the owner's view among the served.
-	served, refused, masked, owners := 0, 0, 0, 0
+	// both surfaces, the owner's view among the served.
+	served, refused, owners := 0, 0, 0
 	for _, c := range g.Cases {
 		if c.Error != "" {
 			refused++
@@ -119,13 +118,10 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 			owners++
 		}
 		served++
-		if c.Masking == "on-clean" {
-			masked++
-		}
 	}
-	if served < 9 || refused < 5 || masked < 2 || owners != len(commentRouteOwnerViews) {
-		t.Fatalf("%d served, %d handed back, %d masked, %d owner cases; want at least 9, 5 and 2, and %d", served,
-			refused, masked, owners, len(commentRouteOwnerViews))
+	if served < 9 || refused < 5 || owners != len(commentRouteOwnerViews) {
+		t.Fatalf("%d served, %d handed back, %d owner cases; want at least 9 and 5, and %d", served,
+			refused, owners, len(commentRouteOwnerViews))
 	}
 	return g
 }
@@ -213,15 +209,6 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 	if err != nil {
 		t.Fatal(err)
 	}
-	var flag searchFlag
-	switch c.Masking {
-	case "off":
-		flag.off = true
-	case "on-clean":
-		flag.on = true
-	default:
-		t.Fatalf("masking %q", c.Masking)
-	}
 	db := &commentRouteDB{t: t, g: g, c: c, used: make([]int, len(c.Queries))}
 	replica := &testkit.DB{Routes: []testkit.Route{db.route()}}
 	up := &proxyRecorder{}
@@ -240,7 +227,7 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 			ServeOwnerView: true,
 		},
 		Music: &stubUserFlag{on: c.Music},
-		CommentProfanity: &profanity.Checker{Data: data, Flag: flag, Redis: searchRows{
+		CommentProfanity: &profanity.Checker{Data: data, Redis: searchRows{
 			profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
 			profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
 		}},

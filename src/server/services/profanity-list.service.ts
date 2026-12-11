@@ -8,7 +8,6 @@ import {
   type SimpleProfanityFilter,
 } from '~/libs/profanity-simple';
 import { BlocklistType } from '~/server/common/enums';
-import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   ensureRegisterProfanityListMetrics,
@@ -20,16 +19,14 @@ import { readBlocklistWithSource } from '~/server/services/blocklist.service';
 /**
  * Which list a server profanity check enforced: `managed` the moderator row; `stale` this pod's
  * last good list while the row cannot be read; `fallback` the shipped list in place of a row that
- * is missing, below the floor, or unreadable with nothing held; `shipped` the flag is off.
+ * is missing, below the floor, or unreadable with nothing held.
  */
-export type ProfanityListSource = 'managed' | 'stale' | 'fallback' | 'shipped';
+export type ProfanityListSource = 'managed' | 'stale' | 'fallback';
 
 /** `null` in `blocked` or `allowed` means the shipped list for that slot. */
 export type ProfanityLists = {
   blocked: string[] | null;
   allowed: string[] | null;
-  /** Flag off only: the moderators' benign words, which a search check allows as the browser does. */
-  benign?: string[] | null;
   source: ProfanityListSource;
 };
 
@@ -69,20 +66,6 @@ export function createProfanityListReader({
 
   return {
     async read() {
-      if (!(await isFlipt(FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST))) {
-        // Flag off: the shipped block and allow lists. Held as what this pod enforces, so an outage
-        // after the flag returns falls back to them.
-        held = { blocked: null, allowed: null };
-        metrics().fallback.set(0);
-        // Read here so it is shared like the rest; unreadable means the shipped allow list.
-        const benign = await Promise.resolve()
-          .then(() => read(BlocklistType.ProfanityBenignWord))
-          .then(
-            (row) => (row.dto.id == null ? null : row.dto.data),
-            () => null
-          );
-        return { blocked: null, allowed: null, benign, source: 'shipped' };
-      }
       let blockedRow, allowedRow;
       try {
         [blockedRow, allowedRow] = await Promise.all([
@@ -158,8 +141,6 @@ export function setProfanityListReaderForTests(next?: ProfanityListReader, share
 export type ServerProfanityFilter = {
   filter: SimpleProfanityFilter;
   source: ProfanityListSource;
-  /** Flag off only: the moderators' benign words a search check allows. */
-  benign?: string[] | null;
   /** Counts a match against this filter's list source; `entry` is a `profanityEntryId`. */
   countHit(surface: ProfanityHitSurface, entry?: string): void;
 };
@@ -202,7 +183,7 @@ function filterFor({ blocked, allowed }: ProfanityLists) {
 
 /**
  * The filter for the server's managed-list checks (masking, search, the trainer, app data), with
- * the moderators' allow list. Flag off: the shipped block and allow lists.
+ * the moderators' allow list.
  */
 export async function getServerProfanityFilter(): Promise<ServerProfanityFilter> {
   const lists = await readShared();
@@ -213,26 +194,17 @@ export async function getServerProfanityFilter(): Promise<ServerProfanityFilter>
   return {
     filter,
     source,
-    benign: lists.benign ?? null,
     countHit: (surface, entry = 'none') => metrics.hits.inc({ surface, source, entry }),
   };
-}
-
-// Keyed on the shared read's array, so a search reuses the filter rather than rebuilding its key.
-let benignSlot: { list: string[] | null; filter: SimpleProfanityFilter } | null = null;
-function benignFilter(list: string[] | null) {
-  if (benignSlot?.list !== list) benignSlot = { list, filter: getProfanityFilter(list) };
-  return benignSlot.filter;
 }
 
 /**
  * Whether a search must be refused for profanity (civitai.com only; the caller decides the domain):
  * the tRPC searches (`refuse-profane-search.ts`). Site search (`/api/search/*`) is the Go feed
  * service's, which ports this check (apps/feed-go `internal/profanity`; the parity test
- * `feed-go-site-search-profanity.test.ts` runs this function). It always checks: with `profanity-managed-list` on, against the
- * managed list; off (or Flipt unreachable), against what the browser checks (the shipped list and
- * the moderators' benign words); and when a check throws, against the shipped list. The browser
- * leaves these searches to the server, so there is no state where neither checks.
+ * `feed-go-site-search-profanity.test.ts` runs this function). It always checks: against the
+ * managed list, and when a check throws, against the shipped list. The browser leaves these
+ * searches to the server, so there is no state where neither checks.
  */
 export async function profaneSearchCheck(queries: string[]): Promise<'clean' | 'profane'> {
   const texts = queries.filter((query) => query.trim().length > 0);
@@ -249,10 +221,7 @@ export async function profaneSearchCheck(queries: string[]): Promise<'clean' | '
   };
   try {
     const profanity = await getServerProfanityFilter();
-    // Flag off counts too: that is the refusal rate the flip is measured against.
-    const entry = firstEntry(
-      profanity.source === 'shipped' ? benignFilter(profanity.benign ?? null) : profanity.filter
-    );
+    const entry = firstEntry(profanity.filter);
     if (entry === null) return 'clean';
     profanity.countHit('search', entry);
     return 'profane';
