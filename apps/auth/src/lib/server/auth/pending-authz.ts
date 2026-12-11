@@ -174,7 +174,7 @@ export async function consumePendingAuthz(
     return { status: 'refused' };
   }
   if (!raw) {
-    clearPendingAuthz(cookies); // expired or already spent — stop sending it
+    clearPendingAuthz(cookies); // expired or deleted (a spent record reads as its marker, below) — stop sending it
     crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
     return { status: 'none' };
   }
