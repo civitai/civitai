@@ -264,7 +264,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	}
 	// The owner's view of their own section (their held image, their draft or poi model) is handed back
 	// unless Deps.ServeOwnerView: the rollout left owner views to Node at first.
-	if ownerID == req.ViewerID && false {
+	if ownerID == req.ViewerID && !d.ServeOwnerView {
 		return nil, fallback.New(ReasonOwnerView)
 	}
 	// assertImageVisibleToViewer's owner block check (amIBlockedByUser, the blocked-by cache): the
@@ -278,7 +278,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	// model).
 	viewer := Viewer{
 		UserID:          req.ViewerID,
-		ExcludedUserIDs: BoundExcludedUserIDs(hidden, blockedBy, blocked, false),
+		ExcludedUserIDs: BoundExcludedUserIDs(hidden, blockedBy, blocked, len(blockedBy) > 0 && ownerID == req.ViewerID),
 	}
 
 	opts := SectionOptions{Sort: req.Input.Sort, Cursor: req.Input.Cursor, Budget: sf.budget, ReplyDepth: sf.replyDepth}
